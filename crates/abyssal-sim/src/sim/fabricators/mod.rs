@@ -8,11 +8,9 @@
 //! Rules: `docs/specs/fabricators.md` §3–§4 (interfaces: §8–§9 in
 //! `abyssal-ui`).
 //!
-//! Character skills come from [`super::repair::RepairStats`], the stand-in
-//! until the character-info skills exist; skill gains are reported as
-//! [`FabricationEvent::SkillGain`] (hook). Talents, money, recipe unlocks,
-//! traitors, stolen flags, the network and saving are hooks (§10):
-//! neutral multipliers, no unlocks.
+//! Skills, talents and unlocked recipes are the character's
+//! (`talents/03-abilities.md` §5, `05-stats-and-effects.md` §6). Traitors,
+//! stolen flags and the network are hooks (§10).
 
 pub mod logic;
 pub(crate) mod run;
@@ -343,8 +341,27 @@ pub fn recipe_table(
     (table, limits, order)
 }
 
-/// Creates the component states of the loaded items.
-pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
+/// An item that was being made when the game was saved (§3.16).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct HalfMade {
+    /// The fabricator.
+    fabricator: Entity,
+    /// Identifier of the item.
+    item: String,
+    /// Time until it is ready (s).
+    left: f32,
+    /// Time it takes (s).
+    required: f32,
+}
+
+/// Creates the component states of the loaded items; what was being made is
+/// returned for [`resume`].
+pub(crate) fn build(
+    world: &mut World,
+    records: &crate::World,
+    prefabs: &MapPrefabs,
+) -> Vec<HalfMade> {
+    let mut half_made = Vec::new();
     let lib = FabricationLibrary::build(prefabs);
     world.insert_resource(FabricationEvents::default());
     let index: HashMap<EntityId, Entity> = world.resource::<EntityIndex>().0.clone();
@@ -443,6 +460,18 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
                             k,
                             crate::sim::items::Part::Fabricator,
                         );
+                        let text = |n: &str| saved.and_then(|e| e.attr(n));
+                        let time = |n: &str| text(n).and_then(parse_f32).unwrap_or(0.0);
+                        if let Some(item) = text("fabricateditemidentifier")
+                            && !item.is_empty()
+                        {
+                            half_made.push(HalfMade {
+                                fabricator: entity,
+                                item: item.to_owned(),
+                                left: time("savedtimeuntilready"),
+                                required: time("savedrequiredtime"),
+                            });
+                        }
                     }
                     "deconstructor" => {
                         let mut s = DeconstructorState {
@@ -473,6 +502,10 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
                             "showoutput" => s.show_output = parse_bool(v).unwrap_or(true),
                             _ => {}
                         });
+                        // It goes on with what is in it, from the start.
+                        s.active = saved
+                            .and_then(|e| e.attr("isactive"))
+                            .is_some_and(|v| parse_bool(v).unwrap_or(false));
                         world.entity_mut(entity).insert(s);
                         crate::sim::items::insert_part(
                             world,
@@ -487,6 +520,34 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
         }
     }
     world.insert_resource(lib);
+    half_made
+}
+
+/// Goes on making what was half made when the game was saved, for nobody in
+/// particular (§3.16). Needs the finished world.
+pub(crate) fn resume(world: &mut World, half_made: Vec<HalfMade>) {
+    for h in half_made {
+        let recipe = world.get::<FabricatorState>(h.fabricator).and_then(|s| {
+            let lib = world.resource::<FabricationLibrary>();
+            s.table
+                .iter()
+                .find(|t| {
+                    let p = lib.prefabs.get(t.prefab);
+                    p.is_some_and(|p| p.identifier.eq_ignore_ascii_case(&h.item))
+                })
+                .map(|t| t.hash)
+        });
+        let Some(hash) = recipe else {
+            tracing::error!("a fabricator cannot go on making \"{}\"", h.item);
+            continue;
+        };
+        if run::start(world, h.fabricator, hash, None)
+            && let Some(mut s) = world.get_mut::<FabricatorState>(h.fabricator)
+        {
+            s.time_until_ready = h.left;
+            s.required_time = h.required;
+        }
+    }
 }
 
 /// Fabricators have no system of their own any more.

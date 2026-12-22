@@ -10,6 +10,7 @@
 use super::content::{StoreItem, StoreSettings};
 use super::id_eq;
 use super::model::StoreRecord;
+use abyssal_content::talents::stats::{ALL_TARGETS, stat_identifiers_match};
 
 /// A faction's standing in the campaign (§2.5).
 #[derive(Debug, Clone, PartialEq)]
@@ -24,18 +25,7 @@ pub struct FactionStanding {
     pub max: i32,
 }
 
-/// Talent stat types the stores read (§2.5).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StatType {
-    /// `StoreBuyMultiplierAffiliated`.
-    StoreBuyMultiplierAffiliated,
-    /// `StoreBuyMultiplier`.
-    StoreBuyMultiplier,
-    /// `StoreSellMultiplier`.
-    StoreSellMultiplier,
-    /// `ExtraSpecialSalesCount`.
-    ExtraSpecialSalesCount,
-}
+pub use abyssal_content::talents::stats::StatType;
 
 /// One crew character's stat values (`character-info.md` §4.7).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -58,7 +48,7 @@ impl CrewMemberStats {
     fn saved(&self, stat: StatType, id: &str) -> f32 {
         self.saved
             .iter()
-            .filter(|(s, i, _)| *s == stat && id_eq(i, id))
+            .filter(|(s, i, _)| *s == stat && stat_identifiers_match(i, id))
             .map(|(_, _, v)| *v)
             .sum()
     }
@@ -71,7 +61,76 @@ pub struct CrewStats {
     pub members: Vec<CrewMemberStats>,
 }
 
+/// The stats prices and rewards read without the permanent values.
+const CURRENT: [StatType; 9] = [
+    StatType::StoreBuyMultiplier,
+    StatType::StoreBuyMultiplierAffiliated,
+    StatType::StoreSellMultiplier,
+    StatType::ExtraSpecialSalesCount,
+    StatType::ShipyardBuyMultiplier,
+    StatType::ShipyardBuyMultiplierAffiliated,
+    StatType::ReputationGainMultiplier,
+    StatType::ReputationLossMultiplier,
+    StatType::ExtraMissionCount,
+];
+
 impl CrewStats {
+    /// The stats of the session's crew.
+    pub fn of(sim: &abyssal_sim::Simulation) -> Self {
+        let members = sim
+            .crew_members()
+            .into_iter()
+            .map(|c| CrewMemberStats {
+                current: CURRENT
+                    .iter()
+                    .map(|s| (*s, sim.stat_without_saved(c, *s)))
+                    .filter(|(_, v)| *v != 0.0)
+                    .collect(),
+                saved: sim
+                    .character_info(c)
+                    .map(|i| {
+                        i.talents
+                            .saved
+                            .iter()
+                            .map(|(t, s)| (t, s.identifier.clone(), s.value))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            })
+            .collect();
+        Self { members }
+    }
+
+    /// The largest value of a stat, permanent values included, of any crew
+    /// character (0 without crew).
+    pub fn best(&self, stat: StatType) -> f32 {
+        self.most(|m| {
+            let saved = m.saved.iter().filter(|(s, _, _)| *s == stat);
+            m.current(stat) + saved.map(|(_, _, v)| *v).sum::<f32>()
+        })
+    }
+
+    /// The largest value of a stat without the permanent ones.
+    pub fn best_current(&self, stat: StatType) -> f32 {
+        self.most(|m| m.current(stat))
+    }
+
+    /// The largest permanent value for an identifier.
+    pub fn best_saved(&self, stat: StatType, id: &str) -> f32 {
+        self.most(|m| m.saved(stat, id))
+    }
+
+    /// The sum of everybody's permanent values for an identifier and for
+    /// all.
+    pub fn sum_saved_with_all(&self, stat: StatType, id: &str) -> f32 {
+        let of = |m: &CrewMemberStats| m.saved(stat, ALL_TARGETS) + m.saved(stat, id);
+        self.members.iter().map(of).sum()
+    }
+
+    fn most(&self, f: impl Fn(&CrewMemberStats) -> f32) -> f32 {
+        if self.has_crew() { self.max(f) } else { 0.0 }
+    }
+
     /// Crew without any talent values (`n` characters).
     pub fn without_talents(n: usize) -> Self {
         Self {
@@ -91,11 +150,19 @@ impl CrewStats {
     /// The largest `ExtraSpecialSalesCount` of any crew character,
     /// truncated (0 without crew, §3.6).
     pub fn extra_special_sales(&self) -> i32 {
-        if !self.has_crew() {
-            return 0;
-        }
-        self.max(|m| m.current(StatType::ExtraSpecialSalesCount)) as i32
+        self.best(StatType::ExtraSpecialSalesCount) as i32
     }
+}
+
+/// The crew's "positive affiliation" with a faction (§4.1 step 9).
+pub fn liked_most(factions: &[FactionStanding], faction: &str) -> bool {
+    let own = factions.iter().find(|f| id_eq(&f.identifier, faction));
+    own.is_some_and(|f| {
+        let mut others = factions
+            .iter()
+            .filter(|o| !id_eq(&o.identifier, &f.identifier));
+        others.all(|o| f.value > o.value)
+    })
 }
 
 /// `lerp(a, b, t)` = a + (b − a) × t, unclamped, in float.
@@ -188,13 +255,7 @@ impl<'a> Pricing<'a> {
     /// "Positive affiliation" with a faction: its reputation is strictly
     /// higher than every other faction's (§4.1 step 9).
     pub fn affiliation_positive(&self, faction: &str) -> bool {
-        let Some(f) = self.standing(faction) else {
-            return false;
-        };
-        self.factions
-            .iter()
-            .filter(|o| !id_eq(&o.identifier, &f.identifier))
-            .all(|o| f.value > o.value)
+        liked_most(self.factions, faction)
     }
 
     /// The per-unit buy price (§4.1). `deal` = apply the daily special

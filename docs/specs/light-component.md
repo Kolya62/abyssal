@@ -501,8 +501,8 @@ has no body or the body is enabled) and `b` > 0 and `isOn` and the light source 
   **not** added in that case — derived quirk of the expression), else item draw position +
   o (§7.1);
 - origin: the sprite origin, mirrored on each axis flipped by the light sprite effects;
-- colour: C (§8.1) with its alpha replaced by the sprite `alpha` if given, then × `b` (all
-  channels; not × a);
+- colour: C (§8.1) with its alpha replaced by the sprite `alpha` if given, then the
+  **alpha** × `b` (the rgb is not scaled, corrected 2026-12-22; not × a);
 - rotation −R; scale item scale × `LightSpriteScale`; effects = the light sprite effects.
 
 Held items draw it at the held item's depth (`character-rendering.md` §4.4), so a held
@@ -783,14 +783,24 @@ against the reference for behaviour only):
   `view/items/lights.rs` unit tests (held pose interpolation, offset rotation).
 
 Not done / deviations:
-- Lights nested in **wearable sprites** (diving-suit and exosuit helmet lights,
-  `flashlighteyes`, §6.5): the content loader does not create them as components yet (they
-  sit inside `<sprite>`), so helmet lights are not drawn. Needs: content (light defs with
-  the wearable sprite's limb, component index), parent = `Wearable`, parent body = limb.
+- Lights nested in **wearable sprites** (§6.5) are components since 2026-12-22: they come before
+  their wearable in the component order, use power, take signals and effects, follow the wearer
+  (`sim/lights.rs`), go out with the wearer's death and are drawn at the limb
+  (`view/items/lights.rs`). `exosuit` and `clownexosuit` get their voltage from their own `OnWearing`
+  effect. Not reproduced: of two lights in one sprite the original registers the first twice.
 - The owner's invisibility timer (§5.1 step 5) is a hook (no invisibility affliction).
-- The light sprite of per-frame items (§9.3/§9.4, e.g. a held glowstick's glow) is not
-  drawn yet (the static scene's light sprites of such items were dropped with their lights).
+- Light sprites of per-frame items: in the light map for all (§9.3) and on the item (§9.4), held
+  ones included (2026-12-22, `Simulation::lights_of`, `view/characters/worn.rs`; GPU test
+  `a_glowstick_glows_in_the_hand`).
+- Per-frame item lights take `range`, `castshadows` and `drawbehindsubs` from the item as saved
+  (2026-12-22, `LightView`); items made during a round have the prefab's. The lamps of
+  `divingsuit`, `exosuit` and `clownexosuit` are checked with the install
+  (`suit_lamps_need_their_fuel_and_a_living_wearer`).
 - `directional` occluder culling (§2.2) is not applied (cone textures are 0 behind the apex).
 - The 10 px / 0.02 rad volume recalculation rule (§9.1) is not reproduced: per-frame light
   volumes are rebuilt every frame.
 - Frame time measured on the Humpback test round (see the agent report of 2026-12-21).
+- Turret lights (§6.3) are drawn only by `view/turrets.rs`, at the barrel position; until
+  2026-12-22 the per-frame item lights drew each a second time without the barrel's rotation.
+- 2026-12-22: lights with colour alpha 0 keep their glow sprite (§9.1); static lamps take
+  their colour from the simulation each frame; the flicker reads the cached noise.

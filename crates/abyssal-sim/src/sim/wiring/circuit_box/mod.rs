@@ -27,7 +27,7 @@ pub use view::{
     BoxComponentView, BoxConnectorView, BoxLabelView, BoxPinView, BoxWireView, CircuitBoxView,
 };
 
-pub(crate) use load::build;
+pub(crate) use load::{build, load_saved};
 pub(crate) use signals::{deliver_into_box, walk_links};
 pub(crate) use spawn::register_created;
 

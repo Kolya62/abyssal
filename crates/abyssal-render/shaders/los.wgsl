@@ -10,7 +10,9 @@ struct Camera {
     zoom: f32,
     scale: f32,
     viewport: vec2<f32>,
-    pad: vec2<f32>,
+    // Clockwise on screen (world-rendering.md §2.1).
+    rotation: f32,
+    pad: f32,
 };
 
 struct Los {
@@ -23,9 +25,16 @@ struct Los {
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var<uniform> los: Los;
 
+// The camera rotation applied to an offset from the view centre (Y down).
+fn rotate_view(d: vec2<f32>) -> vec2<f32> {
+    let c = cos(camera.rotation);
+    let s = sin(camera.rotation);
+    return vec2<f32>(d.x * c - d.y * s, d.x * s + d.y * c);
+}
+
 fn world_to_clip(p: vec2<f32>) -> vec4<f32> {
-    let d = vec2<f32>(p.x - camera.position.x, camera.position.y - p.y) * camera.zoom;
-    let pixel = d + camera.viewport * 0.5;
+    let d = vec2<f32>(p.x - camera.position.x, camera.position.y - p.y) * camera.zoom * camera.scale;
+    let pixel = rotate_view(d) + camera.viewport * 0.5;
     return vec4<f32>(pixel / camera.viewport * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0);
 }
 

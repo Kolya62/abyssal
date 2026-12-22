@@ -11,12 +11,14 @@ use std::borrow::Cow;
 use std::collections::VecDeque;
 
 use abyssal_content::prefabs::ItemPrefab;
+use abyssal_content::status_effects::ActionType;
 use abyssal_xml::Element;
 use abyssal_xml::values::parse_serialized_bool;
 use bevy_ecs::prelude::{Component, Entity, World};
 
+use super::interface_effects;
 use super::panels::{ButtonTerminal, Controller, CustomInterface, Terminal};
-use super::sensors::{self, MotionSensor, OxygenDetector, SmokeDetector, WaterDetector};
+use super::sensors::{self, MotionSensor, SmokeDetector, WaterDetector};
 use super::text::{
     double_text, float_text, parse_any_float, parse_float, parse_float_or_zero, parse_int,
     truncated_utf16,
@@ -24,6 +26,7 @@ use super::text::{
 use super::wifi::{self, Wifi};
 use super::{Signal, SignalBus, send_named};
 use crate::entities::{Item, MapEntity};
+use crate::sim::effects::{ApplyArgs, apply_component_effects};
 use crate::sim::machines::hulls::HullRect;
 use crate::sim::power::PowerNet;
 use crate::sim::power::math::{nclamp, nmax, parse_serialized_f32};
@@ -366,6 +369,16 @@ pub struct Oscillator {
     pub phase: f32,
 }
 
+impl Oscillator {
+    /// `OutputType` as text.
+    pub fn type_text(&self) -> String {
+        usize::try_from(self.output_type)
+            .ok()
+            .and_then(|i| WAVE_NAMES.get(i))
+            .map_or_else(|| self.output_type.to_string(), |n| (*n).to_owned())
+    }
+}
+
 /// Signal check (§14).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SignalCheck {
@@ -543,7 +556,7 @@ pub enum Logic {
     /// Water detector.
     Water(WaterDetector),
     /// Oxygen detector.
-    Oxygen(OxygenDetector),
+    Oxygen,
     /// Smoke detector.
     Smoke(SmokeDetector),
     /// Terminal.
@@ -768,9 +781,9 @@ pub fn build_slot(
         }
         "wificomponent" => (Logic::Wifi(Wifi::default()), false),
         "motionsensor" => (Logic::Motion(MotionSensor::new(cx)), true),
-        "waterdetector" => (Logic::Water(WaterDetector::new(cx)), true),
-        "oxygendetector" => (Logic::Oxygen(OxygenDetector { hull: cx.hull }), true),
-        "smokedetector" => (Logic::Smoke(SmokeDetector::new(cx)), true),
+        "waterdetector" => (Logic::Water(WaterDetector::new()), true),
+        "oxygendetector" => (Logic::Oxygen, true),
+        "smokedetector" => (Logic::Smoke(SmokeDetector::new()), true),
         "terminal" => (Logic::Terminal(Box::default()), false),
         "buttonterminal" => (Logic::ButtonTerminal(ButtonTerminal::new(prefab)), true),
         "custominterface" => (
@@ -1020,7 +1033,7 @@ impl LogicSlot {
             Logic::Motion(m) => m.apply(name, value),
             Logic::Water(w) => w.apply(name, value),
             Logic::Smoke(s) => s.apply(name, value),
-            Logic::Oxygen(_) => {}
+            Logic::Oxygen => {}
             Logic::Terminal(t) => t.apply(name, value),
             Logic::ButtonTerminal(t) => t.apply(name, value),
             Logic::CustomInterface(c) => c.apply(name, value),
@@ -1257,7 +1270,7 @@ impl LogicSlot {
             Logic::Wifi(_)
             | Logic::Motion(_)
             | Logic::Water(_)
-            | Logic::Oxygen(_)
+            | Logic::Oxygen
             | Logic::Smoke(_)
             | Logic::ButtonTerminal(_)
             | Logic::Controller(_) => {}
@@ -1411,7 +1424,7 @@ impl LogicSlot {
                 outs.push(fresh(out, s.selected_text.clone(), None));
             }
             Logic::Water(w) => w.update(dt, env, &mut outs),
-            Logic::Oxygen(_) => sensors::oxygen_update(env, &mut outs),
+            Logic::Oxygen => sensors::oxygen_update(env, &mut outs),
             Logic::Smoke(s) => s.update(dt, env, &mut outs),
             Logic::Motion(m) => m.update(dt, env, &mut outs),
             Logic::ButtonTerminal(t) => t.update(&mut outs),
@@ -2076,6 +2089,20 @@ pub(crate) fn receive(
     send_outs(world, item, outs);
 }
 
+/// A motion sensor that detects something uses itself (§21): a banana peel
+/// waits for a foot this way.
+fn use_sensor(world: &mut World, entity: Entity, index: usize) {
+    let component = world
+        .get::<LogicParts>(entity)
+        .and_then(|p| p.0.get(index))
+        .filter(|s| s.active && matches!(&s.kind, Logic::Motion(m) if m.detected))
+        .map(|s| s.component);
+    if let Some(k) = component {
+        let args = ApplyArgs::new(DT);
+        apply_component_effects(world, entity, k, ActionType::OnUse, &args);
+    }
+}
+
 /// Runs signal component `index` of item `entity` in the item loop.
 pub(crate) fn update(world: &mut World, item: usize, entity: Entity, index: usize) {
     let broken = world
@@ -2106,6 +2133,7 @@ pub(crate) fn update(world: &mut World, item: usize, entity: Entity, index: usiz
             kind => sensors::gather(world, entity, kind),
         }
     };
+    use_sensor(world, entity, index);
     let now = world.resource::<SignalBus>().time;
     let outs = world.resource_scope(|world, mut net: bevy_ecs::world::Mut<PowerNet>| {
         let Some(mut parts) = world.get_mut::<LogicParts>(entity) else {
@@ -2123,6 +2151,36 @@ pub(crate) fn update(world: &mut World, item: usize, entity: Entity, index: usiz
         slot.update(&mut cx, &env)
     });
     send_outs(world, item, outs);
+    interface_effects::update(world, entity, index);
+}
+
+/// The update of a component whose item has no connections at all: nobody
+/// hears it, but conditionals still read what a motion sensor detects (the
+/// proximity fuse of flak bolts, `signal-components.md` §21), and the tick
+/// box of a carried beacon switches it.
+pub(crate) fn update_unwired(world: &mut World, entity: Entity, index: usize) {
+    let broken = world
+        .get::<ItemCondition>(entity)
+        .is_some_and(|c| c.value <= 0.0);
+    let env = {
+        let Some(slot) = world.get::<LogicParts>(entity).and_then(|p| p.0.get(index)) else {
+            return;
+        };
+        if !slot.active
+            || (broken && !slot.update_when_broken)
+            || !matches!(slot.kind, Logic::Motion(_) | Logic::CustomInterface(_))
+        {
+            return;
+        }
+        sensors::gather(world, entity, &slot.kind)
+    };
+    use_sensor(world, entity, index);
+    interface_effects::update(world, entity, index);
+    if let Some(mut parts) = world.get_mut::<LogicParts>(entity)
+        && let Some(Logic::Motion(m)) = parts.0.get_mut(index).map(|s| &mut s.kind)
+    {
+        m.update(DT, &env, &mut Outs::new());
+    }
 }
 
 fn with_delay<R>(

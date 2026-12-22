@@ -11,7 +11,9 @@
 //! Everything is built facing right at the world origin; the caller then
 //! places the ragdoll (§12.5).
 
-use abyssal_content::characters::{BodyType as ParamBodyType, RagdollParams, Shape};
+use abyssal_content::characters::{
+    BodyType as ParamBodyType, JointParams, LimbParams, RagdollParams, Shape,
+};
 use abyssal_physics::{
     BodyDef, BodyType, Filter, FixtureDef, JointDef, JointKindDef, MouseJointDef, NoListener,
     RevoluteJointDef, Vec2, WeldJointDef, World as Solver,
@@ -71,6 +73,145 @@ pub(crate) fn limb_filter(ignore: bool) -> Filter {
             group: 0,
         }
     }
+}
+
+/// The body, fixtures and pull joint of one limb (§2.2), at the origin.
+pub(crate) fn create_limb(
+    solver: &mut Solver,
+    p: &LimbParams,
+    limb_scale: f32,
+    user_data: u64,
+    issues: &mut Vec<String>,
+) -> Result<Limb, BuildError> {
+    let shape = p.shape().unwrap_or_else(|| {
+        issues.push(format!(
+            "limb {} has no valid size; radius {} px is used",
+            p.id,
+            abyssal_content::characters::ragdoll::REPAIR_RADIUS
+        ));
+        Shape::repaired(p.radius, p.width, p.height)
+    });
+    let scale = p.scale * limb_scale;
+    let (width, height, radius) = dims(shape, scale);
+    let body = solver
+        .create_body(&BodyDef {
+            body_type: BodyType::Dynamic,
+            angular_damping: p.angular_damping,
+            events: true,
+            user_data,
+            find_new_contacts: false,
+            ..BodyDef::default()
+        })
+        .map_err(physics_err)?;
+    let filter = limb_filter(p.ignore_collisions);
+    let shapes = body_shapes(width, height, radius, Vec2::ZERO).map_err(BuildError::Physics)?;
+    for s in shapes {
+        solver
+            .create_fixture(
+                body,
+                FixtureDef::new(s)
+                    .density(p.body_density())
+                    .friction(p.friction)
+                    .restitution(p.restitution)
+                    .filter(filter),
+            )
+            .map_err(physics_err)?;
+    }
+    let mass = solver.body(body).map_or(0.0, |b| b.mass());
+    let pull_anchor = Vec2::new(
+        p.pull_pos[0] * DISPLAY_TO_SIM * scale,
+        p.pull_pos[1] * DISPLAY_TO_SIM * scale,
+    );
+    // The body is at the origin, so the target is the anchor (§2.2).
+    let mut def = JointDef::mouse(
+        body,
+        MouseJointDef {
+            target: pull_anchor,
+            max_force: PULL_FORCE_PER_KG * mass,
+            frequency_hz: PULL_FREQUENCY,
+            damping_ratio: PULL_DAMPING,
+        },
+    );
+    def.enabled = false;
+    let pull_joint = Some(solver.create_joint(&def).map_err(physics_err)?);
+    Ok(Limb {
+        id: p.id as usize,
+        limb_type: p.limb_type,
+        body,
+        pull_joint,
+        mass,
+        width,
+        height,
+        radius,
+        scale,
+        pull_anchor,
+        dir: 1.0,
+        mirrors: p.limb_type.is_leg_part() || p.flip,
+        flips: p.flip,
+        secondary_type: p.secondary_type,
+        severed: false,
+        own_fade_time: p.severed_fade_out_time,
+        fade_time: p.severed_fade_out_time,
+        fade_timer: 0.0,
+        hidden: p.hide,
+        concealed: None,
+        ignore_collisions: p.ignore_collisions,
+        can_enter_submarine: p.can_enter_submarine,
+        in_water: false,
+        hull: None,
+        prev: Pose::default(),
+        glide: Default::default(),
+        blink: Default::default(),
+    })
+}
+
+/// One limb joint (§2.5); its limbs exist.
+pub(crate) fn create_joint(
+    solver: &mut Solver,
+    p: &JointParams,
+    limbs: &[Limb],
+    joint_scale: f32,
+) -> Result<LimbJoint, BuildError> {
+    let (a, b) = (p.limb1 as usize, p.limb2 as usize);
+    let k = p.scale * joint_scale * DISPLAY_TO_SIM;
+    let anchor_a = Vec2::new(p.limb1_anchor[0] * k, p.limb1_anchor[1] * k);
+    let anchor_b = Vec2::new(p.limb2_anchor[0] * k, p.limb2_anchor[1] * k);
+    let (lower, upper) = p.limits_radians();
+    let kind = if p.weld_joint {
+        JointKindDef::Weld(WeldJointDef {
+            local_anchor_a: anchor_a,
+            local_anchor_b: anchor_b,
+            ..WeldJointDef::default()
+        })
+    } else {
+        JointKindDef::Revolute(RevoluteJointDef {
+            local_anchor_a: anchor_a,
+            local_anchor_b: anchor_b,
+            reference_angle: 0.0,
+            enable_limit: p.limit_enabled,
+            lower_angle: lower,
+            upper_angle: upper,
+            enable_motor: true,
+            motor_speed: 0.0,
+            max_motor_torque: p.stiffness,
+        })
+    };
+    let handle = solver
+        .create_joint(&JointDef::new(limbs[a].body, limbs[b].body, kind))
+        .map_err(physics_err)?;
+    Ok(LimbJoint {
+        handle,
+        limb_a: a,
+        limb_b: b,
+        weld: p.weld_joint,
+        severed: false,
+        can_be_severed: p.can_be_severed,
+        dir: 1.0,
+        lower,
+        upper,
+        anchor_a,
+        anchor_b,
+    })
 }
 
 /// Builds the ragdoll's bodies and joints in the solver (§2.1 step 5).
@@ -147,83 +288,10 @@ pub fn build(
     let mut slots: Vec<Option<Limb>> = (0..count).map(|_| None).collect();
     let mut mass = 0.0f32;
     for p in &params.limbs {
-        let shape = p.shape().unwrap_or_else(|| {
-            issues.push(format!(
-                "limb {} has no valid size; radius {} px is used",
-                p.id,
-                abyssal_content::characters::ragdoll::REPAIR_RADIUS
-            ));
-            Shape::repaired(p.radius, p.width, p.height)
-        });
-        let scale = p.scale * params.limb_scale;
-        let (width, height, radius) = dims(shape, scale);
-        let body = solver
-            .create_body(&BodyDef {
-                body_type: BodyType::Dynamic,
-                angular_damping: p.angular_damping,
-                events: true,
-                user_data,
-                find_new_contacts: false,
-                ..BodyDef::default()
-            })
-            .map_err(physics_err)?;
-        let filter = limb_filter(p.ignore_collisions);
-        let shapes = body_shapes(width, height, radius, Vec2::ZERO).map_err(BuildError::Physics)?;
-        for s in shapes {
-            solver
-                .create_fixture(
-                    body,
-                    FixtureDef::new(s)
-                        .density(p.body_density())
-                        .friction(p.friction)
-                        .restitution(p.restitution)
-                        .filter(filter),
-                )
-                .map_err(physics_err)?;
-        }
-        let limb_mass = solver.body(body).map_or(0.0, |b| b.mass());
-        let pull_anchor = Vec2::new(
-            p.pull_pos[0] * DISPLAY_TO_SIM * scale,
-            p.pull_pos[1] * DISPLAY_TO_SIM * scale,
-        );
-        // The body is at the origin, so the target is the anchor (§2.2).
-        let mut def = JointDef::mouse(
-            body,
-            MouseJointDef {
-                target: pull_anchor,
-                max_force: PULL_FORCE_PER_KG * limb_mass,
-                frequency_hz: PULL_FREQUENCY,
-                damping_ratio: PULL_DAMPING,
-            },
-        );
-        def.enabled = false;
-        let pull_joint = Some(solver.create_joint(&def).map_err(physics_err)?);
-        mass += limb_mass;
-        let id = p.id as usize;
-        slots[id] = Some(Limb {
-            id,
-            limb_type: p.limb_type,
-            body,
-            pull_joint,
-            mass: limb_mass,
-            width,
-            height,
-            radius,
-            scale,
-            pull_anchor,
-            dir: 1.0,
-            mirrors: p.limb_type.is_leg_part() || p.flip,
-            severed: false,
-            own_fade_time: p.severed_fade_out_time,
-            fade_time: p.severed_fade_out_time,
-            fade_timer: 0.0,
-            hidden: p.hide,
-            ignore_collisions: p.ignore_collisions,
-            can_enter_submarine: p.can_enter_submarine,
-            in_water: false,
-            hull: None,
-            prev: Pose::default(),
-        });
+        let limb = create_limb(solver, p, params.limb_scale, user_data, issues)?;
+        mass += limb.mass;
+        let id = limb.id;
+        slots[id] = Some(limb);
     }
     // An empty slot (missing id) stops the setup: later limbs are dropped.
     let mut limbs = Vec::new();
@@ -261,50 +329,11 @@ pub fn build(
             joints.push(None);
             continue;
         }
-        let (a, b) = (p.limb1 as usize, p.limb2 as usize);
-        let k = p.scale * params.joint_scale * DISPLAY_TO_SIM;
-        let anchor_a = Vec2::new(p.limb1_anchor[0] * k, p.limb1_anchor[1] * k);
-        let anchor_b = Vec2::new(p.limb2_anchor[0] * k, p.limb2_anchor[1] * k);
-        let (lower, upper) = p.limits_radians();
-        let kind = if p.weld_joint {
-            JointKindDef::Weld(WeldJointDef {
-                local_anchor_a: anchor_a,
-                local_anchor_b: anchor_b,
-                ..WeldJointDef::default()
-            })
-        } else {
-            JointKindDef::Revolute(RevoluteJointDef {
-                local_anchor_a: anchor_a,
-                local_anchor_b: anchor_b,
-                reference_angle: 0.0,
-                enable_limit: p.limit_enabled,
-                lower_angle: lower,
-                upper_angle: upper,
-                enable_motor: true,
-                motor_speed: 0.0,
-                max_motor_torque: p.stiffness,
-            })
-        };
-        let handle = solver
-            .create_joint(&JointDef::new(limbs[a].body, limbs[b].body, kind))
-            .map_err(physics_err)?;
-        joints.push(Some(LimbJoint {
-            handle,
-            limb_a: a,
-            limb_b: b,
-            weld: p.weld_joint,
-            severed: false,
-            can_be_severed: p.can_be_severed,
-            dir: 1.0,
-            lower,
-            upper,
-            anchor_a,
-            anchor_b,
-        }));
+        joints.push(Some(create_joint(solver, p, &limbs, params.joint_scale)?));
     }
 
     let mut ragdoll = Ragdoll {
-        params,
+        params: std::sync::Arc::new(params),
         limbs,
         joints,
         colliders,
@@ -349,6 +378,7 @@ pub fn build(
         torso_height: None,
         anim: super::anim::Animator::default(),
         dragged: false,
+        lock_hands: 0.0,
     };
     // Joint creation refreshes the categories and places the rest pose; the
     // categories are refreshed once more afterwards (§2.1 step 5). Not in a

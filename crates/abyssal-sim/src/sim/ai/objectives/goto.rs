@@ -6,14 +6,14 @@
 //! Rules: docs/specs/ai-human.md §15; navigation contract
 //! docs/specs/ai-pathfinding.md §9.
 //!
-//! Not implemented (systems missing): the powered-suit check (§15.2 step
-//! 2), hole seeking and scooters while swimming (step 11).
-//! Diving gear (step 9) follows §15.2 and `ai-human.md` §7.1–§7.2; the
+//! The swimming steps (holes, scooters, powered suits) are in
+//! [`super::swim`]. Diving gear (step 9) follows §15.2 and `ai-human.md` §7.1–§7.2; the
 //! go-tos of a gear search skip it.
 
 use bevy_ecs::prelude::Entity;
 
 use super::{face, hull_world, item_hull, to_host_m};
+use crate::sim::ai::gear::GearKind;
 use crate::sim::ai::manager::RUN_PRIORITY;
 use crate::sim::ai::nav::{SeekOptions, can_reach};
 use crate::sim::ai::objective::{Cx, Objective};
@@ -24,6 +24,9 @@ use crate::sim::water::{GapState, HullState};
 // Matches original behaviour: go-to constants (§21).
 const MIN_CLOSE_ENOUGH: f32 = 50.0;
 const PATH_WAIT: f32 = 3.0;
+const SEEK_WEIGHT: f32 = 10.0;
+const AVOID_WEIGHT: f32 = 15.0;
+const LOST_AVOID_WEIGHT: f32 = 2.0;
 /// The non-order go-to priority.
 pub const DEFAULT_PRIORITY: f32 = 10.0;
 
@@ -69,6 +72,26 @@ pub struct GoTo {
     pub target: GoToTarget,
     /// Close-enough distance (px).
     pub close_enough: f32,
+    /// Multiplier of the close-enough distance: several followers keep
+    /// farther from the leader (§15.1).
+    pub close_mult: f32,
+    /// Added to the distance while swimming (px).
+    pub extra_swimming: f32,
+    /// Added to the distance outside every hull (px).
+    pub extra_outside: f32,
+    /// Wears the diving gear and uses the scooter the leader uses (§15.4).
+    pub mimic: bool,
+    /// Drops to priority 0 when the target is a dead character.
+    pub ignore_if_dead: bool,
+    /// Plans paths outside; otherwise it swims straight at the target.
+    pub path_outside: bool,
+    /// Close enough by the straight distance; else, out of water, by each
+    /// axis alone (§15.3).
+    pub euclidean: bool,
+    /// Only nodes of this submarine and of the level.
+    pub only_sub: Option<usize>,
+    /// Holes, scooters and powered suits.
+    pub swim: super::swim::Swim,
     /// Distances are measured from the bot's aim source instead of its
     /// collider centre (§15.3).
     pub from_aim: bool,
@@ -97,7 +120,9 @@ pub struct GoTo {
     /// Diving gear handling.
     pub gear: GearRule,
     gear_search: Option<u64>,
+    /// The search is for a suit the way is lethal without.
     gear_suit: bool,
+    gear_kind: GearKind,
     gear_retried: bool,
     cant_find_gear: bool,
     /// This go-to has planned (path-seeked) since its creation or last
@@ -112,6 +137,15 @@ impl GoTo {
         Self {
             target,
             close_enough: close_enough.max(MIN_CLOSE_ENOUGH),
+            close_mult: 1.0,
+            extra_swimming: 0.0,
+            extra_outside: 0.0,
+            mimic: false,
+            ignore_if_dead: false,
+            path_outside: true,
+            euclidean: true,
+            only_sub: None,
+            swim: super::swim::Swim::default(),
             from_aim: false,
             repeat: false,
             follow: false,
@@ -127,6 +161,7 @@ impl GoTo {
             gear: GearRule::Fetch,
             gear_search: None,
             gear_suit: false,
+            gear_kind: GearKind::Mask,
             gear_retried: false,
             cant_find_gear: false,
             planned: false,
@@ -179,6 +214,68 @@ impl GoTo {
         self.path_wait = PATH_WAIT;
         self.done_following = false;
         self.gear_search = None;
+        self.swim.gap = None;
+        self.swim.gap_timer = 0.0;
+    }
+
+    /// The close-enough distance now (§15.1): kept small while the followed
+    /// character is on the other side of the hull.
+    pub fn distance(&self, cx: &Cx<'_>) -> f32 {
+        if self.crosses_hull(cx) {
+            return MIN_CLOSE_ENOUGH;
+        }
+        let mult = self.close_mult.max(1.0);
+        let extra = (mult * 0.6).clamp(1.0, 3.0);
+        let mut d = self.close_enough * mult;
+        if cx.body.in_water {
+            d += self.extra_swimming * extra;
+        }
+        if cx.body.hull.is_none() {
+            d += self.extra_outside * extra;
+        }
+        d
+    }
+
+    /// The target's submarine.
+    pub fn target_sub(&self, cx: &Cx<'_>) -> Option<usize> {
+        match self.target {
+            GoToTarget::Entity(e) => {
+                let w = &*cx.world;
+                if let Some(h) = w.get::<HullState>(e) {
+                    return Some(h.sub);
+                }
+                if let Some(g) = w.get::<GapState>(e) {
+                    return Some(g.sub);
+                }
+                crate::sim::ai::enemy::perception::sub_of(w, e)
+            }
+            GoToTarget::World(_) => self
+                .target_hull(cx)
+                .and_then(|h| cx.world.get::<HullState>(h))
+                .map(|h| h.sub),
+        }
+    }
+
+    /// The bot sees the target (§15.2 step 10).
+    fn sees_target(&self, cx: &Cx<'_>) -> bool {
+        match self.target {
+            GoToTarget::Entity(e) if e == cx.me() => true,
+            GoToTarget::Entity(e)
+                if cx.world.get::<HullState>(e).is_none()
+                    && cx.world.get::<GapState>(e).is_none() =>
+            {
+                crate::sim::ai::conduct::sees(cx.world, cx.me(), e)
+            }
+            _ => {
+                let (Some(eye), Some(p)) = (
+                    crate::sim::ai::rays::eye(cx.world, cx.me()),
+                    self.target_pos(cx),
+                ) else {
+                    return false;
+                };
+                crate::sim::ai::rays::clear(cx.world, eye, (p, self.target_sub(cx)), None)
+            }
+        }
     }
 
     /// The target's world position, `None` when gone.
@@ -288,7 +385,15 @@ impl GoTo {
             cx.body.world
         };
         let d = (p[0] - from[0]).hypot(p[1] - from[1]);
-        d < self.close_enough
+        let mut limit = self.distance(cx);
+        if self.from_aim {
+            limit += super::tasks::ladder_slack(cx);
+        }
+        if !self.euclidean && !cx.body.in_water {
+            return (p[0] - cx.body.world[0]).abs() <= limit
+                && (p[1] - cx.body.world[1]).abs() <= limit;
+        }
+        d < limit
     }
 
     /// Priority (§15.1).
@@ -297,20 +402,17 @@ impl GoTo {
             o.abandon = true;
         }
         if let GoToTarget::Entity(e) = self.target
-            && self.follow
-            && cx
-                .world
-                .get::<Character>(e)
-                .is_some_and(|c| !c.alive && !o.is_order)
+            && self.ignore_if_dead
+            && cx.world.get::<Character>(e).is_some_and(|c| !c.alive)
         {
-            o.abandon = true;
+            o.abandon |= !o.is_order;
             return 0.0;
         }
         if let Some(p) = self.priority {
             return p;
         }
         if o.is_order {
-            o.order_priority
+            o.rank(false)
         } else {
             DEFAULT_PRIORITY
         }
@@ -343,34 +445,70 @@ impl GoTo {
             cx.brain.steering.reset();
             return;
         }
+        if self.powered_suit(o, cx) {
+            return;
+        }
         super::deselect(cx.world, cx.me());
+        cx.brain.ai_target = match self.target {
+            GoToTarget::Entity(e) => cx
+                .world
+                .get::<crate::sim::ai::targets::AiTarget>(e)
+                .is_some()
+                .then_some(e),
+            GoToTarget::World(_) => cx.brain.ai_target,
+        };
         let hull = self.target_hull(cx);
         // Step 6: unreachable and unsafe targets.
         if !self.follow {
             let mut unreachable = hull.is_some_and(|h| cx.brain.unreachable.contains(&h));
-            if !cx.orders.current_ignores_unsafe
-                && (self.wait || !cx.orders.has_orders)
-                && let Some(h) = hull
-                && cx.brain.is_unsafe(Some(h))
-            {
-                cx.brain.mark_dirty(h);
-                unreachable = true;
+            if !cx.orders.current_ignores_unsafe && (self.wait || !cx.orders.has_orders) {
+                // The target's hull, else every hull on the path.
+                let on_way: Vec<Entity> = if cx.brain.is_unsafe(hull) {
+                    hull.into_iter().collect()
+                } else {
+                    let nodes = cx.brain.steering.path.as_ref().map(|p| p.nodes.as_slice());
+                    nodes
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(|&n| cx.graph.nodes.get(n)?.hull)
+                        .filter(|&h| cx.brain.is_unsafe(Some(h)))
+                        .collect()
+                };
+                unreachable |= !on_way.is_empty();
+                for h in on_way {
+                    cx.brain.mark_dirty(h);
+                }
             }
             if unreachable {
                 cx.brain.steering.reset();
-                self.path_wait -= cx.dt;
-                if self.path_wait <= 0.0 {
-                    if self.repeat {
+                if let Some(p) = cx.brain.steering.path.as_mut() {
+                    p.unreachable = true;
+                }
+                if self.repeat {
+                    self.say_cannot_reach(cx);
+                } else {
+                    self.path_wait -= cx.dt;
+                    if self.path_wait < 0.0 {
                         self.path_wait = PATH_WAIT;
-                        self.say_cannot_reach(cx);
-                    } else {
                         self.abandon(o, cx);
                     }
                 }
                 return;
             }
         }
-        // Step 7: path wait.
+        // Step 7: a way through the outside that is not allowed, path wait.
+        let outdoors = cx.brain.steering.indoor
+            && !cx.brain.steering.dirty
+            && cx
+                .brain
+                .steering
+                .path
+                .as_ref()
+                .is_some_and(|p| p.has_outdoor);
+        if cx.body.hull.is_some() && outdoors && !self.allow_outside {
+            self.abandon(o, cx);
+            return;
+        }
         if cx.brain.steering.indoor {
             if cx.brain.steering.path_null_or_unreachable() {
                 cx.brain.steering.reset();
@@ -399,7 +537,8 @@ impl GoTo {
         }
         // Step 10: done following.
         if self.repeat {
-            if self.close_enough(cx) && !(cx.body.climbing && !self.follow) {
+            if self.close_enough(cx) && !(cx.body.climbing && !self.follow) && self.sees_target(cx)
+            {
                 cx.brain.steering.reset();
                 face(cx.world, cx.me(), cx.body.world[0], target[0]);
                 self.done_following = true;
@@ -407,17 +546,44 @@ impl GoTo {
             }
             self.done_following = false;
         }
+        // Step 11: swimming.
+        if cx.body.in_water {
+            if self.through_hole(cx, target) {
+                return;
+            }
+            self.check_scooter(cx, target);
+        } else {
+            self.dry();
+        }
+        if self.force_walk {
+            o.force_walk = true;
+        }
         // Step 12: steering.
-        if cx.brain.steering.indoor {
+        if cx.brain.steering.indoor && cx.body.hull.is_none() && !self.path_outside {
+            super::swim::release_secondary(cx.world, cx.me());
+            self.swim_straight(cx, target);
+        } else if cx.brain.steering.indoor {
             if self.arrived(cx, hull) {
                 // Arrived (§15.2 step 12): stop.
                 cx.brain.steering.reset();
                 return;
             }
             let inside = cx.body.sub.is_some();
-            let allow_outside = self.allow_outside;
-            let node_filter = move |n: &Node| !inside || allow_outside || n.hull.is_some();
             let char_hull = cx.body.hull;
+            // Not allowed outside: only nodes in hulls; already outside: the
+            // level's nodes round rock, else the submarines' (§8.2).
+            let allow_outside = self.allow_outside;
+            let level_nodes = cx.brain.outside.level_nodes;
+            let only_sub = self.only_sub;
+            let node_filter = move |n: &Node| {
+                let side = allow_outside
+                    || if char_hull.is_some() {
+                        n.hull.is_some()
+                    } else {
+                        n.sub.is_none() == level_nodes
+                    };
+                side && (only_sub.is_none() || n.sub.is_none() || n.sub == only_sub)
+            };
             let start_filter = move |n: &Node| {
                 if inside && char_hull.is_none() {
                     true
@@ -494,13 +660,46 @@ impl GoTo {
             };
             nav.seek(t, 1.0, &opts);
             self.planned = true;
+            // Outside without a usable path: straight on.
+            let steering = &cx.brain.steering;
+            let lost = steering.dirty || steering.path.as_ref().is_none_or(|p| p.unreachable);
+            if cx.body.hull.is_none() && lost {
+                if self.swim.scooter {
+                    self.ride(cx, target);
+                } else {
+                    super::swim::release_secondary(cx.world, cx.me());
+                    let d = [target[0] - cx.body.world[0], target[1] - cx.body.world[1]];
+                    let l = d[0].hypot(d[1]);
+                    if l > 0.0 {
+                        let dir = abyssal_physics::Vec2::new(d[0] / l, d[1] / l);
+                        cx.brain.steering.manual(dir);
+                    }
+                    if cx.body.in_water {
+                        cx.avoid(super::swim::LOOK_AHEAD, LOST_AVOID_WEIGHT);
+                    }
+                }
+            } else if self.swim.scooter
+                && let Some(n) = steering.path.as_ref().and_then(|p| p.current())
+            {
+                let node = &cx.graph.nodes[n];
+                let o = crate::sim::ai::body::origin(cx.world, node.sub);
+                self.ride(cx, [node.pos[0] + o[0], node.pos[1] + o[1]]);
+            }
+        } else if self.swim.scooter {
+            self.ride(cx, target);
         } else {
-            let t = to_host_m(cx.world, target, cx.body.sub);
-            let host = cx.nav().host();
-            cx.brain.steering.seek_simple(host, t, 10.0);
+            super::swim::release_secondary(cx.world, cx.me());
+            self.swim_straight(cx, target);
         }
-        if self.force_walk {
-            o.force_walk = true;
+    }
+
+    /// Straight at the target, round obstacles in water.
+    fn swim_straight(&self, cx: &mut Cx<'_>, target: [f32; 2]) {
+        let t = to_host_m(cx.world, target, cx.body.sub);
+        let host = cx.nav().host();
+        cx.brain.steering.seek_simple(host, t, SEEK_WEIGHT);
+        if cx.body.in_water {
+            cx.avoid(super::swim::LOOK_AHEAD, AVOID_WEIGHT);
         }
     }
 
@@ -517,7 +716,7 @@ impl GoTo {
     /// The followed character (mimic, §15.4).
     fn followed(&self, cx: &Cx<'_>) -> Option<Entity> {
         match self.target {
-            GoToTarget::Entity(e) if self.follow && cx.world.get::<Character>(e).is_some() => {
+            GoToTarget::Entity(e) if self.mimic && cx.world.get::<Character>(e).is_some() => {
                 Some(e)
             }
             _ => None,
@@ -526,7 +725,7 @@ impl GoTo {
 
     /// Step 9: returns true when the go-to stops this tick for gear.
     fn diving_gear(&mut self, o: &mut Objective, cx: &mut Cx<'_>, hull: Option<Entity>) -> bool {
-        use crate::sim::ai::gear::{self, GearKind, Need};
+        use crate::sim::ai::gear::{self, Need};
         if self.gear == GearRule::Skip || (cx.body.hull.is_none() && hull.is_some()) {
             return false;
         }
@@ -542,13 +741,16 @@ impl GoTo {
             try_gear = true;
             needs_suit |= target_need.suit;
         }
+        // The suit that keeps the bot alive, and the one it only wants
+        // because the leader wears one.
+        let mut try_suit = needs_suit;
         if let Some(f) = self.followed(cx)
             && !immune
         {
             let w = &*cx.world;
             if gear::worn_of(w, f, GearKind::Suit).is_some() {
                 try_gear = true;
-                needs_suit = true;
+                try_suit = true;
             } else if gear::worn_of(w, f, GearKind::Mask).is_some() && cx.brain.gear.needs_air {
                 try_gear = true;
             }
@@ -560,15 +762,14 @@ impl GoTo {
             cx,
             Need {
                 gear: true,
-                suit: needs_suit,
+                suit: try_suit,
             },
         );
-        if !needs_equipment {
-            return false;
-        }
         if self.gear == GearRule::Forbid {
-            self.abandon(o, cx);
-            return true;
+            if needs_equipment {
+                self.abandon(o, cx);
+            }
+            return needs_equipment;
         }
         if cx.body.hands_disabled {
             self.cant_find_gear = true;
@@ -576,18 +777,17 @@ impl GoTo {
         if self.cant_find_gear {
             if needs_suit {
                 self.abandon(o, cx);
-                return true;
             }
+            return needs_suit;
+        }
+        if !needs_equipment {
             return false;
         }
         cx.brain.steering.reset();
         self.gear_suit = needs_suit;
+        self.gear_kind = kind_of(try_suit);
         self.gear_retried = false;
-        let kind = if needs_suit {
-            GearKind::Suit
-        } else {
-            GearKind::Mask
-        };
+        let kind = self.gear_kind;
         let uid = cx.uid();
         self.gear_search =
             Some(o.add_sub(super::diving::FindDivingGear::objective(uid, kind), false));
@@ -602,7 +802,6 @@ impl GoTo {
         child: &Objective,
         done: bool,
     ) -> bool {
-        use crate::sim::ai::gear::GearKind;
         if Some(child.uid) != self.gear_search {
             return false;
         }
@@ -620,12 +819,12 @@ impl GoTo {
             self.gear_retried = true;
             let uid = cx.uid();
             self.gear_search = Some(o.add_sub(
-                super::diving::FindDivingGear::objective(uid, GearKind::Suit),
+                super::diving::FindDivingGear::objective(uid, self.gear_kind.flip()),
                 false,
             ));
             return true;
         }
-        let target_outside = self.target_hull(cx).is_none();
+        let target_outside = self.target_sub(cx).is_none();
         if cx.body.hull.is_some() && (!o.is_order || target_outside) {
             self.abandon(o, cx);
         }
@@ -717,6 +916,10 @@ impl GoTo {
             None => cx.say("dialogcannotreachplace", &[], 0.0, 20.0),
         }
     }
+}
+
+fn kind_of(suit: bool) -> GearKind {
+    if suit { GearKind::Suit } else { GearKind::Mask }
 }
 
 /// The run threshold helper for other objectives.

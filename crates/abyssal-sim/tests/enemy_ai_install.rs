@@ -252,8 +252,8 @@ fn crawler_flees_at_low_health_mudraptor_fights_on() {
 }
 
 /// An active sonar ping raises the nav terminal's sound range (8000 px);
-/// a crawler 4000 px below Humpback — beyond every sight range — hears it
-/// and goes for the sub. With the sonar passive it does not.
+/// a crawler 7000 px below Humpback — idling for 8 s it does not drift into
+/// any sight range — hears it and goes for the sub. With the sonar passive it does not.
 #[test]
 #[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
 fn active_ping_draws_a_crawler_to_humpback() {
@@ -264,7 +264,7 @@ fn active_ping_draws_a_crawler_to_humpback() {
         sim.sonar_mut(sonar).expect("sonar").active = active;
         run(&mut sim, 2.0, |_, _| {});
         let crawler = sim
-            .spawn_character(&characters, "crawler", [200.0, -4500.0])
+            .spawn_character(&characters, "crawler", [200.0, -7000.0])
             .expect("crawler");
         let start = position(&sim, crawler);
         let mut heard = false;
@@ -272,8 +272,9 @@ fn active_ping_draws_a_crawler_to_humpback() {
             let target = sim.enemy_target(crawler);
             let sound = sim.ai_target(sonar).map_or(0.0, |a| a.sound);
             eprintln!(
-                "active={active} t={t:>4.0} state={:?} target={target:?} sonar sound={sound:.0}",
-                sim.enemy_state(crawler)
+                "active={active} t={t:>4.0} state={:?} target={target:?} sonar sound={sound:.0} at {:?}",
+                sim.enemy_state(crawler),
+                position(sim, crawler)
             );
             heard |= target.is_some();
         });
@@ -288,4 +289,115 @@ fn active_ping_draws_a_crawler_to_humpback() {
             assert!(!heard, "nothing to perceive without a ping");
         }
     }
+}
+
+/// Two flooded rooms of a ruin with a wide opening, way points and a
+/// guardian's pod in the left one.
+fn ruin(prefabs: &MapPrefabs) -> Simulation {
+    let points: String = (0..15)
+        .map(|k| {
+            let id = 20 + k;
+            let mut links = String::new();
+            for (n, l) in [k > 0, k < 14]
+                .into_iter()
+                .zip([id - 1, id + 1])
+                .enumerate()
+            {
+                if l.0 {
+                    links.push_str(&format!(r#" linkedto{n}="{}""#, l.1));
+                }
+            }
+            let gap = if k == 7 { r#" gap="3""# } else { "" };
+            format!(
+                r#"<WayPoint ID="{id}" x="{}" y="0" spawn="Path"{gap}{links}/>"#,
+                -1400 + k * 200
+            )
+        })
+        .collect();
+    let xml = format!(
+        r#"<Submarine name="Vault" type="Ruin" gameversion="1.15.40.0">
+      <Hull ID="1" rect="-1600,800,1600,1600" water="10000000"/>
+      <Hull ID="2" rect="0,800,1600,1600" water="10000000"/>
+      <Gap ID="3" rect="-10,800,20,1600" horizontal="true" linkedto0="1" linkedto1="2"/>
+      <Item ID="4" name="" identifier="guardianpod" rect="-300,160,169,329"/>
+      <Structure ID="5" name="" identifier="ff_x_wall" rect="-1700,896,3400,96"/>
+      <Structure ID="6" name="" identifier="ff_x_wall" rect="-1700,-800,3400,96"/>
+      <Structure ID="7" name="" identifier="ff_y_wall" rect="-1696,800,96,1600"/>
+      <Structure ID="8" name="" identifier="ff_y_wall" rect="1600,800,96,1600"/>
+      {points}</Submarine>"#
+    );
+    let doc = abyssal_xml::Document::parse(&xml).expect("sub");
+    let mut world = World::new();
+    world
+        .load_submarine(&doc.root, prefabs, [0.0; 2])
+        .expect("loads");
+    Simulation::new(&world, prefabs, SimOptions::default())
+}
+
+/// §13.2, §13.3, §8.10 (audits A14, A15): a guardian patrols its flooded
+/// ruin, burns a diver with its steam cannon, and shelters in its pod when
+/// it is hurt.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn guardians_patrol_shoot_and_shelter() {
+    let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+    let (prefabs, characters) = content(&install);
+    let mut sim = ruin(&prefabs);
+    let guardian = sim
+        .spawn_creature(&characters, "Fractalguardian2", [-1200.0, 0.0], "1")
+        .expect("guardian");
+    let mut seen = [f32::MAX, f32::MIN];
+    let mut patrolled = false;
+    run(&mut sim, 60.0, |sim, _| {
+        let x = position(sim, guardian)[0];
+        seen = [seen[0].min(x), seen[1].max(x)];
+        patrolled |= sim.enemy_ai(guardian).expect("ai").patrol.target.is_some();
+    });
+    eprintln!(
+        "patrol between {seen:?}, state {:?}",
+        sim.enemy_state(guardian)
+    );
+    assert!(patrolled, "it picks rooms");
+    assert!(seen[1] - seen[0] > 600.0, "it moves between them: {seen:?}");
+
+    let p = position(&sim, guardian);
+    let human = sim
+        .spawn_character(&characters, "human", [p[0] + 350.0 * -p[0].signum(), p[1]])
+        .expect("human");
+    let prefabs = &characters.afflictions;
+    let mut burn = 0.0f32;
+    run(&mut sim, 20.0, |sim, _| {
+        let h = sim.character_health(human).expect("human");
+        let burns = h
+            .afflictions()
+            .filter(|(a, _)| prefabs.prefabs[a.prefab].identifier == "burn")
+            .map(|(a, _)| a.strength);
+        burn = burn.max(burns.sum());
+    });
+    eprintln!(
+        "burn {burn}, state {:?}, {:?}",
+        sim.enemy_state(guardian),
+        position(&sim, guardian)
+    );
+    assert!(burn > 1.0, "the steam burns: {burn}");
+
+    // Below 30 % it looks for shelter.
+    while vitality(&sim, guardian) > 110.0 {
+        assert!(sim.apply_affliction(guardian, "gunshotwound", 10.0, Some(0), true));
+        sim.tick();
+    }
+    let mut hid = false;
+    run(&mut sim, 60.0, |sim, _| {
+        let (_, rd) = sim.character(guardian).expect("guardian");
+        hid |= rd
+            .limbs
+            .iter()
+            .any(|l| l.hidden && l.limb_type == abyssal_content::characters::LimbType::Tail);
+    });
+    eprintln!(
+        "state {:?} at {:?}, tail hidden {hid}",
+        sim.enemy_state(guardian),
+        position(&sim, guardian)
+    );
+    assert!(hid, "it folds up in its pod");
 }

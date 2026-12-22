@@ -792,12 +792,13 @@ free it at once, keep it as their `GameId` outside the id index (so all three ca
 first free id and occupy none), and the gap draws its glow phase (`hull-water.md` §11;
 `water::runtime_gap_identity`, 2026-12-21). The hulls' ids were missing until 2026-12-21:
 characters in a docking hull were reported in no hull, so the HUD showed the pressure warning
-in the docking corridor. Deviations: the docking hulls are not drawn (the static scene holds only loaded hulls). The outside blocker (§8.5) is
+in the docking corridor. Deviations: the outside blocker (§8.5) is
 a fixture with mask Character instead of a veto in the sub-body handler (every other pair is
 vetoed there, so the result is the same). Connected sets are recomputed for all subs on every
 dock/undock (§19 quirk 6's one-tick staleness of third subs is not reproduced). The nav
-terminal's docking sources are found by walking `toggle_docking` forward through items'
-non-power outputs (inactive relays are not checked).
+terminal's docking sources are found by walking from `toggle_docking` as `engine-steering.md` §11 says, circuit boxes
+and wifi
+components included (inactive relays are not checked).
 
 §10 vs §19 quirk 9 (settled 2026-12-21 from the reference): §10 is right. Connections other
 than `toggle`, `set_state` and `set_active` do nothing; the old quirk 9 text was wrong and has
@@ -805,11 +806,10 @@ been rewritten. The code already follows §10; no change.
 
 Not yet (hooks): waypoints (§6 step 6, §7 step 5, §9 steps 4, 7: AI), network events and the
 outpost prompt (§10, §12), `SetPosition` moving docked chains and `CalculateDockOffset`
-(§11), flipping (§13), the overlay sprite and client convex hulls (§8 step 9, §14), camera
-shake (§5 step 9), connection panels locked in outpost levels, campaign callers (§15),
+(§11), flipping (§13), the overlay sprite (§14), connection panels locked in outpost levels, campaign callers (§15),
 saving `WasDocked`. The viewer draws every sub at its own position (2026-12-21,
-`world-rendering.md` §15), so an undocked drone is drawn where it drifts; the docking hulls
-created at run time are still not drawn.
+`world-rendering.md` §15), so an undocked drone is drawn where it drifts. Since 2026-12-22:
+the camera shake of §5 step 9, tunnel rooms with a name that nobody stays in (§8.1).
 
 Tests: unit tests in `docking/rules.rs` (§2.2, §3, §4.1, §6.1, §8.1/§8.2 incl. §18.1 and the
 failure paths, §8.3 orders); `crates/abyssal-sim/tests/docking.rs` (soft phase and lock, exact
@@ -826,5 +826,5 @@ load, outposts at round start) join the static scene: light-map hull fill (black
 hull water from the simulation, light shadows and LOS (`view/scene.rs` `add_docking`,
 `Simulation::docking_drawing`). The port lights follow the simulation (`<IsActive>` on
 `docked`, `light-component.md`). The HUD finds docking hulls for oxygen and the pressure
-warning. Not done: hulls and convex hulls created or removed while the view runs (docking
-and undocking during play) are not added to or removed from the scene.
+warning. Tunnels made and unmade while the view runs (2026-12-22): `view/casters.rs`
+(`CasterView`, `tunnels`) follows `Simulation::docking_drawing` every frame.

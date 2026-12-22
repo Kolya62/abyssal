@@ -3,20 +3,29 @@
 
 //! The game's screens.
 
+pub mod campaign_end;
+pub mod campaign_map;
 pub mod campaign_settings;
+pub mod credits;
+pub mod crew_hiring;
 pub mod dlc_ending;
 pub mod host_server;
 pub mod intro;
 pub mod load_game;
 pub mod loading;
 pub mod main_menu;
+pub mod medical_clinic;
 pub mod message_box;
 pub mod mods_menu;
 pub mod new_game;
 pub mod pause_menu;
 pub mod round_summary;
+pub mod service_window;
 pub mod settings_menu;
+pub mod shipyard;
 pub mod store;
+pub mod sub_preview;
 pub mod support;
 pub mod tutorials;
+pub mod upgrade_store;
 pub mod xml_layout;

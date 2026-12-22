@@ -203,6 +203,43 @@ fn flashlight_lights_only_while_held_or_worn() {
     );
 }
 
+/// The lamps of diving suits, the exosuits' among them: they shine while
+/// worn with fuel, not without it, and not once the wearer is dead.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn suit_lamps_need_their_fuel_and_a_living_wearer() {
+    let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+    let (prefabs, characters) = content(&install);
+    for (suit, fuel) in [
+        ("divingsuit", None),
+        ("exosuit", Some("fuelrod")),
+        ("clownexosuit", Some("fuelrod")),
+    ] {
+        let mut sim = room(&prefabs);
+        let ch = human(&mut sim, &characters);
+        let id = sim.spawn_item_in_inventory(ch, suit).expect("a suit");
+        assert!(sim.equip_item(ch, id), "{suit}");
+        run(&mut sim, 60);
+        // As the client draws it: a light without brightness is dark.
+        let shines = |l: &LightView| l.enabled && l.brightness > 0.0;
+        let lit = |sim: &Simulation| lights_of(sim, id).iter().any(shines);
+        if let Some(fuel) = fuel {
+            assert!(!lit(&sim), "{suit} shines without fuel");
+            sim.spawn_item_in_container(id, 0, fuel).expect("fuel");
+            run(&mut sim, 60);
+        }
+        let l = lights_of(&sim, id);
+        assert!(lit(&sim), "{suit}: {l:?}");
+        assert!(
+            l[0].range >= 100.0 && l[0].brightness > 0.9,
+            "{suit}: {l:?}"
+        );
+        assert!(sim.kill_character(ch));
+        run(&mut sim, 300);
+        assert!(!lit(&sim), "{suit} of the dead: {:?}", lights_of(&sim, id));
+    }
+}
+
 /// §4.3 / §15.5: an unpowered static light (no body, no power use, no
 /// parent, no conditionals) is fully bright at once; a powered lamp fades
 /// in toward its voltage.
@@ -506,4 +543,76 @@ fn debug_wiring_sees_powered_and_signal_wires() {
     );
     assert!(powered > 5, "powered wires");
     assert!(signals > 0, "signal wires");
+}
+
+/// `signal-components.md` §25.3: the tick box of the sonar beacon switches
+/// its light on and off, with a battery inside.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn the_sonar_beacon_can_be_switched_on() {
+    let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+    let (prefabs, _) = content(&install);
+    let mut sim = room(&prefabs);
+    let beacon = sim
+        .spawn_item_at("sonarbeacon", [-300.0, -150.0], Some(0))
+        .expect("beacon");
+    let battery = sim
+        .spawn_item_in_container(beacon, 0, "batterycell")
+        .expect("battery");
+    run(&mut sim, 10);
+    let lit = |sim: &mut Simulation| {
+        (0..120).any(|_| {
+            sim.tick();
+            lights_of(sim, beacon)
+                .iter()
+                .any(|l| l.enabled && l.brightness > 0.5)
+        })
+    };
+    assert!(!lit(&mut sim), "off at first");
+    assert!(sim.set_interface_tick_box(beacon, 0, true));
+    assert!(lit(&mut sim), "blinks");
+    let full = condition(&sim, battery);
+    run(&mut sim, 120);
+    assert!(condition(&sim, battery) < full, "uses the battery");
+    assert!(sim.set_interface_tick_box(beacon, 0, false));
+    run(&mut sim, 10);
+    assert!(!lit(&mut sim), "off again");
+}
+
+/// The alarm of a diving suit (`status-effects.md` §5.2,
+/// `PlaySoundOnRequiredItemFailure`): it beeps without a tank, with an empty
+/// one and with something else in its place, and is quiet with air.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn a_suit_without_air_beeps() {
+    let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+    let (prefabs, characters) = content(&install);
+    for (tank, condition, beeps) in [
+        (None, 100.0, true),
+        (Some("oxygentank"), 0.0, true),
+        (Some("weldingfueltank"), 100.0, true),
+        (Some("oxygentank"), 100.0, false),
+    ] {
+        let mut sim = room(&prefabs);
+        let ch = human(&mut sim, &characters);
+        let suit = sim.spawn_item_in_inventory(ch, "divingsuit").expect("suit");
+        assert!(sim.equip_item(ch, suit));
+        if let Some(t) = tank {
+            let t = sim.spawn_item_in_container(suit, 0, t).expect("tank");
+            assert!(sim.set_item_condition(t, condition));
+        }
+        run(&mut sim, 30);
+        let mut heard = 0;
+        for _ in 0..60 {
+            sim.tick();
+            heard += sim
+                .effect_hooks()
+                .iter()
+                .filter(|h| matches!(h.kind, HookKind::Alarm | HookKind::Presentation { .. }))
+                .flat_map(|h| h.effect.sounds.iter())
+                .filter(|s| s.attr("file").is_some_and(|f| f.contains("WarningBeep")))
+                .count();
+        }
+        assert_eq!(heard > 0, beeps, "{tank:?} at {condition}: {heard}");
+    }
 }

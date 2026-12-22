@@ -57,6 +57,8 @@ fn upper(port_extra: &str) -> String {
   <Item ID="2" name="" identifier="hatch" rect="-64,-90,128,20" linked="3"><Door IsOpen="False"/></Item>
   <Gap ID="3" rect="-64,-98,128,4" horizontal="False"/>
   <Item ID="4" name="" identifier="hatchport" rect="-64,-44,128,112"><DockingPort {port_extra}/></Item>
+  <WayPoint ID="5" x="-100" y="-60" spawn="Path" linkedto0="6"/>
+  <WayPoint ID="6" x="0" y="-80" spawn="Path" gap="3" linkedto0="5"/>
 </Submarine>"#
     )
 }
@@ -72,6 +74,8 @@ fn lower(port_y: i32) -> String {
   <Item ID="2" name="" identifier="hatch" rect="-64,{door},128,20" linked="3"><Door IsOpen="False"/></Item>
   <Gap ID="3" rect="-64,{gap},128,4" horizontal="False"/>
   <Item ID="4" name="" identifier="hatchport" rect="-64,{port},128,112"/>
+  <WayPoint ID="5" x="-100" y="-60" spawn="Path" linkedto0="6"/>
+  <WayPoint ID="6" x="0" y="80" spawn="Path" gap="3" linkedto0="5"/>
 </Submarine>"#
     )
 }
@@ -396,4 +400,71 @@ fn docking_hulls_carry_a_freed_id() {
     // …but the HUD still finds the hull's oxygen (`character-hud.md`
     // §6.6, audit 2026-12-21).
     assert!(s.sim.hull_oxygen_fraction(docking[0].id).is_some());
+}
+
+/// `ai-pathfinding.md` §2.8 (audit D1): a lock links the waypoints of the
+/// two hatches, so a path leads from one submarine into the other; the
+/// undocking takes the link away.
+#[test]
+fn docking_links_the_waypoints_of_the_hatches() {
+    let mut s = scene(0.0, "", 100);
+    let links = |sim: &Simulation| {
+        let g = sim.waypoint_graph().expect("graph");
+        g.nodes
+            .iter()
+            .flat_map(|n| n.connections.iter().map(move |&c| (n.sub, c)))
+            .filter(|&(sub, c)| g.nodes[c].sub != sub)
+            .count()
+    };
+    assert_eq!(links(&s.sim), 0);
+    s.sim.dock_ports(s.lower, s.upper);
+    s.lock();
+    assert_eq!(links(&s.sim), 2, "both ways");
+    assert!(s.sim.undock_port(s.lower));
+    for _ in 0..5 {
+        s.sim.tick();
+    }
+    assert_eq!(links(&s.sim), 0);
+}
+
+/// D4, D6: nobody stays in a docking tunnel, and its rooms have a name.
+#[test]
+fn tunnel_rooms_are_named_and_not_to_stay_in() {
+    let mut s = scene(0.0, "", 100);
+    let loaded: Vec<EntityId> = s.sim.snapshot().hulls.iter().map(|h| h.id).collect();
+    s.sim.dock_ports(s.lower, s.upper);
+    s.lock();
+    let world = s.sim.world();
+    let mut tunnel = 0;
+    for &h in &world.resource::<abyssal_sim::sim::EntityOrder>().hulls {
+        let state = world
+            .get::<abyssal_sim::sim::water::HullState>(h)
+            .expect("hull");
+        let id = world.get::<abyssal_sim::sim::GameId>(h).expect("id").0;
+        assert_eq!(state.avoid_staying, !loaded.contains(&id));
+        if state.avoid_staying {
+            tunnel += 1;
+            assert_eq!(s.sim.room_name_key(id), Some("entityname.dockinghatch"));
+        }
+    }
+    assert_eq!(tunnel, 2);
+}
+
+/// D5: two submarines that meet shake the view by the difference of their
+/// speeds.
+#[test]
+fn docking_shakes_by_the_speed_of_approach() {
+    let mut s = scene(0.0, "", 100);
+    s.sim.take_level_camera_shakes();
+    s.sim
+        .world_mut()
+        .resource_mut::<abyssal_sim::sim::Physics>()
+        .0
+        .set_submarine_velocity(1, abyssal_physics::Vec2::new(0.0, 1.5));
+    s.sim.dock_ports(s.lower, s.upper);
+    let shakes = s.sim.take_level_camera_shakes();
+    assert!(
+        shakes.contains(&(0, 1.5)) && shakes.contains(&(1, 1.5)),
+        "{shakes:?}"
+    );
 }

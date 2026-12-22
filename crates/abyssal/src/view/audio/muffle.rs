@@ -261,14 +261,6 @@ pub fn should_muffle(
     }
 }
 
-/// One character update of the low-pass multiplier: 10 % of the way back
-/// to 1 (§4.5). Used once status effects can lower the multiplier.
-#[cfg(test)]
-pub fn recover_low_pass(m: f32) -> f32 {
-    // Matches original behaviour: m += (1 − m) × 0.1 per character update.
-    (m + (1.0 - m) * 0.1).clamp(0.0, 1.0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,17 +419,6 @@ mod tests {
             ..hearing(0, [100.0, 100.0])
         };
         assert!(should_muffle(&g, Some(&l), [101.0, 100.0], 1000.0, None));
-    }
-
-    #[test]
-    fn low_pass_recovers_in_five_updates() {
-        let mut m = 0.2;
-        let mut values = Vec::new();
-        for _ in 0..5 {
-            m = recover_low_pass(m);
-            values.push(m);
-        }
-        assert!(values[3] < 0.5 && values[4] > 0.5, "{values:?}");
     }
 
     #[test]

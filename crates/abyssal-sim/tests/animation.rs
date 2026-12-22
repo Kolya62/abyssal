@@ -10,8 +10,9 @@ use std::path::{Path, PathBuf};
 
 use abyssal_content::characters::{CharacterFile, CharacterFs, CharacterPrefabs, LimbType};
 use abyssal_content::prefabs::{MapPrefabs, PrefabFile, PrefabKind};
-use abyssal_sim::sim::characters::{LadderGrip, MovementInput};
-use abyssal_sim::sim::{CharacterEvent, CharacterSnapshot};
+use abyssal_sim::sim::characters::{Animator, LadderGrip, MovementInput, Ragdoll};
+use abyssal_sim::sim::interaction::InteractionInput;
+use abyssal_sim::sim::{CharacterEvent, CharacterSnapshot, EntityIndex};
 use abyssal_sim::{EntityId, SimOptions, Simulation, World};
 use abyssal_xml::Document;
 
@@ -127,6 +128,31 @@ const WALKER_SWIM_FAST: &str = r#"<WalkerSwimFast animationtype="SwimFast" movem
   footangle="65" handmoveamount="0.53,0.06" handcyclespeed="4" headangle="20"
   torsoangle="0" headtorque="10" torsotorque="40" foottorque="5" fixedheadangle="false"/>"#;
 
+/// A swimmer that turns: horizontal sprites, one tail that turns with the
+/// sheet and a leg that only mirrors (`flip="false"`).
+const TURNER: &str = r#"<Character SpeciesName="Turner" humanoid="false">
+  <health vitality="50"/>
+  <ragdolls folder="default"/>
+  <animations folder="default"/>
+</Character>"#;
+
+const TURNER_RAGDOLL: &str = r#"<Ragdoll canwalk="false" mainlimb="Torso" spritesheetorientation="90">
+  <collider radius="25" height="60"/>
+  <limb id="0" type="Torso" radius="20" density="10" flip="true"/>
+  <limb id="1" type="Tail" width="40" height="14" density="10" flip="true"/>
+  <limb id="2" type="RightLeg" width="16" height="6" density="5" flip="false"/>
+  <joint limb1="0" limb2="1" limb1anchor="-20,0" limb2anchor="18,0" limitenabled="false"/>
+  <joint limb1="0" limb2="2" limb1anchor="0,-18" limb2anchor="0,3" limitenabled="false"/>
+</Ragdoll>"#;
+
+const TURNER_SWIM_FAST: &str = r#"<TurnerSwimFast animationtype="SwimFast" movementspeed="6"
+  steertorque="20" waveamplitude="0" wavelength="60" torsotorque="50" headtorque="30"
+  torsoangle="90" flip="true" flipdelay="0" flipcooldown="1" mirror="true" mirrorlerp="true"/>"#;
+
+const TURNER_SWIM: &str = r#"<TurnerSwimSlow animationtype="SwimSlow" movementspeed="3"
+  steertorque="20" waveamplitude="0" wavelength="60" torsotorque="50" headtorque="30"
+  torsoangle="90" flip="true" flipdelay="0" flipcooldown="1" mirror="true" mirrorlerp="true"/>"#;
+
 const FISH: &str = r#"<Character SpeciesName="Finny" humanoid="false">
   <health vitality="50"/>
   <ragdolls folder="default"/>
@@ -195,6 +221,19 @@ fn characters() -> CharacterPrefabs {
             format!("{dir}/Finny/Animations/FinnySwimFast.xml"),
             FISH_SWIM_FAST,
         ),
+        (format!("{dir}/Turner/Turner.xml"), TURNER),
+        (
+            format!("{dir}/Turner/Ragdolls/TurnerDefaultRagdoll.xml"),
+            TURNER_RAGDOLL,
+        ),
+        (
+            format!("{dir}/Turner/Animations/TurnerSwimSlow.xml"),
+            TURNER_SWIM,
+        ),
+        (
+            format!("{dir}/Turner/Animations/TurnerSwimFast.xml"),
+            TURNER_SWIM_FAST,
+        ),
     ];
     let fs = MemFs(
         files
@@ -202,15 +241,19 @@ fn characters() -> CharacterPrefabs {
             .map(|(p, c)| (p.clone(), (*c).to_owned()))
             .collect(),
     );
-    let docs: Vec<(&'static Document, String)> = [(WALKER, &files[0].0), (FISH, &files[7].0)]
-        .iter()
-        .map(|(t, p)| {
-            (
-                &*Box::leak(Box::new(Document::parse(t).expect("character"))),
-                (*p).clone(),
-            )
-        })
-        .collect();
+    let docs: Vec<(&'static Document, String)> = [
+        (WALKER, &files[0].0),
+        (FISH, &files[7].0),
+        (TURNER, &files[11].0),
+    ]
+    .iter()
+    .map(|(t, p)| {
+        (
+            &*Box::leak(Box::new(Document::parse(t).expect("character"))),
+            (*p).clone(),
+        )
+    })
+    .collect();
     let list: Vec<CharacterFile<'_>> = docs
         .iter()
         .map(|(d, path)| CharacterFile {
@@ -229,6 +272,7 @@ fn characters() -> CharacterPrefabs {
 
 const STRUCTURES: &str = r#"<prefabs>
   <wall identifier="wall" body="true" width="16" height="16"><Sprite texture="w.png" sourcerect="0,0,16,16"/></wall>
+  <stairsright identifier="stairs" stairdirection="Right" width="400" height="200"><Sprite texture="s.png" sourcerect="0,0,400,200"/></stairsright>
 </prefabs>"#;
 
 fn map_prefabs() -> MapPrefabs {
@@ -250,11 +294,16 @@ fn map_prefabs() -> MapPrefabs {
 /// One wide room (x −1000…1000, y −200…200, floor at −200) with `water`
 /// px² of water.
 fn hall(water: f32) -> Simulation {
+    hall_with(water, "")
+}
+
+/// [`hall`] with more structures.
+fn hall_with(water: f32, extra: &str) -> Simulation {
     let prefabs = map_prefabs();
     let xml = format!(
         r#"<Submarine name="Hall" gameversion="1.15.40.0">
   <Hull ID="1" rect="-1000,200,2000,400" water="{water}"/>
-  <Structure ID="2" name="" identifier="wall" rect="-1016,-200,2032,32"/>
+  <Structure ID="2" name="" identifier="wall" rect="-1016,-200,2032,32"/>{extra}
 </Submarine>"#
     );
     let doc = Document::parse(&xml).expect("sub");
@@ -495,6 +544,7 @@ fn a_human_climbs_a_ladder() {
         top: 190.0,
         width: 40.0,
         height: 358.0,
+        sub: None,
     };
     assert!(sim.set_character_ladder(id, Some(ladder)));
     assert!(sim.set_character_input(id, input(|i| i.up = true)));
@@ -564,4 +614,314 @@ fn a_human_falls_prone_when_stunned_and_gets_up() {
     assert!(finite(&c));
     let head = limb(&c, LimbType::Head)[1] - FLOOR;
     assert!(head > 150.0, "stood up: head {head} px above the floor");
+}
+
+/// Writes the animation state between ticks.
+fn anim(sim: &mut Simulation, id: EntityId, f: impl FnOnce(&mut Animator)) {
+    let e = sim.world().resource::<EntityIndex>().get(id).expect("e");
+    let mut rd = sim.world_mut().get_mut::<Ragdoll>(e).expect("ragdoll");
+    f(&mut rd.anim);
+}
+
+/// Aim held during a flip lock counts as aiming (`animation.md` §6.6), so
+/// no weapon is needed here.
+fn hold_aim(sim: &mut Simulation, id: EntityId) {
+    anim(sim, id, |a| a.flip_lock_until = 1e9);
+    let mut i = InteractionInput::default();
+    i.aim.held = true;
+    assert!(sim.set_interaction_input(id, i));
+}
+
+/// The body angle of a limb.
+fn angle(c: &CharacterSnapshot, t: LimbType) -> f32 {
+    c.limbs
+        .iter()
+        .find(|l| l.limb_type == t)
+        .map(|l| l.body.rotation)
+        .expect("limb")
+}
+
+/// Two rooms above each other, joined by an open hatch; `lower` and `upper`
+/// are their water volumes.
+fn shaft(lower: f32, upper: f32) -> Simulation {
+    let prefabs = map_prefabs();
+    let xml = format!(
+        r#"<Submarine name="Shaft" gameversion="1.15.40.0">
+  <Hull ID="1" rect="-200,0,400,400" water="{lower}"/>
+  <Hull ID="2" rect="-200,416,400,416" water="{upper}"/>
+  <Gap ID="3" rect="-100,8,200,16" horizontal="false"/>
+  <Structure ID="4" name="" identifier="wall" rect="-216,-400,432,32"/>
+</Submarine>"#
+    );
+    let doc = Document::parse(&xml).expect("sub");
+    let mut world = World::new();
+    world
+        .load_submarine(&doc.root, &prefabs, [0.0; 2])
+        .expect("loads");
+    Simulation::new(&world, &prefabs, SimOptions::default())
+}
+
+/// `animation.md` §9 step 1 (audit M3): under a ceiling with an open hatch
+/// into a flooded room the surface is the upper room's: the swimmer gets
+/// through.
+#[test]
+fn a_swimmer_leaves_a_flooded_room_through_the_hatch() {
+    let mut sim = shaft(400.0 * 400.0, 400.0 * 416.0);
+    let prefabs = characters();
+    let id = sim
+        .spawn_character(&prefabs, "Walker", [0.0, -150.0])
+        .expect("spawn");
+    run(&mut sim, 30);
+    assert!(sim.set_character_input(id, input(|i| i.up = true)));
+    run(&mut sim, 420);
+    let y = snap(&sim, id).collider.position[1];
+    assert!(y > 60.0, "stuck under the hatch at {y}");
+}
+
+/// §9 step 3 (M5, M15): aiming in water turns the body to the cursor, also
+/// while floating still.
+#[test]
+fn aiming_in_water_turns_the_body_to_the_cursor() {
+    let mut sim = hall(2000.0 * 400.0);
+    let id = walker(&mut sim, 0.0);
+    run(&mut sim, 60);
+    assert!(sim.set_character_input(id, input(|_| {})));
+    hold_aim(&mut sim, id);
+    let mut angles = Vec::new();
+    for up in [300.0, -300.0] {
+        for _ in 0..240 {
+            let p = snap(&sim, id).collider.position;
+            assert!(sim.set_character_cursor(id, Some([p[0] + 300.0, p[1] + up])));
+            sim.tick();
+        }
+        angles.push(snap(&sim, id).collider.rotation);
+    }
+    // 45° and −45° to the cursor, less the 45° offset.
+    let quarter = std::f32::consts::FRAC_PI_4;
+    assert!((angles[0]).abs() < 0.35, "{angles:?}");
+    assert!((angles[1] + 2.0 * quarter).abs() < 0.35, "{angles:?}");
+}
+
+/// §15 step 4 (M10): turning while crouched mirrors the legs left–right
+/// about the torso, whatever its lean.
+#[test]
+fn turning_while_crouched_mirrors_the_legs() {
+    let mut sim = hall(0.0);
+    let id = walker(&mut sim, 0.0);
+    run(&mut sim, 60);
+    assert!(sim.set_character_input(id, input(|i| i.crouch = true)));
+    run(&mut sim, 120);
+    let before = snap(&sim, id);
+    let lean = angle(&before, LimbType::Torso);
+    assert!(lean.abs() > 0.2, "the crouched torso leans: {lean}");
+    assert!(sim.set_character_facing(id, -1.0));
+    sim.tick();
+    let after = snap(&sim, id);
+    assert_eq!(after.dir, -1.0);
+    let (a, b) = (
+        limb(&before, LimbType::Torso),
+        limb(&after, LimbType::Torso),
+    );
+    for t in [LimbType::LeftThigh, LimbType::RightThigh, LimbType::LeftLeg] {
+        let (p, q) = (limb(&before, t), limb(&after, t));
+        let (dx, dy) = (p[0] - a[0] + q[0] - b[0], p[1] - a[1] - q[1] + b[1]);
+        assert!(
+            dx.hypot(dy) < 12.0,
+            "{t:?}: {p:?} → {q:?}, torso {a:?} → {b:?}"
+        );
+    }
+}
+
+/// §4.3 (M21): the crouch flag follows the key in the air too.
+#[test]
+fn the_crouch_key_works_in_the_air() {
+    let mut sim = hall(0.0);
+    let id = walker(&mut sim, 0.0);
+    run(&mut sim, 60);
+    assert!(sim.set_character_input(id, input(|i| i.crouch = true)));
+    run(&mut sim, 30);
+    assert!(sim.teleport_character(id, [0.0, 100.0]));
+    run(&mut sim, 2);
+    assert!(!snap(&sim, id).on_ground);
+    assert!(sim.set_character_input(id, input(|_| {})));
+    run(&mut sim, 2);
+    let (_, rd) = sim.character(id).expect("c");
+    assert!(!rd.on_ground && !rd.anim.crouching);
+}
+
+/// §4.1 (M28): who holds on to a rope does not run.
+#[test]
+fn a_rope_in_the_hands_forbids_running() {
+    let mut sim = hall(0.0);
+    let id = walker(&mut sim, 0.0);
+    run(&mut sim, 60);
+    let running = input(|i| {
+        i.right = true;
+        i.run = true;
+    });
+    assert!(sim.set_character_input(id, running));
+    sim.tick();
+    assert_eq!(sim.character(id).expect("c").1.target_movement.x, 4.0);
+    anim(&mut sim, id, |a| a.hand.rope = true);
+    sim.tick();
+    assert_eq!(sim.character(id).expect("c").1.target_movement.x, 1.5);
+}
+
+/// §10 step 6 (M19): with both feet lost the body stays at the ladder.
+#[test]
+fn a_climber_without_feet_stays_at_the_ladder() {
+    let mut sim = hall(0.0);
+    let id = walker(&mut sim, 60.0);
+    run(&mut sim, 30);
+    for joint in [4, 7] {
+        assert!(sim.sever_joint(id, joint).is_some());
+    }
+    let ladder = LadderGrip {
+        left: -20.0,
+        top: 190.0,
+        width: 40.0,
+        height: 358.0,
+        sub: None,
+    };
+    assert!(sim.set_character_ladder(id, Some(ladder)));
+    assert!(sim.set_character_input(id, input(|_| {})));
+    run(&mut sim, 60);
+    let x = snap(&sim, id).collider.position[0];
+    assert!(x.abs() < 25.0, "pulled to the ladder: {x}");
+}
+
+/// §16.6 and `ragdoll.md` §11 (M11, M12, M14): a turning swimmer jumps with
+/// its bodies and glides in the picture; its leg mirrors without the half
+/// turn of the sheet, and the body keeps up with its collider.
+#[test]
+fn a_turning_swimmer_mirrors_and_glides() {
+    let mut sim = hall(0.0);
+    let id = sim
+        .spawn_character(&characters(), "Turner", [0.0, -5000.0])
+        .expect("spawn");
+    run(&mut sim, 10);
+    assert!(sim.set_target_movement(id, [3.0, 0.0]));
+    run(&mut sim, 200);
+    let c = snap(&sim, id);
+    assert_eq!(c.dir, 1.0);
+    // The point that pulls the main limb keeps up with the collider (5 px
+    // per tick): it goes on from its last place, not from the limb.
+    let (_, rd) = sim.character(id).expect("c");
+    let main = &rd.limbs[rd.main_limb().expect("main")];
+    let target = abyssal_sim::sim::characters::anim::pull_target(sim.physics().solver(), main)
+        .expect("pull target");
+    let behind = (target.x * 100.0 - c.collider.position[0])
+        .hypot(target.y * 100.0 - c.collider.position[1]);
+    assert!(behind < 12.0, "the pull target trails by {behind} px");
+    assert!(sim.set_target_movement(id, [-3.0, 0.0]));
+    let mut before = snap(&sim, id);
+    let turned = (0..200).any(|_| {
+        before = snap(&sim, id);
+        sim.tick();
+        snap(&sim, id).dir < 0.0
+    });
+    assert!(turned, "it turns");
+    let bodies = |sim: &Simulation| abyssal_sim::sim::characters::snapshot(sim.world())[0].clone();
+    let apart = |sim: &Simulation| {
+        let (drawn, body) = (snap(sim, id), bodies(sim));
+        let (a, b) = (limb(&drawn, LimbType::Tail), limb(&body, LimbType::Tail));
+        (a[0] - b[0]).hypot(a[1] - b[1])
+    };
+    let wrap = |a: f32| {
+        (a + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
+    };
+    let leg = wrap(angle(&bodies(&sim), LimbType::RightLeg) + angle(&before, LimbType::RightLeg));
+    assert!(
+        leg.abs() < 1.5,
+        "the leg's angle is negated, not turned: {leg}"
+    );
+    let first = apart(&sim);
+    assert!(first > 20.0, "the drawn tail starts where it was: {first}");
+    run(&mut sim, 12);
+    let later = apart(&sim);
+    assert!(later < 0.2 * first, "{first} → {later}");
+}
+
+/// §12.2 (M6): a crouched body that rests aims from a lower point.
+#[test]
+fn a_crouched_character_aims_from_lower_down() {
+    let mut sim = hall(0.0);
+    let id = walker(&mut sim, 0.0);
+    run(&mut sim, 60);
+    let above = |sim: &Simulation| {
+        let (_, rd) = sim.character(id).expect("c");
+        let solver = sim.physics().solver();
+        let (_, at, _) =
+            abyssal_sim::sim::weapons::hold::aim_source_in(rd, solver).expect("aim source");
+        at.y - rd.collider_pose(solver).expect("collider").position.y
+    };
+    assert!((above(&sim) - 0.25).abs() < 1e-4);
+    assert!(sim.set_character_input(id, input(|i| i.crouch = true)));
+    run(&mut sim, 60);
+    // Half the crouch collider, less 0.15 and the 0.2 of the stance.
+    assert!((above(&sim) - (0.1 - 0.35)).abs() < 1e-4, "{}", above(&sim));
+    assert!(sim.set_character_input(
+        id,
+        input(|i| {
+            i.crouch = true;
+            i.right = true;
+        })
+    ));
+    run(&mut sim, 2);
+    assert!((above(&sim) - (0.1 - 0.15)).abs() < 1e-4, "{}", above(&sim));
+}
+
+/// `ragdoll.md` §6.3 (M29): stairs count only under the feet, not when the
+/// character falls over them.
+#[test]
+fn stairs_count_only_when_stood_on() {
+    let mut sim = hall_with(
+        0.0,
+        r#"<Structure ID="3" name="" identifier="stairs" rect="-200,0,400,200"/>"#,
+    );
+    let id = walker(&mut sim, -600.0);
+    run(&mut sim, 10);
+    assert!(sim.teleport_character(id, [-60.0, 190.0]));
+    let mut stood = false;
+    for _ in 0..240 {
+        sim.tick();
+        let (_, rd) = sim.character(id).expect("c");
+        if !rd.on_ground {
+            assert_eq!(rd.stairs, None, "in the air");
+        }
+        stood |= rd.on_ground && rd.stairs.is_some();
+    }
+    let at = snap(&sim, id).collider.position;
+    assert!(stood, "it lands on the stairs: {at:?}");
+}
+
+/// §10 step 9 (M27): on a ladder outside a moving submarine the climber is
+/// carried along.
+#[test]
+fn a_moving_submarine_carries_an_outside_climber() {
+    let rise = |sub: Option<usize>| {
+        let mut sim = hall(0.0);
+        let id = sim
+            .spawn_character(&characters(), "Walker", [3000.0, 0.0])
+            .expect("spawn");
+        let ladder = LadderGrip {
+            left: 2980.0,
+            top: 1000.0,
+            width: 40.0,
+            height: 2000.0,
+            sub,
+        };
+        assert!(sim.set_character_ladder(id, Some(ladder)));
+        assert!(sim.set_character_input(id, input(|_| {})));
+        for _ in 0..30 {
+            sim.world_mut()
+                .resource_mut::<abyssal_sim::sim::Physics>()
+                .0
+                .set_submarine_velocity(0, abyssal_physics::Vec2::new(0.0, 1.0));
+            sim.tick();
+        }
+        snap(&sim, id).collider.position[1]
+    };
+    let (with, without) = (rise(Some(0)), rise(None));
+    assert!(with > without + 20.0, "{with} against {without}");
 }

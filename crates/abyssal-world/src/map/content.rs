@@ -9,8 +9,10 @@
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use abyssal_content::factions::FactionPrefabs;
+use abyssal_content::missions::MissionContent;
 use abyssal_content::prefab_files::PrefabSource;
 use abyssal_xml::{Element, values};
 
@@ -427,6 +429,12 @@ pub struct LocationTypeDef {
     pub allow_in_random_levels: bool,
     /// `DisallowLocationTypeChanges`.
     pub disallow_location_type_changes: bool,
+    /// `AlwaysRefuseAutoDocking`.
+    pub refuse_docking: bool,
+    /// `RefuseAutoDockingOnFirstVisit`.
+    pub refuse_docking_first: bool,
+    /// `AutoDockingRefuseText`: a text key, or the text itself.
+    pub docking_refuse_text: Option<String>,
     /// `beaconstationchance`.
     pub beacon_station_chance: f32,
     /// `Faction`.
@@ -437,6 +445,10 @@ pub struct LocationTypeDef {
     pub mission_identifiers: Vec<String>,
     /// `missiontags`.
     pub mission_tags: Vec<String>,
+    /// `MissionDestinationPreferability` (`missions.md` §4.4).
+    pub mission_destination_preferability: f32,
+    /// `TryToGuaranteeAsMissionDestination` (`missions.md` §4.4).
+    pub guarantee_as_mission_destination: bool,
     /// `forcedstoreidentifiers`.
     pub forced_store_identifiers: Vec<String>,
     /// `forceoutpostgenerationparams`.
@@ -468,9 +480,28 @@ pub struct LocationTypeDef {
     pub ignore_generic_events: bool,
     /// `EventLocationType` (`events.md` §4.4).
     pub event_location_type: Option<String>,
+    /// `BackgroundMusicLocationType`: whose music plays here
+    /// (`world-audio.md` §14.1 rule 3).
+    pub background_music: Option<String>,
     /// `IsValidForAnyOutpostEventOrMission` (legacy `IsAnyOutpost`, default
     /// `hasoutpost`; `events.md` §4.4).
     pub valid_for_any_outpost: bool,
+    /// `SellSubmarinesSoldByAnyFaction` (true): its shipyard sells the
+    /// submarines no faction keeps for itself.
+    pub sells_common_subs: bool,
+    /// `<Hireable>` jobs in order (§9.3).
+    pub hireables: Vec<HireableJob>,
+}
+
+/// A job a location type offers for hire (§9.3).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HireableJob {
+    /// Job identifier.
+    pub job: String,
+    /// `commonness` (1).
+    pub commonness: f32,
+    /// `AlwaysAvailableIfMissingFromCrew` (false).
+    pub always_if_missing: bool,
 }
 
 impl LocationTypeDef {
@@ -625,11 +656,27 @@ impl LocationTypeDef {
             force_as_start_outpost: bool_attr(el, "forceasstartoutpost", false),
             allow_in_random_levels: bool_attr(el, "allowinrandomlevels", true),
             disallow_location_type_changes: bool_attr(el, "disallowlocationtypechanges", false),
+            refuse_docking: bool_attr(el, "alwaysrefuseautodocking", false),
+            refuse_docking_first: bool_attr(el, "refuseautodockingonfirstvisit", false),
+            docking_refuse_text: attr(el, "autodockingrefusetext")
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned),
             beacon_station_chance: f32_attr(el, "beaconstationchance", 0.0, errors),
             faction: FactionSpec::parse(attr(el, "faction")),
             secondary_faction: FactionSpec::parse(attr(el, "secondaryfaction")),
             mission_identifiers: id_list(el, "missionidentifiers"),
             mission_tags: id_list(el, "missiontags"),
+            mission_destination_preferability: f32_attr(
+                el,
+                "missiondestinationpreferability",
+                1.0,
+                errors,
+            ),
+            guarantee_as_mission_destination: bool_attr(
+                el,
+                "trytoguaranteeasmissiondestination",
+                false,
+            ),
             forced_store_identifiers: id_list(el, "forcedstoreidentifiers"),
             force_outpost_generation_params: opt("forceoutpostgenerationparams"),
             replace_in_radiation: opt("replaceinradiation"),
@@ -655,6 +702,18 @@ impl LocationTypeDef {
             store: crate::store::StoreSettings::parse_type(el),
             ignore_generic_events: bool_attr(el, "ignoregenericevents", false),
             event_location_type: opt("eventlocationtype"),
+            background_music: opt("backgroundmusiclocationtype"),
+            sells_common_subs: bool_attr(el, "sellsubmarinessoldbyanyfaction", true),
+            hireables: el
+                .children
+                .iter()
+                .filter(|c| c.is("hireable"))
+                .map(|c| HireableJob {
+                    job: attr(c, "identifier").unwrap_or("").trim().to_owned(),
+                    commonness: f32_attr(c, "commonness", 1.0, errors),
+                    always_if_missing: bool_attr(c, "alwaysavailableifmissingfromcrew", false),
+                })
+                .collect(),
             valid_for_any_outpost: bool_attr(
                 el,
                 "isvalidforanyoutposteventormission",
@@ -775,6 +834,16 @@ pub struct FactionDef {
     pub recovery_threshold: f32,
     /// `reputationrecoveryperworldstep` (0 = no recovery).
     pub recovery_per_world_step: f32,
+    /// `opposingfaction` (empty = none; `missions.md` §6.6).
+    pub opposing_faction: String,
+    /// `name` (else the text `faction.<id>`).
+    pub name: Option<String>,
+    /// The icon's colour.
+    pub icon_color: [u8; 4],
+    /// Missions the faction creates by itself (`missions.md` §4.6).
+    pub automatic_missions: Vec<abyssal_content::factions::AutomaticMission>,
+    /// NPCs the faction offers for hire (§9.3).
+    pub hireables: Vec<abyssal_content::factions::HireableNpc>,
 }
 
 /// An outpost parameter set's end-location index (§2.6).
@@ -802,6 +871,8 @@ pub struct MapContent {
     pub factions: Vec<FactionDef>,
     /// Outpost parameter sets' end indices in collection order.
     pub outpost_end_indices: Vec<OutpostEndIndex>,
+    /// Mission prefabs (loaded separately, [`MapContent::with_missions`]).
+    pub missions: Arc<MissionContent>,
     /// Content errors.
     pub errors: Vec<String>,
 }
@@ -928,6 +999,11 @@ impl MapContent {
                 menu_order: f.menu_order,
                 recovery_threshold: f.recovery_threshold,
                 recovery_per_world_step: f.recovery_per_world_step,
+                opposing_faction: f.opposing_faction.clone(),
+                name: f.name.clone(),
+                icon_color: f.icon_color,
+                automatic_missions: f.automatic_missions.clone(),
+                hireables: f.hireables.clone(),
             })
             .collect();
 
@@ -955,6 +1031,7 @@ impl MapContent {
             level,
             factions,
             outpost_end_indices,
+            missions: Arc::default(),
             errors,
         }
     }
@@ -991,6 +1068,12 @@ impl MapContent {
             .errors
             .extend(content.level.errors.iter().map(|(_, e)| e.clone()));
         content
+    }
+
+    /// The content with these mission prefabs.
+    pub fn with_missions(mut self, missions: MissionContent) -> Self {
+        self.missions = Arc::new(missions);
+        self
     }
 
     /// A location type by identifier.

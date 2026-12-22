@@ -123,7 +123,9 @@ witness or the "damage from outside" reaction set).
 
 ### 4.3 Thefts
 
-**Item flags** (per item instance, runtime only, not saved):
+**Item flags** (per item instance; a save keeps *allow stealing* and the seed of the level whose
+outpost the item came from, and an item that is not to be taken is illegitimate again when that
+level is loaded, `submarine-format.md` §4.9 step 3e; the rest is runtime only):
 
 - *spawned in a non-player outpost or submarine*: set for every item of a submarine that has
   outpost generation parameters (and of subs docked to it) when it is loaded, for items given
@@ -240,10 +242,10 @@ reset) and `campaign/round_state.rs` (per-round state: NPC damage from the simul
 2026-12-22: the illegitimate items and the player-outpost flag are handed to the simulation at
 round start, the simulation's `ItemStolen` events mark items stolen and apply the loss of a
 noticed theft once — witnesses and cameras in `abyssal-sim` `sim/ai/theft.rs`).
-Talent stats (`ReputationGainMultiplier` as a live stat) are 0 until talents exist; the saved
-stat part of the multiplier is read from the crew records. Gaps: §4.2 wall damage (needs the
-structure-damage reactions of `ai-human.md` §6.7),
-§4.5 (growables), event actions and talents (later steps of the campaign chain), mid-round
+§4.5 (2026-12-22): `PlantUprooted` from the simulation; always the location's faction, not one
+of the submarine's own.
+Both parts of the multiplier are read from the live crew (`CrewStats`). Gaps: §4.2 wall damage (needs the
+structure-damage reactions of `ai-human.md` §6.7), event actions and talents (later steps of the campaign chain), mid-round
 changes reaching the NPC hostility rules (the simulation gets the values at round start). The
 §5 notification is shown as a top-centre HUD message with the message sound
 (`crates/abyssal/src/view/campaign.rs`), not as a merged floating message on the character.

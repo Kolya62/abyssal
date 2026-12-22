@@ -791,11 +791,11 @@ added to its ignored list, kept per item and effect (`ExplosionIgnoredSubs` in
 the explosion's wall damage (`attacks-and-explosions.md` §9.5, `wall-damage.md` §4.4).
 Tests: `tests/misc_items.rs` `meltdown_ignores_other_subs_when_asked`, install
 `tests/misc_items_install.rs` `reactor_meltdown_spares_other_subs`. Not implemented: §2.3 the campaign
-round-end rule, §2.4 talents and upgrades (multipliers 1), §4.1 step 2 (AI user) and
-step 8 (AI sound range), §4.2 step 1 hint, §10 network, §11 AI, §13 power-up helpers,
+round-end rule, §2.4 talents and upgrades (multipliers 1), §4.1
+step 8 (AI sound range), §4.2 step 1 hint, §10 network,
 the outpost `ParameterOverride`, the friendly-outpost exemption (no levels: never
-connected), `InvulnerableToDamage` (not loaded: never invulnerable), the karma hook,
-saving. Rod condition loss and the meltdown's direct condition changes are executed
+connected), the karma hook. §4.1 step 2 and §11 (2026-12-22): `devices::operate_reactor` and
+`reactor_success`; the bots' objective does not call them yet (`ai-objectives.md` §5.3). Rod condition loss and the meltdown's direct condition changes are executed
 (they are reactor code in §3.2/§8.2, not status effects); the OnBroken effects run
 through the item's condition setter (`repair::set_condition`) at the meltdown's write.
 
@@ -803,8 +803,8 @@ Assumptions:
 1. The ranges are computed once at map load from the loaded state (§17.1's first tick
    needs the optimal fission midpoint 45 before any update ran).
 2. "Received within the last 1 s" is `now − time < 1`; game time is (tick + 1) × step.
-3. Rapid adjustment: "a game session exists" always; "last user not a player" reads
-   `LastUserWasPlayer` false.
+3. Rapid adjustment: "a game session exists" always; "last user not a player" asks whether a
+   player has operated the reactor in this round; the saved `LastUserWasPlayer` does not count.
 4. After a meltdown the update still zeroes available fuel (only the fire step is
    skipped).
 5. Approaches "by at most x without overshooting" snap to the target when the

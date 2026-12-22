@@ -33,7 +33,7 @@ const END_SHORTCUT: f32 = 1.0;
 const MULTIPLIER: f32 = 10.0;
 
 /// One path node (a `Path` waypoint) in the graph.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Node {
     /// The waypoint's id.
     pub id: EntityId,
@@ -55,6 +55,13 @@ pub struct Node {
     pub ruin: bool,
     /// Disabled.
     pub disabled: bool,
+    /// Belongs to a submarine and was outside its hulls when the graph was
+    /// built (§2.8).
+    pub outer: bool,
+    /// A cave tunnel's node without a submarine (§3.3).
+    pub cave: bool,
+    /// Fully open floor gaps without a door under it (§2.2).
+    pub open_gaps: Vec<Entity>,
     /// Connections (node indices) in "node order, then link order".
     pub connections: Vec<usize>,
     /// Obstructed connections (node indices, §2.8).

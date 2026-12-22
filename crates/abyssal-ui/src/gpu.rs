@@ -14,7 +14,7 @@ use abyssal_render::{
 
 use rayon::prelude::*;
 
-use crate::draw::{DrawCmd, GuiWarm, TextureKey, UiDrawList};
+use crate::draw::{DrawCmd, GuiWarm, TextureKey, UiDrawList, repeat};
 
 /// Background-loaded GUI textures uploaded per frame at most
 /// (`docs/adr/0027-interface-hitches.md`).
@@ -305,6 +305,7 @@ impl UiRenderer {
                 DrawCmd::Quad { texture, .. }
                 | DrawCmd::Rotated { texture, .. }
                 | DrawCmd::Multiply { texture, .. }
+                | DrawCmd::Noise { texture, .. }
                     if !self.textures.contains_key(texture) =>
                 {
                     Some(texture.clone())
@@ -386,6 +387,29 @@ impl UiRenderer {
                             rotation: [0.0, 0.0, 0.0, 2.0],
                         },
                     );
+                }
+                DrawCmd::Noise {
+                    texture,
+                    source,
+                    dst,
+                    scale,
+                    color,
+                } => {
+                    let Some((id, size)) = self.texture(gpu, texture) else {
+                        continue;
+                    };
+                    let start = [fastrand::f32() * source[2], fastrand::f32() * source[3]];
+                    repeat(*source, *dst, start, *scale, |dst, [x, y, w, h]| {
+                        batch.push(
+                            id,
+                            Sprite {
+                                dst,
+                                uv: [x / size[0], y / size[1], w / size[0], h / size[1]],
+                                color: *color,
+                                rotation: [0.0; 4],
+                            },
+                        );
+                    });
                 }
                 DrawCmd::Text {
                     font,

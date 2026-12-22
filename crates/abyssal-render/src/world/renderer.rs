@@ -9,15 +9,19 @@ use std::sync::Arc;
 
 use wgpu::util::DeviceExt;
 
+use super::characters::LevelLayer;
 use super::light_volume::{self, VolumeVertex};
 use super::placement;
+use super::smoothing::{AntiAliasing, ImageQuality, Smoothing};
 use super::{
-    SceneSprite, WHITE_TEXTURE, WaterColumn, WorldFrame, WorldScene, WorldSprite, water_columns,
+    BandPhase, Casters, HullView, SceneSprite, WHITE_TEXTURE, WaterColumn, WorldFrame, WorldScene,
+    WorldSprite, water_columns,
 };
 use crate::{GpuContext, Texture};
 
 pub(crate) const WORLD_SHADER: &str = include_str!("../../shaders/world.wgsl");
 pub(crate) const SCREEN_SHADER: &str = include_str!("../../shaders/screen.wgsl");
+pub(crate) const FXAA_SHADER: &str = include_str!("../../shaders/fxaa.wgsl");
 pub(crate) const WATER_SHADER: &str = include_str!("../../shaders/water.wgsl");
 pub(crate) const LIGHT_SHADER: &str = include_str!("../../shaders/light.wgsl");
 pub(crate) const LOS_SHADER: &str = include_str!("../../shaders/los.wgsl");
@@ -37,12 +41,36 @@ struct CameraUniform {
     zoom: f32,
     scale: f32,
     target: [f32; 2],
-    pad: [f32; 2],
+    rotation: f32,
+    pad: f32,
 }
 
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
 struct Vec4Uniform([f32; 4]);
+
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+struct WaterUniform {
+    /// 1 when indoor water is drawn.
+    indoor: f32,
+    pad0: f32,
+    /// Uv shift of the bump pattern outside and inside hulls.
+    outdoor: [f32; 2],
+    indoors: [f32; 2],
+    pad: [f32; 2],
+}
+
+/// One light this frame (storage buffer).
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+struct LightNow {
+    /// Animation factor a, power brightness b (`light-component.md` §8).
+    factor: [f32; 2],
+    pad: [f32; 2],
+    /// Colour C.
+    color: [f32; 4],
+}
 
 /// A light drawn as a plain additive sprite (no shadows).
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -50,9 +78,8 @@ struct Vec4Uniform([f32; 4]);
 struct LightInstance {
     position: [f32; 2],
     range: f32,
-    /// Index into the brightness buffer.
+    /// Index into the light buffer.
     index: f32,
-    color: [f32; 4],
     /// Texture origin (0–1, V down).
     origin: [f32; 2],
     /// Rotation (rad, counter-clockwise).
@@ -147,7 +174,7 @@ fn texture_runs(sprites: &[SceneSprite], base: u32) -> Vec<(u32, Range<u32>)> {
 struct ParticleBuffer {
     buffer: Option<wgpu::Buffer>,
     capacity: usize,
-    runs: [Vec<(u32, Range<u32>)>; 10],
+    runs: [Vec<(u32, Range<u32>)>; super::PARTICLE_LISTS],
 }
 
 impl ParticleBuffer {
@@ -248,13 +275,13 @@ struct Uploaded {
     shadow_lights: Vec<(usize, Option<Vec<[f32; 2]>>)>,
     /// Their light volumes.
     volumes: VolumeBuffer,
-    /// Door open amounts the volumes were built with (`WorldScene::door_shadows`).
+    /// Door open amounts the volumes were built with (`Casters::door_shadows`).
     door_applied: Vec<f32>,
     /// LOS segments.
     los_segments: Option<(wgpu::Buffer, u32)>,
     /// Segment ends for the penumbra wedges: end, other end.
     los_ends: Option<(wgpu::Buffer, u32)>,
-    /// Brightness per light (storage) and its bind group.
+    /// [`LightNow`] per light (storage) and its bind group.
     brightness: wgpu::Buffer,
     brightness_group: wgpu::BindGroup,
     light_count: usize,
@@ -266,6 +293,8 @@ struct Uploaded {
     dynamic_behind: u32,
     /// This frame's light volumes of per-frame lights.
     dynamic_volumes: VolumeBuffer,
+    /// The casters the light volumes and LOS segments were built with.
+    casters: Arc<Casters>,
     /// Moving body transforms (storage) and how many fit.
     bodies: wgpu::Buffer,
     body_capacity: usize,
@@ -348,6 +377,8 @@ impl TextureOptions {
 #[derive(Debug)]
 struct Targets {
     size: (u32, u32),
+    /// Size of the light, highlight and LOS maps.
+    map_size: (u32, u32),
     map: Texture,
     background: Texture,
     water_copy: Texture,
@@ -357,6 +388,9 @@ struct Targets {
     /// The highlight map (`item-sprites.md` §17.3).
     highlight: Texture,
     highlight_group: wgpu::BindGroup,
+    /// Glow sprites of limbs (`character-rendering.md` §7).
+    limb_lights: Texture,
+    limb_lights_group: wgpu::BindGroup,
     los: Texture,
     los_group: wgpu::BindGroup,
     map_group: wgpu::BindGroup,
@@ -420,6 +454,10 @@ pub struct WorldRenderer {
     prefetch: super::texture_slots::Prefetch,
     uploaded: Option<Uploaded>,
     targets: Option<Targets>,
+    /// Anti-aliasing and the size of the world image.
+    quality: ImageQuality,
+    fxaa: wgpu::RenderPipeline,
+    smoothing: Option<Smoothing>,
     /// This frame's particles (`particles.md` §8.4).
     particles: ParticleBuffer,
     /// This frame's characters (`character-rendering.md`).
@@ -692,6 +730,7 @@ impl WorldRenderer {
                 address_mode_v: mode,
                 mag_filter: filter,
                 min_filter: filter,
+                mipmap_filter: wgpu::MipmapFilterMode::Linear,
                 ..wgpu::SamplerDescriptor::default()
             })
         };
@@ -701,7 +740,7 @@ impl WorldRenderer {
         let camera_buffer = uniform_buffer(device, "camera", size_of::<CameraUniform>());
         let light_camera_buffer =
             uniform_buffer(device, "light camera", size_of::<CameraUniform>());
-        let water_buffer = uniform_buffer(device, "water", size_of::<Vec4Uniform>());
+        let water_buffer = uniform_buffer(device, "water", size_of::<WaterUniform>());
         let post_buffer = uniform_buffer(device, "post", size_of::<Vec4Uniform>());
         let camera_group = uniform_group(device, &one_uniform, &[&camera_buffer]);
         let light_camera_group = uniform_group(device, &one_uniform, &[&light_camera_buffer]);
@@ -880,6 +919,24 @@ impl WorldRenderer {
             )
         };
         let copy_replace = full("copy", "fs_copy", TARGET, None);
+        let smoothing_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("fxaa"),
+            source: wgpu::ShaderSource::Wgsl(FXAA_SHADER.into()),
+        });
+        let fxaa = pipeline(
+            device,
+            PipelineSpec {
+                label: "fxaa",
+                module: &smoothing_shader,
+                vs: "vs_full",
+                fs: "fs_fxaa",
+                layouts: &screen_layouts,
+                buffers: &[],
+                format: TARGET,
+                blend: None,
+                strip: false,
+            },
+        );
         let copy_alpha = full(
             "copy alpha",
             "fs_copy",
@@ -946,6 +1003,11 @@ impl WorldRenderer {
                     offset: 24,
                     shader_location: 2,
                 },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x2,
+                    offset: 32,
+                    shader_location: 3,
+                },
             ],
         };
         let water_hull = pipeline(
@@ -971,9 +1033,8 @@ impl WorldRenderer {
             attr(wgpu::VertexFormat::Float32x2, 0, 0),
             attr(wgpu::VertexFormat::Float32, 8, 1),
             attr(wgpu::VertexFormat::Float32, 12, 2),
-            attr(wgpu::VertexFormat::Float32x4, 16, 3),
-            attr(wgpu::VertexFormat::Float32x2, 32, 4),
-            attr(wgpu::VertexFormat::Float32, 40, 5),
+            attr(wgpu::VertexFormat::Float32x2, 16, 4),
+            attr(wgpu::VertexFormat::Float32, 24, 5),
         ];
         let light_buffer = wgpu::VertexBufferLayout {
             array_stride: size_of::<LightInstance>() as u64,
@@ -1006,9 +1067,7 @@ impl WorldRenderer {
             attr(wgpu::VertexFormat::Float32, 20, 3),
             attr(wgpu::VertexFormat::Float32, 24, 4),
             attr(wgpu::VertexFormat::Float32, 28, 5),
-            attr(wgpu::VertexFormat::Float32x4, 32, 6),
-            attr(wgpu::VertexFormat::Float32x2, 48, 7),
-            attr(wgpu::VertexFormat::Float32, 56, 8),
+            attr(wgpu::VertexFormat::Float32x2, 32, 7),
         ];
         let volume_buffer = wgpu::VertexBufferLayout {
             array_stride: size_of::<VolumeVertex>() as u64,
@@ -1160,6 +1219,9 @@ impl WorldRenderer {
             prefetch: super::texture_slots::Prefetch::default(),
             uploaded: None,
             targets: None,
+            quality: ImageQuality::default(),
+            fxaa,
+            smoothing: None,
             particles: ParticleBuffer::default(),
             characters: super::character_pass::CharacterPass::new(
                 gpu,
@@ -1229,35 +1291,18 @@ impl WorldRenderer {
             SpriteList::upload(gpu, "front", &scene.lists.front),
             SpriteList::upload(gpu, "light sprites", &scene.lists.light_sprites),
         ];
-        // Hull ambient fill: rgb × alpha, black by default.
+        // The fill moves with the hull's sub.
         let fill: Vec<SceneSprite> = scene
             .hulls
             .iter()
             .enumerate()
-            .map(|(i, h)| {
-                let a = h.ambient[3];
-                SceneSprite {
-                    texture: WHITE_TEXTURE,
-                    sprite: WorldSprite {
-                        pivot: [h.rect[0], h.rect[1]],
-                        offset: [0.0, 0.0],
-                        size: [h.rect[2], h.rect[3]],
-                        rotation: 0.0,
-                        light: 0.0,
-                        body: 0.0,
-                        // The fill moves with the hull's sub.
-                        pad: [0.0, scene.subs.hull(i) as f32, 0.0],
-                        src: [0.0, 0.0, 1.0, 1.0],
-                        color: [h.ambient[0] * a, h.ambient[1] * a, h.ambient[2] * a, 1.0],
-                    },
-                }
-            })
+            .map(|(i, h)| hull_fill(h, scene.subs.hull(i)))
             .collect();
         let hull_fill = SpriteList::upload(gpu, "hull fill", &fill);
         let columns: Vec<WaterColumn> = scene
             .hulls
             .iter()
-            .flat_map(|h| water_columns(h.rect, h.surface, &[]))
+            .flat_map(|h| water_columns(h.rect, h.surface, &[], BandPhase::default()))
             .collect();
         let hulls = column_buffer(gpu, columns.len().max(16));
         if !columns.is_empty() {
@@ -1269,8 +1314,9 @@ impl WorldRenderer {
 
         let (lights, light_textures, behind, normal) = light_buffer(gpu, &scene.lights);
         let shadowed = |l: &super::WorldLight| l.cast_shadows && !l.behind_subs;
-        let door_applied: Vec<f32> = scene.door_shadows.iter().map(|d| d.open).collect();
-        let occluders = shadow_occluders(scene, &door_applied, &[]);
+        let casters = Arc::clone(&scene.casters);
+        let door_applied: Vec<f32> = casters.door_shadows.iter().map(|d| d.open).collect();
+        let occluders = placement::placed_occluders(&casters, &door_applied, &[]);
         let started = std::time::Instant::now();
         let volume_lights: Vec<usize> = (0..scene.lights.len())
             .filter(|&i| shadowed(&scene.lights[i]))
@@ -1285,7 +1331,7 @@ impl WorldRenderer {
         let mut volumes = VolumeBuffer::default();
         volumes.write(gpu, static_volumes(&scene.lights, &shadow_lights));
         let vertices: usize = volumes.draws.iter().map(|d| d.1.len()).sum();
-        let (los_segments, los_ends) = los_buffers(gpu, scene, &door_applied, &[]);
+        let (los_segments, los_ends) = los_buffers(gpu, &casters, &door_applied, &[]);
         tracing::info!(
             "world scene: {} textures, {} sprites in {} texture runs, {} lights ({} light \
              volumes, {} vertices, built in {:.1} ms)",
@@ -1305,7 +1351,11 @@ impl WorldRenderer {
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("light brightness"),
                 contents: bytemuck::cast_slice(&vec![
-                    [1.0_f32; 2];
+                    LightNow {
+                        factor: [1.0; 2],
+                        pad: [0.0; 2],
+                        color: [1.0; 4],
+                    };
                     scene.lights.len() + super::DYNAMIC_LIGHTS
                 ]),
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
@@ -1323,7 +1373,8 @@ impl WorldRenderer {
             sub_capacity: 16,
             sub_applied: Vec::new(),
             placed_lights: scene.lights.clone(),
-            caster_bounds: placement::caster_bounds(scene),
+            caster_bounds: placement::caster_bounds(&casters),
+            casters,
             wall_group,
             wall_damage,
             light_count: scene.lights.len(),
@@ -1474,7 +1525,7 @@ impl WorldRenderer {
         up.light_textures = textures;
         up.behind = behind;
         up.normal = normal;
-        let (segments, ends) = los_buffers(gpu, &scene, &up.door_applied, &up.sub_applied);
+        let (segments, ends) = los_buffers(gpu, &up.casters, &up.door_applied, &up.sub_applied);
         up.los_segments = segments;
         up.los_ends = ends;
         let affected: Vec<usize> = up
@@ -1496,12 +1547,42 @@ impl WorldRenderer {
             .map(|(k, _)| k)
             .collect();
         if !affected.is_empty() {
-            rebuild_volumes(gpu, up, &scene, &affected);
+            rebuild_volumes(gpu, up, &affected);
         }
         tracing::debug!(
             "sub placement: {} sub(s) moved, {} light volumes rebuilt in {:.2} ms",
             moved.len(),
             affected.len(),
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+
+    /// Takes over this frame's casters when they were replaced (a wall broke
+    /// or was repaired, ports docked): all volumes and LOS segments are
+    /// built again.
+    fn update_casters(&mut self, gpu: &GpuContext, frame: &WorldFrame) {
+        let Some(up) = &mut self.uploaded else { return };
+        if Arc::ptr_eq(&up.casters, frame.casters()) {
+            return;
+        }
+        let started = std::time::Instant::now();
+        up.casters = Arc::clone(frame.casters());
+        up.caster_bounds = placement::caster_bounds(&up.casters);
+        up.door_applied = up
+            .casters
+            .door_shadows
+            .iter()
+            .enumerate()
+            .map(|(i, d)| frame.door_open.get(i).copied().unwrap_or(d.open))
+            .collect();
+        let (segments, ends) = los_buffers(gpu, &up.casters, &up.door_applied, &up.sub_applied);
+        up.los_segments = segments;
+        up.los_ends = ends;
+        let all: Vec<usize> = (0..up.shadow_lights.len()).collect();
+        rebuild_volumes(gpu, up, &all);
+        tracing::debug!(
+            "shadow casters replaced: {} light volumes rebuilt in {:.2} ms",
+            all.len(),
             started.elapsed().as_secs_f64() * 1000.0
         );
     }
@@ -1513,9 +1594,9 @@ impl WorldRenderer {
         if frame.door_open.is_empty() || up.door_applied.is_empty() {
             return;
         }
-        let scene = Arc::clone(&up.scene);
+        let casters = Arc::clone(&up.casters);
         let mut moved: Vec<usize> = Vec::new();
-        for (i, d) in scene.door_shadows.iter().enumerate() {
+        for (i, d) in casters.door_shadows.iter().enumerate() {
             let (Some(&open), Some(applied)) = (frame.door_open.get(i), up.door_applied.get_mut(i))
             else {
                 continue;
@@ -1528,15 +1609,15 @@ impl WorldRenderer {
         if moved.is_empty() {
             return;
         }
-        if moved.iter().any(|&d| scene.door_shadows[d].los.is_some()) {
-            let (segments, ends) = los_buffers(gpu, &scene, &up.door_applied, &up.sub_applied);
+        if moved.iter().any(|&d| casters.door_shadows[d].los.is_some()) {
+            let (segments, ends) = los_buffers(gpu, &casters, &up.door_applied, &up.sub_applied);
             up.los_segments = segments;
             up.los_ends = ends;
         }
         // Door rects at their sub's applied offset.
         let door_box = |d: usize| {
-            let [x, top, w, h] = scene.door_shadows[d].rect;
-            let o = placement::sub_offset(&up.sub_applied, scene.subs.door(d));
+            let [x, top, w, h] = casters.door_shadows[d].rect;
+            let o = placement::sub_offset(&up.sub_applied, casters.subs.door(d));
             placement::shifted_box([x, top - h, x + w, top], o)
         };
         let affected: Vec<usize> = up
@@ -1556,7 +1637,7 @@ impl WorldRenderer {
             return;
         }
         let started = std::time::Instant::now();
-        rebuild_volumes(gpu, up, &scene, &affected);
+        rebuild_volumes(gpu, up, &affected);
         tracing::debug!(
             "door shadows: {} light volumes rebuilt in {:.2} ms",
             affected.len(),
@@ -1564,19 +1645,26 @@ impl WorldRenderer {
         );
     }
 
-    fn ensure_targets(&mut self, gpu: &GpuContext, size: (u32, u32)) {
-        if self.targets.as_ref().is_some_and(|t| t.size == size) {
+    /// The screen-sized targets, and the light maps at `map_size`.
+    fn ensure_targets(&mut self, gpu: &GpuContext, size: (u32, u32), map_size: (u32, u32)) {
+        if self
+            .targets
+            .as_ref()
+            .is_some_and(|t| t.size == size && t.map_size == map_size)
+        {
             return;
         }
         let make = |label| target_texture(gpu, size, label, TARGET);
+        let make_map = |label| target_texture(gpu, map_size, label, TARGET);
         let map = make("map");
         let background = make("background");
         let water_copy = make("water copy");
         let final_ = make("final");
         let damageable = make("damageable");
-        let lightmap = make("light map");
-        let highlight = make("highlight map");
-        let los = make("los");
+        let lightmap = make_map("light map");
+        let highlight = make_map("highlight map");
+        let limb_lights = make_map("limb light map");
+        let los = make_map("los");
         let los_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("los"),
             layout: &self.los_layout,
@@ -1599,6 +1687,7 @@ impl WorldRenderer {
             los,
             los_group,
             size,
+            map_size,
             map_group: self.group(gpu, &map.view, &self.linear),
             background_group: self.group(gpu, &background.view, &self.linear),
             final_group: self.group(gpu, &final_.view, &self.linear),
@@ -1606,6 +1695,8 @@ impl WorldRenderer {
             lightmap_group: self.group(gpu, &lightmap.view, &self.linear),
             highlight_group: self.group(gpu, &highlight.view, &self.linear),
             highlight,
+            limb_lights_group: self.group(gpu, &limb_lights.view, &self.linear),
+            limb_lights,
             map,
             background,
             water_copy,
@@ -1891,7 +1982,7 @@ impl WorldRenderer {
     }
 
     /// Additive light-map glows of slot `slot` (0 gap glow, 1 halo, 2
-    /// electrical arcs).
+    /// electrical arcs, 3 glow sprites of per-frame lights).
     fn draw_glows(&self, pass: &mut wgpu::RenderPass<'_>, slot: usize) {
         self.draw_frame_sprites(pass, slot, &self.light_camera_group);
     }
@@ -1909,6 +2000,23 @@ impl WorldRenderer {
             SpriteListRef { buffer, runs },
             &self.sprite_additive,
             camera,
+        );
+    }
+
+    /// Per-frame sprites of slot `slot` with another pipeline (4: the
+    /// tunnels' ambient fill, 5: the area of obstructed vision).
+    fn draw_frame_list(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        slot: usize,
+        pipeline: &wgpu::RenderPipeline,
+    ) {
+        let (buffer, runs) = self.glows.list(slot);
+        self.draw_runs(
+            pass,
+            SpriteListRef { buffer, runs },
+            pipeline,
+            &self.light_camera_group,
         );
     }
 
@@ -1972,7 +2080,6 @@ impl WorldRenderer {
                 position: l.position,
                 range: l.range,
                 index: index as f32,
-                color: l.color,
                 origin: l.origin,
                 rotation: l.rotation,
                 pad: 0.0,
@@ -1996,7 +2103,7 @@ impl WorldRenderer {
         if shadowed.is_empty() {
             return;
         }
-        let occluders = shadow_occluders(&up.scene, &up.door_applied, &up.sub_applied);
+        let occluders = placement::placed_occluders(&up.casters, &up.door_applied, &up.sub_applied);
         let refs: Vec<&super::WorldLight> = shadowed.iter().map(|(_, l)| *l).collect();
         let polygons = light_polygons(&refs, &occluders);
         up.dynamic_volumes.write(
@@ -2088,6 +2195,53 @@ impl WorldRenderer {
         self.options.loader = loader;
     }
 
+    /// Changes the image quality from the next frame on.
+    pub fn set_quality(&mut self, quality: ImageQuality) {
+        self.quality = quality;
+        if quality.anti_aliasing == AntiAliasing::Off {
+            self.smoothing = None;
+        }
+    }
+
+    /// The target of the anti-aliasing, made anew when its size or kind
+    /// changed.
+    fn ensure_smoothing(&mut self, gpu: &GpuContext, size: (u32, u32)) {
+        let kind = self.quality.anti_aliasing;
+        let fits = |s: &Smoothing| s.kind == kind && s.size == size;
+        if kind == AntiAliasing::Off || self.smoothing.as_ref().is_some_and(fits) {
+            return;
+        }
+        let image = target_texture(gpu, size, "smoothed", TARGET);
+        let group = self.group(gpu, &image.view, &self.linear);
+        self.smoothing = Some(Smoothing::new(gpu, kind, size, image, group));
+    }
+
+    /// Smooths the finished world image (`docs/adr/0026-anti-aliasing-and-mipmaps.md`);
+    /// false when that is off.
+    fn smooth(&mut self, gpu: &GpuContext, encoder: &mut wgpu::CommandEncoder) -> bool {
+        let Some(mut smoothing) = self.smoothing.take() else {
+            return false;
+        };
+        let Some(t) = &self.targets else {
+            return false;
+        };
+        match smoothing.kind {
+            AntiAliasing::Off => {}
+            AntiAliasing::Fxaa => {
+                let black = Some([0.0, 0.0, 0.0, 1.0]);
+                let mut pass = begin(encoder, "fxaa", &smoothing.image.view, black);
+                self.screen_pass(&mut pass, &self.fxaa, &t.final_group);
+            }
+            AntiAliasing::Smaa => smoothing.smaa(gpu, encoder, |encoder, input| {
+                let black = Some([0.0, 0.0, 0.0, 1.0]);
+                let mut pass = begin(encoder, "smaa input", input, black);
+                self.screen_pass(&mut pass, &self.copy_replace, &t.final_group);
+            }),
+        }
+        self.smoothing = Some(smoothing);
+        true
+    }
+
     /// GPU memory of the textures loaded so far (scene, characters,
     /// screen effects).
     pub fn texture_memory(&self) -> crate::TextureMemory {
@@ -2116,25 +2270,57 @@ impl WorldRenderer {
         {
             self.upload(gpu, &frame.scene);
         }
-        self.ensure_targets(gpu, size);
+        let map_scale = if frame.light.map_scale > 0.0 {
+            frame.light.map_scale.clamp(0.1, 1.0)
+        } else {
+            1.0
+        };
+        // Truncated like the original's target size.
+        let map_size = (
+            ((size.0 as f32 * map_scale) as u32).max(1),
+            ((size.1 as f32 * map_scale) as u32).max(1),
+        );
+        let largest = gpu.device.limits().max_texture_dimension_2d;
+        let (world_size, world_scale) = self.quality.world_size(size, largest);
+        self.ensure_targets(gpu, world_size, map_size);
+        self.ensure_smoothing(gpu, world_size);
         let camera = CameraUniform {
             position: frame.camera.position,
             zoom: frame.camera.zoom,
-            scale: 1.0,
-            target: [size.0 as f32, size.1 as f32],
-            pad: [0.0; 2],
+            scale: world_scale,
+            target: [world_size.0 as f32, world_size.1 as f32],
+            rotation: frame.camera.rotation,
+            pad: 0.0,
         };
         gpu.queue
             .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&camera));
-        gpu.queue
-            .write_buffer(&self.light_camera_buffer, 0, bytemuck::bytes_of(&camera));
+        gpu.queue.write_buffer(
+            &self.light_camera_buffer,
+            0,
+            bytemuck::bytes_of(&CameraUniform {
+                scale: map_scale,
+                target: [map_size.0 as f32, map_size.1 as f32],
+                ..camera
+            }),
+        );
         let indoor = if frame.camera.zoom > 0.6 { 1.0 } else { 0.0 };
+        let (outdoor, indoors, wave_pos) = frame.water.uniform(size);
         gpu.queue.write_buffer(
             &self.water_buffer,
             0,
-            bytemuck::bytes_of(&Vec4Uniform([indoor, 0.0, 0.0, 0.0])),
+            bytemuck::bytes_of(&WaterUniform {
+                indoor,
+                pad0: 0.0,
+                outdoor,
+                indoors,
+                pad: [0.0; 2],
+            }),
         );
-        let aberration = post_aberration(frame.chromatic_aberration, &frame.screen);
+        let aberration = post_aberration(
+            frame.chromatic_aberration,
+            &frame.screen,
+            frame.level.as_ref().map_or(0.0, |l| l.aberration),
+        );
         self.screen_fx.prepare(gpu, &frame.screen, aberration);
         gpu.queue.write_buffer(
             &self.post_buffer,
@@ -2153,7 +2339,17 @@ impl WorldRenderer {
         }
         // Water columns of this frame's hull water, each hull at its sub's
         // offset.
-        if !frame.hull_water.is_empty() || !frame.sub_offsets.is_empty() {
+        if !frame.hull_water.is_empty()
+            || !frame.sub_offsets.is_empty()
+            || !frame.light.tunnels.is_empty()
+        {
+            let tunnels = frame.light.tunnels.iter().flat_map(|(h, w)| {
+                let phase = BandPhase {
+                    x: h.rect[0],
+                    wave: wave_pos,
+                };
+                water_columns(h.rect, w.surface, &w.waves, phase)
+            });
             let columns: Vec<WaterColumn> = frame
                 .scene
                 .hulls
@@ -2163,13 +2359,18 @@ impl WorldRenderer {
                     let [dx, dy] =
                         placement::sub_offset(&frame.sub_offsets, frame.scene.subs.hull(i));
                     let rect = [h.rect[0] + dx, h.rect[1] + dy, h.rect[2], h.rect[3]];
+                    let phase = BandPhase {
+                        x: h.rect[0],
+                        wave: wave_pos,
+                    };
                     match frame.hull_water.get(i) {
                         Some(w) if w.surface.is_finite() => {
-                            water_columns(rect, w.surface + dy, &w.waves)
+                            water_columns(rect, w.surface + dy, &w.waves, phase)
                         }
-                        _ => water_columns(rect, h.surface + dy, &[]),
+                        _ => water_columns(rect, h.surface + dy, &[], phase),
                     }
                 })
+                .chain(tunnels)
                 .collect();
             if let Some(up) = &mut self.uploaded {
                 if columns.len() > up.hull_capacity {
@@ -2208,14 +2409,29 @@ impl WorldRenderer {
             }
         }
         self.update_sub_placement(gpu, frame);
+        self.update_casters(gpu, frame);
         self.update_door_shadows(gpu, frame);
         self.prepare_textures(gpu, frame);
         self.update_dynamic_lights(gpu, frame);
         self.particles.upload(gpu, &frame.particles);
         self.characters.prepare(gpu, &frame.characters);
+        let tunnel_fill: Vec<SceneSprite> = frame
+            .light
+            .tunnels
+            .iter()
+            .map(|(h, _)| hull_fill(h, 0))
+            .collect();
+        let vision = frame.los.as_ref().and_then(|l| l.vision);
         self.glows.upload(
             gpu,
-            &[&frame.gap_glows, &frame.halos, &frame.electrical_arcs],
+            &[
+                &frame.gap_glows,
+                &frame.halos,
+                &frame.electrical_arcs,
+                &frame.light.sprites,
+                &tunnel_fill,
+                vision.as_slice(),
+            ],
         );
         self.debug
             .prepare(gpu, &frame.debug_lines, &frame.camera, size);
@@ -2223,6 +2439,7 @@ impl WorldRenderer {
             gpu,
             frame.level.as_ref(),
             &frame.camera,
+            frame.lighting,
             size,
             &self.options.loader,
         );
@@ -2239,6 +2456,9 @@ impl WorldRenderer {
             for (slot, o) in offsets.iter_mut().zip(&frame.sub_offsets) {
                 *slot = [o[0], o[1], 0.0, 0.0];
             }
+            for (slot, shade) in offsets.iter_mut().zip(&frame.sub_shades) {
+                slot[2] = shade.clamp(0.0, 1.0);
+            }
             gpu.queue
                 .write_buffer(&up.subs, 0, bytemuck::cast_slice(&offsets));
         }
@@ -2251,18 +2471,33 @@ impl WorldRenderer {
             );
         }
         {
-            // Per light: (animation factor, power brightness); per-frame
-            // lights read (1, 1) after the scene's lights (their factors
-            // are in their colour).
-            let mut values: Vec<[f32; 2]> = (0..up.light_count)
-                .map(|i| {
-                    [
+            // The scene's lights, then the per-frame lights with factors
+            // of 1 (theirs are in their colour).
+            let mut values: Vec<LightNow> = up
+                .scene
+                .lights
+                .iter()
+                .enumerate()
+                .map(|(i, l)| LightNow {
+                    factor: [
                         frame.brightness.get(i).copied().unwrap_or(1.0),
                         frame.light_power.get(i).copied().unwrap_or(1.0),
-                    ]
+                    ],
+                    pad: [0.0; 2],
+                    color: frame.light.colors.get(i).copied().unwrap_or(l.color),
                 })
                 .collect();
-            values.resize(up.light_count + super::DYNAMIC_LIGHTS, [1.0; 2]);
+            values.extend(
+                frame
+                    .dynamic_lights
+                    .iter()
+                    .take(super::DYNAMIC_LIGHTS)
+                    .map(|l| LightNow {
+                        factor: [1.0; 2],
+                        pad: [0.0; 2],
+                        color: l.color,
+                    }),
+            );
             gpu.queue
                 .write_buffer(&up.brightness, 0, bytemuck::cast_slice(&values));
         }
@@ -2301,13 +2536,24 @@ impl WorldRenderer {
             self.characters
                 .draw_highlight(&mut pass, &self.light_camera_group);
         }
+        // The limbs' glow sprites cover each other in a map of their own.
+        let limb_lights = frame.lighting && self.characters.has_limb_lights();
+        if limb_lights {
+            let mut pass = begin(
+                encoder,
+                "limb light map",
+                &t.limb_lights.view,
+                Some([0.0, 0.0, 0.0, 1.0]),
+            );
+            self.characters
+                .draw_limb_lights(&mut pass, &self.light_camera_group);
+        }
         // 4. Light map (§4.5).
         if frame.lighting {
             let ambient = frame
                 .level
                 .as_ref()
-                .and_then(|l| l.ambient)
-                .unwrap_or(scene.ambient);
+                .map_or(scene.ambient, |l| l.light_ambient);
             let mut pass = begin(encoder, "light map", &t.lightmap.view, Some(ambient));
             self.draw_lights(&mut pass, up, up.behind.clone());
             self.draw_dynamic_lights(&mut pass, up, true);
@@ -2324,6 +2570,7 @@ impl WorldRenderer {
                 &self.sprite_replace,
                 &self.light_camera_group,
             );
+            self.draw_frame_list(&mut pass, 4, &self.sprite_replace);
             // Gap glow at open breaches (§8.3), before the blackout.
             self.draw_glows(&mut pass, 0);
             self.screen_pass(&mut pass, &self.black_out, &t.damageable_group);
@@ -2333,6 +2580,7 @@ impl WorldRenderer {
                 &self.sprite_additive,
                 &self.light_camera_group,
             );
+            self.draw_glows(&mut pass, 3);
             // The highlight map, before the character silhouettes
             // (`item-sprites.md` §17.4).
             if highlight {
@@ -2342,6 +2590,9 @@ impl WorldRenderer {
             // §10.1); the frame has none otherwise.
             self.characters
                 .draw_silhouettes(&mut pass, &self.light_camera_group);
+            if limb_lights {
+                self.screen_pass(&mut pass, &self.add_highlight, &t.limb_lights_group);
+            }
             // Electrical discharges (`misc-item-components.md` §2.13).
             self.draw_glows(&mut pass, 2);
             self.draw_lights(&mut pass, up, up.normal.clone());
@@ -2360,12 +2611,16 @@ impl WorldRenderer {
         // 1. LOS texture (§5.2).
         if let Some(view) = &frame.los {
             let data = [
-                Vec4Uniform([view.eye[0], view.eye[1], 1.0, 0.0]),
+                Vec4Uniform([view.eye[0], view.eye[1], view.alpha, 0.0]),
                 Vec4Uniform(view.color),
             ];
             gpu.queue
                 .write_buffer(&self.los_buffer, 0, bytemuck::cast_slice(&data));
-            let mut pass = begin(encoder, "los", &t.los.view, Some([1.0; 4]));
+            // Everything is visible, or only the area of obstructed vision.
+            let clear = if vision.is_some() { 0.0 } else { 1.0 };
+            let clear = Some([clear, clear, clear, 1.0]);
+            let mut pass = begin(encoder, "los", &t.los.view, clear);
+            self.draw_frame_list(&mut pass, 5, &self.sprite_alpha);
             if let Some((buffer, count)) = &up.los_segments {
                 pass.set_pipeline(&self.los_shadow);
                 pass.set_bind_group(0, &self.los_uniform_group, &[]);
@@ -2390,10 +2645,18 @@ impl WorldRenderer {
                 &t.background.view,
                 Some(scene.background),
             );
-            // The level-less biome background (§3.5).
+            // The biome's background sprites (§3.5), the back level
+            // objects, the water particle layers and the background
+            // particles, then the level walls and the mid level objects
+            // (`level-rendering.md` §4.2).
             self.draw_particles(&mut pass, 8, &self.sprite_alpha, &self.camera_group);
-            // The level walls (§3.4).
+            self.characters
+                .draw_level_objects(&mut pass, &self.camera_group, LevelLayer::Back);
+            self.draw_particles(&mut pass, 10, &self.sprite_alpha, &self.camera_group);
+            self.draw_particles(&mut pass, 11, &self.sprite_alpha, &self.camera_group);
             self.level.draw(&mut pass);
+            self.characters
+                .draw_level_objects(&mut pass, &self.camera_group, LevelLayer::Mid);
             // Water particles behind subs (`particles.md` §8.4).
             self.draw_particles(&mut pass, 0, &self.sprite_alpha, &self.camera_group);
             self.draw_particles(&mut pass, 1, &self.sprite_additive, &self.camera_group);
@@ -2410,6 +2673,9 @@ impl WorldRenderer {
             // deferred batch (`character-rendering.md` §3).
             self.draw_back_with_characters(&mut pass, up, frame);
             self.characters.draw_deferred(&mut pass, &self.camera_group);
+            // The front level objects (`level-rendering.md` §4.3).
+            self.characters
+                .draw_level_objects(&mut pass, &self.camera_group, LevelLayer::Front);
         }
         // 7. Copy for the water shader.
         encoder.copy_texture_to_texture(
@@ -2456,6 +2722,9 @@ impl WorldRenderer {
             if frame.lighting {
                 self.screen_pass(&mut pass, &self.multiply, &t.lightmap_group);
             }
+            // 14. The level's barrier strips, not lit (`level-rendering.md`
+            // §4.6, §8).
+            self.level.draw_barriers(&mut pass);
             // 15. LOS overlay.
             if frame.los.is_some() {
                 pass.set_pipeline(&self.los_overlay);
@@ -2466,17 +2735,23 @@ impl WorldRenderer {
             // 16. Grain (controlled character only; zero otherwise).
             self.screen_fx.draw_grain(&mut pass);
         }
+        // Anti-aliasing (off by default), before the post-process.
+        self.smooth(gpu, encoder);
+        let Some(t) = &self.targets else {
+            return;
+        };
+        let image = self.smoothing.as_ref().map_or(&t.final_group, |s| &s.group);
         // 17. Post-process into the surface: blur / aberration /
         // distortion combined, aberration alone, or a plain copy.
         {
             let mut pass = begin(encoder, "post", surface, Some([0.0, 0.0, 0.0, 1.0]));
-            if !self.screen_fx.draw_post(&mut pass, &t.final_group) {
+            if !self.screen_fx.draw_post(&mut pass, image) {
                 let pipeline = if aberration[..3].iter().any(|&k| k != 0.0) {
                     &self.aberration
                 } else {
                     &self.copy_surface
                 };
-                self.screen_pass(&mut pass, pipeline, &t.final_group);
+                self.screen_pass(&mut pass, pipeline, image);
             }
             // 19 (health HUD part): affliction overlays, then the damage
             // overlay (`character-hud.md` §8.2–§8.3), before the GUI.
@@ -2491,28 +2766,27 @@ impl WorldRenderer {
 }
 
 /// Radial strength per channel of the post-process (`world-rendering.md`
-/// §7): with the aberration setting on, the base strengths plus the
-/// controlled character's afflictions and radial distortion; zero
-/// otherwise.
-fn post_aberration(setting: bool, fx: &super::ScreenEffects) -> [f32; 4] {
-    if !setting {
-        return [0.0; 4];
-    }
-    // Matches original behaviour: base (−0.02, −0.01, 0), afflictions add
-    // (−0.03, −0.015, 0) × strength, radial distortion −strength on all.
-    let a = fx.chromatic_aberration;
+/// §7): the base strengths (only these depend on the aberration setting),
+/// the controlled character's afflictions and radial distortion, and the
+/// level's share (`level-rendering.md` §11.1).
+fn post_aberration(setting: bool, fx: &super::ScreenEffects, level: f32) -> [f32; 4] {
+    // Matches original behaviour: base (−0.02, −0.01, 0), afflictions and
+    // the level add (−0.03, −0.015, 0) × strength, radial distortion
+    // −strength on all.
+    let base = if setting { [-0.02, -0.01] } else { [0.0; 2] };
+    let a = fx.chromatic_aberration + level;
     let r = fx.radial_distort;
-    [-0.02 - 0.03 * a - r, -0.01 - 0.015 * a - r, -r, 0.0]
+    [base[0] - 0.03 * a - r, base[1] - 0.015 * a - r, -r, 0.0]
 }
 
 /// LOS segments (doors cut to their closed part) and their penumbra ends,
 /// each at its sub's offset.
 fn los_lists(
-    scene: &WorldScene,
+    casters: &Casters,
     door_open: &[f32],
     offsets: &[[f32; 2]],
 ) -> (Vec<[f32; 4]>, Vec<[f32; 4]>) {
-    let segments = placement::placed_los_segments(scene, door_open, offsets);
+    let segments = placement::placed_los_segments(casters, door_open, offsets);
     let ends = segments
         .iter()
         .flat_map(|s| [[s[0], s[1], s[2], s[3]], [s[2], s[3], s[0], s[1]]])
@@ -2520,13 +2794,13 @@ fn los_lists(
     (segments, ends)
 }
 
-/// The LOS segments of this frame as built: the scene's segments with
+/// The LOS segments of this frame as built: the casters' segments with
 /// every door's segment cut to its closed part at `door_open` (one amount
-/// per [`WorldScene::door_shadows`] entry). The CPU uses
+/// per [`Casters::door_shadows`] entry). The CPU uses
 /// [`placement::placed_los_segments`] (the same list at the frame's sub
 /// offsets) to hide what the pass darkens.
-pub fn los_segments_now(scene: &WorldScene, door_open: &[f32]) -> Vec<[f32; 4]> {
-    placement::placed_los_segments(scene, door_open, &[])
+pub fn los_segments_now(casters: &Casters, door_open: &[f32]) -> Vec<[f32; 4]> {
+    placement::placed_los_segments(casters, door_open, &[])
 }
 
 type LosBuffer = Option<(wgpu::Buffer, u32)>;
@@ -2534,11 +2808,11 @@ type LosBuffer = Option<(wgpu::Buffer, u32)>;
 /// Uploads the LOS segment and penumbra end buffers.
 fn los_buffers(
     gpu: &GpuContext,
-    scene: &WorldScene,
+    casters: &Casters,
     door_open: &[f32],
     offsets: &[[f32; 2]],
 ) -> (LosBuffer, LosBuffer) {
-    let (segments, ends) = los_lists(scene, door_open, offsets);
+    let (segments, ends) = los_lists(casters, door_open, offsets);
     let upload = |label: &str, data: &[[f32; 4]]| {
         (!data.is_empty()).then(|| {
             (
@@ -2555,14 +2829,24 @@ fn los_buffers(
     (upload("los segments", &segments), upload("los ends", &ends))
 }
 
-/// Static occluders plus the closed parts of the doors at these open
-/// amounts, at the subs' offsets.
-fn shadow_occluders(
-    scene: &WorldScene,
-    door_open: &[f32],
-    offsets: &[[f32; 2]],
-) -> Vec<super::Occluder> {
-    placement::placed_occluders(scene, door_open, offsets)
+/// The ambient light of a hull as a filled rectangle: rgb × alpha, black by
+/// default; `sub` is the hull's submarine tag.
+fn hull_fill(h: &HullView, sub: u32) -> SceneSprite {
+    let a = h.ambient[3];
+    SceneSprite {
+        texture: WHITE_TEXTURE,
+        sprite: WorldSprite {
+            pivot: [h.rect[0], h.rect[1]],
+            offset: [0.0, 0.0],
+            size: [h.rect[2], h.rect[3]],
+            rotation: 0.0,
+            light: 0.0,
+            body: 0.0,
+            pad: [0.0, sub as f32, 0.0],
+            src: [0.0, 0.0, 1.0, 1.0],
+            color: [h.ambient[0] * a, h.ambient[1] * a, h.ambient[2] * a, 1.0],
+        },
+    }
 }
 
 /// The plain scene lights in one instance buffer: background lights first,
@@ -2574,11 +2858,18 @@ fn light_buffer(
     lights: &[super::WorldLight],
 ) -> (Option<wgpu::Buffer>, Vec<u32>, Range<u32>, Range<u32>) {
     let shadowed = |l: &super::WorldLight| l.cast_shadows && !l.behind_subs;
+    // Lights without a range only carry a glow sprite.
+    let shines = |i: &usize| lights[*i].range >= 1.0;
     let mut order: Vec<usize> = (0..lights.len())
+        .filter(shines)
         .filter(|&i| lights[i].behind_subs)
         .collect();
     let behind = 0..order.len() as u32;
-    order.extend((0..lights.len()).filter(|&i| !lights[i].behind_subs && !shadowed(&lights[i])));
+    order.extend(
+        (0..lights.len())
+            .filter(shines)
+            .filter(|&i| !lights[i].behind_subs && !shadowed(&lights[i])),
+    );
     let normal = behind.end..order.len() as u32;
     let mut instances = Vec::with_capacity(order.len());
     let mut textures = Vec::with_capacity(order.len());
@@ -2588,7 +2879,6 @@ fn light_buffer(
             position: l.position,
             range: l.range,
             index: i as f32,
-            color: l.color,
             origin: l.origin,
             rotation: l.rotation,
             pad: 0.0,
@@ -2609,8 +2899,8 @@ fn light_buffer(
 /// Recomputes the visibility polygons of these shadow lights (indices into
 /// `Uploaded::shadow_lights`) against the current casters and rewrites the
 /// static light volumes.
-fn rebuild_volumes(gpu: &GpuContext, up: &mut Uploaded, scene: &WorldScene, affected: &[usize]) {
-    let occluders = shadow_occluders(scene, &up.door_applied, &up.sub_applied);
+fn rebuild_volumes(gpu: &GpuContext, up: &mut Uploaded, affected: &[usize]) {
+    let occluders = placement::placed_occluders(&up.casters, &up.door_applied, &up.sub_applied);
     let polygons = {
         let refs: Vec<&super::WorldLight> = affected
             .iter()
@@ -2693,16 +2983,22 @@ mod door_shadow_tests {
     #[test]
     fn aberration_adds_afflictions_and_radial_distortion() {
         let mut fx = super::super::ScreenEffects::default();
-        assert_eq!(post_aberration(true, &fx), [-0.02, -0.01, 0.0, 0.0]);
+        assert_eq!(post_aberration(true, &fx, 0.0), [-0.02, -0.01, 0.0, 0.0]);
+        assert_eq!(post_aberration(false, &fx, 0.0), [0.0; 4], "setting off");
         fx.chromatic_aberration = 2.0;
         fx.radial_distort = 0.5;
-        let k = post_aberration(true, &fx);
+        let k = post_aberration(true, &fx, 0.0);
         assert!(
             (k[0] + 0.58).abs() < 1e-6 && (k[1] + 0.54).abs() < 1e-6,
             "{k:?}"
         );
         assert_eq!(k[2], -0.5);
-        assert_eq!(post_aberration(false, &fx), [0.0; 4], "setting off");
+        // Only the base share depends on the setting.
+        let k = post_aberration(false, &fx, 10.0);
+        assert!(
+            (k[0] + 0.86).abs() < 1e-6 && (k[1] + 0.68).abs() < 1e-6,
+            "{k:?}"
+        );
     }
 
     #[test]
@@ -2712,7 +3008,8 @@ mod door_shadow_tests {
             horizontal: false,
             open: 0.0,
             los: None,
-            leaf: 208.0,
+            shadow_scale: [1.0; 2],
+            mirrored: false,
             window: None,
         };
         assert!(!door_moved(&d, 0.0, 0.0));

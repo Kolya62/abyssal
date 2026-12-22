@@ -14,12 +14,15 @@
 //! once per frame (mouse), and draws the layers in the order of §4.3.
 
 pub mod focus;
+pub mod give_in;
 pub mod health;
 pub mod indicators;
 pub mod layout;
 pub mod limbs;
+pub mod mission_bars;
 pub mod model;
 pub mod paint;
+pub mod plant_info;
 #[cfg(test)]
 mod tests;
 pub mod window;
@@ -29,7 +32,7 @@ use std::sync::Arc;
 
 use crate::color::Color;
 use crate::draw::UiDrawList;
-use crate::hud::inventory::HudTexts;
+use crate::hud::inventory::{HealthPanel, HudTexts};
 use crate::rect::Rect;
 use crate::style::{CursorKind, State};
 use crate::ui::{TooltipPlacement, Ui, UiSound};
@@ -204,6 +207,29 @@ impl CharacterHud {
         } else {
             self.window.selected
         }
+    }
+
+    /// Opens the window of a character with its prosthesis panel on
+    /// (`inventory-hud.md` §8.6). `own`: the controlled character.
+    pub fn open_panel(&mut self, own: u16, owner: u16) {
+        if self.window_owner() != Some(owner) {
+            self.open(owner, owner != own);
+        }
+        self.window.set_panel(true, true);
+    }
+
+    /// The open prosthesis panel, for the inventory interface that draws
+    /// its slots.
+    pub fn health_panel(&self, model: &CharHudModel) -> Option<HealthPanel> {
+        let owner = self.window_owner()?;
+        let of = |h: &&HudHealth| h.character == owner;
+        let health = [&model.own, &model.selected].into_iter().flatten();
+        self.window.panel_slots(health.into_iter().find(of)?)
+    }
+
+    /// The open health window.
+    pub fn window(&self) -> Option<&HealthWindow> {
+        self.window_open.then_some(&self.window)
     }
 
     fn open(&mut self, owner: u16, left: bool) {
@@ -388,6 +414,9 @@ impl CharacterHud {
             self.hide_cursor = (c.crosshair.is_some() || c.pointer.is_some())
                 && !model.mouse_on_inventory
                 && !model.paused;
+        } else if model.spray.is_some() {
+            // §13.4: the mark on the wall stands for the cursor.
+            self.hide_cursor = !model.mouse_on_inventory && !model.paused;
         }
         out.hide_cursor = self.hide_cursor;
         let Some(own) = &model.own else {
@@ -495,6 +524,7 @@ impl CharacterHud {
             self.window.left = left;
             let frame = l.health_window(left);
             self.window.frame = frame;
+            self.window.tick_height = window::tick_height(ui);
             let on_window = frame.contains(input.mouse);
             if on_window {
                 out.mouse_on_hud = true;
@@ -505,13 +535,19 @@ impl CharacterHud {
                 WindowInput {
                     mouse: input.mouse,
                     clicked: input.primary_clicked && on_window,
+                    pressed: input.primary_down,
                 },
                 input.dt,
             );
             for a in &actions {
-                if matches!(a, WindowAction::Treat { .. }) {
-                    out.sounds.push(UiSound::Select);
+                match a {
+                    WindowAction::Treat { .. } => out.sounds.push(UiSound::Select),
+                    WindowAction::Panel => out.sounds.push(UiSound::TickBox),
+                    WindowAction::Cpr => {}
                 }
+            }
+            if self.window.tick.is_some_and(|r| r.contains(input.mouse)) {
+                out.cursor = Some(CursorKind::Hand);
             }
             out.actions.extend(actions);
             let outside = !on_window
@@ -583,6 +619,9 @@ impl CharacterHud {
                     self.labels.clear();
                     if let Some(f) = &model.focus_character {
                         let mut hints = Vec::new();
+                        if f.can_play {
+                            hints.push(model.lines.play_hint.clone());
+                        }
                         if f.can_grab {
                             hints.push(model.lines.grab_hint.clone());
                         }
@@ -643,6 +682,9 @@ impl CharacterHud {
             let size = c.crosshair.as_ref().map(|i| [i.source[2], i.source[3]]);
             let place = world::place_crosshair(c, &model.camera, self.mouse, size);
             world::draw_crosshair(list, c, &place, self.mouse);
+        }
+        if let Some(s) = model.spray.as_ref().filter(|_| self.hide_cursor) {
+            world::draw_spray(list, &model.camera, s);
         }
     }
 

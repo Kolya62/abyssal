@@ -113,6 +113,8 @@ pub struct ConversationBox {
     pub scroll: (f32, f32, f32),
     /// Darken the screen.
     pub fade_to_black: bool,
+    /// Its place among the in-game boxes (notifications included).
+    pub order: u64,
 }
 
 /// What a click or key did.
@@ -142,6 +144,7 @@ impl ConversationBox {
             slide: Slide::default(),
             scroll: (0.0, 0.0, SCROLL_TIME),
             fade_to_black: false,
+            order: 0,
         };
         b.push_row(row, hide_close);
         b

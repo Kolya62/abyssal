@@ -102,6 +102,8 @@ pub struct LimbHit {
 pub struct LastDamage {
     /// The attack result.
     pub result: AttackResult,
+    /// The limb that was hit.
+    pub limb: usize,
     /// Game time of the hit (s).
     pub time: f64,
     /// The attacker.
@@ -153,6 +155,10 @@ pub enum HealthEffect {
         /// Affliction registry index.
         affliction: usize,
     },
+    /// A hit did damage: the `OnDamaged` effects are due (§5.5 step 6).
+    Damaged(Box<LastDamage>),
+    /// A husk infection wants to tell the character something (§7.2).
+    HuskMessage(super::instance::HuskStage),
     /// The character imploded (`character-health.md` §12.3): each
     /// non-severed limb gets an impulse 50 × (centre of mass − limb).
     Implode,
@@ -223,6 +229,17 @@ impl AttackAffliction {
     }
 }
 
+/// A limb hit whose afflictions are rolled but not admitted yet: the
+/// attacker's talents may still change them (`character-health.md` §5.5
+/// step 3).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RolledHit {
+    /// The afflictions, and whether the armour's chance lets them through.
+    pub afflictions: Vec<(AttackAffliction, bool)>,
+    /// The damage modifiers that took part.
+    pub modifiers: Vec<std::sync::Arc<DamageModifier>>,
+}
+
 /// What a limb hit did (`character-health.md` §5.5 step 4).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AttackResult {
@@ -233,6 +250,34 @@ pub struct AttackResult {
     /// The damage modifiers collected for the afflictions (applied or
     /// not; sounds, particles, deflection).
     pub applied_modifiers: Vec<std::sync::Arc<DamageModifier>>,
+}
+
+/// How a hit on a limb looks (`character-health.md` §5.5 step 4).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HitLook {
+    /// The limb.
+    pub limb: usize,
+    /// Nominal vitality decrease of the wounds that make particles.
+    pub damage: f32,
+    /// The same of the bleeding (0: does not bleed).
+    pub bleeding: f32,
+    /// Product of the armour's factors for wounds.
+    pub damage_factor: f32,
+    /// Product of the armour's factors for bleeding.
+    pub bleeding_factor: f32,
+    /// The armour's particle instead of the species' own.
+    pub particle: Option<String>,
+}
+
+/// How a hit on a limb sounds (`world-audio.md` §8.5).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LimbSound {
+    /// Nominal vitality decrease of the wounds.
+    pub damage: f32,
+    /// The same of the bleeding (0: does not bleed).
+    pub bleeding: f32,
+    /// The armour's own damage sound type instead of a blow or a cut.
+    pub armour: Option<String>,
 }
 
 /// One slot of the affliction map.
@@ -333,12 +378,18 @@ pub struct CharacterHealth {
     /// Pressure protection (metres).
     pub pressure_protection: f32,
     protection_time: f64,
-    /// Character stats from talents and items (lower-cased name, value).
+    /// Character stats from talents (lower-cased name, value).
     pub stats: Vec<(String, f32)>,
+    /// The sums of the info's permanent stats, by lower-cased name.
+    pub saved_stats: Vec<(String, f32)>,
+    /// Stats of the worn items, refreshed every tick (a combat suit's faster
+    /// walk, an abyss suit's slower one).
+    pub worn_stats: Vec<(String, f32)>,
     /// Character ability flags from talents (lower-cased).
     pub flags: Vec<String>,
-    /// Talent ability resistances (identifier or type, multiplier).
-    pub ability_resistances: Vec<(String, f32)>,
+    /// Talent ability resistances: identifier or type, the talent,
+    /// multiplier.
+    pub ability_resistances: Vec<(String, String, f32)>,
     /// Speed multipliers pushed during the last update.
     pub speed_multipliers: Vec<f32>,
     /// Speech impediment set during the last update (hook).
@@ -353,6 +404,8 @@ pub struct CharacterHealth {
     /// blood decals, `decals.md` §7): limb, bleeding damage, hit point
     /// (`None` = the limb's position). At most [`RECENT_ATTACKS`].
     pub(crate) pending_blood: Vec<(usize, f32, Option<[f32; 2]>)>,
+    /// Hits of this tick for the client's particles.
+    pending_hits: Vec<HitLook>,
     /// The last damage taken (§5.5 step 6).
     pub last_damage: Option<LastDamage>,
     next_id: u64,
@@ -439,6 +492,8 @@ impl CharacterHealth {
             pressure_protection: 0.0,
             protection_time: f64::NEG_INFINITY,
             stats: Vec::new(),
+            saved_stats: Vec::new(),
+            worn_stats: Vec::new(),
             flags: Vec::new(),
             ability_resistances: Vec::new(),
             speed_multipliers: Vec::new(),
@@ -446,6 +501,7 @@ impl CharacterHealth {
             game_running: true,
             recent_attacks: Vec::new(),
             pending_blood: Vec::new(),
+            pending_hits: Vec::new(),
             last_damage: None,
             next_id: 0,
         };
@@ -636,18 +692,38 @@ impl CharacterHealth {
 
     /// A stat: character stats plus active affliction stat values.
     pub fn stat(&self, reg: &AfflictionPrefabs, stat: &str) -> f32 {
+        let worn: f32 = self
+            .worn_stats
+            .iter()
+            .filter(|(s, _)| s == stat)
+            .map(|(_, v)| *v)
+            .sum();
+        worn + self.own_stat(reg, stat)
+    }
+
+    /// The sum of the permanent stats of a type.
+    pub fn saved_stat(&self, stat: &str) -> f32 {
+        self.saved_stats
+            .iter()
+            .find(|(s, _)| s == stat)
+            .map_or(0.0, |(_, v)| *v)
+    }
+
+    /// A stat value without the worn items'.
+    pub fn own_stat(&self, reg: &AfflictionPrefabs, stat: &str) -> f32 {
         let own: f32 = self
             .stats
             .iter()
             .filter(|(s, _)| s == stat)
             .map(|(_, v)| *v)
             .sum();
-        own + self
-            .entries
-            .iter()
-            .flatten()
-            .map(|e| e.aff.stat_value(&reg.prefabs[e.aff.prefab], stat))
-            .sum::<f32>()
+        own + self.saved_stat(stat)
+            + self
+                .entries
+                .iter()
+                .flatten()
+                .map(|e| e.aff.stat_value(&reg.prefabs[e.aff.prefab], stat))
+                .sum::<f32>()
     }
 
     /// Ability flag from talents or an active affliction effect.
@@ -691,8 +767,8 @@ impl CharacterHealth {
         let ability = self
             .ability_resistances
             .iter()
-            .filter(|(k, _)| prefab.matches(k))
-            .map(|(_, v)| *v)
+            .filter(|(k, _, _)| prefab.matches(k))
+            .map(|(_, _, v)| *v)
             .product::<f32>()
             .max(0.0);
         1.0 - (1.0 - sum) * ability
@@ -724,6 +800,20 @@ impl CharacterHealth {
         if limb.severed {
             return 1.0;
         }
+        let half = self.max_vitality / 2.0;
+        if half <= 0.0 {
+            return 0.0;
+        }
+        self.limb_strength(reg, limb, affliction_type).min(half) / half
+    }
+
+    /// The summed strength of a limb's own damage (§15.1).
+    pub fn limb_strength(
+        &self,
+        reg: &AfflictionPrefabs,
+        limb: &LimbView,
+        affliction_type: Option<&str>,
+    ) -> f32 {
         if self.limbs.len() <= 1 {
             return 0.0;
         }
@@ -734,8 +824,7 @@ impl CharacterHealth {
             Some(t) => &[t][..],
             None => &["damage", "bleeding", "burn"][..],
         };
-        let s: f32 = self
-            .entries
+        self.entries
             .iter()
             .flatten()
             .filter(|e| e.limb == Some(index))
@@ -744,29 +833,25 @@ impl CharacterHealth {
                 e.aff.strength >= p.activation_threshold && types.iter().any(|t| p.is_type(t))
             })
             .map(|e| e.aff.strength)
-            .sum();
-        let half = self.max_vitality / 2.0;
-        if half <= 0.0 {
-            return 0.0;
-        }
-        s.min(half) / half
+            .sum()
     }
 
     /// The combined speed multiplier of the last update:
-    /// max(0, greatest positive − (1 − greatest negative)).
-    pub fn speed_multiplier(&self) -> f32 {
+    /// max(0, greatest positive − (1 − greatest negative)), with what status
+    /// effects stacked: the greatest above and the smallest below 1.
+    pub fn speed_multiplier(&self, [greatest, smallest]: [f32; 2]) -> f32 {
         let high = self
             .speed_multipliers
             .iter()
             .copied()
             .filter(|m| *m >= 1.0)
-            .fold(1.0, f32::max);
+            .fold(greatest, f32::max);
         let low = self
             .speed_multipliers
             .iter()
             .copied()
             .filter(|m| *m <= 1.0)
-            .fold(1.0, f32::min);
+            .fold(smallest, f32::min);
         (high - (1.0 - low)).max(0.0)
     }
 
@@ -847,6 +932,25 @@ impl CharacterHealth {
         }
         self.vitality = vitality;
         self.paralysed = paralysed;
+    }
+
+    /// What an affliction would take from the vitality at another strength,
+    /// with its limb's multiplier.
+    pub fn decrease_at(
+        &self,
+        reg: &AfflictionPrefabs,
+        affliction: &Affliction,
+        limb: Option<usize>,
+        strength: f32,
+    ) -> f32 {
+        let p = &reg.prefabs[affliction.prefab];
+        let mut a = affliction.clone();
+        a.strength = strength;
+        let d = a.vitality_decrease(p, self.max_vitality);
+        match limb.and_then(|l| self.limbs.get(l)) {
+            Some(l) => d * l.multiplier(&p.identifier, &p.affliction_type),
+            None => d,
+        }
     }
 
     /// `RecalculateVitality`: calculate, then kill at or below min vitality
@@ -1237,16 +1341,26 @@ impl CharacterHealth {
         hit: &LimbHit,
     ) -> AttackResult {
         self.set_stun(reg, stun, false, body, out);
-        let (result, kept) = self.attack_result(
-            reg,
-            rng,
-            body,
-            limb,
-            templates,
-            damage_multiplier,
-            attacker,
-            hit,
-        );
+        let rolled = self.roll_hit(reg, rng, body, limb, templates, damage_multiplier, hit);
+        self.land_hit(reg, rng, body, out, limb, rolled, attacker, recalc, hit)
+    }
+
+    /// The second half of [`Self::damage_limb_hit`]: what is left of a
+    /// rolled hit harms the character.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn land_hit(
+        &mut self,
+        reg: &AfflictionPrefabs,
+        rng: &mut MtRandom,
+        body: &BodyView,
+        out: &mut HealthOut,
+        limb: usize,
+        rolled: RolledHit,
+        attacker: Option<EntityId>,
+        recalc: bool,
+        hit: &LimbHit,
+    ) -> AttackResult {
+        let (result, kept) = self.attack_result(reg, rng, rolled, attacker);
         self.apply_damage(reg, rng, body, out, limb, &kept, recalc);
         if self.recent_attacks.len() >= RECENT_ATTACKS {
             self.recent_attacks.remove(0);
@@ -1255,34 +1369,36 @@ impl CharacterHealth {
             damage: result.damage,
             attacker,
         });
-        self.note_blood(reg, &result, limb, None);
+        self.note_hit(reg, &result, limb, None);
         // §5.5 step 6.
         if result.damage > 0.0 {
-            self.last_damage = Some(LastDamage {
+            let last = LastDamage {
                 result: result.clone(),
+                limb,
                 time: body.time,
                 attacker,
                 source: hit.source,
-            });
+            };
+            out.effects
+                .push(HealthEffect::Damaged(Box::new(last.clone())));
+            self.last_damage = Some(last);
         }
         result
     }
 
-    /// `DamageLimb` steps 3–4 (§5.5): one unsynced draw per template, the
-    /// limb's damage modifiers, the attack result (its copies draw their
-    /// periodic timers). Nothing is admitted to the health.
+    /// `DamageLimb` step 3 (§5.5): one unsynced draw per template and the
+    /// limb's damage modifiers.
     #[allow(clippy::too_many_arguments)]
-    fn attack_result(
-        &mut self,
+    pub(crate) fn roll_hit(
+        &self,
         reg: &AfflictionPrefabs,
         rng: &mut MtRandom,
         body: &BodyView,
         limb: usize,
         templates: &[AttackAffliction],
         damage_multiplier: f32,
-        attacker: Option<EntityId>,
         hit: &LimbHit,
-    ) -> (AttackResult, Vec<AttackAffliction>) {
+    ) -> RolledHit {
         let mods: &[std::sync::Arc<DamageModifier>] =
             body.modifiers.get(limb).map_or(&[], Vec::as_slice);
         // Step 2: the hit point mirrored through the limb centre, formed in
@@ -1297,8 +1413,7 @@ impl CharacterHealth {
             });
             (l.dir, l.angle, w)
         });
-        let mut kept: Vec<AttackAffliction> = Vec::new();
-        let mut applied_modifiers = Vec::new();
+        let mut out = RolledHit::default();
         for t in templates {
             let u = value(rng);
             let p = &reg.prefabs[t.prefab];
@@ -1339,23 +1454,41 @@ impl CharacterHealth {
             if t.multiply_by_max_vitality {
                 k *= self.max_vitality / 100.0;
             }
-            applied_modifiers.extend(collected.into_iter().cloned());
-            if blocked {
-                continue;
-            }
+            out.modifiers.extend(collected.into_iter().cloned());
             let strength = if abyssal_content::afflictions::nearly_equal(k, 1.0) {
                 t.strength
             } else {
                 t.strength * k
             };
-            kept.push(AttackAffliction {
+            let affliction = AttackAffliction {
                 strength,
-                source: t.source.or(attacker),
                 ..t.clone()
-            });
+            };
+            out.afflictions.push((affliction, !blocked));
         }
+        out
+    }
+
+    /// `DamageLimb` step 4 (§5.5): the attack result (its copies draw their
+    /// periodic timers) and the kept afflictions.
+    fn attack_result(
+        &mut self,
+        reg: &AfflictionPrefabs,
+        rng: &mut MtRandom,
+        rolled: RolledHit,
+        attacker: Option<EntityId>,
+    ) -> (AttackResult, Vec<AttackAffliction>) {
+        let kept: Vec<AttackAffliction> = rolled
+            .afflictions
+            .into_iter()
+            .filter(|(_, admitted)| *admitted)
+            .map(|(a, _)| AttackAffliction {
+                source: a.source.or(attacker),
+                ..a
+            })
+            .collect();
         let mut result = AttackResult {
-            applied_modifiers,
+            applied_modifiers: rolled.modifiers,
             ..AttackResult::default()
         };
         for k in &kept {
@@ -1381,31 +1514,56 @@ impl CharacterHealth {
         templates: &[AttackAffliction],
         hit: &LimbHit,
     ) -> AttackResult {
-        let result = self
-            .attack_result(reg, rng, body, limb, templates, 1.0, None, hit)
-            .0;
-        self.note_blood(reg, &result, limb, hit.point);
+        let rolled = self.roll_hit(reg, rng, body, limb, templates, 1.0, hit);
+        let result = self.attack_result(reg, rng, rolled, None).0;
+        self.note_hit(reg, &result, limb, hit.point);
         result
     }
 
-    /// §5.5 step 4, blood decal part: if the character bleeds, the
-    /// bleeding damage is Σ vitality decrease of the result's bleeding
-    /// afflictions (with this health's max vitality); a positive one is
-    /// noted for a blood decal (`decals.md` §7).
-    fn note_blood(
+    /// §5.5 step 4: what the client shows of a hit, and the blood decal
+    /// (`decals.md` §7) of a positive bleeding damage on a character that
+    /// bleeds.
+    fn note_hit(
         &mut self,
         reg: &AfflictionPrefabs,
         result: &AttackResult,
         limb: usize,
         point: Option<[f32; 2]>,
     ) {
+        let bleeds = |i: usize| reg.prefabs[i].class == AfflictionClass::Bleeding;
+        let (damage, bleeding) = self.visible_harm(reg, result);
+        let mut look = HitLook {
+            limb,
+            damage,
+            bleeding,
+            damage_factor: 1.0,
+            bleeding_factor: 1.0,
+            particle: None,
+        };
+        for m in &result.applied_modifiers {
+            if m.matches_type("damage") {
+                look.damage_factor *= m.damage_multiplier;
+            } else if m.matches_type("bleeding") {
+                look.bleeding_factor *= m.damage_multiplier;
+            }
+            if look.particle.is_none() && m.damage_multiplier > 0.0 && !m.damage_particle.is_empty()
+            {
+                look.particle = Some(m.damage_particle.clone());
+            }
+        }
+        if look.damage > 0.0 || look.bleeding > 0.0 {
+            if self.pending_hits.len() >= RECENT_ATTACKS {
+                self.pending_hits.remove(0);
+            }
+            self.pending_hits.push(look);
+        }
         if !self.params.does_bleed {
             return;
         }
         let bleeding: f32 = result
             .afflictions
             .iter()
-            .filter(|&&(i, _)| reg.prefabs[i].class == AfflictionClass::Bleeding)
+            .filter(|&&(i, _)| bleeds(i))
             .map(|&(i, s)| {
                 let p = &reg.prefabs[i];
                 p.vitality_decrease(p.effect_at(s), s, self.max_vitality)
@@ -1419,9 +1577,57 @@ impl CharacterHealth {
         }
     }
 
+    /// Nominal vitality decrease of a hit's wounds and of its bleeding, as
+    /// far as they show particles.
+    fn visible_harm(&self, reg: &AfflictionPrefabs, result: &AttackResult) -> (f32, f32) {
+        let nominal = |which: &dyn Fn(usize) -> bool| -> f32 {
+            result
+                .afflictions
+                .iter()
+                .filter(|&&(i, _)| reg.prefabs[i].damage_particles && which(i))
+                .map(|&(i, s)| reg.prefabs[i].nominal_decrease(s))
+                .sum()
+        };
+        let bleeding = if self.params.does_bleed {
+            nominal(&|i| reg.prefabs[i].class == AfflictionClass::Bleeding)
+        } else {
+            0.0
+        };
+        (nominal(&|i| reg.prefabs[i].is_type("damage")), bleeding)
+    }
+
+    /// How a hit sounds (`world-audio.md` §8.5): the first of its damage
+    /// modifiers with a sound of its own decides. `None` when nothing of it
+    /// landed.
+    pub(crate) fn heard(
+        &self,
+        reg: &AfflictionPrefabs,
+        result: &AttackResult,
+    ) -> Option<LimbSound> {
+        if result.afflictions.is_empty() {
+            return None;
+        }
+        let (damage, bleeding) = self.visible_harm(reg, result);
+        let armour = result
+            .applied_modifiers
+            .iter()
+            .find(|m| !m.damage_sound.is_empty())
+            .map(|m| m.damage_sound.clone());
+        Some(LimbSound {
+            damage,
+            bleeding,
+            armour,
+        })
+    }
+
     /// Takes the bleeding hits noted since the last call.
     pub(crate) fn take_blood(&mut self) -> Vec<(usize, f32, Option<[f32; 2]>)> {
         std::mem::take(&mut self.pending_blood)
+    }
+
+    /// Takes the hits to show noted since the last call.
+    pub(crate) fn take_hits(&mut self) -> Vec<HitLook> {
+        std::mem::take(&mut self.pending_hits)
     }
 
     /// The result damage after resistances on a limb type (§5.5 step 6,
@@ -1541,6 +1747,23 @@ impl CharacterHealth {
                 r += surplus / i as f32;
             } else {
                 self.set_strength(reg, slot, s - r, out);
+            }
+        }
+        self.calculate_vitality(reg);
+    }
+
+    /// Removes every affliction of a type (a talent reset takes the
+    /// `talentbuff` ones, `talents/01-experience.md` §6.2).
+    pub fn remove_type(&mut self, reg: &AfflictionPrefabs, kind: &str, out: &mut HealthOut) {
+        for slot in self.slots() {
+            let hit = self
+                .entry(slot)
+                .is_some_and(|e| reg.prefabs[e.aff.prefab].is_type(kind));
+            if hit {
+                self.set_strength(reg, slot, 0.0, out);
+                if !self.is_irremovable(slot) {
+                    self.remove_slot(slot);
+                }
             }
         }
         self.calculate_vitality(reg);

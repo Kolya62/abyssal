@@ -35,28 +35,22 @@ pub struct SuitableSpawn {
     pub spawn_in_crates: bool,
 }
 
-/// Runs §9.2: returns the spawned items and the amount left for cargo
-/// delivery (0 when crates are not allowed).
-pub(super) fn spawn(world: &mut World, r: &SuitableSpawn) -> (Vec<EntityId>, i32) {
-    let Some(prefab) = world
-        .get_resource::<SupplyLibrary>()
-        .and_then(|l| l.find(&r.identifier))
-    else {
-        tracing::error!(
-            "spawn in suitable containers: item prefab \"{}\" not found",
-            r.identifier
-        );
-        return (Vec::new(), 0);
-    };
+/// The containers of `subs` that suit an item prefab, the best first
+/// (§9.2 steps 1–2): those with the priority tag, the preferred ones, those
+/// with the fallback tag.
+pub(crate) fn containers(
+    world: &World,
+    prefab: usize,
+    subs: &[usize],
+    priority_tag: &Option<String>,
+    fallback_tag: &Option<String>,
+) -> Vec<InvId> {
     let Some(def) = world.resource::<InventoryDefs>().0.get(prefab).cloned() else {
-        return (Vec::new(), 0);
+        return Vec::new();
     };
     let preferred = world.resource::<SupplyLibrary>().prefabs[prefab]
         .preferred
         .clone();
-    let subs = world
-        .get_resource::<SupplySubs>()
-        .map_or_else(|| vec![r.sub], |s| s.connected(r.sub));
     // Step 1: candidates by kind; step 2: primary/secondary sorted by the
     // first element that names them.
     let mut priority: Vec<InvId> = Vec::new();
@@ -65,7 +59,7 @@ pub(super) fn spawn(world: &mut World, r: &SuitableSpawn) -> (Vec<EntityId>, i32
     let mut fallback: Vec<InvId> = Vec::new();
     {
         let Some(f) = EcsFacts::new(world) else {
-            return (Vec::new(), 0);
+            return Vec::new();
         };
         let store = world.resource::<Inventories>();
         let lib = world.resource::<SupplyLibrary>();
@@ -108,7 +102,7 @@ pub(super) fn spawn(world: &mut World, r: &SuitableSpawn) -> (Vec<EntityId>, i32
             }
             let tags = f.tags(id);
             let ident = &p.identifier;
-            if names(&r.priority_tag, ident, tags) {
+            if names(priority_tag, ident, tags) {
                 priority.push(inv);
             } else if let Some(k) = preferred
                 .iter()
@@ -120,19 +114,41 @@ pub(super) fn spawn(world: &mut World, r: &SuitableSpawn) -> (Vec<EntityId>, i32
                 .position(|x| x.secondary_matches(ident, tags))
             {
                 secondary.push((k, inv));
-            } else if names(&r.fallback_tag, ident, tags) {
+            } else if names(fallback_tag, ident, tags) {
                 fallback.push(inv);
             }
         }
     }
     primary.sort_by_key(|(k, _)| *k);
     secondary.sort_by_key(|(k, _)| *k);
-    let order: Vec<InvId> = priority
+    priority
         .into_iter()
         .chain(primary.into_iter().map(|(_, i)| i))
         .chain(secondary.into_iter().map(|(_, i)| i))
         .chain(fallback)
-        .collect();
+        .collect()
+}
+
+/// Runs §9.2: returns the spawned items and the amount left for cargo
+/// delivery (0 when crates are not allowed).
+pub(super) fn spawn(world: &mut World, r: &SuitableSpawn) -> (Vec<EntityId>, i32) {
+    let Some(prefab) = world
+        .get_resource::<SupplyLibrary>()
+        .and_then(|l| l.find(&r.identifier))
+    else {
+        tracing::error!(
+            "spawn in suitable containers: item prefab \"{}\" not found",
+            r.identifier
+        );
+        return (Vec::new(), 0);
+    };
+    let Some(def) = world.resource::<InventoryDefs>().0.get(prefab).cloned() else {
+        return (Vec::new(), 0);
+    };
+    let subs = world
+        .get_resource::<SupplySubs>()
+        .map_or_else(|| vec![r.sub], |s| s.connected(r.sub));
+    let order = containers(world, prefab, &subs, &r.priority_tag, &r.fallback_tag);
     if order.is_empty() {
         let left = if r.spawn_in_crates {
             r.amount.max(0)

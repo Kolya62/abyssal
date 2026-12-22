@@ -943,7 +943,8 @@ Passes:
    again with blur distance `b = 0.02`; for each **decorative and upgrade sprite** `b` is
    reduced to `min(0.02, 0.1 · min(source w, source h) / max(texture w, texture h))` and set
    back to 0.02 after them (the main sprite and components always use 0.02). Characters use
-   `b = 0`. Result: rgb ← rgb·(1 − k·s), alpha ← (k·s)² + alpha·(1 − k·s). Deep inside the
+   `b = 0`. Result: rgb ← rgb·(1 − k·s); the alpha stays 1 (the bundled NonPremultiplied state
+   adds the source alpha itself, `world-rendering.md` §1.2, corrected 2026-12-22). Deep inside the
    silhouette `s = 1`, so the light blue is reduced to (1 − k) (pulsing between 0.5 and
    0.1); within `b` of an edge some samples miss the sprite, `s` < 1 and more blue remains —
    the bright inner rim. Outside the silhouette pass 1 wrote nothing, so there is nothing
@@ -986,15 +987,14 @@ scale 0.5) with a diving suit drawn behind its window (contained sprite). Light 
 light map value at the locker `L` = 0.5 (neutral). Blur distance 0.02 → 20.48 texels in
 each axis → ≈ 10 screen px at zoom 1.
 - Pixel deep inside an opaque part of the sprite, not on a scanline, `k` = 0.5 (`p` = 0):
-  H.rgb = LightBlue·(1 − 0.5) ≈ (86, 108, 115)/255, H.alpha = 0.25 + 0.5 =
-  0.75 → added (0.25, 0.32, 0.34) → `L` = (0.75, 0.82, 0.84) → scene × (1.5, 1.64, 1.68).
-- Same pixel at `k` = 0.9 (`p` = 1, 1.05 s later): H.rgb = LightBlue·0.1, H.alpha = 0.91 →
-  added ≈ (0.06, 0.08, 0.08) → scene × ≈ 1.13.
-- Same pixel on a scanline band at `k` = 0.5: rgb × 0.502, alpha = 0.248 + 0.75·0.502 =
-  0.62 → added ≈ (0.11, 0.13, 0.14) → scene × ≈ 1.24.
-- Pixel 5 screen px inside the left edge (`s` = 0.5), `k` = 0.5: rgb = LightBlue·0.75,
-  alpha = 0.0625 + 0.75 = 0.81 → added (0.41, 0.52, 0.55) → `L` ≈ (0.91, 1.0, 1.0) → scene ×
-  (1.83, 2, 2): the near-white rim.
+  H.rgb = LightBlue·(1 − 0.5) ≈ (86, 108, 115)/255, H.alpha = 1 → added (0.34, 0.42,
+  0.45) → `L` = (0.84, 0.92, 0.95) → scene × (1.68, 1.85, 1.9).
+- Same pixel at `k` = 0.9 (`p` = 1, 1.05 s later): H.rgb = LightBlue·0.1 → added ≈ (0.07,
+  0.08, 0.09) → scene × ≈ 1.15.
+- Same pixel on a scanline band at `k` = 0.5: rgb × 0.502 → added ≈ (0.17, 0.21, 0.23) →
+  scene × ≈ 1.4.
+- Pixel 5 screen px inside the left edge (`s` = 0.5), `k` = 0.5: rgb = LightBlue·0.75 → added
+  (0.51, 0.64, 0.68) → `L` = 1 → scene × 2: the near-white rim.
 - The suit behind the window (contained item, drawn by the locker's container component)
   and any active decorative sprites are brightened the same way; the window's transparent
   texels are not.

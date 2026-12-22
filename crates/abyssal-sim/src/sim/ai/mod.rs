@@ -33,21 +33,28 @@
 //! Speech: lines are queued as [`AiLine`]s; the client composes the text
 //! from the game texts and speaks it through [`Simulation::speak`].
 
+pub mod arms;
 pub mod body;
 pub mod brain;
 pub mod conduct;
 pub mod controller;
+pub(crate) mod docking;
 pub mod enemy;
+pub mod exit;
 pub mod gear;
 pub mod graph;
 pub mod hulls;
 pub mod items;
 pub mod manager;
+pub mod mind;
 pub mod nav;
 pub mod objective;
 pub mod objectives;
+pub mod outside;
 pub mod pathfinder;
+pub mod rays;
 pub mod reactions;
+pub mod spotting;
 pub mod steering;
 pub mod summary;
 pub mod targets;
@@ -55,9 +62,11 @@ pub mod targets;
 mod tests;
 pub mod theft;
 pub mod unequip;
+pub(crate) mod vandalism;
 
 use std::collections::HashMap;
 
+use abyssal_content::prefabs::structure::StairDirection;
 use bevy_ecs::prelude::{Entity, IntoScheduleConfigs, Resource, Schedule, World};
 
 use crate::EntityId;
@@ -113,6 +122,10 @@ pub struct AiLine {
     pub speaker: EntityId,
     /// Text identifier.
     pub identifier: String,
+    /// What counts as "the same line" for the minimum interval.
+    pub key: String,
+    /// Text identifier for languages without the first one.
+    pub fallback: Option<&'static str>,
     /// `[name]` replacements; values starting with `@` are text keys.
     pub args: Vec<(String, String)>,
     /// Delay (s).
@@ -160,18 +173,52 @@ pub fn say_at(
     min_interval: f32,
 ) {
     let hull = hull.and_then(|h| items::id_of(world, h));
+    let line = Line {
+        identifier,
+        key: identifier,
+        fallback: None,
+        args,
+        delay,
+        interval: min_interval,
+    };
+    say_line(world, speaker, &line, hull);
+}
+
+/// A speech line with everything that can vary.
+#[derive(Debug, Clone, Copy)]
+pub struct Line<'a> {
+    /// Text identifier.
+    pub identifier: &'a str,
+    /// What counts as "the same line" for the interval.
+    pub key: &'a str,
+    /// Text identifier for languages without the first one.
+    pub fallback: Option<&'static str>,
+    /// Replacements.
+    pub args: &'a [(&'a str, String)],
+    /// Delay (s).
+    pub delay: f32,
+    /// Minimum interval between repeats (s).
+    pub interval: f32,
+}
+
+/// Queues a speech line.
+pub fn say_line(world: &mut World, speaker: EntityId, line: &Line<'_>, hull: Option<EntityId>) {
+    let identifier = line.identifier;
     let order = identifier.starts_with("OrderDialog")
         || identifier.starts_with("Dialog") && identifier.contains("ffirmative");
     if let Some(mut lines) = world.get_resource_mut::<AiLines>() {
         lines.0.push(AiLine {
             speaker,
             identifier: identifier.to_owned(),
-            args: args
+            key: line.key.to_owned(),
+            fallback: line.fallback,
+            args: line
+                .args
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), v.clone()))
                 .collect(),
-            delay,
-            min_interval,
+            delay: line.delay,
+            min_interval: line.interval,
             order,
             hull,
         });
@@ -186,9 +233,11 @@ pub(crate) fn build(
 ) {
     graph::build(world, records);
     targets::build(world, prefabs);
+    arms::build(world, prefabs);
     enemy::insert_resources(world);
     enemy::build_subs(world, records);
     let mut tags = HashMap::new();
+    let mut stairs = HashMap::new();
     {
         let index = world.resource::<crate::sim::EntityIndex>();
         for s in &records.submarines {
@@ -198,10 +247,21 @@ pub(crate) fn build(
                     && let Some(p) = prefabs.structures.get(st.prefab)
                 {
                     tags.insert(ent, p.tags.clone());
+                    if p.is_stairs() {
+                        let right = matches!(p.stair_direction, StairDirection::Right);
+                        stairs.insert(
+                            e.id,
+                            graph::Stairs {
+                                right: right ^ st.flipped[0] ^ st.flipped[1],
+                                y: e.rect.center()[1],
+                            },
+                        );
+                    }
                 }
             }
         }
     }
+    world.insert_resource(graph::StairsIndex(stairs));
     world.insert_resource(enemy::perception::WallTags(tags));
     let mut names = HashMap::new();
     let index = world.resource::<crate::sim::EntityIndex>();
@@ -216,6 +276,8 @@ pub(crate) fn build(
         }
     }
     world.insert_resource(HullNames(names));
+    world.insert_resource(hulls::DangerousRooms::new(prefabs));
+    hulls::find_airlocks(world);
     world.insert_resource(HumanAis::default());
     world.insert_resource(Reported::default());
     world.insert_resource(GearOrigins::default());
@@ -224,18 +286,34 @@ pub(crate) fn build(
     world.insert_resource(conduct::Conduct::default());
     world.insert_resource(theft::Stolen::default());
     world.insert_resource(theft::TakenQueue::default());
+    world.insert_resource(vandalism::Vandalism::default());
     if !world.contains_resource::<theft::Illegitimate>() {
         world.insert_resource(theft::Illegitimate::default());
     }
+    world.insert_resource(objectives::gunnery::Encounters::default());
+    world.insert_resource(objectives::watch::Searched::default());
     world.insert_resource(AiLines::default());
     world.insert_resource(AiSettings::default());
+}
+
+/// An `invertcontrols` affliction turns the steering round
+/// (`ai-pathfinding.md` §6.2).
+pub(crate) fn steering_inverted(world: &World, e: Entity) -> bool {
+    world
+        .get::<crate::sim::characters::Ragdoll>(e)
+        .is_some_and(|rd| rd.anim.inverted)
 }
 
 /// Registers the AI stage: after the character update's interaction
 /// stage, in the character set.
 pub(crate) fn add_systems(schedule: &mut Schedule) {
     schedule.add_systems(
-        (controller::decisions, enemy::decisions)
+        (
+            hulls::find_dangerous_rooms,
+            controller::decisions,
+            enemy::decisions,
+            enemy::player::strike,
+        )
             .chain()
             .in_set(TickSet::Characters)
             .after(crate::sim::interaction::after_characters),
@@ -257,6 +335,15 @@ pub struct ObjectiveView {
     pub item: Option<EntityId>,
     /// Current priority.
     pub priority: f32,
+}
+
+/// The enemy a bot is fighting right now ([`Simulation::ai_fights`]).
+pub(crate) fn fights(world: &World, bot: Entity) -> Option<Entity> {
+    let c = world.get_resource::<HumanAis>()?.0.get(&bot)?;
+    match &c.manager.current_objective()?.kind {
+        objective::Kind::Combat(k) => Some(k.enemy),
+        _ => None,
+    }
 }
 
 impl Simulation {
@@ -357,6 +444,19 @@ impl Simulation {
                 objective::Kind::Combat(k) => Some((items::id_of(world, k.enemy)?, k.mode)),
                 _ => None,
             })
+    }
+
+    /// The enemy a bot is fighting right now: its current objective is
+    /// combat.
+    pub fn ai_fights(&self, id: EntityId) -> Option<EntityId> {
+        let world = self.world();
+        items::id_of(world, fights(world, items::entity_of(world, id)?)?)
+    }
+
+    /// An event made this character begin a fight (`events.md` §10.3).
+    pub fn is_instigator(&self, id: EntityId) -> bool {
+        let world = self.world();
+        items::entity_of(world, id).is_some_and(|e| conduct::is_instigator(world, e))
     }
 
     /// Abyssal deviation switch: an idle bot in a room idle avoids, with no

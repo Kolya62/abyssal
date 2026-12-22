@@ -13,7 +13,10 @@
 use std::sync::Arc;
 
 use abyssal_formats::save::session as saved;
-use abyssal_world::campaign::round_state::refresh_transition;
+use abyssal_world::campaign::leave::{Departure, choose_destination, dangers, depart, low_fuel};
+use abyssal_world::campaign::round_end::game_over;
+use abyssal_world::campaign::round_state::{SessionSignal, refresh_transition, update};
+use abyssal_world::campaign::summary::CrewStatus;
 use abyssal_world::campaign::transition::{TransitionKind, select_from};
 use abyssal_world::flow::{JobContext, RoundBuilder};
 use abyssal_world::map::{Connection, LevelData, LevelType, Location, MapContent, MapContentFiles};
@@ -225,6 +228,12 @@ fn a_campaign_continues_into_the_next_level() {
     assert_eq!(next.data.seed, "leg-two");
     assert!(!next.mirror);
     assert_eq!(session.load_path, path, "after a normal save L = P");
+    // The next round does not fill the submarine a second time
+    // (`initial-supplies.md` §3).
+    let sub = session.current_sub().unwrap();
+    let xml = abyssal_formats::save::inflate(&sub.data).unwrap();
+    let doc = abyssal_xml::RawDocument::parse_bytes(&xml).unwrap();
+    assert_eq!(doc.root.attr("initialsuppliesspawned"), Some("true"));
     // The captured crew: job items given in round 1 are now saved.
     let crew = crew_of(&session);
     assert_eq!(crew.len(), 2);
@@ -259,6 +268,51 @@ fn a_campaign_continues_into_the_next_level() {
     }
     let c = build(&content, loaded);
     assert_eq!(c.campaign.level.data.as_ref().unwrap().seed, "leg-two");
+}
+
+/// The crew dies: the summary comes over the world, which goes on
+/// (`round-flow.md` §7.8, §13.1).
+#[test]
+fn the_world_goes_on_after_the_crew_died() {
+    let dir = tempfile_dir("crew_dead");
+    let content = Arc::new(campaign_content());
+    let mut round = build(&content, campaign_session(&dir));
+    let path = round.session.as_ref().unwrap().save_path.clone();
+    for c in round.sim.crew_members() {
+        assert!(round.sim.kill_character(c));
+    }
+    let step = abyssal_sim::sim::STEP as f32;
+    let mut ticks = 0;
+    loop {
+        round.sim.tick();
+        ticks += 1;
+        match update(&mut round.view(), &content, step) {
+            SessionSignal::GameOver => break,
+            _ => assert!(ticks < 400, "no game over"),
+        }
+    }
+    assert!(ticks > 290, "five seconds later, not after {ticks} ticks");
+    let summary = game_over(&content, &mut round.view());
+    assert!(summary.game_over);
+    assert_eq!(summary.header.key, "RoundSummaryGameOver");
+    assert_eq!(summary.crew.len(), 2);
+    for row in &summary.crew {
+        assert!(
+            matches!(row.status, CrewStatus::Dead(_) | CrewStatus::Unknown),
+            "{row:?}"
+        );
+    }
+    assert!(!path.exists(), "nothing is saved");
+    // The world runs on, the session does not.
+    let before = round.sim.snapshot().tick;
+    for _ in 0..60 {
+        round.sim.tick();
+        assert_eq!(
+            update(&mut round.view(), &content, step),
+            SessionSignal::None
+        );
+    }
+    assert!(round.sim.snapshot().tick > before);
 }
 
 #[test]
@@ -312,6 +366,77 @@ fn a_mid_campaign_save_round_trips() {
         .filter(|e| e.file_name().to_string_lossy().contains(".save.bk"))
         .count();
     assert!(backups >= 1);
+}
+
+/// Leaving from the map (round-flow §7.6): without a destination the map
+/// must be used; a locked way is refused; then the round ends and the map
+/// remembers the move to animate.
+#[test]
+fn leaving_an_empty_location_needs_a_destination() {
+    let dir = tempfile_dir("leaving");
+    let content = Arc::new(campaign_content());
+    let builder = RoundBuilderImpl::new(Arc::clone(&content));
+    let mut round = build(&content, campaign_session(&dir));
+    assert_eq!(depart(&mut round.view(), &content), Departure::Impossible);
+    drive_to_end_exit(&mut round);
+    choose_destination(&mut round.view(), &content, None);
+    assert_eq!(depart(&mut round.view(), &content), Departure::ChooseOnMap);
+    let lock = |r: &mut BuiltRound, on| {
+        r.session.as_mut().unwrap().map.connections[1].locked = on;
+    };
+    lock(&mut round, true);
+    assert!(!choose_destination(&mut round.view(), &content, Some(2)));
+    lock(&mut round, false);
+    assert!(choose_destination(&mut round.view(), &content, Some(2)));
+    let map = &round.session.as_ref().unwrap().map;
+    assert_eq!(
+        (map.selected_location, map.selected_connection),
+        (Some(2), Some(1))
+    );
+    let kind = TransitionKind::NextEmpty;
+    assert_eq!(depart(&mut round.view(), &content), Departure::Ready(kind));
+    builder.end_round(&mut round, kind, false).unwrap();
+    let memory = &round.session.as_ref().unwrap().map_memory;
+    assert_eq!(memory.moves, [(0, 1)]);
+    // Not in an outpost: nothing to warn about.
+    assert!(!dangers(&round.view(), &content).any());
+    assert!(!low_fuel(&round.view(), &content));
+}
+
+/// `campaign-ui/01-campaign-map.md` §3.5: the party is somewhere else on the
+/// map at once, while the level goes on, and leaves from there.
+#[test]
+fn a_teleport_moves_the_party_on_the_map() {
+    use abyssal_world::campaign::teleport::teleport;
+    let dir = tempfile_dir("teleport");
+    let content = Arc::new(campaign_content());
+    let mut round = build(&content, campaign_session(&dir));
+    let passed = |r: &BuiltRound| {
+        let c = r.session.as_ref().unwrap().campaign().unwrap();
+        c.stats.total_passed_levels
+    };
+    let before = passed(&round);
+    // An empty place cannot be loaded: the party is only moved.
+    assert!(!teleport(&mut round.view(), &content, 2, true));
+    let map = &round.session.as_ref().unwrap().map;
+    assert_eq!(map.current_location, Some(2));
+    assert_eq!(
+        (map.selected_location, map.selected_connection),
+        (None, None)
+    );
+    assert!(map.discovered.contains(&2) && !map.connections[0].passed);
+    assert_eq!(passed(&round), before + 1);
+    assert_eq!(round.campaign.level.start, Some(2));
+    assert_eq!(round.campaign.level.end, None);
+    // Next door: the way there counts as passed.
+    assert!(!teleport(&mut round.view(), &content, 1, false));
+    let map = &round.session.as_ref().unwrap().map;
+    assert_eq!(map.current_location, Some(1));
+    assert!(map.connections[1].passed);
+    // Nowhere.
+    assert!(!teleport(&mut round.view(), &content, 99, false));
+    // From here the way goes on.
+    assert!(choose_destination(&mut round.view(), &content, Some(0)));
 }
 
 fn tempfile_dir(name: &str) -> std::path::PathBuf {

@@ -226,3 +226,41 @@ console-ballastflora-unknown = 不存在壓艙植物「{ $name }」。
 console-ballastflora-growthwarp = 壓艙植物加速生長：接下來的 { $amount } 根枝條在連續的幀中生長。
 # review
 console-ballastflora-usage = 用法：ballastflora infect [識別碼] | ballastflora growthwarp [數量]
+
+# Talents and experience (docs/specs/talents/06-ui.md §7).
+# review
+console-talent-unknown = 找不到天賦「{ $name }」。
+# review
+console-talent-given = { $name } 獲得了天賦「{ $talent }」。
+# review
+console-talent-job-unknown = 找不到職業「{ $name }」。
+# review
+console-talent-no-tree = 職業「{ $name }」沒有天賦。
+# review
+console-experience-missing = 請輸入經驗值數量。
+# review
+console-experience-no-info = 該角色無法獲得經驗值。
+# review
+console-experience-bad = 「{ $value }」不是整數。
+# review
+console-experience-given = { $name }：已獲得 { $amount } 點經驗值
+# review
+console-garden-number = 請輸入一個數字。
+# review
+console-garden-delay = 植物每 { $value } 秒嘗試生長一次。
+# review
+console-garden-speed = 植物的生長速度：{ $value } 倍。
+# review
+console-garden-health = 已將 { $count } 株植物的生命值設為 { $value }%。
+# review
+console-tainted-no-gene = 游標下沒有遺傳物質。
+# review
+console-tainted-on = 該遺傳物質現已被汙染。
+# review
+console-tainted-off = 該遺傳物質現已潔淨。
+# review
+console-campaign-teleport-on = 戰役地圖傳送已開啟。雙擊地點即可前往；按住 Alt 會立即載入。
+# review
+console-campaign-teleport-off = 戰役地圖傳送已關閉。
+# review
+console-no-campaign = 沒有戰役。

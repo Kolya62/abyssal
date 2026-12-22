@@ -14,9 +14,7 @@ repair, treatment). The objective **framework** (objective manager, objective ba
 base, the priority scale, orders, idle, find safety, go-to, hull safety, reports, item
 handling helpers, chatter) belongs to `ai-human.md`; this file only names the framework
 facts it relies on (§1.2) and describes what each objective adds. Path finding and
-steering belong to `ai-pathfinding.md`. Deconstruct, gardening, explore outside, return,
-find thieves, check stolen items and move item objectives are out of scope (not needed by a
-test sub); `AIObjectiveDecontainItem` does not exist in this version.
+steering belong to `ai-pathfinding.md`. `AIObjectiveDecontainItem` does not exist in this version.
 
 Related specs (read for the parts referenced here): `ai-human.md` (framework, reports,
 orders, idle, find safety, go-to, take/unequip helpers), `ai-core.md` (controller update,
@@ -47,6 +45,8 @@ Reference source (paths relative to the reference repo root):
 - `S/Characters/AI/Objectives/AIObjectiveExtinguishFires.cs`, `AIObjectiveExtinguishFire.cs` (§3)
 - `S/Characters/AI/Objectives/AIObjectiveRepairItems.cs`, `AIObjectiveRepairItem.cs` (§4)
 - `S/Characters/AI/Objectives/AIObjectiveOperateItem.cs` (§5)
+- `S/Characters/AI/Objectives/AIObjectiveGardening.cs`, `AIObjectiveGardeningSpecificPlant.cs`,
+  `S/Items/Components/Holdable/RepairTool.cs` (§17.8)
 - `S/Items/Components/ItemComponent.cs` (`CrewAIOperate` default, `AIOperateRemotely`,
   `AIOperateAllowedOutside`, `AIContainItems`, `AIUpdateInterval`, `DegreeOfSuccess`,
   `IsEmpty`, `HasAccess`)
@@ -294,6 +294,10 @@ Only stated so that the formulas below can be followed; `ai-human.md` is normati
      `reach`. Go-to completed → forgotten. Go-to abandoned → completed if the leak is
      fixed; else abandoned if the gap is farther than `2 × reach` from the aim source;
      else the go-to is forgotten and recreated next tick.
+  Deviation from steps 6–7 (2026-12-22, `tasks::ladder_slack`): a climber whose path is finished may be up
+  to 10 px beyond `reach`. Standing at the lower end of a ladder its shoulder is ≈ 192 px above a leak
+  right below, the reach is 186; by the rule alone it depended on chance movements whether it ever
+  began to weld (measured: after 21–76 s, or not within 90 s, depending on the random stream).
 
 ### 2.3 What welding does (repair tool, leak target)
 
@@ -579,9 +583,10 @@ repair-tool component (burning removal on characters hit).
   8. Else unless an override priority exists: order → `clamp(dev + order priority × PM,
      0, order priority)`; not an order → `clamp(dev + 60 × PM, 0, 59)`, but 0 for option
      `powerup` on a reactor that is on with fission rate > 1 ("already running").
-- **Operated by another** (target component `t`): for each other active character of the
-  bot's team: a player with `t`'s item selected → yes. A bot `o` that has an operate
-  objective (anywhere in its objective list) on `t`'s item: with `bo`/`oo` = "current
+- **Operated by another** (target component `t` = the controller if used, else the component): for
+  each other active character of the bot's team: a player with `t`'s item selected → yes. A bot `o`
+  that gave itself (not by an order) an operate objective whose **component's** item is `t`'s item
+  (so never for turrets, whose `t` is the periscope): with `bo`/`oo` = "current
   order is an operate objective on that item" for the bot and `o`: `!bo and oo` → yes;
   `bo and !oo` → ignore `o`; otherwise if `o`'s current objective is not operating that
   item → ignore; else for steering: yes if the bot's `helm` level ≤ `o`'s; for other
@@ -804,7 +809,7 @@ term adds only ~1 px (unit mix-up; reproduce). Human: shoulder→elbow 28.4 px a
 elbow→wrist 24.9 px after the ragdoll joint scale 0.5 → 0.533 m; vanilla welding tool
 (`range 150`, `barrelpos 35,12`) → reach ≈ 186.07 px.
 
-Crew operation with operate target `T` (gap, or a planter for gardening — out of scope):
+Crew operation with operate target `T` (gap, or a planter: §17.8):
 
 1. No gap/planter target → reset, done. Gap not in the bot's submarine → reset, done. A
    new gap (≠ previous) → reset the tool's AI state (time-out timer, sweep phase).
@@ -905,7 +910,8 @@ target ratio and completion "`|target − ratio| < 0.05`".
      If `b` is in a sub, `t`'s hull must be on `b`'s sub or a connected one; if `b` is
      outside, `t` must be outside too. Another conscious bot `t ≠ b` that is currently
      fighting, fleeing or rescuing (active combat, find safety or rescue objective) →
-     invalid. `t`'s hull has an enemy → invalid. `b` has done damage to `t` → invalid.
+     invalid. `t`'s hull has an enemy → invalid. `t` has hurt `b` lately → invalid (the
+     damage is forgotten at 1 per second, below 2 at half that).
   3. `VF(t) <` the threshold (75 / 90) **and** `t` has a treatable affliction with
      thresholds checked. Otherwise invalid; when it is only because the wounds are minor
      (treatable afflictions exist or `VF < 100`), a player-team bot that is not treating
@@ -1554,24 +1560,161 @@ a timer (initially 60 s, or 7.5 s when starting instantly) counts down; at 0 pro
 integer U[2, 5) and, above 15, held `handlocker` items are dropped; timer := 7.5 ×
 U(0.75, 1.25). Random draws use the unsynced stream.
 
-## 17. Cleanup and load items (hooks)
+## 17. Carrying things about: cleanup, loading, deconstruction, thieves, trips outside
 
-- **Cleanup items** (loop over cleanable items; no reports; max 100 targets): order
-  priority not forced; target value = the order priority (walking forced when no child
-  found a container) or 49.5 when autonomous. Valid: a non-attached pickable item that
-  may be cleaned up, not illegitimate for the player team, not in a character inventory,
-  in a valid sub, in a hull without fire and without enemy, not being eaten, no wires
-  connected, no active rope, and that fits the bot's hands; items in containers only from
-  `allowcleanup` containers. Each child (`AIObjectiveCleanupItem`) picks the item up and
-  puts it into a preferred container (`item-containers.md` §12). Not autonomous for any
-  vanilla job.
-- **Load items** (orders `loaditems` / `refuelitems`; autonomous `refuelitems` only in
-  outposts, `IgnoreAtNonOutpost`): loop over the order's target containers (refreshed every
-  10 s; ignore list cleared every 20 s without reset; no reports; both hands); target
-  condition "Empty" (turret ammo, refuel options: replace items at condition ≤ 0.1) or
-  "Full" (chargers: replace full items); value = order priority or 49.5. Each child
-  (`AIObjectiveLoadItem`) brings suitable items to the container. Details: not needed for a
-  test sub.
+### 17.1 Move item (`AIObjectiveMoveItem`)
+
+Moves one item into a container. The item is ignored by AI → abandon. Already in the container →
+done. Not carried by the bot → a get-item child for exactly this item (equip, whole stack and
+diving gear as asked; abandoned → abandon). Then a contain-item child (§13; empty items stay in
+the container; "remove existing when necessary" with its predicate and maximum, whole stack and
+storing of removed items as asked); completed → done, abandoned → abandon. Abandoning drops the item when the bot carries
+it (on by default).
+
+### 17.2 Cleanable items
+
+An item is a cleanup candidate when it can be picked up, is not attached to a wall, its prefab has
+at least one `<PreferredContainer>`, and it is loose or lies in a container tagged `allowcleanup`.
+A candidate is **valid** for a bot when: some pick-up component other than a door can be picked
+now; it is not marked `DontCleanUp`; not illegitimate for the player's teams; for other teams in an
+outpost that no player team owns: it was spawned there; inside a container only when unloading is
+allowed and the container is valid; not marked for deconstruction; the bot has access; it is in a
+hull of a submarine whose items the bot may use (own team; friendly NPCs in a friendly outpost too)
+and that is connected to the bot's; no ballast flora in its hull; not being eaten (1 s); no wire
+connected (a wire's ends, or any wire in its panel); no taut rope; and (with the inventory check)
+its hand slots or a general slot of the bot can take it. A **valid container** is tagged
+`allowcleanup`, accessible, not inside another inventory, not empty, in such a submarine and not
+claimed by ballast flora.
+
+### 17.3 Cleanup items (loop) and cleanup item
+
+- Loop: keeps diving gear on, no automatic unequipping, no reports, at most 100 targets. A target is
+  valid (§17.2, inventory check), its hull burns nowhere and holds no active enemy; an item that
+  already has a child stays valid while it is in a valid submarine. Value: ordered → the order
+  priority **as the loop's value** (the loop does not force the order priority), walking while no
+  child has a child of its own; else 49.5. Deselected → the item in hand is dropped.
+- Child: both hands, keeps diving gear on, several at once, concurrent. Priority:
+  `f` = 0.9 when prioritised or in the bot's hull, else `DF(item, vMul 5, 5000, 0.9 → 0)`;
+  `s` = 90 when the bot carries the item, else 0; `r` = 1 (prioritised), 2 (carried), 3;
+  `lerp(0, 60 − r, clamp((dev + s)/100 + f × PM, 0, 1))`, halved while nothing is being moved.
+- Act (only without children): find a container (`ai-human.md` §7.5); none → abandon; still
+  searching → wander like idle. Found → move item (whole stack; equipped when it is holdable, or when
+  its slots are neither general nor worn ones); completed → done; both ends re-equip what was put
+  away; abandoned → abandon.
+- State check: abandoned when the item is ignored or marked for deconstruction, or lies in an
+  inventory other than the bot's while the bot has no cleanup order or its container is not valid.
+
+The `cleanupitems` order on an `allowcleanup` container makes the items in it priority targets, on
+another item that item; all other targets stay targets.
+
+### 17.4 Load items (loop) and load item
+
+- Loop over the containers that match the order's target items for its option (searched again
+  every 10 s) or over the one target container; ignore list cleared every 20 s without a reset; no
+  reports; both hands. **Used up** means condition ≤ 0.1 for the options `turretammo` and
+  `refuelableitem` and for the tag `refuelableitem`, full condition otherwise. Valid container: has an
+  inventory; not full, or something in it is used up; in a valid submarine (§17.2); not carried by
+  someone else; no ballast flora; accessible; powered when it needs power; no fire and no active
+  enemy in its hull. Value: order priority (walking while no child works), else 49.5.
+- Child: the **wanted kinds** of a container are the prefabs its containable entries that allow bot
+  refills accept, narrowed to those that one of the container's effects (of its components, then of
+  the containable entries) drains ("used up" = empty) or fills ("used up" = full); without such an
+  effect all of them.
+- A **valid item** is of a wanted kind; not ignored by this child; legitimate for the player's
+  teams; not carried by another character; nowhere inside something tagged `donttakeitems` or
+  `donttakeitemsunlessemergency`; accessible; can be held; can be put into the container; not used
+  up; not being filled right now; with "full": not in a container it prefers as primary with a
+  condition limit; with "empty": not inside diving gear; and not in a container that is itself a
+  target of this kind.
+- Priority 0 without a chosen item or valid container; else `f` = `DF(item, vMul 5, 5000, 0.9 → 0)`,
+  carried → devotion + 90 and maximum 59, else 58; `lerp(0, max, clamp(dev/100 + f × PM, 0, 1))`;
+  the move is abandoned when the item is no longer valid or the container takes neither it nor a
+  swap; ÷ 4 when the container is full.
+- Act: choose an item (search §11.2 with the value = its condition fraction for "empty", 1 − that
+  for "full", halved when the container holds nothing of its kind); none → abandon; wander while
+  searching. Then move item (equipped; removes at most one item that is not of a wanted kind or is used
+  up, which is stored; line `dialogcannotfindloadable[.<option>]`); completed → done; abandoned → ignore the item and
+  search again.
+
+### 17.5 Deconstruct items (loop) and deconstruct item
+
+- Loop over the items marked with `deconstructthis`; reports not needed for an order; ignore list
+  cleared every 30 s with a reset; at most 10 targets; both hands; friendly submarines too. On selection without
+  an accessible deconstructor of a friendly team aboard: `orderdialogself.deconstructitem.nodeconstructor`
+  (5 s delay, 30 s) and abandon. Valid: not a kind whose every product needs another item; carried
+  by the bot, or valid as in §17.2 (unloading from any container, marks not looked at); no fire, no
+  active enemy in the hull; no crew mate deconstructing it. Value: order priority, else 49.5.
+- Child: closest deconstructor (`DF` down to 0.2 at 10 000) of a connected friendly
+  submarine whose input takes the item and that can take it apart; none → abandon. Move item (equipped, removing existing when necessary) into its input; then,
+  in reach (else after a go-to), switch it on; done. Deselected → the item in hand is dropped.
+
+### 17.6 Find thieves and check stolen items
+
+Guards of outposts (`outpostsecurityofficer`, outposts only). Loop over characters, no reports, ignore
+list 30 s with reset, unsafe hulls ignored. Valid target: 30 s into the round; in the bot's submarine and a hull; of a
+player team that is not the bot's; not incapacitated, handcuffed, climbing or in a conversation;
+no other guard searches or fights it; within 200 px (400 px after "inspect everyone", 500 px for criminals);
+last inspected over 120 s ago (criminals 30 s). A new target is searched with the
+campaign's pat-down probability (lerp from maximum to minimum by the location's normalised reputation; 0.2 outside
+a campaign; always for criminals), else it counts as inspected. Value 50 while a search
+runs, 0 while climbing. Every 5 s, in a safe hull: a target that openly wears or holds an illegitimate item
+in sight gets a search at once.
+
+Search: priority 59, or 0 while either hull is unsafe. Go to the target; say
+`dialogcheckstolenitems` (`.criminal`); hold it for 5 s (beyond the grab distance walk after it,
+beyond twice that or out of sight go to it again; `…holdstill` when it moves); then nothing found →
+`…nostolenitems` (`.criminal`), done; found → `…warn`, wait 5 s (criminals 3 s). Items still carried: a
+bot drops them (`…comply`); a player → `…arrest` (`.criminal`), arrest objective that ends when nothing illegitimate is
+carried, reputation loss per item. All gone → `…comply`. The guard fetches the items
+(base priority 10).
+
+### 17.7 Explore outside
+
+Never given by the wheel; events use it. Priority 65 while allowed. Every 10 s in an outpost level: a mission that forbids trips (a
+monster mission, or an encounter with a vessel of its own, that is not dealt with) →
+`DialogNotSafeToGoOutside` (120 s) and nothing else. Start: outside → return; health under
+90 % or anything to treat → done; else a random level waypoint outside every hull, 1000–10 000 px away, as a go-to
+(up to 3 tries from inside); none → done. After 150 s outside it turns round, and no new fights are started. The way
+back is a return (§ `ai-human.md` 16) to the submarine it left; inside again → done.
+
+### 17.8 Gardening (`AIObjectiveGardening`, loop over planters, and one per plant)
+
+Bots water, fertilize and pull out dead plants. They do **not** sow (switched off in the original,
+which leaves the choice of plants to the player) and do not gather fruit: that lies on the floor and
+is a matter of cleaning up (§17.3).
+
+- Flags of the loop: walks, both hands, no reports needed, own team's submarines, ignore list
+  cleared every 30 s. Of the objective for one plant: walks, submarines of friendly NPCs too.
+- **Valid planter**: not ignored by AI, interactable, not in somebody else's inventory, placed, in a
+  hull, in a submarine the bot may work in and that is connected to its own; for the player's crew
+  not in an outpost; something is planted; no fire and no active enemy in the room.
+- **Levels**: water level `w = (water fraction − too-dry) ÷ (overwater − too-dry)` and
+  fertilizer level `f` alike, with the thresholds of the plant (`growables.md` §2.1).
+- **Priority of a planter**: 0 without plants; the lowest order priority (60) as soon as a dead plant
+  is met (slot order); else the largest over its plants of `lerp(100, 0, (w + 1) ÷ 1.5)` when
+  `w < 0.5`, and the same with `f` (fraction clamped to 0…1). A plant that lives only under water
+  (dryness damage > 0 and too-dry threshold > 0.95) is not watered: the bot says
+  `dialoggardening.plantnotsubmerged` (30 s per kind). The objective multiplies it by
+  max(1, devotion ÷ 10). The loop's target value is the sum.
+- **Work** every 5 s (first after 5 s; standing still meanwhile). For each plant in slot order the
+  first thing to do:
+  1. dead → `dialoggardening.uproot` (10 s), get the seed item (§11) out of the planter; when the bot
+     has it, the seed is destroyed and the objective is done;
+  2. `w < 0.5` → with something tagged `wateringcan` in the inventory: go to the planter (close
+     enough = 0.8 × reach of the tool, §5.8), say `dialoggardening.waterplant` (120 s), operate the tool on
+     the planter (equipped) until `w > 0.75`; without: `dialoggardening.findwateringcan` (60 s) and get
+     one, then work at once;
+  3. `f < 0.5` → the same with `fertilizer`, `…fertilizeplant`, `…findfertilizer`.
+  Nothing to do → done, but an order for one planter goes on.
+  Lines about a plant have their own interval per seed item; `[plantname]` = the grown plant's name.
+- **Tool on a planter** (§5.8 with these differences): too close is also `|v.x| < 0.2 × reach`; no
+  crouching; the cursor swings over the planter: x = centre + sin(t) × half its width, 10 px above
+  its top; the 45° test does not count. After each use the operation reports "done" unless the
+  planter's **absolute** water (fertilizer) is below the plant's overwater (overfertilized)
+  **fraction** (`growables.md` §25 item 13), so what ends the work is the completion condition above.
+  A bot's spray always reaches the planter it tends (`repair-tool.md` §6.6).
+- Quirk: the priority of a planter is 0 as soon as nothing is below 0.5, and with it that of the loop.
+  So the last thing a bot does ends at about 0.5, not at 0.75, whenever the objectives are sorted.
 
 ## 18. Autonomous objectives and orders
 
@@ -2150,15 +2293,53 @@ None.
 
 ## Implementation status (2026-12-21)
 
+**2026-12-22 (parity audit P1: A2–A6, A11, A12):**
+- §5.5 turrets: `sim/weapons/gunner.rs` (power, ammunition, targets, aim, line of fire) and
+  `objectives/gunnery.rs` (loading, charging, repairing, lines). The creature records of earlier
+  sessions are not saved (`Simulation::set_known_creatures`). Ice spires count as breakable when
+  they damage by touch.
+- §5.6, §7 batteries; §8 rescue (`objectives/rescue.rs`, `characters/health/treatment.rs`):
+  changing the tank happens within reach without a contain child.
+- §13 contain form of get item: the item is **carried to** the container (it was put in from afar
+  before).
+- §14 (`prepare.rs`), §15 and §17.6 (`watch.rs`), §17.3 (`stowing.rs`), §17.4 (`loading.rs`; since 2026-12-22 also the tag
+  conditions of an effect), §17.5 (`scrapping.rs`), §17.7 (`trip.rs`; the missions tell the
+  simulation through `Simulation::forbid_trips` whether trips are too dangerous).
+- §9 `assaultenemy` also looks for enemies in connected submarines of others (`LoopKind::FightIntruders`).
+- §17.8 gardening (`objectives/gardening.rs`, 2026-12-22).
+- §10.8, §10.13: crouching while shooting and to reach somebody who lies.
+Tests: `abyssal-sim/tests/bots.rs`; install `a_gunner_hits_a_monster`,
+`a_doctor_brings_a_crew_member_back` (`tests/ai_install.rs`).
+
+**2026-12-22 (parity audit A7, combat):** `objectives/combat.rs` follows §10.5–§10.13: the weapon
+list with priorities, ammunition, lethality and skills (`sim/ai/arms.rs`), loading from the
+inventory, fetching rounds and weapons (get item with a weapon priority; NPC rounds marked
+`infinite` appear in the inventory), aim, reload and accuracy timers of the human prefab, the 0.2 s
+sight check, melee and ranged rules, no shot through friends, backing off with a good gun, retreat
+to the best hull, swimming away outside, orders to follow or wait kept while fighting, handcuffs
+for outpost guards. Tests `a_bot_loads_its_gun_and_shoots`, `a_bot_does_not_shoot_through_a_friend`,
+`an_unarmed_bot_fetches_a_weapon` (`tests/outpost_npcs.rs`). Not yet: the root-level arrest
+approach and the way back of guards (§10.4), crouching while shooting, loading more than one round
+per check (one round of a stack at a time, repeated by the check). Approximation: a spawned
+oxygen tank or round is the first prefab that fits.
+
+Go-to (§15 of `ai-human.md`), return and swimming: see the S2 note there.
+
+**2026-12-22 (nav terminal):** §5.4 steps 1–4 and 6: taking over a terminal, repair first, skill
+gain, undocking before a departure, the level start / level end / tactical destinations, the
+ice-spire line; the `steer` order stores the sub's position for every option, and its navigation
+options are valid in levels that connect two locations. Not yet: step 5 (sonar report). Install
+test `ordered_pilot_sets_the_destination`.
+
 **2026-12-22 (outpost reactions):** combat has the Arrest mode (§10.1): a stunner is preferred
-(§10.11, simplified to "a stunner wins"), hold fire with the two warnings
+(§10.11), hold fire with the two warnings
 (`dialogarrest.firstwarning`, `dialogarrest.lastwarning`, friendly security only), the arrest
 step of §10.9 when the enemy is knocked down within 100 px (confiscation of illegitimate items
 and, from an offensive enemy, weapons; handcuffs from the enemy's or the bot's inventory worn
 by the enemy; `DialogTargetArrested`), "eliminated" includes handcuffed and knocked down, the
 friendly-outpost cool-down rule and the abandonment of §10.4 (outside / beyond 2000 px, friendly
 NPCs then mark the enemy a criminal), the abort condition and callback of `ai-human.md` §6.3
-(theft arrests). Not yet: spawning handcuffs for guards without them, the root-level arrest
+(theft arrests). Not yet: the root-level arrest
 approach after completion (the arrest step runs from the follow), the criminal mark on
 deselection (applied when a friendly NPC opens fire). Get item (§11.1–§11.2): the item
 access check (`Item.HasAccess`: the item's and its container's ID-card rules), locked
@@ -2174,13 +2355,8 @@ Y-for-X quirk and two uses per tick), repair items (§4; required items fetched 
 get-item, repair started through `repair::ai_start_repair`), operate (§5.1, reactor
 §5.3 power and automatic control without refuelling/repair-first, steering §5.4
 autopilot and maintain position, pump §5.7), pump water (§6), fight intruders (§9)
-and a reduced combat (§10: best held weapon, follow, aim and fire/swing; no weapon →
-retreat in the room), get item and the contain form for welding fuel (§11.1–§11.3,
-§13; searched in one tick without path-checked candidates or spawning). Orders
-without the needed systems (rescue, charge batteries, operate weapons, return,
-cleanup, load/refuel, prepare, deconstruct, gardening, inspect noises, escape
-handcuffs, find thieves, explore outside) create an objective that answers
-`DialogNegative` and dismisses itself. Install tests: `tests/ai_install.rs`
+and combat (§10, see above), get item and the contain form for welding fuel (§11.1–§11.3,
+§13; searched in one tick without path-checked candidates or spawning). Install tests: `tests/ai_install.rs`
 (mechanic welds a bilge breach when ordered, engineer powers up the reactor, idle
 crew).
 
@@ -2196,9 +2372,9 @@ go-tos use the §15.1 close enough (get item: at least 100). Install test
 `bilge_breach_is_welded_without_stalls`: full bilge breach with no level, seeds 5 and 6,
 welded in 11–14 s and no bot standing still on a task for 10 s.
 
-Not yet: rescue and treatment (§8), charge batteries (§7),
-turrets (§5.5), batteries (§5.6), prepare (§14), inspect noises (§15), escape
-handcuffs (§16), cleanup/load (§17), arresting and weapon/ammo seeking.
+**Escape handcuffs done 2026-12-22** (`sim/ai/objectives/escape.rs`, §16): autonomous for the
+`prisoner` job, added at once to terrorists (`missions.md` §7.8). "Interactable" of the held
+cuffs is not tested.
 
 Upkeep fixes (2026-12-21, from the machines audit): repair items skips the repair
 threshold, skill and "repaired by another" tests for an item that already has an objective
@@ -2228,6 +2404,7 @@ item gained the options §12 needs: wear (occupants of the worn slots are moved 
 re-equipped later, `ai-core.md` §3.9), target condition and percentage level, item
 priority, dangerous pressure (step 2 now abandons under unprotected lethal pressure), no
 gear search for the go-to, remove existing for the contain form (empty items are removed
-first, §13). Not yet: stealing rules, spawning for friendly NPCs, prefab `BotPriority`.
+first, §13). Not yet: stealing rules, spawning for friendly NPCs. Prefab `BotPriority` and the
+nested-item rule: done 2026-12-22 (`ItemPrefab::bot_priority`; test `the_crew_says_when_rods_run_low`).
 Open points are listed in `ai-human.md` Implementation status ("Spec questions found while
 implementing").

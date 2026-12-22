@@ -6,15 +6,28 @@
 //! Rules: docs/specs/ai-human.md §13–§15 (idle, find safety, go-to),
 //! docs/specs/ai-objectives.md (task objectives).
 
+pub mod carry;
 pub mod combat;
 pub mod diving;
+pub mod escape;
+pub mod gardening;
 pub mod get_item;
+pub mod go_back;
 pub mod goto;
+pub mod gunnery;
 pub mod idle;
+pub mod loading;
 pub mod loops;
 pub mod operate;
+pub mod prepare;
+pub mod rescue;
 pub mod safety;
+pub mod scrapping;
+pub mod stowing;
+pub mod swim;
 pub mod tasks;
+pub mod trip;
+pub mod watch;
 
 use abyssal_physics::Vec2;
 use bevy_ecs::prelude::{Entity, World};

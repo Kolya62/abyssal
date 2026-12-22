@@ -106,7 +106,8 @@ Path abbreviations used in all parts: `S/` = `Barotrauma/BarotraumaShared/Shared
   (`round-flow.md` §7.3 step 3) hides the overlay; the same input also closes the round
   summary when its continue button is visible. While the game is paused the same rule runs in
   the paused update, except during a level or submarine transition or after game over.
-  There is no close button except the shipyard's (`03` §8.1).
+  There is no close button except the shipyard's (`03` §8.1), and there are **no tab buttons**
+  (checked 2026-12-22): NPCs, the end-round button and the navigation terminal select the tab.
 - **Pause** (single player): the game is paused while the forced map is up, a level
   transition runs, the overlay is shown **on the map tab** and no event conversation is open,
   or a slideshow has not shown its last text. Other tabs do not pause the game (derived;

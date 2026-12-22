@@ -59,7 +59,7 @@ notes = "Entries kept by the manager; UI and saves todo. (spec: events.md §12)"
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/EventManager.cs"
 status = "studying"
 source = "reference"
-notes = "Active/queued events, activation, round-end actions done; set selection, intensity, monster events, history and saves todo. (spec: events.md §3–§8) Abyssal 2026-12-21 (outpost NPCs): round start for outpost levels: settings, round seed, set selection, CreateEvents, outpost trigger events, pending sets with threshold/cooldown (crates/abyssal-sim/src/sim/events/round_start.rs); intensity, crew-away, allowatstart distances, reset time, per-area filters, history and saves not yet."
+notes = "Active/queued events, activation, round-end actions, set selection, level events, history done; network todo. (spec: events.md §3–§8) Abyssal 2026-12-21 (outpost NPCs): round start for outpost levels: settings, round seed, set selection, CreateEvents, outpost trigger events, pending sets with threshold/cooldown (crates/abyssal-sim/src/sim/events/round_start.rs); intensity, crew-away, allowatstart distances, reset time, per-area filters, history and saves not yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/AbandonedOutpostMission.cs"
@@ -71,7 +71,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/CargoMission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-world/src/missions/texts.rs"
+source = "reference"
+notes = "Reward line per crate; no network part. (spec: missions.md §7.3, §9)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/CombatMission.cs"
@@ -79,7 +82,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/CustomMission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-world/src/missions/mod.rs"
+source = "reference"
+notes = "Display state. (spec: missions.md §7.13)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/EliminateTargetsMission.cs"
@@ -87,15 +93,24 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/EndMission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal/src/view/end_scene.rs"
+source = "reference"
+notes = "Camera looks, shake, flashes, sound, the ruin falling into the boss. (spec: missions.md §7.14, level-rendering.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/EscortMission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-world/src/missions/escort.rs"
+source = "reference"
+notes = "Display state; no network part. (spec: missions.md §7.8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/GoToMission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-world/src/missions/mod.rs"
+source = "reference"
+notes = "Display state. (spec: missions.md §7.12)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/MineralMission.cs"
@@ -105,7 +120,10 @@ notes = "Mineral mission resource hooks only; mission spec todo. (spec: docs/spe
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/Mission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-world/src/missions/texts.rs"
+source = "reference"
+notes = "Reward, reputation, message boxes, start message, summary and tab entries (view/tab_campaign.rs); no network part, no HUD icons. (spec: missions.md §6.6, §9)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/MissionMode.cs"
@@ -113,11 +131,17 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/MissionPrefab.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-content/src/missions/prefab.rs"
+source = "reference"
+notes = "Icon, map icon, HUD icon, portraits, music overrides are read; only the icon is drawn. (spec: missions.md §2.7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/MonsterMission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-world/src/missions/monster.rs"
+source = "reference"
+notes = "Display state; no network part. (spec: missions.md §7.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/NestMission.cs"
@@ -125,7 +149,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/SalvageMission.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-world/src/missions/salvage.rs"
+source = "reference"
+notes = "Display state of the playable part. (spec: missions.md §7.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/ScanMission.cs"
@@ -245,7 +272,7 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/ArtifactEvent.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
 notes = "(spec: events.md §10.9)"
 
@@ -306,8 +333,9 @@ notes = "(spec: event-actions.md §9.4)"
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckDifficultyAction.cs"
 status = "studying"
+rust = "crates/abyssal-sim/src/sim/events/actions.rs"
 source = "reference"
-notes = "No level yet: false. (spec: event-actions.md §9.7)"
+notes = "The current level only; other targets false. (spec: event-actions.md §9.7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckFireAction.cs"
@@ -329,15 +357,17 @@ notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §9.10)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckMissionAction.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/events/actions.rs"
 source = "reference"
-notes = "No session missions yet: the null-set rule. (spec: event-actions.md §9.11)"
+notes = "(spec: event-actions.md §9.11)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckMoneyAction.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/events/actions.rs"
 source = "reference"
-notes = "No wallet yet: false. (spec: event-actions.md §9.12)"
+notes = "Single player: the campaign bank. (spec: event-actions.md §9.12)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckObjectiveAction.cs"
@@ -359,9 +389,10 @@ notes = "No cargo manager yet: false. (spec: event-actions.md §9.15)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckReputationAction.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/events/campaign.rs"
 source = "reference"
-notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §9.6)"
+notes = "(spec: event-actions.md §9.6)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckSelectedAction.cs"
@@ -389,9 +420,9 @@ notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §9.19)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckVisibilityAction.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §9.20)"
+notes = "Done (2026-12-22), tests events.rs visibility_checks_tag_who_saw_whom, event_requests.rs prices_of_a_place_change. (spec: event-actions.md §9.20)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/ClearTagAction.cs"
@@ -401,9 +432,10 @@ notes = "(spec: event-actions.md §9.24)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CombatAction.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/events/combat.rs"
 source = "reference"
-notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §10.3)"
+notes = "NPC combat, instigators and reactions; no weapon-seeking exception (no weapon seeking yet). (spec: event-actions.md §10.3, ai-human.md §6.5.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/ConversationAction.cs"
@@ -419,7 +451,7 @@ notes = "(spec: event-actions.md §9.21)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/DamageBeaconStationAction.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
 notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §10.4)"
 
@@ -455,15 +487,17 @@ notes = "Characters only; item speech not modelled. (spec: event-actions.md §10
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/GiveExpAction.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/events/actions.rs"
 source = "reference"
-notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §10.7)"
+notes = "(spec: event-actions.md §10.7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/GiveSkillExpAction.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/events/actions.rs"
 source = "reference"
-notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §10.8)"
+notes = "(spec: event-actions.md §10.8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/GoTo.cs"
@@ -497,9 +531,10 @@ notes = "(spec: event-actions.md §2.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/LayerAction.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/layers.rs"
 source = "reference"
-notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §10.10)"
+notes = "Shake and acceleration (unused by vanilla) ignored. (spec: event-actions.md §10.10)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/MessageBoxAction.cs"
@@ -509,27 +544,31 @@ notes = "Emits client messages; auto-close conditions evaluated by the client. (
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/MissionAction.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-world/src/campaign/mission_action.rs"
 source = "reference"
-notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §8)"
+notes = "Location search from the parent mission too, creating a location, generator, expiry, notification. (spec: event-actions.md §8, missions.md §4.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/MissionStateAction.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-world/src/missions/mod.rs"
 source = "reference"
-notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §10.27)"
+notes = "(spec: event-actions.md §10.27)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/ModifyLocationAction.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-world/src/campaign/event_requests.rs"
 source = "reference"
-notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §10.12)"
+notes = "Hires do not exist yet. (spec: event-actions.md §10.12)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/MoneyAction.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-world/src/campaign/event_requests.rs"
 source = "reference"
-notes = "Parsed; no campaign wallet yet (does nothing). (spec: event-actions.md §10.11)"
+notes = "Single player: the bank. (spec: event-actions.md §10.11)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/NPCChangeTeamAction.cs"
@@ -581,15 +620,17 @@ notes = "(spec: event-actions.md §10.18)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/ReputationAction.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-world/src/campaign/event_requests.rs"
 source = "reference"
-notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §10.19)"
+notes = "(spec: event-actions.md §10.19)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/SetDataAction.cs"
 status = "implemented"
+rust = "crates/abyssal-world/src/campaign/facts.rs"
 source = "reference"
-notes = "Single player; no SETCAMPAIGNMETADATA message, no metadata save yet. (spec: event-actions.md §9.5)"
+notes = "Single player; written to the campaign metadata and its save; no SETCAMPAIGNMETADATA message. (spec: event-actions.md §9.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/SetEventStateAction.cs"
@@ -599,9 +640,9 @@ notes = "Single player. (spec: event-actions.md §10.29)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/SetPriceMultiplierAction.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §10.20) Store target does not affect store prices (healing only). (spec: docs/specs/store.md §4.5)"
+notes = "Done (2026-12-22), tests events.rs visibility_checks_tag_who_saw_whom, event_requests.rs prices_of_a_place_change. (spec: event-actions.md §10.20) Store target does not affect store prices (healing only). (spec: docs/specs/store.md §4.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/SkillCheckAction.cs"
@@ -665,15 +706,17 @@ notes = "Emits client messages. (spec: event-actions.md §11.6)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/UnhideSubmarineEncounterAction.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-world/src/missions/encounter.rs"
 source = "reference"
-notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §10.23)"
+notes = "(spec: event-actions.md §10.23)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/UnlockPathAction.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-world/src/campaign/event_requests.rs"
 source = "reference"
-notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §10.24)"
+notes = "Single player. (spec: event-actions.md §10.24)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/WaitAction.cs"
@@ -701,7 +744,7 @@ notes = "Entries kept by the manager; UI and saves todo. (spec: events.md §12)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventManager.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
 notes = "Active/queued events, activation, round-end actions done; set selection, intensity, monster events, history and saves todo. (spec: events.md §3–§8) Selected-event dictionary slot order, per-area child recursion consequences, intensity exclusions (stayinabyss, pets, < 20). (spec: docs/specs/level-creatures.md §3.9, §3.10, §5) Tutorial event queued, ClearEvents. (spec: docs/specs/tutorial-runtime.md §2.9)"
 
@@ -721,29 +764,39 @@ notes = "(spec: events.md §2.3, §11.1)"
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventSet.cs"
 status = "implemented"
 source = "reference"
-notes = "Set data, identifiers, all-prefab registry; selection for a level not yet. (spec: events.md §2.4–§2.6) Vanilla population layout and scaling. (spec: docs/specs/level-creatures.md §2–§3)"
+notes = "Set data, identifiers, all-prefab registry, selection. (spec: events.md §2.4–§2.6) Vanilla population layout and scaling. (spec: docs/specs/level-creatures.md §2–§3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/MalfunctionEvent.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
 notes = "(spec: events.md §10.10)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/Missions/AbandonedOutpostMission.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: docs/specs/missions.md §7.7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/Missions/AutomaticMission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-world/src/map/automatic.rs"
+source = "reference"
+notes = "Per level and across the map after world steps. (spec: missions.md §4.6)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/Missions/BeaconMission.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: docs/specs/missions.md §7.4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/Missions/CargoMission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-world/src/missions/cargo.rs"
+source = "reference"
+notes = "Planning, reward per crate, spawn with synced draws, delivery. No pending submarine switch. (spec: missions.md §7.3, §6.9)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/Missions/CombatMission.cs"
@@ -751,66 +804,97 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/Missions/CustomMission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-world/src/missions/mod.rs"
+source = "reference"
+notes = "(spec: missions.md §7.13)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/Missions/EliminateTargetsMission.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: docs/specs/missions.md §7.11)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/Missions/EndMission.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: docs/specs/missions.md §7.14)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/Missions/EscortMission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-world/src/missions/escort.rs"
+source = "reference"
+notes = "Passengers, VIP, terrorists, prisoners, name colours; mental states not modelled. (spec: missions.md §7.8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/Missions/GoToMission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-world/src/missions/mod.rs"
+source = "reference"
+notes = "(spec: missions.md §7.12)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/Missions/MineralMission.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
 notes = "Mineral mission resource hooks only; mission spec todo. (spec: docs/specs/level-resources.md §10, §12)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/Missions/Mission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-world/src/missions/mod.rs"
+source = "reference"
+notes = "Instances and map rules in map/missions.rs; start, update, states, end, rewards, actions, path continuation in missions/. Not yet: result conditions of §6.5, talents, Characters children, news crawl on unlock. (spec: missions.md §3, §6)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/Missions/MissionPrefab.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-content/src/missions/prefab.rs"
+source = "reference"
+notes = "Prefab attributes, class resolution, texts, allowed locations; the consistency check is not done. (spec: docs/specs/missions.md §2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/Missions/MonsterMission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-world/src/missions/monster.rs"
+source = "reference"
+notes = "Waves, positions, holding and enabling by distance, sonar markers; server failure conditions not evaluated. (spec: missions.md §7.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/Missions/NestMission.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: docs/specs/missions.md §7.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/Missions/SalvageMission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-world/src/missions/salvage.rs"
+source = "reference"
+notes = "(spec: missions.md §7.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/Missions/ScanMission.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: docs/specs/missions.md §7.10)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/Missions/SubmarineEncounterMission.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: docs/specs/missions.md §7.9)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/MonsterEvent.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Parsed; needs the level. (spec: events.md §10.1–§10.8) Per-area placement summary, ruin LOS exception, swarm per event, last-creature stall. (spec: docs/specs/level-creatures.md §3.4, §4, §6.1, §10)"
+notes = "(spec: events.md §10.1–§10.8) Per-area placement summary, ruin LOS exception, swarm per event, last-creature stall. (spec: docs/specs/level-creatures.md §3.4, §4, §6.1, §10)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/ScriptedEvent.cs"
 status = "implemented"
 source = "reference"
-notes = "Runner, targets, cache, labels; destination requirements and traitor text variables not yet. (spec: events.md §9)"
+notes = "Runner, targets, cache, labels; destination requirements (sim/events/round_start.rs); traitor text variables not yet. (spec: events.md §9)"

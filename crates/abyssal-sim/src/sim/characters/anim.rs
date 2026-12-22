@@ -101,6 +101,27 @@ pub struct LadderGrip {
     pub width: f32,
     /// Height (px), already extended over a stacked ladder (§10 step 4).
     pub height: f32,
+    /// The ladder's submarine.
+    pub sub: Option<usize>,
+}
+
+/// What the controllers need of the items a character holds and uses,
+/// written before the controllers pass.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct InHand {
+    /// Aim is held.
+    pub aim: bool,
+    /// The right and the left hand hold something.
+    pub full: [bool; 2],
+    /// What they hold controls the pose (`controlpose`).
+    pub controls_pose: [bool; 2],
+    /// Where the selected item is (world px).
+    pub used: Option<[f32; 2]>,
+    /// A bunk or chair keeps the pose while an item is selected: no
+    /// standing (§5 step 13).
+    pub seated: bool,
+    /// It holds on to a rope: no running.
+    pub rope: bool,
 }
 
 /// Limb lengths for the IK (§7.3), metres.
@@ -154,6 +175,10 @@ pub struct Animator {
     pub fall_timer: f32,
     /// Use-item timer (s).
     pub use_item_timer: f32,
+    /// `forceslowclimbing`: it climbs at walking speed only.
+    pub slow_climber: bool,
+    /// What the hands reach for this tick (§12.1).
+    pub reach: Option<super::use_item::Reach>,
     /// Flipping is locked until this game time (s, §3.5).
     pub flip_lock_until: f64,
     /// Fish flip timer (§16.6).
@@ -162,8 +187,19 @@ pub struct Animator {
     pub flip_cooldown: f32,
     /// Game time the character was created (fish settle delay, §16.2).
     pub created_at: f64,
-    /// Speed multiplier of the last control update (status-effect hook).
+    /// Speed multiplier of the last control update.
     pub speed_multiplier: f32,
+    /// What effects stacked for it: the greatest above and the smallest
+    /// below 1; the health update adds afflictions and stats.
+    pub speed_stack: [f32; 2],
+    /// Movement penalties of injuries.
+    pub penalties: super::slowdown::Penalties,
+    /// An `invertcontrols` affliction swaps the directions (§4.1).
+    pub inverted: bool,
+    /// Running is banned for this long (s, the `DisableRunning` property).
+    pub no_running: f32,
+    /// Temporary animations (§3.9).
+    pub swaps: super::slowdown::Swaps,
     /// Per-limb "disabled" flags of this tick (§1.7).
     pub disabled: Vec<bool>,
     /// Aiming this tick: set by the held-item placement of the previous
@@ -196,6 +232,8 @@ pub struct Animator {
     /// `CanRunWhileDragging` of this tick (`cpr-and-dragging.md` §1), set by
     /// the interaction stage before the control step reads it.
     pub run_while_dragging: bool,
+    /// Held and used items.
+    pub hand: InHand,
     /// Eating timer of a non-humanoid holder (`animation.md` §16.8).
     pub eat_timer: f32,
     /// The enemy AI's reverse flag (`animation.md` §16.2 step 6,
@@ -225,11 +263,18 @@ impl Default for Animator {
             death_timer: 0.0,
             fall_timer: 0.0,
             use_item_timer: 0.0,
+            slow_climber: false,
+            reach: None,
             flip_lock_until: 0.0,
             flip_timer: 0.0,
             flip_cooldown: 0.0,
             created_at: 0.0,
             speed_multiplier: 1.0,
+            speed_stack: [1.0; 2],
+            penalties: Default::default(),
+            inverted: false,
+            no_running: 0.0,
+            swaps: Default::default(),
             disabled: Vec::new(),
             aiming: false,
             melee_aiming: false,
@@ -244,6 +289,7 @@ impl Default for Animator {
             cpr_pump_timer: 0.0,
             last_revive_time: 0.0,
             run_while_dragging: true,
+            hand: InHand::default(),
             eat_timer: 0.0,
             ai_reverse: false,
             ai_no_flip: false,
@@ -262,6 +308,7 @@ impl Animator {
             crouch: get(AnimationType::Crouch),
             swim_slow: get(AnimationType::SwimSlow),
             swim_fast: get(AnimationType::SwimFast),
+            swaps: super::slowdown::Swaps::new(prefabs.animation_variants(species)),
             created_at: time,
             disabled: vec![false; rd.limbs.len()],
             lengths: measure_lengths(rd),
@@ -335,16 +382,43 @@ impl Animator {
 
     /// The current grounded type, also while swimming (§3.4).
     pub fn grounded_type(&self, humanoid: bool, rd: &Ragdoll) -> AnimationType {
-        if humanoid && self.crouching {
+        if let Some(t) = self.forced {
+            t
+        } else if humanoid && self.crouching {
             AnimationType::Crouch
+        } else if self.moving_fast(rd) {
+            AnimationType::Run
         } else {
-            let avg = (self.speed(AnimationType::Walk) + self.speed(AnimationType::Run)) / 2.0;
-            if rd.target_movement.x.abs() > avg {
-                AnimationType::Run
-            } else {
-                AnimationType::Walk
-            }
+            AnimationType::Walk
         }
+    }
+
+    /// The current swimming type, also out of water (§3.4).
+    pub fn swim_type(&self, rd: &Ragdoll) -> AnimationType {
+        if let Some(t) = self.forced {
+            t
+        } else if self.moving_fast(rd) {
+            AnimationType::SwimFast
+        } else {
+            AnimationType::SwimSlow
+        }
+    }
+
+    /// How much lower a crouching body stands when it does not move (m).
+    pub fn crouch_drop(&self) -> f32 {
+        self.crouch
+            .as_ref()
+            .and_then(|p| match &p.detail {
+                AnimationDetail::HumanoidGrounded(_, h) => h.crouch.as_ref(),
+                _ => None,
+            })
+            .map_or(0.0, |c| c.move_down_amount_when_stationary)
+    }
+
+    /// Aiming for the controllers (§5): with a pose-controlling item, a
+    /// readied melee weapon, or Aim held during a flip lock.
+    pub fn aims(&self, time: f64) -> bool {
+        self.aiming || self.melee_aiming || (self.flip_lock_until > time && self.hand.aim)
     }
 
     /// The current parameters (§3.3).
@@ -982,7 +1056,7 @@ pub fn hand_ik(
             let k = 100.0 * hand_torque * f.mass;
             rotate(solver, f.body, angles.forearm, k, false);
         }
-        hand_target = pose(solver, f.body).angle;
+        hand_target = angles.forearm;
     }
     if omega(solver, hand_limb.body).abs() < max_omega {
         let k = 10.0 * hand_torque * hand_limb.mass;
@@ -1070,7 +1144,7 @@ pub fn fall_prone(solver: &mut Solver, rd: &Ragdoll, anim: &Animator, s: f32, pa
 // ---------------------------------------------------------------------------
 // §3.8 constant torque.
 
-/// Constant torque of limbs that have one (§3.8); blinking is visual.
+/// Constant torque of limbs that have one (§3.8).
 pub fn constant_torque(solver: &mut Solver, ch: &Character, rd: &Ragdoll, anim: &Animator) {
     if ch.incapacitated {
         return;
@@ -1152,17 +1226,22 @@ pub fn player_control(
 ) {
     let mut anim = std::mem::take(&mut rd.anim);
     let axis = |neg: bool, pos: bool| f32::from(u8::from(pos)) - f32::from(u8::from(neg));
-    let raw = Vec2::new(axis(input.left, input.right), axis(input.down, input.up));
-    // §4.3: the crouch input on the ground.
-    if ch.humanoid && rd.on_ground {
-        anim.crouching = input.crouch;
+    let mut raw = Vec2::new(axis(input.left, input.right), axis(input.down, input.up));
+    if anim.inverted {
+        raw = -raw;
     }
-    let can_run =
-        anim.run_while_dragging && !anim.crouching && !anim.moving_backwards(ch.humanoid, rd);
+    // §4.3: the crouch flag follows the key, also in the air.
+    if ch.humanoid {
+        anim.crouching = input.crouch || anim.forced == Some(AnimationType::Crouch);
+    }
+    let can_run = anim.no_running <= 0.0
+        && anim.run_while_dragging
+        && !anim.hand.rope
+        && !anim.penalties.must_walk
+        && !anim.crouching
+        && !anim.moving_backwards(ch.humanoid, rd);
     let run = input.run && anim.forced.is_none() && can_run;
     let speed = anim.current_speed(ch.humanoid, rd, run);
-    // Health movement penalties are a hook (r = 0); the speed multiplier
-    // of status effects too (1).
     let max_reduction = match (ch.humanoid, rd.in_water) {
         (true, false) => 0.8,
         (true, true) | (false, false) => 0.5,
@@ -1172,7 +1251,7 @@ pub fn player_control(
         raw,
         speed,
         rd.in_water,
-        0.0,
+        anim.penalties.reduction,
         max_reduction,
         anim.speed_multiplier,
     );
@@ -1180,9 +1259,12 @@ pub fn player_control(
     // §3.7 facing.
     let facing_free = !anim.state.using_item()
         && anim.state != AnimState::Cpr
-        && rd.on_ground
         && !rd.in_water
-        && !anim.state.climbing();
+        && if anim.state.climbing() {
+            anim.hand.aim
+        } else {
+            rd.on_ground
+        };
     if facing_free && ch.humanoid {
         match cursor {
             Some(c) => {
@@ -1195,7 +1277,7 @@ pub fn player_control(
             // Abyssal's debug control has no cursor: face the horizontal
             // input instead (not the original's rule).
             None => {
-                if raw.x != 0.0 {
+                if raw.x != 0.0 && !anim.state.climbing() {
                     anim.target_dir = sign(raw.x);
                 }
             }
@@ -1246,17 +1328,7 @@ pub fn place_limb(
     angle: f32,
     mask: u32,
 ) {
-    let mut target = position;
-    if len(position - from) > 0.01 {
-        let mut fraction = 1.0f32;
-        solver.ray_cast_filtered(from, position, mask, |_, _, _, f| {
-            fraction = fraction.min(f);
-            f
-        });
-        if fraction < 1.0 {
-            target = from + mul(position - from, 0.9 * fraction);
-        }
-    }
+    let target = reachable(solver, from, position, mask);
     set_pose(solver, limb.body, &mut limb.prev, target, angle);
     if let Some(j) = limb.pull_joint {
         if let Some(anchor) = solver.joint_anchor_b(j) {
@@ -1264,6 +1336,31 @@ pub fn place_limb(
         }
         warn_err("pull joint", solver.set_joint_enabled(j, false));
     }
+}
+
+/// The place on the way from `from` to `position` a limb can be put at.
+pub(crate) fn reachable(solver: &Solver, from: Vec2, position: Vec2, mask: u32) -> Vec2 {
+    if len(position - from) > 0.01 {
+        let fraction = clear_fraction(solver, from, position, mask);
+        if fraction < 1.0 {
+            return from + mul(position - from, 0.9 * fraction);
+        }
+    }
+    position
+}
+
+/// How far (0–1) the way of a placed limb is free of solid bodies; sensors
+/// such as level triggers do not count.
+pub(crate) fn clear_fraction(solver: &Solver, from: Vec2, to: Vec2, mask: u32) -> f32 {
+    let mut fraction = 1.0f32;
+    solver.ray_cast_filtered(from, to, mask, |fh, _, _, f| {
+        if solver.fixture(fh).is_some_and(|x| x.is_sensor()) {
+            return -1.0;
+        }
+        fraction = fraction.min(f);
+        f
+    });
+    fraction
 }
 
 /// The ray mask of the limb placement: walls and level, platforms unless

@@ -1,8 +1,8 @@
 // Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
-//! The Character ("Talents") tab: the stat panel, the talent tree layout
-//! with every talent locked, and the footer.
+//! The Character ("Talents") tab: the stat panel, the layout of the talent
+//! tree and the footer. What they do is in `talents.rs`.
 //! Rules: docs/specs/tab-menu.md §8.
 
 use crate::color::Color;
@@ -10,34 +10,15 @@ use crate::hud::machines::frame::label_value;
 use crate::rect::{Anchor, ScaleBasis};
 use crate::screens::main_menu::MenuTexts;
 use crate::text::Alignment;
-use crate::ui::{Layout, NodeId, StyleRef};
+use crate::ui::{Layout, NodeId, StyleRef, Ui};
 
 use super::build::{gi, plain, text};
 use super::model::{MemberView, SubTreeView, TabMenuModel, TalentView};
 use super::rules;
+use super::talents::{Area, Footer, LOCKED_ICON, Popup, Row, Slot, progress_line, stage_look};
 use super::{Custom, TabMenu};
-
-/// Background colour of a locked option row (§8.3).
-pub const LOCKED_BACKGROUND: Color = Color {
-    r: 48,
-    g: 48,
-    b: 48,
-    a: 255,
-};
-/// The `TalentTreeLocked` corner colour when the style has none (§8.3).
-pub const LOCKED_CORNER: Color = Color {
-    r: 81,
-    g: 81,
-    b: 81,
-    a: 255,
-};
-/// Icon colour of a locked talent (§8.3).
-pub const LOCKED_ICON: Color = Color {
-    r: 100,
-    g: 100,
-    b: 100,
-    a: 225,
-};
+use abyssal_content::jobs::CharacterInfo;
+use abyssal_content::talents::rules::StageState;
 
 impl TabMenu {
     /// The Manage talents button: the holder shows the talent menu of
@@ -76,6 +57,10 @@ impl TabMenu {
         t: &dyn MenuTexts,
     ) {
         self.built.talents_of = who;
+        self.built.talents = None;
+        if let Some(old) = self.built.popups.take() {
+            self.ui.remove(old);
+        }
         let ui = &mut self.ui;
         let bg = ui.frame(
             Some(holder),
@@ -131,7 +116,9 @@ impl TabMenu {
         let footer = ui.group(Some(column), Layout::rel(1.0, 0.07), true, Anchor::TopLeft);
         ui.set_group(footer, 0, 0.01, true);
         ui.recompute();
-        self.stat_panel(stat, m, model, t);
+        let skills = self.stat_panel(stat, m, model, t);
+        let parts = self.footer(footer, m, t);
+        self.built.talents = Some(Area::new(m.id, skills, parts));
         if let (Some(area), Some(tree)) = (area, tree) {
             // The main list content at build (§8.3): 0.9 of the column
             // built from the frame, minus the list padding.
@@ -144,13 +131,25 @@ impl TabMenu {
                 .map_or(10, |s| (s.padding[1] + s.padding[3]) as i32);
             let content_build = (0.9 * column_build as f32) as i32 - pad;
             let campaign = model.mode == super::GameMode::Campaign;
-            self.talent_tree(area, &tree.subtrees, content_build, campaign);
+            let info = m.talents.as_ref().map(|x| &*x.info);
+            self.talent_tree(area, &tree.subtrees, content_build, campaign, info, t);
+            if let Some(a) = &mut self.built.talents {
+                a.node = Some(area);
+                a.tree = Some(tree);
+            }
         }
-        self.footer(footer, m, t);
+        self.ui.recompute();
+        self.talents_built(model, t);
     }
 
-    /// The stat panel (§8.2).
-    fn stat_panel(&mut self, row: NodeId, m: &MemberView, model: &TabMenuModel, t: &dyn MenuTexts) {
+    /// The stat panel (§8.2). Returns the list of skills.
+    fn stat_panel(
+        &mut self,
+        row: NodeId,
+        m: &MemberView,
+        model: &TabMenuModel,
+        t: &dyn MenuTexts,
+    ) -> NodeId {
         let ui = &mut self.ui;
         let portrait = plain(ui, row, Layout::rel(0.25, 1.0));
         let names = ui.group(Some(row), Layout::rel(0.3, 1.0), false, Anchor::TopLeft);
@@ -181,6 +180,8 @@ impl TabMenu {
         if let Some(c) = job_color {
             ui.set_text_color(n, c);
         }
+        // User rule: long names and translations shrink to their column.
+        let mut lines = vec![n];
         if let Some(j) = &m.job {
             let id = text(
                 ui,
@@ -191,10 +192,11 @@ impl TabMenu {
                 "SmallFont",
             );
             ui.set_text_color(id, j.color);
+            lines.push(id);
         }
         if let Some(tr) = &m.trait_name {
             let s = label_value(&t.game("PersonalityTrait"), tr, &model.language);
-            text(
+            let id = text(
                 ui,
                 names,
                 Layout::rel(1.0, 0.0),
@@ -202,7 +204,13 @@ impl TabMenu {
                 Alignment::TOP_LEFT,
                 "SmallFont",
             );
+            lines.push(id);
         }
+        for id in lines {
+            ui.set_auto_scale(id, true, false);
+        }
+        self.extra_talents(names, m, t);
+        let ui = &mut self.ui;
         // Skills (§8.2): the header without a colon, then the list.
         let h = text(
             ui,
@@ -216,7 +224,56 @@ impl TabMenu {
         let list = ui.list_box(Some(skills), Layout::rel(1.0, 1.0), StyleRef::None);
         ui.set_list_selectable(list, false);
         ui.recompute();
+        self.fill_skills(list, m);
+        list
+    }
+
+    /// The learned talents of other trees (§8.2 step 2).
+    fn extra_talents(&mut self, names: NodeId, m: &MemberView, t: &dyn MenuTexts) {
+        let Some(talents) = m.talents.as_ref().filter(|x| !x.extra.is_empty()) else {
+            return;
+        };
+        let ui = &mut self.ui;
+        plain(ui, names, Layout::rel(1.0, 0.01));
+        let group = ui.group(
+            Some(names),
+            Layout::rel(1.0, 0.55),
+            false,
+            Anchor::TopCenter,
+        );
+        let head = text(
+            ui,
+            group,
+            Layout::rel(1.0, 0.3),
+            &t.game("talentmenu.extratalents"),
+            Alignment::TOP_LEFT,
+            "SubHeadingFont",
+        );
+        ui.set_auto_scale(head, true, true);
+        let row = ui.group(Some(group), Layout::rel(0.9, 0.7), true, Anchor::TopLeft);
+        ui.recompute();
+        let green =
+            crate::hud::character::paint::named(&self.ui, "gui.Green", Color::rgba(0, 255, 0, 255));
+        // The icons shrink to the row's width instead of being scrolled.
+        let r = self.ui.rect(row);
+        let side = r.h.min(r.w / talents.extra.len().max(1) as i32);
+        for talent in &talents.extra {
+            let ui = &mut self.ui;
+            let cell = ui.frame(Some(row), Layout::abs(side, side), StyleRef::None);
+            ui.set_rich_tooltip(cell, Some(talent_tooltip(talent, Some(&talents.info), t)));
+            if let Some(icon) = talent.icon.clone() {
+                self.add_custom(cell, Custom::Icon { icon, color: green });
+            }
+        }
+    }
+
+    /// The skill list (§8.2), new after every change of the talents.
+    pub(super) fn fill_skills(&mut self, list: NodeId, m: &MemberView) {
+        let ui = &mut self.ui;
         let content = ui.list_content(list);
+        for old in ui.children(content) {
+            ui.remove(old);
+        }
         let mut names_ids = Vec::new();
         let green =
             crate::hud::character::paint::named(ui, "gui.Green", Color::rgba(0, 255, 0, 255));
@@ -236,7 +293,7 @@ impl TabMenu {
             let nh = ui.fit_text_height(name);
             ui.set_abs_size(r, [lw, nh]);
             ui.set_focusable(r, true);
-            text(
+            let level = text(
                 ui,
                 r,
                 Layout::rel(0.15, 1.0),
@@ -244,6 +301,10 @@ impl TabMenu {
                 Alignment::TOP_RIGHT,
                 "Font",
             );
+            // The number may use the empty space to its left.
+            let mut padding = ui.text_padding(level);
+            padding[0] = 0.0;
+            ui.set_text_padding(level, padding);
             if let Some(d) = rules::character_skill_change(s.level, s.effective) {
                 let c = text(
                     ui,
@@ -262,13 +323,15 @@ impl TabMenu {
         crate::hud::machines::frame::normalize(ui, &names_ids);
     }
 
-    /// The talent tree layout, every talent locked (§8.3, D3).
+    /// The talent tree layout (§8.3).
     fn talent_tree(
         &mut self,
         area: NodeId,
         subtrees: &[SubTreeView],
         content_build_h: i32,
         campaign: bool,
+        info: Option<&CharacterInfo>,
+        t: &dyn MenuTexts,
     ) {
         let ui = &mut self.ui;
         let list = ui.list_box(Some(area), Layout::rel(1.0, 1.0), StyleRef::Default);
@@ -302,8 +365,8 @@ impl TabMenu {
                 Anchor::TopCenter,
             );
             ui.set_fixed_size(group, true);
-            for stage in &p.stages {
-                self.option_row(group, cr.w, row_h, stage);
+            for i in 0..p.stages.len() {
+                self.option_row(group, cr.w, row_h, (p, i), info, t);
             }
         }
         if specs.is_empty() {
@@ -364,16 +427,25 @@ impl TabMenu {
             );
             ui.set_focusable(n, false);
             names.push(n);
-            for stage in &s.stages {
-                self.option_row(col, col_w, row_h, stage);
+            for i in 0..s.stages.len() {
+                self.option_row(col, col_w, row_h, (s, i), info, t);
             }
         }
         self.ui.recompute();
         crate::hud::machines::frame::normalize(&mut self.ui, &names);
     }
 
-    /// One option row, locked (§8.3).
-    fn option_row(&mut self, parent: NodeId, w: i32, h: i32, stage: &[TalentView]) {
+    /// One option row (§8.3): a stage of a sub-tree.
+    fn option_row(
+        &mut self,
+        parent: NodeId,
+        w: i32,
+        h: i32,
+        (subtree, stage): (&SubTreeView, usize),
+        info: Option<&CharacterInfo>,
+        t: &dyn MenuTexts,
+    ) {
+        let (corner_style, back) = stage_look(StageState::Locked);
         let ui = &mut self.ui;
         let row = plain(ui, parent, Layout::abs(w, h));
         ui.set_fixed_size(row, true);
@@ -383,34 +455,29 @@ impl TabMenu {
             Layout::abs(w - m8, h - m8).anchor(Anchor::Center),
             StyleRef::Named("TalentBackground"),
         );
-        ui.set_color(bg, LOCKED_BACKGROUND);
+        ui.set_color(bg, back);
         ui.set_focusable(bg, false);
         let glow = ui.frame(
             Some(bg),
             Layout::rel(1.0, 1.0),
             StyleRef::Named("TalentBackgroundGlow"),
         );
+        ui.set_focusable(glow, false);
         ui.set_visible(glow, false);
         // The corner icon: 0.2 of the row height (max 16), its offset
-        // (size / 2) mirrored inward from the bottom-right corner; every
-        // row is locked with 0 points (padlock, (81, 81, 81)).
+        // (size / 2) mirrored inward from the bottom-right corner.
         let side = ((0.2 * h as f32) as i32).min(16);
-        let corner = ui.image(
+        let corner = ui.custom(
             Some(row),
             Layout::rel(0.2, 0.2)
                 .basis(ScaleBasis::BothHeight)
                 .limits([0, 0], [16, 16])
                 .anchor(Anchor::BottomRight)
                 .offset(side / 2, side / 2),
-            StyleRef::Named("TalentTreeLocked"),
         );
-        let lock = ui
-            .resources()
-            .styles
-            .style("TalentTreeLocked")
-            .map_or(LOCKED_CORNER, |s| s.color);
-        ui.set_color(corner, lock);
-        ui.set_focusable(corner, false);
+        self.built
+            .custom
+            .insert(corner, Custom::Style(corner_style));
         // The centre group holds one stretching horizontal group; the
         // slots share its width equally, each icon a height-sized square
         // centred in its slot.
@@ -420,69 +487,134 @@ impl TabMenu {
             false,
             Anchor::CenterLeft,
         );
-        let slots = ui.group(
-            Some(centre),
-            Layout::rel(1.0, 1.0),
-            true,
-            Anchor::CenterLeft,
-        );
-        ui.set_group(slots, 0, 0.0, true);
-        let mut icons = Vec::new();
-        for talent in stage {
-            let slot = plain(ui, slots, Layout::rel(1.0, 1.0));
-            let square = plain(
-                ui,
-                slot,
-                Layout::rel(1.0, 1.0)
-                    .basis(ScaleBasis::BothHeight)
-                    .anchor(Anchor::Center),
-            );
-            let b = ui.button(
-                Some(square),
-                Layout::rel(1.0, 1.0),
-                "",
-                Alignment::CENTER,
-                StyleRef::None,
-            );
-            ui.set_rich_tooltip(b, Some(talent_tooltip(talent)));
-            icons.push((b, talent.icon.clone()));
-        }
-        for (b, icon) in icons {
-            match icon {
-                Some(icon) => {
-                    self.add_custom(
-                        b,
-                        Custom::Icon {
-                            icon,
-                            color: LOCKED_ICON,
-                        },
-                    );
-                }
-                None => {
-                    let ui = &mut self.ui;
-                    let q = text(
-                        ui,
-                        b,
-                        Layout::rel(1.0, 1.0),
-                        "???",
-                        Alignment::CENTER,
-                        "LargeFont",
-                    );
-                    let red = crate::hud::character::paint::named(
-                        ui,
-                        "gui.Red",
-                        Color::rgba(255, 0, 0, 255),
-                    );
-                    ui.set_text_color(q, red);
-                    ui.set_focusable(q, false);
-                }
+        let slots = stretching(ui, centre);
+        let index = self.built.talents.as_mut().map_or(0, |a| {
+            a.rows.push(Row {
+                subtree: subtree.identifier.clone(),
+                stage,
+                background: bg,
+                glow,
+                corner,
+            });
+            a.rows.len() - 1
+        });
+        for talent in &subtree.stages[stage] {
+            self.talent_button(slots, index, talent, info, t);
+            if let Some(members) = &talent.showcase {
+                let size = [
+                    ((w - m8) as f32 / 3.0 * (members.len() as f32 - 1.0)) as i32,
+                    h - m8,
+                ];
+                self.showcase_popup(size, index, talent, members, info, t);
             }
         }
     }
 
-    /// The footer (§8.4): experience, talent points, Reset and Apply
-    /// (disabled: nothing can be selected while every talent is locked).
-    fn footer(&mut self, footer: NodeId, m: &MemberView, t: &dyn MenuTexts) {
+    /// The hidden popup of a showcase (§8.3 "Slot order").
+    fn showcase_popup(
+        &mut self,
+        size: [i32; 2],
+        row: usize,
+        showcase: &TalentView,
+        members: &[TalentView],
+        info: Option<&CharacterInfo>,
+        t: &dyn MenuTexts,
+    ) {
+        let root = match self.built.popups {
+            Some(r) => r,
+            None => {
+                let r = self.ui.canvas();
+                self.built.popups = Some(r);
+                r
+            }
+        };
+        let ui = &mut self.ui;
+        let frame = ui.frame(
+            Some(root),
+            Layout::abs(size[0], size[1]),
+            StyleRef::Named("GUIToolTip"),
+        );
+        let centre = ui.group(
+            Some(frame),
+            Layout::rel(0.9, 0.7).anchor(Anchor::Center),
+            false,
+            Anchor::CenterLeft,
+        );
+        let slots = stretching(ui, centre);
+        for talent in members {
+            self.talent_button(slots, row, talent, info, t);
+        }
+        self.ui.recompute();
+        self.ui.set_visible(frame, false);
+        if let Some(a) = &mut self.built.talents {
+            a.popups.push(Popup::new(&showcase.identifier, frame));
+        }
+    }
+
+    /// A talent's slot, button and icon.
+    fn talent_button(
+        &mut self,
+        slots: NodeId,
+        row: usize,
+        talent: &TalentView,
+        info: Option<&CharacterInfo>,
+        t: &dyn MenuTexts,
+    ) {
+        let ui = &mut self.ui;
+        let slot = plain(ui, slots, Layout::rel(1.0, 1.0));
+        let square = plain(
+            ui,
+            slot,
+            Layout::rel(1.0, 1.0)
+                .basis(ScaleBasis::BothHeight)
+                .anchor(Anchor::Center),
+        );
+        let button = ui.button(
+            Some(square),
+            Layout::rel(1.0, 1.0),
+            "",
+            Alignment::CENTER,
+            StyleRef::None,
+        );
+        ui.set_rich_tooltip(button, Some(talent_tooltip(talent, info, t)));
+        ui.set_enabled(button, info.is_some());
+        let icon = match talent.icon.clone() {
+            Some(icon) => Some(self.add_custom(
+                button,
+                Custom::Talent {
+                    icon,
+                    color: LOCKED_ICON,
+                    button,
+                },
+            )),
+            None => {
+                let q = text(
+                    ui,
+                    button,
+                    Layout::rel(1.0, 1.0),
+                    "???",
+                    Alignment::CENTER,
+                    "LargeFont",
+                );
+                let red =
+                    crate::hud::character::paint::named(ui, "gui.Red", Color::rgba(255, 0, 0, 255));
+                ui.set_text_color(q, red);
+                ui.set_focusable(q, false);
+                None
+            }
+        };
+        if let Some(a) = &mut self.built.talents {
+            a.slots.push(Slot {
+                button,
+                icon,
+                row,
+                talent: talent.clone(),
+            });
+        }
+    }
+
+    /// The footer (§8.4): experience, talent points, Reset and Apply.
+    fn footer(&mut self, footer: NodeId, m: &MemberView, t: &dyn MenuTexts) -> Footer {
         let ui = &mut self.ui;
         let exp = ui.group(Some(footer), Layout::rel(0.59, 1.0), false, Anchor::TopLeft);
         let reset = ui.button(
@@ -503,8 +635,9 @@ impl TabMenu {
         ui.set_enabled(apply, false);
         let bar = ui.frame(Some(exp), Layout::rel(1.0, 0.5), StyleRef::None);
         ui.set_tooltip(bar, Some(t.game("experiencetooltip")));
-        let (exp_text, fill) = rules::experience_text(m.experience);
-        self.add_custom(bar, Custom::Progress { value: fill });
+        let info = m.talents.as_ref().map(|x| &x.info);
+        let (exp_text, fill) = rules::experience_text(info.map_or(0, |i| i.experience));
+        let progress = self.add_custom(bar, Custom::Progress { value: fill });
         let ui = &mut self.ui;
         let et = text(
             ui,
@@ -515,9 +648,7 @@ impl TabMenu {
             "Font",
         );
         ui.set_focusable(et, false);
-        let points = t
-            .game("talentmenu.points")
-            .replace("[amount]", &m.talent_points.to_string());
+        let points = t.game("talentmenu.points").replace("[amount]", "0");
         let pt = text(
             ui,
             exp,
@@ -529,15 +660,40 @@ impl TabMenu {
         ui.set_auto_scale(pt, false, true);
         ui.recompute();
         crate::hud::machines::frame::normalize(ui, &[reset, apply]);
+        Footer {
+            bar: progress,
+            experience: et,
+            points: pt,
+            reset,
+            apply,
+            refund: false,
+        }
     }
 }
 
+/// A horizontal group that shares the whole of its parent.
+fn stretching(ui: &mut Ui, parent: NodeId) -> NodeId {
+    let id = ui.group(
+        Some(parent),
+        Layout::rel(1.0, 1.0),
+        true,
+        Anchor::CenterLeft,
+    );
+    ui.set_group(id, 0, 0.0, true);
+    id
+}
+
 /// A talent's tool tip (§8.3), as rich text: the name in white, a blank
-/// line, the description with the "%" colour extension.
-pub(crate) fn talent_tooltip(t: &TalentView) -> String {
+/// line, the description with the "%" colour extension, the progress.
+pub(crate) fn talent_tooltip(
+    talent: &TalentView,
+    info: Option<&CharacterInfo>,
+    t: &dyn MenuTexts,
+) -> String {
     format!(
-        "‖color:#FFFFFFFF‖{}‖color:end‖\n\n{}",
-        t.name,
-        crate::text::extend_color_to_percent_signs(&t.description)
+        "‖color:#FFFFFFFF‖{}‖color:end‖\n\n{}{}",
+        talent.name,
+        crate::text::extend_color_to_percent_signs(&talent.description),
+        progress_line(talent, info, t)
     )
 }

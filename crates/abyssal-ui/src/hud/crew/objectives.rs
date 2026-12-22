@@ -64,7 +64,7 @@ pub struct Segment {
     /// Seconds since removal started (fade-out), if removing.
     pub removing: Option<f32>,
     /// Flash colour and time left.
-    pub flash: Option<(Color, f32)>,
+    pub flash: Option<f32>,
     /// A message-box segment: its row reopens the box when clicked
     /// (§2.2, `MessageBoxAction` with `objectivetag`).
     pub message_box: bool,
@@ -100,6 +100,13 @@ impl ObjectiveList {
     /// Clears the list (round start, §2.3).
     pub fn reset(&mut self) {
         self.segments.clear();
+    }
+
+    /// Nothing is left to do: every objective is completed or cannot be.
+    pub fn all_done(&self) -> bool {
+        self.segments
+            .iter()
+            .all(|s| s.completed || !s.can_complete || s.removing.is_some())
     }
 
     /// `Add` (§2.1): a sub-objective goes after its parent and the
@@ -166,7 +173,7 @@ impl ObjectiveList {
         s.completed = true;
         if s.mark != Mark::Completed {
             s.mark = Mark::Completed;
-            s.flash = Some((Color::rgba(0, 255, 0, 255), FLASH_TIME));
+            s.flash = Some(FLASH_TIME);
         }
         true
     }
@@ -179,7 +186,7 @@ impl ObjectiveList {
         s.completed = true;
         if s.mark != Mark::Failed {
             s.mark = Mark::Failed;
-            s.flash = Some((Color::rgba(255, 0, 0, 255), FLASH_TIME));
+            s.flash = Some(FLASH_TIME);
         }
         true
     }
@@ -261,11 +268,11 @@ impl ObjectiveList {
             if r.failed && s.mark != Mark::Failed {
                 s.completed = true;
                 s.mark = Mark::Failed;
-                s.flash = Some((Color::rgba(255, 0, 0, 255), FLASH_TIME));
+                s.flash = Some(FLASH_TIME);
             } else if r.completed && !r.failed && s.mark == Mark::Incomplete {
                 s.completed = true;
                 s.mark = Mark::Completed;
-                s.flash = Some((Color::rgba(0, 255, 0, 255), FLASH_TIME));
+                s.flash = Some(FLASH_TIME);
             }
             if r.removing {
                 s.removing = Some(0.0);
@@ -299,10 +306,10 @@ impl ObjectiveList {
             if let Some(t) = &mut s.removing {
                 *t += dt;
             }
-            if let Some((_, t)) = &mut s.flash {
+            if let Some(t) = &mut s.flash {
                 *t -= dt;
             }
-            if s.flash.is_some_and(|(_, t)| t <= 0.0) {
+            if s.flash.is_some_and(|t| t <= 0.0) {
                 s.flash = None;
             }
         }
@@ -374,8 +381,13 @@ impl ObjectiveList {
                 .map_or(1.0, |r| 1.0 - (r / SLIDE_TIME).clamp(0.0, 1.0));
             let text = Rect::new(text.x + slide, text.y, text.w, text.h);
             let icon = Rect::new(icon.x + slide, icon.y, icon.w, icon.h);
-            if let Some((c, left)) = seg.flash {
-                let mut f = c;
+            if let Some(left) = seg.flash {
+                let slot = if seg.mark == Mark::Failed {
+                    "Red"
+                } else {
+                    "Green"
+                };
+                let mut f = ui.resources().styles.color(slot).unwrap_or(Color::WHITE);
                 f.a = (255.0 * (left / FLASH_TIME).clamp(0.0, 1.0) * 0.5) as u8;
                 list.rect(
                     Rect::new(icon.x, text.y, text.right() - icon.x, text.h).to_f32(),

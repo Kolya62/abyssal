@@ -142,7 +142,8 @@ fn comma_untrimmed(el: &Element, name: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn parse_item(el: &Element) -> NpcItem {
+/// Reads an `item` entry with its child items.
+pub fn parse_item(el: &Element) -> NpcItem {
     NpcItem {
         identifier: el.attr("identifier").unwrap_or("").trim().to_owned(),
         amount: i(el, "amount", 1),

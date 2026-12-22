@@ -20,10 +20,11 @@ use abyssal_physics::Vec2;
 use bevy_ecs::prelude::{Entity, IntoScheduleConfigs, Query, ResMut, Resource, World as EcsWorld};
 use bevy_ecs::schedule::Schedule;
 
+use super::autopilot::{self, FollowInput, SubMotion};
 use super::engine::EngineState;
 use super::reactor::{self, FuelItem, ReactorState};
 use super::sonar::{SonarState, TRANSDUCER_DATA, TransducerState};
-use super::steering::{self, SteeringState, fixed4};
+use super::steering::{self, Destination, SteeringState, fixed4};
 use crate::entities::{EntityKind, Item};
 use crate::sim::inventory::Inventories;
 use crate::sim::power::math::trunc_i32;
@@ -146,6 +147,40 @@ pub struct SteeringSnapshot {
     pub autopilot: bool,
     /// Position to maintain (world px).
     pub position: Option<[f32; 2]>,
+    /// The selected destination.
+    pub destination: Destination,
+}
+
+/// What a steering component saves of the autopilot (`engine-steering.md`
+/// §7: instance values, each written only when true).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SteeringSave {
+    /// Game id of the nav terminal.
+    pub id: EntityId,
+    /// `AutoPilot`.
+    pub autopilot: bool,
+    /// The selected destination.
+    pub destination: Destination,
+}
+
+impl SteeringSave {
+    /// The saved attributes in the original's order with their values;
+    /// false ones are left out of the element. `AutoPilot` comes last, which
+    /// the load order relies on (§15).
+    pub fn attributes(&self) -> [(&'static str, bool); 4] {
+        [
+            ("MaintainPos", self.destination == Destination::Maintain),
+            (
+                "LevelStartSelected",
+                self.destination == Destination::LevelStart,
+            ),
+            (
+                "LevelEndSelected",
+                self.destination == Destination::LevelEnd,
+            ),
+            ("AutoPilot", self.autopilot),
+        ]
+    }
 }
 
 fn now(world: &EcsWorld) -> f64 {
@@ -593,6 +628,7 @@ fn update_reactor_dt(world: &mut EcsWorld, e: Entity, item: Option<usize>, dt: f
         return;
     }
     let output = -info.consumption;
+    release_ai_user(world, e);
     // §4.1 steps 1–6.
     let (loss, available) = {
         let Some(mut r) = world.get_mut::<ReactorState>(e) else {
@@ -666,9 +702,11 @@ fn update_reactor_dt(world: &mut EcsWorld, e: Entity, item: Option<usize>, dt: f
     let ratio = world
         .get::<ItemCondition>(e)
         .map_or(0.0, ItemCondition::ratio);
+    let invulnerable = world
+        .get::<crate::sim::repair::Durability>(e)
+        .is_some_and(|d| d.invulnerable);
     let (meltdown, fire) = match world.get_mut::<ReactorState>(e) {
-        // `InvulnerableToDamage` is not loaded yet: never invulnerable.
-        Some(mut r) => r.failure_timers(dt, ratio, false),
+        Some(mut r) => r.failure_timers(dt, ratio, invulnerable),
         None => return,
     };
     if meltdown {
@@ -687,6 +725,61 @@ fn update_reactor_dt(world: &mut EcsWorld, e: Entity, item: Option<usize>, dt: f
     if let Some(mut r) = world.get_mut::<ReactorState>(e) {
         r.available_fuel = 0.0;
     }
+}
+
+/// §4.1 step 2: the bot at the controls turned to something else, though it
+/// could still reach them.
+fn release_ai_user(world: &mut EcsWorld, e: Entity) {
+    use crate::sim::interaction::{Interactor, reach};
+    let Some(user) = world.get::<ReactorState>(e).and_then(ReactorState::ai_user) else {
+        return;
+    };
+    if world
+        .get::<Interactor>(user)
+        .is_some_and(|i| i.selected == Some(e))
+    {
+        return;
+    }
+    let reaches = {
+        let spaces = reach::Spaces::capture(world);
+        reach::who(world, user, &spaces)
+            .is_some_and(|who| reach::can_interact_with(world, &who, e, &spaces, true).is_some())
+    };
+    if reaches && let Some(mut r) = world.get_mut::<ReactorState>(e) {
+        r.release_ai();
+    }
+}
+
+/// How well `user` can run the reactor `e`: its own skill requirement only,
+/// at most 1 (`reactor.md` §2.3).
+pub fn reactor_success(world: &EcsWorld, e: Entity, user: Entity) -> f32 {
+    world.get::<ReactorState>(e).map_or(0.0, |r| {
+        crate::sim::weapons::degree_of_success(world, e, r.component, Some(user)).min(1.0)
+    })
+}
+
+/// A bot at the controls of reactor `e` (`reactor.md` §11), after its
+/// upkeep; that a player holds the controls is the caller's business.
+/// Returns whether the job is done.
+pub fn operate_reactor(
+    world: &mut EcsWorld,
+    e: Entity,
+    user: Entity,
+    job: reactor::ReactorJob,
+    override_control: bool,
+) -> bool {
+    let (Some(id), Some(component)) = (
+        world.get::<GameId>(e).map(|g| g.0),
+        world.get::<ReactorState>(e).map(|r| r.component),
+    ) else {
+        return false;
+    };
+    let success = reactor_success(world, e, user);
+    let (output, load) =
+        device_info(world, id, component).map_or((0.0, 0.0), |d| (-d.consumption, d.load));
+    world
+        .get_mut::<ReactorState>(e)
+        .is_some_and(|mut r| r.ai_operate(user, success, job, override_control, output, load))
 }
 
 /// Meltdown (§8.2) as the authority.
@@ -785,6 +878,7 @@ fn update_engine(world: &mut EcsWorld, e: Entity) {
             .apply_submarine_force(sub, Vec2::new(force[0], force[1]));
     }
     if hit && let (Some(range), Some(p)) = (range, position) {
+        super::propeller::strike(world, e, [p[0] + offset[0], p[1] + offset[1]], range);
         world
             .resource_mut::<MachineEvents>()
             .0
@@ -861,7 +955,7 @@ fn update_steering(world: &mut EcsWorld, e: Entity, item: Option<usize>) {
             && let Some((pos, _)) = sub_state
         {
             s.refresh_pending = false;
-            if s.maintain_pos && s.position.is_some() {
+            if s.maintain_pos() && s.position.is_some() {
                 s.position = Some(pos);
             }
         }
@@ -874,10 +968,17 @@ fn update_steering(world: &mut EcsWorld, e: Entity, item: Option<usize>) {
     if info.voltage < info.min_voltage {
         return;
     }
-    let user_alive = world
-        .get::<SteeringState>(e)
-        .and_then(|s| s.user)
-        .map(|u| world.get_entity(u).is_ok());
+    let user = world.get::<SteeringState>(e).and_then(|s| s.user);
+    let user_alive = user.map(|u| world.get_entity(u).is_ok());
+    // Step 6: the pilot's skill, while the terminal (or an item it is
+    // linked to) is selected.
+    let selection = user.and_then(|u| selected_item(world, u));
+    let u = match (user, selection, controlled) {
+        (Some(user), Some(item), Some(_)) if item == e || linked(world, e, item) => {
+            crate::sim::info::skill_level(world, user, "helm") / 100.0
+        }
+        _ => 0.0,
+    };
     let flipped = false;
     let (vx, vy, sender) = {
         let Some(mut s) = world.get_mut::<SteeringState>(e) else {
@@ -887,56 +988,41 @@ fn update_steering(world: &mut EcsWorld, e: Entity, item: Option<usize>) {
         if user_alive == Some(false) {
             s.user = None;
         }
-        // Step 6: users do not select items yet, so u = 0.
-        let u = 0.0;
-        // Step 7 (AI ramming needs the crew AI).
-        if s.autopilot() {
-            if !s.velocity_in_active(now)
-                && let Some((pos, vel)) = sub_state
-            {
-                // Without a level there is no path: only maintain position.
-                s.maintain_step(pos, vel);
+        // Step 7.
+        let ramming = sub_state.is_some_and(|(pos, vel)| s.ram_step(dt, pos, vel));
+        let mut manual = false;
+        if !ramming {
+            if s.autopilot() {
+                // `velocity_in` overrides the autopilot and its throttle.
+                if !s.velocity_in_active(now) {
+                    if let Some((pos, vel)) = sub_state {
+                        if s.position.is_some() {
+                            s.maintain_step(pos, vel);
+                        } else {
+                            follow_path(world, e, pos, vel);
+                        }
+                    }
+                    if let Some(mut s) = world.get_mut::<SteeringState>(e) {
+                        s.throttle_cap(u, sub_state.map(|(_, v)| v));
+                    }
+                }
+            } else {
+                manual = true;
             }
-            s.throttle_cap(u, sub_state.map(|(_, v)| v));
-        } else {
+        }
+        // Manual steering skill gain for a user that has the terminal
+        // itself selected.
+        if manual && selection == Some(e) {
+            steering_skill_gain(world, e);
+        }
+        let Some(mut s) = world.get_mut::<SteeringState>(e) else {
+            return;
+        };
+        if manual {
             s.manual_step(dt);
         }
         (s.velocity_x_out(flipped), s.velocity_y_out(), s.user)
     };
-    // Manual steering skill gain (`engine-steering.md` §8 step 7, character
-    // spec): helm, while the sub moves and is not docked to a static body
-    // in a campaign.
-    let manual = world
-        .get::<SteeringState>(e)
-        .is_some_and(|s| !s.autopilot());
-    if manual
-        && let (Some(u), Some((_, vel)), Some(sub)) = (sender, sub_state, controlled)
-        && vel[0] * vel[0] + vel[1] * vel[1] >= 0.01
-        && world.get::<crate::sim::info::Info>(u).is_some()
-    {
-        let campaign = world
-            .get_resource::<crate::sim::npcs::NpcState>()
-            .is_some_and(|n| n.campaign);
-        let docked_static = campaign
-            && world
-                .get_resource::<crate::sim::docking::DockedSubs>()
-                .is_some_and(|d| !d.docked_to(sub).is_empty());
-        if !docked_static {
-            let target = (vx * vx + vy * vy).sqrt();
-            let g = crate::sim::info::skills::site_gain(
-                world,
-                abyssal_content::jobs::settings::GainKind::Steering,
-            ) * (target / 100.0).clamp(0.0, 1.0)
-                * dt;
-            crate::sim::info::skills::apply_skill_gain(
-                world,
-                u,
-                "helm",
-                g,
-                abyssal_content::jobs::info::DEFAULT_MAX_GAIN,
-            );
-        }
-    }
     // Step 8: signals.
     send(world, item, "velocity_x_out", float_text(vx), sender);
     send(world, item, "velocity_y_out", float_text(vy), sender);
@@ -945,11 +1031,128 @@ fn update_steering(world: &mut EcsWorld, e: Entity, item: Option<usize>) {
     };
     let v = steering::current_velocity(vel);
     let centre = transducer_centre(world, e).unwrap_or(sub_pos);
-    let p = steering::current_position(centre);
+    let depth = world
+        .get_resource::<crate::sim::level::LevelState>()
+        .map(|l| l.info.real_world_depth(centre[1]));
+    let p = steering::current_position(centre, depth);
     send(world, item, "current_velocity_x", fixed4(v[0]), sender);
     send(world, item, "current_velocity_y", fixed4(v[1]), sender);
     send(world, item, "current_position_x", fixed4(p[0]), sender);
     send(world, item, "current_position_y", fixed4(p[1]), sender);
+    // Step 9: the tactical pilot has left.
+    let left = world.get::<SteeringState>(e).is_some_and(|s| s.tactical()) && selection != Some(e);
+    if left {
+        if let Some(mut s) = world.get_mut::<SteeringState>(e) {
+            s.ram_timer = 0.0;
+            s.set_maintain_position();
+        }
+        refresh_steering(world, e);
+    }
+}
+
+/// The item character `c` has selected.
+fn selected_item(world: &EcsWorld, c: Entity) -> Option<Entity> {
+    world
+        .get::<crate::sim::interaction::Interactor>(c)?
+        .selected
+}
+
+fn linked(world: &EcsWorld, a: Entity, b: Entity) -> bool {
+    world
+        .get_resource::<super::ItemLinks>()
+        .is_some_and(|l| l.of(a).contains(&b))
+}
+
+/// Path following (`engine-steering.md` §9.2) of terminal `e` for its
+/// controlled sub at `pos` (px) moving at `vel` (m/s).
+fn follow_path(world: &mut EcsWorld, e: Entity, pos: [f32; 2], vel: [f32; 2]) {
+    let own = world.get::<SubIndex>(e).map(|s| s.0);
+    let Some((controlled, tactical, to_end)) = world.get::<SteeringState>(e).and_then(|s| {
+        Some((
+            s.controlled_sub?,
+            s.tactical_target.filter(|_| s.tactical()),
+            s.level_end_selected(),
+        ))
+    }) else {
+        return;
+    };
+    autopilot::ensure_graph(world);
+    let size = world
+        .resource::<Physics>()
+        .0
+        .submarine_borders(controlled)
+        .map_or([0.0; 2], |b| [b.w as f32, b.h as f32]);
+    // The navigation state leaves the component while the world is read.
+    let Some(mut nav) = world
+        .get_mut::<SteeringState>(e)
+        .map(|mut s| std::mem::take(&mut s.nav))
+    else {
+        return;
+    };
+    let wanted = autopilot::follow(
+        world,
+        &mut nav,
+        &FollowInput {
+            controlled,
+            own,
+            motion: SubMotion {
+                position: pos,
+                velocity: vel,
+                size,
+            },
+            tactical,
+            to_end,
+            dt: STEP,
+        },
+    );
+    if let Some(mut s) = world.get_mut::<SteeringState>(e) {
+        s.nav = nav;
+        if let Some(w) = wanted {
+            s.follow_step(w);
+        }
+    }
+}
+
+/// The `helm` gain of the terminal's user (`engine-steering.md` §12): while
+/// the sub moves and is not docked to a static body in a campaign.
+pub(crate) fn steering_skill_gain(world: &mut EcsWorld, e: Entity) {
+    let Some((user, sub, target)) = world.get::<SteeringState>(e).and_then(|s| {
+        let v = s.target_velocity();
+        Some((s.user?, s.controlled_sub?, v[0].hypot(v[1])))
+    }) else {
+        return;
+    };
+    let v = sub_velocity(world, sub);
+    if v[0] * v[0] + v[1] * v[1] < 0.01 || world.get::<crate::sim::info::Info>(user).is_none() {
+        return;
+    }
+    let campaign = world
+        .get_resource::<crate::sim::npcs::NpcState>()
+        .is_some_and(|n| n.campaign);
+    let docked_static = campaign
+        && world
+            .get_resource::<crate::sim::docking::DockedSubs>()
+            .is_some_and(|d| {
+                let physics = &world.resource::<Physics>().0;
+                d.docked_to(sub)
+                    .iter()
+                    .any(|&o| !physics.submarine_dynamic(o))
+            });
+    if docked_static {
+        return;
+    }
+    let g = crate::sim::info::skills::site_gain(
+        world,
+        abyssal_content::jobs::settings::GainKind::Steering,
+    ) * (target / 100.0).clamp(0.0, 1.0)
+        * STEP;
+    crate::sim::info::skills::apply_skill_gain(
+        world,
+        user,
+        "helm",
+        g,
+        abyssal_content::jobs::info::DEFAULT_MAX_GAIN,
+    );
 }
 
 /// Mean world position of the connected transducers when the sonar
@@ -1174,6 +1377,7 @@ pub fn steering_snapshots(world: &EcsWorld) -> Vec<SteeringSnapshot> {
                 target_velocity: s.target_velocity(),
                 autopilot: s.autopilot(),
                 position: s.position,
+                destination: s.destination(),
             })
         })
         .collect()
@@ -1199,7 +1403,7 @@ pub fn handles_kind(kind: PoweredKind) -> bool {
 /// update and one automatic control step at speed 100, each with dt = 1/6 s,
 /// restoring the available fuel after each round. No power phase runs in
 /// between, so load and consumption keep their values.
-fn power_up_immediately(world: &mut EcsWorld, e: Entity) {
+pub(crate) fn power_up_immediately(world: &mut EcsWorld, e: Entity) {
     const ROUNDS: usize = 100;
     const DT: f32 = 1.0 / 6.0;
     const SPEED: f32 = 100.0;
@@ -1330,6 +1534,92 @@ impl Simulation {
         true
     }
 
+    /// Clicks a destination box of item `id` (`engine-steering.md` §7.4);
+    /// `user` operates the terminal from now on.
+    pub fn select_destination(
+        &mut self,
+        id: EntityId,
+        destination: Destination,
+        user: Option<EntityId>,
+    ) -> bool {
+        let user = user.and_then(|u| self.machine_entity(u));
+        let Some(e) = self.machine_entity(id) else {
+            return false;
+        };
+        let Some(mut s) = self.world.get_mut::<SteeringState>(e) else {
+            return false;
+        };
+        if s.destination() != destination {
+            s.select(destination);
+            s.user = user;
+        }
+        refresh_steering(&mut self.world, e);
+        true
+    }
+
+    /// The saved autopilot state of every steering component.
+    pub fn steering_saves(&self) -> Vec<SteeringSave> {
+        steering_snapshots(&self.world)
+            .into_iter()
+            .map(|s| SteeringSave {
+                id: s.id,
+                autopilot: s.autopilot,
+                destination: s.destination,
+            })
+            .collect()
+    }
+
+    /// "Enable maintain position" of submarine `sub` (`engine-steering.md`
+    /// §12, round start): every terminal of the sub that does not mostly
+    /// control engines and pumps of other subs holds the sub's position.
+    /// Returns how many do.
+    pub fn enable_maintain_position(&mut self, sub: usize) -> usize {
+        let items: Vec<Entity> = self
+            .world
+            .resource::<EntityOrder>()
+            .items
+            .iter()
+            .copied()
+            .filter(|&e| {
+                self.world.get::<SteeringState>(e).is_some()
+                    && self.world.get::<SubIndex>(e).is_some_and(|s| s.0 == sub)
+            })
+            .collect();
+        let position = sub_world_position(&self.world, sub);
+        let mut n = 0;
+        for e in items {
+            let Some(machines) = connected_machines(&self.world, e) else {
+                continue;
+            };
+            let elsewhere = machines
+                .iter()
+                .filter(|&&m| self.world.get::<SubIndex>(m).map(|s| s.0) != Some(sub))
+                .count();
+            if elsewhere > machines.len() / 2 {
+                continue;
+            }
+            if let Some(mut s) = self.world.get_mut::<SteeringState>(e) {
+                s.hold(position);
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Length (px) of the waypoint path between two world positions, `None`
+    /// without one (the sonar's marker distances, `sonar-level-content.md`
+    /// §8.8).
+    pub fn waypoint_distance(&mut self, from: [f32; 2], to: [f32; 2]) -> Option<f32> {
+        autopilot::path_length(&mut self.world, from, to)
+    }
+
+    /// The path of terminal `id`'s autopilot: the world position of every
+    /// node and the index of the current one.
+    pub fn autopilot_path(&self, id: EntityId) -> Option<(Vec<[f32; 2]>, usize)> {
+        let path = self.steering(id)?.nav.path.as_ref()?;
+        Some((autopilot::path_points(&self.world, path), path.index))
+    }
+
     /// The sonar of item `id`.
     pub fn sonar(&self, id: EntityId) -> Option<&SonarState> {
         self.world.get::<SonarState>(self.machine_entity(id)?)
@@ -1348,6 +1638,45 @@ impl Simulation {
     }
 }
 
+/// AI hook (`engine-steering.md` §12): a new `steer` order makes the
+/// terminal's own sub's position the one to maintain.
+pub(crate) fn hold_own_sub(world: &mut EcsWorld, e: Entity) {
+    let position = world
+        .get::<SubIndex>(e)
+        .map(|s| sub_world_position(world, s.0));
+    if let Some(mut s) = world.get_mut::<SteeringState>(e) {
+        s.position = position;
+    }
+}
+
+/// AI hook (`ai-objectives.md` §5.4): undocks the ports the terminal
+/// controls (`1` on `toggle_docking`) when one of them is docked. The ports
+/// are collected once (`engine-steering.md` §11).
+pub(crate) fn undock_for_departure(world: &mut EcsWorld, e: Entity) {
+    let Some(state) = world.get::<SteeringState>(e) else {
+        return;
+    };
+    let sources = match &state.docking_sources {
+        Some(s) => s.clone(),
+        None => {
+            let s = crate::sim::docking::docking_sources(world, e);
+            if let Some(mut state) = world.get_mut::<SteeringState>(e) {
+                state.docking_sources = Some(s.clone());
+            }
+            s
+        }
+    };
+    let docked = sources.iter().any(|&p| {
+        world
+            .get::<crate::sim::docking::DockingPort>(p)
+            .is_some_and(|d| d.docked)
+    });
+    if docked && let Some(id) = world.get::<GameId>(e).map(|g| g.0) {
+        let item = world.resource::<PowerNet>().item_index(id);
+        send(world, item, "toggle_docking", "1".to_owned(), None);
+    }
+}
+
 /// AI hook (`ai-objectives.md` §5.4): after the autopilot setter asked for
 /// it, takes the position to maintain from the controlled sub.
 pub(crate) fn refresh_steering(world: &mut EcsWorld, e: Entity) {
@@ -1357,6 +1686,81 @@ pub(crate) fn refresh_steering(world: &mut EcsWorld, e: Entity) {
     {
         refresh_position(world, e);
     }
+}
+
+/// The engines and pumps reachable from the item's non-power connections
+/// (`engine-steering.md` §12): along wires and through the paired signal
+/// connections of the items between, in both directions; one entry per
+/// starting connection that reaches a machine. `None` without connections.
+fn connected_machines(world: &EcsWorld, e: Entity) -> Option<Vec<Entity>> {
+    connected_items(world, e, &|item| {
+        world.get::<EngineState>(item).is_some() || world.get::<super::PumpState>(item).is_some()
+    })
+}
+
+/// The wanted items reachable like that.
+pub(crate) fn connected_items(
+    world: &EcsWorld,
+    e: Entity,
+    wanted: &dyn Fn(Entity) -> bool,
+) -> Option<Vec<Entity>> {
+    /// Connections a signal passes between inside an item.
+    const PAIRS: [(&str, &str); 8] = [
+        ("power_in", "power_out"),
+        ("signal_in1", "signal_out1"),
+        ("signal_in2", "signal_out2"),
+        ("signal_in3", "signal_out3"),
+        ("signal_in4", "signal_out4"),
+        ("signal_in", "signal_out"),
+        ("signal_in1", "signal_out"),
+        ("signal_in2", "signal_out"),
+    ];
+    let net = world.resource::<PowerNet>();
+    let id = world.get::<GameId>(e)?.0;
+    let starts = net.items().get(net.item_index(id)?)?.connections.clone();
+    if starts.is_empty() {
+        return None;
+    }
+    let mut out = Vec::new();
+    for start in starts {
+        let conn = |c: power::ConnId| net.connections().get(c.0 as usize);
+        if conn(start).is_none_or(|c| c.is_power) {
+            continue;
+        }
+        let mut seen = std::collections::HashSet::from([start]);
+        let mut found: Vec<Entity> = Vec::new();
+        let mut stack = vec![start];
+        while let Some(c) = stack.pop() {
+            for (far, owner) in net.far_ends(c) {
+                let Some(item) = net.items().get(owner).map(|i| i.entity) else {
+                    continue;
+                };
+                if wanted(item) && !found.contains(&item) {
+                    found.push(item);
+                }
+                if seen.insert(far) {
+                    stack.push(far);
+                }
+            }
+            let Some(own) = conn(c) else { continue };
+            for (a, b) in PAIRS {
+                let other = if own.name == a {
+                    b
+                } else if own.name == b {
+                    a
+                } else {
+                    continue;
+                };
+                if let Some(o) = net.item_connection_named(own.item, other)
+                    && seen.insert(o)
+                {
+                    stack.push(o);
+                }
+            }
+        }
+        out.extend(found);
+    }
+    Some(out)
 }
 
 /// "Connected to a friendly outpost" (`reactor.md` §5): an outpost level,

@@ -1266,5 +1266,16 @@ the position `B`.
 2026-12-21: `<LevelResource>` is a component (removed from the content loader's
 not-a-component list), so the 35 vanilla resource items have the original's component
 indices (test `prefabs::item::tests::level_resource_is_a_component`); saved `<LevelResource>`
-elements now match it by name instead of being kept as unknown elements. Its behaviour
-(§2.4, §9) is not implemented yet.
+elements now match it by name instead of being kept as unknown elements.
+
+2026-12-22: placement (§3–§8, stage 22) in `crates/abyssal-world/src/level/resources.rs`: path
+points, clusters, abyss clusters, plants, piezo crystals, item creation with ids outside every
+submarine. The component (§2.4, §9) and the open level's items in
+`crates/abyssal-sim/src/sim/level_items.rs`: attached until cut or detached, tool triggers,
+falling from destroyed walls, moving between the water and submarines (`item_bodies.rs`).
+Scanner (§11): `Simulation::mineral_clusters`, drawn by `view/machines.rs`. For missions (§10):
+the clusters of mineral missions are placed by `crates/abyssal-world/src/missions/mineral.rs`
+(`missions.md` §7.6).
+Tests: `level/resources.rs`, `level/resources_tests.rs`, `sim/level_items.rs`; install test
+`resources_follow_the_tables`. An item that falls into a hull's water makes a wave
+(`item_bodies.rs`). Not yet: §12 network.

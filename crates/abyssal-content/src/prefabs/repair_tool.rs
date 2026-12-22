@@ -239,6 +239,24 @@ pub struct QualityStat {
     pub value: f32,
 }
 
+/// The `<QualityStat>`s of an item's components.
+pub fn quality_stats(components: &[super::item::ComponentDef]) -> Vec<QualityStat> {
+    components
+        .iter()
+        .filter(|c| c.name.eq_ignore_ascii_case("quality"))
+        .flat_map(|c| &c.element.children)
+        .filter(|s| {
+            ["qualitystat", "stattype", "statvalue"]
+                .iter()
+                .any(|n| s.is(n))
+        })
+        .map(|s| QualityStat {
+            stat: s.attr("stattype").unwrap_or("").trim().to_ascii_lowercase(),
+            value: f32_or(s, "value", 0.0),
+        })
+        .collect()
+}
+
 /// The repair tools of an item prefab and what they need besides.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RepairToolDefs {
@@ -267,15 +285,9 @@ impl RepairToolDefs {
                 let mut def = RepairToolDef::parse(&c.element, k, &mut defs.errors);
                 def.in_engine = in_engine.iter().any(|e| **e == c.element);
                 defs.tools.push(def);
-            } else if name == "quality" {
-                for s in c.element.children.iter().filter(|x| x.is("qualitystat")) {
-                    defs.quality.push(QualityStat {
-                        stat: s.attr("stattype").unwrap_or("").trim().to_ascii_lowercase(),
-                        value: f32_or(s, "value", 0.0),
-                    });
-                }
             }
         }
+        defs.quality = quality_stats(&prefab.components);
         defs
     }
 

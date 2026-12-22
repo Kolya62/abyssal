@@ -930,7 +930,8 @@ of signal control (§2.9.2, §2.9.6 #4).
 ### 6.5 Docking button and nudges (hooks)
 
 - Docking button (no controlled character → nothing): if any mission forbids undocking →
-  message box `undockingdisabledbymission`. In a campaign: undocking from the outpost of
+  message box `undockingdisabledbymission` (never in a campaign: the only class with such a
+  rule, the abandoned outpost, asks for it in the mission mode only). In a campaign: undocking from the outpost of
   an outpost level → (unfinished objectives → yes/no prompt
   `CampaignExitTutorialOutpostPrompt`) → subs-left-behind check (main sub would be left →
   message `leavesubbehind.cantleavemainsub` under title `exitlocation`; others → yes/no
@@ -938,8 +939,17 @@ of signal control (§2.9.2, §2.9.6 #4).
   `campaignundockprompt` with "leave location" (opens the campaign map; disabled when
   leaving is disallowed) and "undock"; the prompt closes itself if the port gets undocked.
   Docking to the level's start/end outpost when allowed → optional leave-subs-behind
-  prompt (`enterlocation`). All other cases: send the docking signal. Campaign flows are
-  hooks for the campaign spec.
+  prompt (`enterlocation` with the outpost's submarine name as `[locationname]`). All other cases:
+  send the docking signal. Details: "undocking from the outpost" = the terminal's ports
+  include one docked to an outpost submarine; "unfinished objectives" = an objective of the list
+  (`objectives-hud.md`) that can be completed and is not; the subs left behind are those of the
+  **terminal's** submarine (`round-flow.md` §7.4); `[locationname]` of `exitlocation` = the
+  level's start location, else `unknown`; the undock prompt has no header, its buttons are
+  `campaignundockprompt.leavelocation` and `campaignundockprompt.undock`, and undocking another
+  submarine than the main one (a shuttle) sends the signal without a prompt. "Docking to the
+  outpost when allowed" = not in an outpost level, docking mode, an undocked source port, the
+  target port in the level's start or end outpost, and the controlled character in the
+  terminal's submarine or one docked to it.
 - Sending the docking signal: single player → `1` on `toggle_docking` with the controlled
   character as sender; multiplayer client → client event with "docking pressed"
   (`engine-steering.md` §14).
@@ -1143,8 +1153,9 @@ view half-width (so a drag that started inside keeps steering out to the edge).
    4. A sub without an outline (no hulls) draws nothing. Otherwise the display offset is
    reset.
 7. Directional sector lines (two lines from the centre at ±15° of the ping direction,
-   length R, XNA LightCyan × 0.2 × v, width 3), v = 1 when directional and active, else a
-   fade timer.
+   length R, XNA LightCyan × 0.2, width 3), only when directional and active. (The original
+   also has a fade timer for them, but nothing starts it in this version, so they vanish at
+   once.)
 8. `ScreenOverlay` sprite.
 9. If s ≤ 0.5: signal warning text (`SonarNoSignal` in XNA Red when s ≤ 0, else
    `SonarSignalWeak` in XNA Orange), visible; **stop** (no markers). Else hide it.
@@ -1358,14 +1369,17 @@ the sub's walls only**: rooms (hulls), gaps, items and doors contribute nothing.
   marks every 0.1 × zoom along the centre line (±3 px across, width 3). Ready: a pulsing
   cross at the ports' midpoint (half-length sin(5 t) × 0.75 R, XNA Green × 0.8, width 3).
   Not ready: two lines at ±0.75 sector, length centre length ÷ cos(0.75 sector), XNA Green
-  × 0.8 if inside the tolerance or the approach angle is within that sector, else XNA Red
-  × 0.8.
+  × 0.8. (The original has an XNA Red variant for an approach outside the sector, but the
+  sector is always built around the current direction between the ports, so the test can
+  never fail and red never shows. Nothing is drawn when the ports' centres coincide.)
 - Every docking port (not above the level, not hidden, in a sub, not a wreck; shown if
   its sub shows sonar markers, or is the sonar's sub, an outpost or a beacon; enemy-team
   ports hidden unless friendly NPC, respawn shuttle, outpost or beacon; outpost-internal
-  docked pairs hidden) within R: a line through the port along its axis (half length =
-  port size × display scale, extended by zoom px): black × s × 0.5 width int(5 zoom), then
-  XNA Green × s width int(2.5 zoom).
+  docked pairs hidden) within R: a line through the port **across** its docking direction,
+  i.e. along the hatch: upright for a port that docks sideways (`IsHorizontal`; half length =
+  the item's height × display scale), flat for one that docks up or down (half length = the
+  item's width × display scale). First black × s × 0.5 with both ends extended by zoom px,
+  width int(5 zoom), then XNA Green × s, width int(2.5 zoom).
 
 ### 7.8 Markers
 
@@ -2117,8 +2131,7 @@ Navigation terminal and sonar (2026-12-20; `hud/machines/steering.rs`, `sonar.rs
 
 Sonar/steering not yet: docking ports and the docking indicator (§7.7), markers (§7.8,
 no AI targets with sonar labels, no other subs or level in the level-less view), the
-level hooks of §7.9, items outside hulls as blips (prefab sonar size is not loaded), other
-subs' wall blips, passive pings (no AI targets with sound ranges yet), long-range blips,
+level hooks of §7.9, items outside hulls as blips (prefab sonar size is not loaded),
 pressure and ice-spire warnings (need a level), the client network (§6.7, §7.2
 multiplayer).
 
@@ -2161,6 +2174,26 @@ Visible; test `point_blip_worked_examples`). The rules were:
      visible by the §7.6 rule (inventory, holdable or container visibility; annulus only;
      offset of length `sonarsize`; fade clamp(size, 0.1, p); scale clamp(0.1 × size,
      0.1, 10)).
+
+Autopilot controls (2026-12-22, `engine-steering.md` §7.4): the three destination boxes with
+the location names (current and selected location at the round's start; the `play --level`
+test round, which has no locations, shows "Start" and "End"), one group (a click on the
+selected box only makes the tick sound), the destination tip, the ice-spire warning, the
+nudge buttons, the docking-mode shift of the position to maintain, mouse clicks in the view
+moving the position only without a level destination, the real-world depth in the status box,
+and the start and end location markers (§7.8, `sonar-level-content.md` §8.2, §8.8). Tests:
+`destination_boxes_and_sounds`, `nudge_buttons_move_the_position`,
+`view_clicks_keep_the_level_destination`, `markers_are_placed_and_faded`; ignored install test
+`autopilot_texts_fit_in_every_language` (en/ru/de, 1920×1080 and 1280×720, a long location
+name). Not checked on screen.
+
+Docking on the sonar (2026-12-22, user report): §7.7 in full (port strips, docking indicator),
+the display offset of §7.1, the docking zoom steps of §7.9 and the markers of other submarines
+(§7.8). The visibility rules are in `sim/docking/mod.rs` (`sonar_ports`, `sonar_marked_subs`),
+the drawing in `hud/machines/sonar.rs` (`port_strip`, `docking_lines`). A linked submarine
+counts as a shuttle (the file's `Shuttle` tag is not loaded). Tests: `shown_docking_ports`,
+`docking_port_strips`, `docking_indicator_lines`, `docking_zoom_steps`. Mission markers come
+from `Simulation::mission_markers`. Not yet in §7.8: AI targets, caves, mineral clusters. Not checked on screen.
 
 Not yet: the in-world battery charge indicator (§9.5), screenshot parity against the
 original (§19.2), other resolutions. The repair interface (§14) is done (`repair.md`

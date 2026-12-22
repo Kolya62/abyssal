@@ -1,0 +1,26 @@
+# Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+# SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+#
+# The comments are the launcher's `app-tagline` (i18n/<lang>/launcher.ftl).
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Abyssal
+Comment=Reimplementation of the Barotrauma engine
+Comment[de]=Neuimplementierung der Barotrauma-Engine
+Comment[es]=Reimplementación del motor de Barotrauma
+Comment[es_MX]=Reimplementación del motor de Barotrauma
+Comment[fr]=Réimplémentation du moteur de Barotrauma
+Comment[ja]=Barotrauma エンジンの再実装
+Comment[ko]=Barotrauma 엔진 재구현
+Comment[pl]=Nowa implementacja silnika Barotrauma
+Comment[pt_BR]=Reimplementação do motor de Barotrauma
+Comment[ru]=Замена движка Barotrauma
+Comment[tr]=Barotrauma motorunun yeniden uygulaması
+Comment[zh_CN]=Barotrauma 引擎的重新实现
+Comment[zh_TW]=Barotrauma 引擎的重新實作
+Exec=abyssal
+Icon=abyssal
+Terminal=false
+Categories=Game;Simulation;
+StartupWMClass=abyssal

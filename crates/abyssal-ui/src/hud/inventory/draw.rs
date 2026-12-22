@@ -11,7 +11,7 @@ use std::sync::Arc;
 use abyssal_content::prefabs::inventory::slot;
 
 use super::layout::{CharLayout, inflate, int, offset};
-use super::model::{HudCharacter, HudContainer, HudModel, HudTexts, Icon, ItemId};
+use super::model::{HudCharacter, HudContainer, HudModel, HudTexts, Icon, ItemId, ItemMark};
 use super::{ButtonState, InventoryHud, SlotRef, gradient, layout};
 use crate::color::Color;
 use crate::draw::{DrawCmd, TextureKey, UiDrawList};
@@ -23,6 +23,8 @@ use crate::ui::{TooltipPlacement, Ui};
 // Matches original behaviour: fixed sprites of `InventoryUIAtlas.png`
 // (inventory-hud.md §2.1, §5.7, §6.4).
 pub(super) const SLOT_SOURCE: [f32; 4] = [10.0, 6.0, 119.0, 120.0];
+/// The small slot of the atlas.
+pub const SMALL_SLOT: [f32; 4] = [10.0, 6.0, 119.0, 120.0];
 const HOTKEY_SOURCE: [f32; 4] = [258.0, 7.0, 120.0, 120.0];
 const EQUIP_X: f32 = 550.0;
 const EQUIP_SIZE: [f32; 2] = [87.0, 16.0];
@@ -105,6 +107,13 @@ pub(super) fn nine_slice(
     paint::draw_ui_sprite(list, sprite, rect, color, &language, slice, ui.textures());
 }
 
+/// Draws the `UIGlow` sprite over a rectangle.
+pub(crate) fn glow(ui: &mut Ui, list: &mut UiDrawList, rect: Rect, color: Color) {
+    if let Some(s) = ui.resources().styles.sprite("UIGlow").cloned() {
+        nine_slice(ui, list, &s, rect, color);
+    }
+}
+
 fn text(
     ui: &mut Ui,
     list: &mut UiDrawList,
@@ -163,6 +172,11 @@ struct SlotDraw<'a> {
     item_inventory: bool,
 }
 
+/// What the crew is told about the first item of a slot.
+fn first_mark(model: &HudModel, items: &[ItemId]) -> Option<ItemMark> {
+    model.items.get(items.first()?)?.mark
+}
+
 impl InventoryHud {
     /// Draws the interface: character inventories, the container window
     /// and the front layer (§7). Applies a pending layout change after the
@@ -197,6 +211,77 @@ impl InventoryHud {
             self.draw_character(ui, model, texts, list, &view, chr, false);
         }
         self.apply_layout(Self::wanted_layout(model));
+    }
+
+    /// The slots of the open prosthesis panel, over the health window
+    /// (`character-hud.md` §7.3).
+    pub fn draw_health_panel(&mut self, ui: &mut Ui, model: &HudModel, list: &mut UiDrawList) {
+        for (view, chr) in [
+            (self.own.clone(), model.own.as_ref()),
+            (self.grabbed.clone(), model.grabbed.as_ref()),
+        ] {
+            let (Some(view), Some(chr)) = (view, chr) else {
+                continue;
+            };
+            let Some(panel) = model
+                .health_panel
+                .as_ref()
+                .filter(|p| p.owner == view.owner && view.panel.is_some())
+            else {
+                continue;
+            };
+            for (i, &t) in view.types.iter().enumerate() {
+                if view.hidden.get(i).copied().unwrap_or(true) || !layout::is_health(t) {
+                    continue;
+                }
+                let s = SlotRef {
+                    inv: view.inv,
+                    slot: i,
+                };
+                let items = chr.slots.get(i).map_or(&[][..], Vec::as_slice);
+                let dragged = !items.is_empty() && items.iter().all(|x| self.dragged.contains(x));
+                let rect = view.geoms[i].rect;
+                let d = SlotDraw {
+                    s,
+                    rect,
+                    dir: view.dirs[i],
+                    items,
+                    locked: chr.locked,
+                    greyed: false,
+                    draw_item: !dragged || self.hovered.contains(&s),
+                    hotkey: None,
+                    slot_icon: None,
+                    own_character: false,
+                    item_inventory: false,
+                };
+                self.draw_slot(ui, model, list, &d);
+                let c = rect.center();
+                let centre = [c[0] as f32, c[1] as f32];
+                let fit = |i: &Icon| (rect.w as f32 / i.source[2]).min(rect.h as f32 / i.source[3]);
+                if t == slot::HEALTH_INTERFACE
+                    && let Some(icon) = &panel.overlay
+                {
+                    icon_at(
+                        list,
+                        icon,
+                        centre,
+                        fit(icon),
+                        Color::rgba(128, 128, 128, 255),
+                    );
+                }
+                if let Some(name) = slot_type_name(t)
+                    && let Some(sprite) =
+                        style_sprite(ui, &format!("InventorySlot.{name}"), State::None)
+                    && let Some(icon) = style_icon(ui, &sprite, [0.5, 0.5])
+                {
+                    let scale = fit(&icon) * 0.6;
+                    icon_at(list, &icon, centre, scale, Color::WHITE.mul_alpha(0.5));
+                }
+                if chr.intact_limbs & t != 0 {
+                    list.rect(rect.to_f32(), Color::BLACK.mul_alpha(0.65).to_f32());
+                }
+            }
+        }
     }
 
     /// §7 step 2: the container window and the containers inside machine
@@ -302,9 +387,10 @@ impl InventoryHud {
                 layout::union(a, view.geoms[i].interact)
             }));
         }
-        // Second pass: limb and hand icons, equip buttons (§6.2–§6.4).
+        // Second pass: limb and hand icons, equip buttons (§6.2–§6.4). The
+        // health window covers those of its slots.
         for i in 0..view.geoms.len() {
-            if view.hidden.get(i).copied().unwrap_or(true) {
+            if view.hidden.get(i).copied().unwrap_or(true) || layout::is_health(view.types[i]) {
                 continue;
             }
             let rect = view.geoms[i].rect;
@@ -559,13 +645,17 @@ impl InventoryHud {
                 }
                 // The wobble of a highlight (§5.2) needs rotated quads; the
                 // UI draw list has none, so the icon stays upright.
-                icon_at(
-                    list,
-                    icon,
-                    [pos[0] + 2.0, pos[1] + 2.0],
-                    scale,
-                    Color::BLACK.mul_alpha(0.6),
-                );
+                if x.dimmed {
+                    color = color.lerp(Color::TRANSPARENT, 0.5);
+                } else {
+                    icon_at(
+                        list,
+                        icon,
+                        [pos[0] + 2.0, pos[1] + 2.0],
+                        scale,
+                        Color::BLACK.mul_alpha(0.6),
+                    );
+                }
                 icon_at(list, icon, pos, scale, color);
             }
             // Stack count (§5.4).
@@ -597,6 +687,34 @@ impl InventoryHud {
                 text(ui, list, "SmallFont", &s, at, Color::WHITE, 1.0);
             }
         }
+        // Told to be left alone or taken apart (§5.6 steps 1–2).
+        if let Some(mark) = first_mark(model, d.items) {
+            if let Some((icon, color)) = &model.marks[mark as usize] {
+                let (at, size) = self.order_mark(r);
+                let hovered = self.on_side_icon(self.order_mark(r));
+                let color = if hovered {
+                    color.lerp(Color::WHITE, 0.5)
+                } else {
+                    *color
+                };
+                icon_at(list, icon, at, size / icon.source[2], color);
+            }
+        }
+        // Stolen (§5.6 step 3): a red hand on the left.
+        else if d
+            .items
+            .iter()
+            .any(|i| model.items.get(i).is_some_and(|x| x.illegitimate))
+            && let Some(sprite) = style_sprite(ui, "InventorySlot.LeftHand", State::None)
+            && let Some(icon) = style_icon(ui, &sprite, [0.5, 0.5])
+        {
+            let (at, size) = self.stolen_icon(r);
+            let mut color = named_color(ui, "Red", Color::rgba(255, 0, 0, 255));
+            if self.on_side_icon(self.stolen_icon(r)) {
+                color = color.lerp(Color::WHITE, 0.5);
+            }
+            icon_at(list, &icon, at, size / icon.source[2], color);
+        }
         // Hotkey (§5.7).
         if d.own_character
             && !d.locked
@@ -619,6 +737,41 @@ impl InventoryHud {
                 text(ui, list, "HotkeyFont", name, at, Color::BLACK, self.m.a);
             }
         }
+    }
+
+    /// Centre and size of the icon of a stolen item in slot `r` (§5.6).
+    pub(super) fn stolen_icon(&self, r: Rect) -> ([f32; 2], f32) {
+        let size = 25.0 * self.m.g;
+        let at = [r.x as f32 + 0.2 * size, r.bottom() as f32 - 1.2 * size];
+        (at, size)
+    }
+
+    /// Centre and size of the icon of an order about the item in slot `r`.
+    pub(super) fn order_mark(&self, r: Rect) -> ([f32; 2], f32) {
+        let size = 25.0 * self.m.g;
+        let at = [
+            r.right() as f32 - 0.2 * size,
+            r.bottom() as f32 - 1.2 * size,
+        ];
+        (at, size)
+    }
+
+    /// The order the icon under the mouse in slot `s` offers.
+    pub(super) fn offered_order(
+        &self,
+        model: &HudModel,
+        s: SlotRef,
+    ) -> Option<(ItemId, &'static str)> {
+        let items = self.slot_items(model, s);
+        let mark = first_mark(model, items)?;
+        let r = self.slot_rect(s)?;
+        self.on_side_icon(self.order_mark(r))
+            .then(|| Some((*items.first()?, mark.undo())))?
+    }
+
+    fn on_side_icon(&self, ([x, y], size): ([f32; 2], f32)) -> bool {
+        let d = [self.mouse[0] - x, self.mouse[1] - y];
+        d[0].hypot(d[1]) < size / 2.0
     }
 
     fn slot_limit_of(&self, model: &HudModel, s: SlotRef) -> i32 {
@@ -970,7 +1123,21 @@ impl InventoryHud {
             && self.dragged.is_empty()
             && let Some(rect) = self.slot_rect(sel.slot)
         {
-            let tip = self.slot_tooltip(model, texts, sel.slot);
+            let items = self.slot_items(model, sel.slot);
+            let about = match first_mark(model, items) {
+                Some(m) => self
+                    .on_side_icon(self.order_mark(rect))
+                    .then(|| m.tooltip()),
+                None => (self.on_side_icon(self.stolen_icon(rect))
+                    && items
+                        .iter()
+                        .any(|i| model.items.get(i).is_some_and(|x| x.illegitimate)))
+                .then_some("tooltip.stolenitem"),
+            };
+            let tip = match about.and_then(|k| texts.text(k)) {
+                Some(t) => t,
+                None => self.slot_tooltip(model, texts, sel.slot),
+            };
             if !tip.trim().is_empty() {
                 ui.draw_tooltip_at(list, rect, &tip, TooltipPlacement::BottomRight);
             }
@@ -1072,7 +1239,20 @@ impl InventoryHud {
         let green = Color::rgba(144, 238, 144, 255);
         let red = named_color(ui, "Red", Color::rgba(245, 105, 105, 255));
         let to_world = !model.has_selected_item && !model.health_window_open;
+        let planting = model.planting.as_ref().filter(|p| match p.slot {
+            Some(r) => p.fits && r.contains(mouse),
+            None => p.seed && to_world,
+        });
         let (action, color) = match (&model.focused_item, &model.focused_character) {
+            _ if planting.is_some_and(|p| p.fits) => (
+                texts
+                    .text("PlantItemIn")
+                    .unwrap_or_default()
+                    .replace("[seedname]", &x.name)
+                    .replace("[plantername]", planting.map_or("", |p| &p.name)),
+                green,
+            ),
+            _ if planting.is_some() => (texts.text("DropItem").unwrap_or_default(), red),
             (Some((_, name)), _) if to_world => (
                 texts
                     .text("PutItemIn")

@@ -554,7 +554,7 @@ pub fn apply_map_effects(
             map.selected_location = None;
             map.selected_connection = None;
         }
-        TransitionKind::Next => move_to_next(map, level, metadata),
+        TransitionKind::Next => move_to_next(map, level, false, metadata),
         TransitionKind::NextEmpty => {
             if let Some(c) = map.current_location {
                 map.visit(c, true, true, false);
@@ -563,7 +563,7 @@ pub fn apply_map_effects(
         TransitionKind::Teleport => {
             if let Some(t) = teleport_to {
                 select_location(map, t);
-                move_to_next(map, level, metadata);
+                move_to_next(map, level, true, metadata);
             }
         }
         TransitionKind::End
@@ -619,10 +619,12 @@ pub fn set_location(map: &mut CampaignMap, location: Option<usize>) {
     }
 }
 
-/// Move to the next location (`campaign-map.md` §10.3).
+/// Move to the next location (`campaign-map.md` §10.3). `directly`: a
+/// connection to it is not needed (teleports).
 fn move_to_next(
     map: &mut CampaignMap,
     level: &LoadedLevel,
+    directly: bool,
     metadata: &mut abyssal_formats::save::session::Metadata,
 ) {
     use abyssal_formats::save::session::MetaValue;
@@ -634,7 +636,7 @@ fn move_to_next(
     let at_end_location = map
         .current_location
         .is_some_and(|c| map.end_locations.contains(&c));
-    if map.selected_connection.is_none() && !at_end_location {
+    if map.selected_connection.is_none() && !at_end_location && !directly {
         tracing::error!("cannot move to the next location: no connection selected");
         return;
     }

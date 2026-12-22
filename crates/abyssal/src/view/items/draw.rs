@@ -63,6 +63,16 @@ pub fn tie_broken(base: f32, texture_number: u32, id: EntityId) -> f32 {
     (base + (texture_number % 100) as f32 * 1e-6 + f32::from(id.0 % 100) * 1e-7).min(1.0)
 }
 
+/// The depth of a free item with its own sprite depth `own`: an attachable
+/// one that is not attached has another (`holdable.md` §10).
+pub fn lying_depth(prefab: &ItemPrefab, attached: bool, own: f32) -> f32 {
+    if prefab.attachable && !attached {
+        prefab.dropped_depth
+    } else {
+        own
+    }
+}
+
 /// Rotates a Y-up vector counter-clockwise by `a` radians.
 pub fn rotate_ccw(v: [f32; 2], a: f32) -> [f32; 2] {
     if a.abs() < 1e-7 {

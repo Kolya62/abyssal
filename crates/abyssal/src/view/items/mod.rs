@@ -15,9 +15,11 @@
 //! are drawn by the character pass (`character-rendering.md` §4.4).
 
 pub mod anim;
+pub mod doors;
 pub mod draw;
 pub mod highlight;
 pub mod lights;
+pub mod plants;
 pub mod ropes;
 pub mod turret;
 pub mod wires;
@@ -32,6 +34,8 @@ use abyssal_render::world::characters::{CharacterSprite, SpriteMode};
 use abyssal_render::world::{
     BodyTransform, CharacterFrame, HighlightFrame, SceneSprite, WHITE_TEXTURE, WorldSprite,
 };
+use abyssal_sim::sim::DoorSnapshot;
+use abyssal_sim::sim::components::NO_SUB;
 use abyssal_sim::sim::inventory::InventorySnapshot;
 use abyssal_sim::sim::item_view::{ItemDrawState, ItemPlace};
 use abyssal_sim::{EntityId, EntityKind, Simulation, World};
@@ -70,6 +74,7 @@ pub fn is_dynamic(prefab: &ItemPrefab) -> bool {
         || prefab.container.as_ref().is_some_and(|c| !c.hide_items)
         || Indicator::of(prefab).is_some()
         || prefab.turret.is_some()
+        || prefab.planter.is_some()
 }
 
 /// Colour and depth override of an item as loaded from the `.sub`.
@@ -108,6 +113,8 @@ pub struct FrameInputs<'a> {
     /// Body transforms of the static scene this frame (door leaves,
     /// moving items' leftover static parts).
     pub bodies: &'a [BodyTransform],
+    /// The doors, each with how far it rattles off its place.
+    pub doors: &'a [(DoorSnapshot, [f32; 2])],
     /// The controlled character.
     pub controlled: Option<EntityId>,
     /// Its interaction state.
@@ -127,6 +134,25 @@ pub struct FrameInputs<'a> {
     pub debug_wiring: bool,
     /// The camera's view centre (drawn frame).
     pub view_centre: [f32; 2],
+    /// The focused character's sprites, highlighted like an item (§17.3).
+    pub focus: &'a [CharacterSprite],
+    /// How far an item (of a submarine, drawn at a place) is pulled away by
+    /// the collapse of the level (`level-rendering.md` §11.2).
+    pub pull: Option<&'a PullOffset<'a>>,
+}
+
+/// See [`FrameInputs::pull`].
+pub type PullOffset<'a> = dyn Fn(EntityId, usize, [f32; 2]) -> [f32; 2] + 'a;
+
+fn pulled(inputs: &FrameInputs<'_>, id: EntityId, sub: usize, parts: &mut [Part]) {
+    let (Some(pull), Some(at)) = (inputs.pull, parts.first().map(|p| p.sprite.pivot)) else {
+        return;
+    };
+    let o = pull(id, sub, at);
+    for p in parts {
+        p.sprite.pivot[0] += o[0];
+        p.sprite.pivot[1] += o[1];
+    }
 }
 
 /// Item drawing state of the view.
@@ -161,6 +187,10 @@ pub struct ItemViews {
     loaded_subs: Vec<[f32; 2]>,
     /// This frame's submarine offsets (`abyssal_render::world::placement`).
     sub_offsets: Vec<[f32; 2]>,
+    /// How much darker some items are this frame (a dead wreck's).
+    shades: HashMap<EntityId, f32>,
+    /// Where the simulation's world origin is drawn this frame.
+    world_origin: [f32; 2],
     /// The last frame's item states and contents.
     draws: Vec<ItemDrawState>,
     by_id: HashMap<EntityId, usize>,
@@ -209,6 +239,11 @@ impl ItemViews {
                     scene_skip.insert(e.id);
                 }
                 if !e.visible() {
+                    // An event may show its layer later; until then the
+                    // simulation has nothing to draw.
+                    if e.disabled && !e.hidden_in_game && !e.layer.is_empty() {
+                        dynamic.insert(e.id);
+                    }
                     continue;
                 }
                 if prefabs.items.get(item.prefab).is_some_and(is_dynamic) {
@@ -233,6 +268,8 @@ impl ItemViews {
             sub_positions: world.submarines.iter().map(|s| s.position).collect(),
             loaded_subs: world.submarines.iter().map(|s| s.position).collect(),
             sub_offsets: Vec::new(),
+            shades: HashMap::new(),
+            world_origin: [0.0; 2],
             draws: Vec::new(),
             by_id: HashMap::new(),
             contents: Arc::default(),
@@ -307,7 +344,21 @@ impl ItemViews {
             .collect();
     }
 
+    /// How much darker some items are drawn from now on, 0 to 1.
+    pub fn set_shades(&mut self, shades: HashMap<EntityId, f32>) {
+        self.shades = shades;
+    }
+
+    /// Sets where the simulation's world origin is drawn: items outside
+    /// every submarine are placed in world coordinates.
+    pub fn set_world_origin(&mut self, origin: [f32; 2]) {
+        self.world_origin = origin;
+    }
+
     fn sub_position(&self, sub: usize) -> [f32; 2] {
+        if sub == NO_SUB {
+            return self.world_origin;
+        }
         self.sub_positions.get(sub).copied().unwrap_or([0.0; 2])
     }
 
@@ -370,6 +421,14 @@ impl ItemViews {
             }
         }
         None
+    }
+
+    /// Is anything within `reach` px of a point near the view?
+    fn in_view(&self, at: [f32; 2], reach: f32) -> bool {
+        self.cull_view.is_none_or(|[l, t, w, h]| {
+            let m = reach + 2.0 * CULL_MARGIN;
+            at[0] + m >= l && at[0] - m <= l + w && at[1] - m <= t && at[1] + m >= t - h
+        })
     }
 
     /// Rebuilds the visible set when the view moved by ≥ 50 px on any edge
@@ -518,6 +577,7 @@ impl ItemViews {
         register: &mut dyn FnMut(&Path) -> u32,
     ) -> ItemFrame {
         self.refresh(sim);
+        self.refresh_lights(sim);
         self.turret_poses.clone_from(inputs.turrets);
         self.projectile_poses.clone_from(inputs.projectiles);
         let mut per_item: Vec<(EntityId, f32, Vec<Part>)> = Vec::new();
@@ -528,6 +588,10 @@ impl ItemViews {
             .filter(|w| !w.nodes.is_empty() || w.ends.iter().any(Option::is_some))
             .map(|w| w.item)
             .collect();
+        let mut garden: HashMap<EntityId, Vec<_>> = HashMap::new();
+        for p in sim.plants() {
+            garden.entry(p.planter).or_default().push(p);
+        }
         for k in 0..self.draws.len() {
             let st = self.draws[k].clone();
             if st.place != ItemPlace::Free || !self.drawn_here(st.id) || installed.contains(&st.id)
@@ -536,6 +600,20 @@ impl ItemViews {
             }
             let mut parts = Vec::new();
             if let Some(d) = self.draw_free(prefabs, &st, &mut parts) {
+                let at = self.free_pose(&st).pos;
+                for p in garden.get(&st.id).into_iter().flatten() {
+                    if self.in_view(at, plants::reach(p)) {
+                        plants::parts(p, at, d, &|s| self.source(s), &mut parts);
+                    }
+                }
+                pulled(inputs, st.id, st.sub, &mut parts);
+                if let Some(shade) = self.shades.get(&st.id) {
+                    for p in &mut parts {
+                        for c in &mut p.sprite.color[..3] {
+                            *c *= 1.0 - shade;
+                        }
+                    }
+                }
                 per_item.push((st.id, d, parts));
             }
         }
@@ -556,6 +634,36 @@ impl ItemViews {
                 &mut out.front
             };
             list.extend(parts.iter().map(&mut sprite_of));
+        }
+        let mut door_parts = Vec::new();
+        for (d, shake) in inputs.doors {
+            let Some(st) = self.by_id.get(&d.id).map(|&k| &self.draws[k]) else {
+                continue;
+            };
+            let Some(prefab) = prefabs.items.get(st.prefab) else {
+                continue;
+            };
+            let Some(def) = &prefab.door else { continue };
+            let place = doors::Place {
+                rect: st.rect,
+                origin: self.sub_position(st.sub),
+                shake: *shake,
+                scale: st.scale,
+                flip: [0, 1].map(|k| {
+                    st.flipped[k] && prefab.sprite.as_ref().is_some_and(|s| s.can_flip[k])
+                }),
+            };
+            let source = |s: &SpriteDef| self.source(s);
+            let loaded = self.loaded_of(d.id, prefab);
+            doors::parts(def, d, &place, loaded, &source, &mut door_parts);
+        }
+        for p in &door_parts {
+            let list = if p.depth > 0.5 {
+                &mut out.back
+            } else {
+                &mut out.front
+            };
+            list.push(sprite_of(p));
         }
         let loaded = &self.loaded;
         for p in wires::wire_parts(
@@ -601,12 +709,23 @@ impl ItemViews {
                 }
             }
         }
-        if !entries.is_empty() {
+        let focus = if allowed { inputs.focus } else { &[] };
+        if !entries.is_empty() || !focus.is_empty() {
             let k = highlight::pulse(inputs.time);
             let mut hl = HighlightFrame {
                 raster: self.raster.as_deref().map(&mut *register),
                 ..HighlightFrame::default()
             };
+            for part in focus {
+                let mut part = *part;
+                part.mask = None;
+                // Not blurred: its inside is evenly darkened.
+                part.sprite.pad = [0.0, SpriteMode::Solid.value(), 0.0];
+                part.sprite.color = highlight::LIGHT_BLUE;
+                hl.silhouettes.push(part);
+                part.sprite.color = [0.0, 0.0, 0.0, k];
+                hl.blurred.push(part);
+            }
             for id in entries {
                 let mut parts: Vec<Part> = per_item
                     .iter()
@@ -693,8 +812,9 @@ impl ItemViews {
         let pct = draw::condition_percent(st.condition);
         let active = draw::active_sprite(prefab, st.attached, None, pct)?;
         let loaded = self.loaded_of(st.id, prefab);
+        let own = loaded.depth.unwrap_or(active.sprite.depth);
         let depth = draw::tie_broken(
-            loaded.depth.unwrap_or(active.sprite.depth),
+            draw::lying_depth(prefab, st.attached, own),
             texture_number(active.sprite),
             st.id,
         );
@@ -708,7 +828,15 @@ impl ItemViews {
                     self.sub_position(st.sub),
                     st.scale,
                     st.rotation,
-                    def.barrel_pos,
+                    if st.flipped[0] {
+                        abyssal_content::prefabs::weapons::mirrored_barrel(
+                            def.barrel_pos,
+                            tp.limits.map(f32::to_degrees),
+                            st.rect.w as f32 / st.scale,
+                        )
+                    } else {
+                        def.barrel_pos
+                    },
                 ),
                 scale: st.scale,
                 item_rotation: st.rotation,
@@ -739,6 +867,7 @@ impl ItemViews {
         self.draw_contents(
             prefabs, st, prefab, &pose, depth, main_depth, st.flipped, 0, out,
         );
+        self.glow_parts(prefabs, st, depth, out);
         Some(depth)
     }
 
@@ -972,6 +1101,9 @@ pub fn apply_body(mut s: WorldSprite, bodies: &[BodyTransform]) -> WorldSprite {
         return s;
     };
     s.body = 0.0;
+    for c in &mut s.color[..3] {
+        *c *= 1.0 - b.shade.clamp(0.0, 1.0);
+    }
     let cut = b.crop.clamp(0.0, 1.0);
     let axis = if b.crop_axis > 1.5 {
         Some(0)
@@ -981,7 +1113,12 @@ pub fn apply_body(mut s: WorldSprite, bodies: &[BodyTransform]) -> WorldSprite {
         None
     };
     if let Some(a) = axis {
-        s.src[a] += cut * s.src[a + 2];
+        if s.src[a + 2] < 0.0 {
+            // A mirrored leaf slides the other way.
+            s.offset[a] += cut * s.size[a];
+        } else {
+            s.src[a] += cut * s.src[a + 2];
+        }
         s.src[a + 2] *= 1.0 - cut;
         s.size[a] *= 1.0 - cut;
     }
@@ -1034,6 +1171,18 @@ pub(crate) mod tests {
             offset: [0.0; 2],
         });
         assert!(is_dynamic(&p), "broken sprites follow the condition");
+    }
+
+    /// `holdable.md` §10: a detached attachable thing comes to the front.
+    #[test]
+    fn depth_of_things_that_lie_about() {
+        let mut p = empty_prefab();
+        assert_eq!(p.dropped_depth, 0.55);
+        assert_eq!(draw::lying_depth(&p, false, 0.8), 0.8);
+        p.attachable = true;
+        p.dropped_depth = 0.6;
+        assert_eq!(draw::lying_depth(&p, false, 0.8), 0.6);
+        assert_eq!(draw::lying_depth(&p, true, 0.8), 0.8);
     }
 
     #[test]
@@ -1228,6 +1377,8 @@ mod install_tests {
             .load_submarine(&doc.root, &prefabs, [0.0; 2])
             .expect("loads");
         let mut sim = Simulation::new(&world, &prefabs, abyssal_sim::sim::SimOptions::default());
+        // The batteries alone feed nothing: they are switched off.
+        assert!(sim.power_up_reactors() > 0);
         for _ in 0..600 {
             sim.tick();
         }
@@ -1285,7 +1436,7 @@ mod install_tests {
             crate::view::turrets::TurretViews::new(&world, &prefabs, &mut |_| Some(1), Some(0));
         turrets.tick(&mut sim, &[], 1.0 / 60.0, None);
         assert!(turrets.poses().len() >= 3, "{}", turrets.poses().len());
-        let lights = turrets.lights(&prefabs, &[]);
+        let lights = turrets.lights(&prefabs, &[], 0.0);
         assert!(lights.len() >= 2, "coilgun searchlights: {}", lights.len());
         assert!(lights.iter().all(|l| l.behind_subs && !l.cast_shadows));
         // The coilguns' cones start at the item (texture origin 0, 0.5).
@@ -1299,6 +1450,7 @@ mod install_tests {
             &prefabs,
             &FrameInputs {
                 bodies: &no_bodies,
+                doors: &[],
                 controlled: None,
                 interaction: None,
                 time: 0.0,
@@ -1307,6 +1459,8 @@ mod install_tests {
                 projectiles: &projectiles,
                 debug_wiring: false,
                 view_centre: [0.0; 2],
+                focus: &[],
+                pull: None,
             },
             &mut |p| match registered.iter().position(|r| r == p) {
                 Some(i) => i as u32,
@@ -1328,6 +1482,31 @@ mod install_tests {
             .count();
         // Coilguns and the railgun: base, rail and barrel each.
         assert!(parts >= 9, "turret parts: {parts}");
+        // Their searchlights are not among the items' own lights: a second,
+        // unturned beam lit the hull's edge beside the turret.
+        views.set_lights(&prefabs, &[], &mut |_| Some((1, [0.0; 4])), Some(0));
+        let own = views.light_frame(
+            &sim,
+            &prefabs,
+            &lights::LightInputs {
+                characters: &[],
+                alpha: 0.0,
+                time: 0.0,
+                tick: sim.ticks(),
+                view: [-1e5, 1e5, 2e5, 2e5],
+            },
+        );
+        let barrels: Vec<[f32; 2]> = turrets
+            .lights(&prefabs, &[], 0.0)
+            .iter()
+            .map(|l| l.position)
+            .collect();
+        assert!(
+            own.lights
+                .iter()
+                .all(|l| !(l.behind_subs && barrels.contains(&l.position)))
+        );
+        assert!(own.lights.iter().all(|l| l.origin != [0.0, 0.5]));
         // A projectile is drawn at the pose the simulation reports for it
         // (`projectiles.md` client drawing), turned by its body angle.
         let spear = sim
@@ -1345,6 +1524,7 @@ mod install_tests {
             &prefabs,
             &FrameInputs {
                 bodies: &no_bodies,
+                doors: &[],
                 controlled: None,
                 interaction: None,
                 time: 0.0,
@@ -1353,6 +1533,8 @@ mod install_tests {
                 projectiles: &projectiles,
                 debug_wiring: false,
                 view_centre: [0.0; 2],
+                focus: &[],
+                pull: None,
             },
             &mut |p| match registered.iter().position(|r| r == p) {
                 Some(i) => i as u32,

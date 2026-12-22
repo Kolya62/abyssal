@@ -13,8 +13,8 @@
 //!
 //! Not done: custom `character` elements of a prefab (the weighted pick
 //! is drawn, then a random info is made; no vanilla outpost NPC has one),
-//! NPC ids on the info, experience (talents), the commander (§18.5),
-//! missions that forbid outpost NPCs (no missions yet).
+//! NPC ids on the info, experience (talents), the commander (§18.5).
+//! Rounds whose missions forbid outpost NPCs do not call this.
 
 use std::sync::Arc;
 
@@ -152,12 +152,14 @@ pub fn create_npc_info(
     }
     // Step 4: salary.
     info.salary = info.compute_salary(prefab.base_salary as f32, prefab.salary_multiplier);
+    // Step 5: experience.
+    info.give_experience(prefab.experience_points, 0.0);
     info
 }
 
 /// §18.3 with `charactername.<npc>` replacing the generated name when the
 /// text exists (`character-info.md` §5 step 8).
-fn npc_info(
+pub(crate) fn npc_info(
     content: &RoundContent,
     prefab: &HumanPrefab,
     ids: &mut InfoIdCounter,

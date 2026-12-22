@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! Steering (nav terminals): saved flags, target velocity and steering
-//! input, the manual approach, maintain-position autopilot, the velocity
+//! input, the manual approach, the autopilot's destinations and its
+//! maintain-position mode (path following is `autopilot.rs`), the velocity
 //! and position signals and their number text, and `velocity_in`.
 //! Rules: `docs/specs/engine-steering.md` §7–§10, §15.
 
@@ -10,6 +11,7 @@ use abyssal_xml::Element;
 use abyssal_xml::values::parse_serialized_bool;
 use bevy_ecs::prelude::{Component, Entity};
 
+use super::autopilot::Navigation;
 use crate::sim::power::math::{lerp, parse_serialized_f32};
 use crate::sim::signals::text::parse_any_float;
 
@@ -48,18 +50,36 @@ fn clamp_length(v: [f32; 2], max: f32) -> [f32; 2] {
     }
 }
 
+/// The selected autopilot destination (§7.4: exactly one).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Destination {
+    /// `MaintainPos`.
+    Maintain,
+    /// `LevelStartSelected`.
+    LevelStart,
+    /// `LevelEndSelected`.
+    LevelEnd,
+}
+
 /// State of a `Steering` component (§7).
 #[derive(Component, Debug, Clone, PartialEq)]
 pub struct SteeringState {
     /// Index of the component among the prefab's components.
     pub component: usize,
     autopilot: bool,
-    /// `MaintainPos`.
-    pub maintain_pos: bool,
-    /// `LevelStartSelected`.
-    pub level_start_selected: bool,
-    /// `LevelEndSelected`.
-    pub level_end_selected: bool,
+    destination: Destination,
+    /// The level destination selected most recently (§7.4).
+    last_level: Destination,
+    /// Path following.
+    pub nav: Navigation,
+    /// Navigating to the tactical target (§9.5).
+    tactical: bool,
+    /// The AI's tactical target (world px).
+    pub tactical_target: Option<[f32; 2]>,
+    /// Remaining time of ramming the tactical target (s).
+    pub ram_timer: f32,
+    /// The docking ports the AI undocks with (§11), once collected.
+    pub docking_sources: Option<Vec<Entity>>,
     neutral_ballast_level: f32,
     /// `DockingAssistThreshold` (client hook).
     pub docking_assist_threshold: f32,
@@ -89,9 +109,13 @@ impl SteeringState {
         let mut s = Self {
             component,
             autopilot: false,
-            maintain_pos: false,
-            level_start_selected: false,
-            level_end_selected: false,
+            destination: Destination::LevelEnd,
+            last_level: Destination::LevelEnd,
+            nav: Navigation::default(),
+            tactical: false,
+            tactical_target: None,
+            ram_timer: 0.0,
+            docking_sources: None,
             neutral_ballast_level: DEFAULT_NEUTRAL_BALLAST,
             docking_assist_threshold: DEFAULT_DOCKING_THRESHOLD,
             target_velocity: [0.0; 2],
@@ -109,9 +133,9 @@ impl SteeringState {
                 let b = parse_serialized_bool(value);
                 match name.to_ascii_lowercase().as_str() {
                     "autopilot" => s.set_autopilot(b),
-                    "maintainpos" => s.maintain_pos = b,
-                    "levelstartselected" => s.level_start_selected = b,
-                    "levelendselected" => s.level_end_selected = b,
+                    "maintainpos" if b => s.select(Destination::Maintain),
+                    "levelstartselected" if b => s.select(Destination::LevelStart),
+                    "levelendselected" if b => s.select(Destination::LevelEnd),
                     "neutralballastlevel" => {
                         if let Some(v) = parse_serialized_f32(value) {
                             s.set_neutral_ballast_level(v);
@@ -127,10 +151,112 @@ impl SteeringState {
             }
         }
         // Map load: maintain mode refreshes the position (§7.3).
-        if s.maintain_pos {
+        if s.maintain_pos() {
             s.needs_refresh = true;
         }
         s
+    }
+
+    /// The selected destination.
+    pub fn destination(&self) -> Destination {
+        self.destination
+    }
+
+    /// `MaintainPos`.
+    pub fn maintain_pos(&self) -> bool {
+        self.destination == Destination::Maintain
+    }
+
+    /// `LevelStartSelected`.
+    pub fn level_start_selected(&self) -> bool {
+        self.destination == Destination::LevelStart
+    }
+
+    /// `LevelEndSelected`.
+    pub fn level_end_selected(&self) -> bool {
+        self.destination == Destination::LevelEnd
+    }
+
+    /// Navigating to the tactical target.
+    pub fn tactical(&self) -> bool {
+        self.tactical
+    }
+
+    /// Selects a destination as a click on its radio box does (§7.4).
+    /// Maintain asks for the sub's position ([`Self::needs_refresh`]).
+    pub fn select(&mut self, d: Destination) {
+        if d == self.destination {
+            return;
+        }
+        self.destination = d;
+        self.position = None;
+        if d == Destination::Maintain {
+            self.needs_refresh = true;
+            return;
+        }
+        self.needs_refresh = false;
+        // Matches original behaviour: only the level destination selected
+        // last recomputes the path at once.
+        if d == self.last_level {
+            self.nav.recompute = true;
+        }
+        self.last_level = d;
+    }
+
+    /// Navigate to the level start or end (§9.5).
+    pub fn set_level_destination(&mut self, d: Destination) {
+        self.set_autopilot(true);
+        self.position = None;
+        self.needs_refresh = false;
+        self.tactical = false;
+        if self.destination != d {
+            self.select(d);
+            self.nav.recompute = true;
+        }
+    }
+
+    /// Navigate to the tactical target, optionally replacing it (§9.5).
+    pub fn set_tactical_destination(&mut self, target: Option<[f32; 2]>) {
+        if target.is_some() {
+            self.tactical_target = target;
+        }
+        self.set_autopilot(true);
+        self.position = None;
+        self.needs_refresh = false;
+        if !self.tactical {
+            self.tactical = true;
+            self.nav.recompute = true;
+        }
+    }
+
+    /// Maintain the current position unless one is being maintained (§9.5
+    /// "set maintain position").
+    pub fn set_maintain_position(&mut self) {
+        self.select(Destination::Maintain);
+        if self.position.is_none() {
+            self.needs_refresh = true;
+        }
+        self.tactical = false;
+    }
+
+    /// Hold `position` with the autopilot on (§12 "enable maintain
+    /// position").
+    pub fn hold(&mut self, position: [f32; 2]) {
+        self.set_autopilot(true);
+        self.select(Destination::Maintain);
+        self.position = Some(position);
+        self.needs_refresh = false;
+    }
+
+    /// A nudge button (`machine-interfaces.md` §6.5) by `delta` (px) for a
+    /// sub at `sub_pos`.
+    pub fn nudge(&mut self, delta: [f32; 2], sub_pos: [f32; 2]) {
+        if !(self.autopilot && self.maintain_pos()) || self.position.is_none() {
+            self.hold(sub_pos);
+        }
+        if let Some(p) = &mut self.position {
+            *p = [p[0] + delta[0], p[1] + delta[1]];
+        }
     }
 
     /// `AutoPilot`.
@@ -146,15 +272,14 @@ impl SteeringState {
         }
         self.autopilot = on;
         if on {
-            self.maintain_pos = true;
+            self.select(Destination::Maintain);
             if self.position.is_none() {
                 self.needs_refresh = true;
             }
         } else {
+            // The destination box stays selected (§7.4).
             self.position = None;
-            self.maintain_pos = false;
-            self.level_start_selected = false;
-            self.level_end_selected = false;
+            self.needs_refresh = false;
         }
     }
 
@@ -236,6 +361,7 @@ impl SteeringState {
 
     /// Manual steering (§8 step 7): V approaches S.
     pub fn manual_step(&mut self, dt: f32) {
+        self.nav.ice_spire_warning = false;
         let (s, v) = (self.steering_input, self.target_velocity);
         if s == v {
             return;
@@ -258,9 +384,29 @@ impl SteeringState {
         let Some(target) = self.position else {
             return;
         };
+        self.nav.ice_spire_warning = false;
         let n = steering_velocity(target, MAINTAIN_SLOW_DOWN, sub_pos, sub_vel);
         let v = lerp_v(self.target_velocity, n, AUTOPILOT_LERP);
         self.set_target_velocity(v);
+    }
+
+    /// Path following (§9.2 step 8): V approaches `wanted` (N + 100 A) and
+    /// is limited to length 100.
+    pub fn follow_step(&mut self, wanted: [f32; 2]) {
+        let v = lerp_v(self.target_velocity, wanted, AUTOPILOT_LERP);
+        self.set_target_velocity(v);
+        self.set_target_velocity(clamp_length(self.target_velocity, VELOCITY_LIMIT));
+    }
+
+    /// Full speed at the tactical target (§8 step 7 "AI ramming"); false
+    /// when not ramming.
+    pub fn ram_step(&mut self, dt: f32, sub_pos: [f32; 2], sub_vel: [f32; 2]) -> bool {
+        let Some(target) = self.tactical_target.filter(|_| self.ram_timer > 0.0) else {
+            return false;
+        };
+        self.ram_timer -= dt;
+        self.set_target_velocity(steering_velocity(target, 0.0, sub_pos, sub_vel));
+        true
     }
 
     /// The autopilot's speed cap (§8 step 7) with user skill `u` (0…1)
@@ -327,10 +473,14 @@ pub fn current_velocity(v: [f32; 2]) -> [f32; 2] {
     ]
 }
 
-/// `current_position_x` / `_y` values (m): x ÷ 100 and the depth, which
-/// without a level is −y ÷ 100 (assumption, as for transducers).
-pub fn current_position(p: [f32; 2]) -> [f32; 2] {
-    [p[0] * REAL_WORLD_RATIO, -(p[1] * REAL_WORLD_RATIO)]
+/// `current_position_x` / `_y` values (m): x ÷ 100 and the real-world
+/// depth, which without a level is −y ÷ 100 (assumption, as for
+/// transducers).
+pub fn current_position(p: [f32; 2], depth: Option<f32>) -> [f32; 2] {
+    [
+        p[0] * REAL_WORLD_RATIO,
+        depth.unwrap_or(-(p[1] * REAL_WORLD_RATIO)),
+    ]
 }
 
 /// The custom format `0.0000` (§10.1): first 7 significant digits
@@ -524,13 +674,103 @@ mod tests {
             r#"<Steering LevelEndSelected="True" AutoPilot="True" NeutralBallastLevel="1.7"/>"#,
         )
         .expect("xml");
-        let s = SteeringState::load(0, &el.root, None);
-        assert!(s.autopilot() && s.maintain_pos && s.level_end_selected && s.needs_refresh);
+        // Saved while navigating to the level end: `AutoPilot` comes last
+        // and selects maintain (§15).
+        let mut s = SteeringState::load(0, &el.root, None);
+        assert!(s.autopilot() && s.maintain_pos() && s.needs_refresh);
         assert_eq!(s.neutral_ballast_level(), 1.0);
-        let mut s = s;
+        s.position = Some([5.0, 5.0]);
         s.set_autopilot(false);
-        assert!(!s.maintain_pos && !s.level_end_selected && s.position.is_none());
+        assert!(s.position.is_none(), "turning off forgets the position");
+        assert!(s.maintain_pos(), "the box stays selected");
         s.set_target_velocity([f32::NAN, 0.0]);
         assert_eq!(s.target_velocity(), [0.0, 0.0]);
+    }
+
+    /// §7.4: one group, level end selected at creation, and which
+    /// selections recompute the path at once.
+    #[test]
+    fn destination_group() {
+        use Destination::{LevelEnd, LevelStart, Maintain};
+        let mut s = state();
+        assert_eq!(s.destination(), LevelEnd);
+        assert!(!s.autopilot() && !s.needs_refresh);
+        // The switch turns maintain on and takes the position.
+        s.set_autopilot(true);
+        assert_eq!(s.destination(), Maintain);
+        assert!(s.needs_refresh);
+        s.position = Some([1.0, 2.0]);
+        s.needs_refresh = false;
+        // Back to the end, which was the last level destination.
+        s.select(LevelEnd);
+        assert!(s.position.is_none() && s.nav.recompute);
+        s.nav.recompute = false;
+        // Clicking the selected box again changes nothing.
+        s.select(LevelEnd);
+        assert!(s.autopilot() && !s.nav.recompute);
+        // The other end keeps the old path until the timer runs out.
+        s.select(LevelStart);
+        assert!(s.level_start_selected() && !s.level_end_selected());
+        assert!(!s.nav.recompute);
+        s.select(Maintain);
+        s.select(LevelStart);
+        assert!(s.nav.recompute);
+        // Off and on again: maintain.
+        s.set_autopilot(false);
+        assert!(s.level_start_selected());
+        s.set_autopilot(true);
+        assert!(s.maintain_pos() && s.needs_refresh);
+    }
+
+    /// §9.5: the AI's destinations always recompute when they change.
+    #[test]
+    fn ai_destinations() {
+        let mut s = state();
+        s.position = Some([1.0, 1.0]);
+        s.set_level_destination(Destination::LevelStart);
+        assert!(s.autopilot() && s.level_start_selected() && s.nav.recompute);
+        assert!(s.position.is_none() && !s.needs_refresh);
+        s.nav.recompute = false;
+        s.set_level_destination(Destination::LevelStart);
+        assert!(!s.nav.recompute);
+        s.set_tactical_destination(Some([500.0, 0.0]));
+        assert!(s.tactical() && s.nav.recompute);
+        s.ram_timer = DT;
+        assert!(s.ram_step(DT, [0.0; 2], [9.0, 0.0]));
+        // No slow-down: |g| = 500 → g ÷ 5.
+        assert_eq!(s.target_velocity(), [100.0, 0.0]);
+        assert!(!s.ram_step(DT, [0.0; 2], [0.0; 2]), "the timer ran out");
+        s.set_maintain_position();
+        assert!(s.maintain_pos() && s.needs_refresh && !s.tactical());
+        // A position that is already maintained stays.
+        s.position = Some([3.0, 4.0]);
+        s.needs_refresh = false;
+        s.set_maintain_position();
+        assert_eq!(s.position, Some([3.0, 4.0]));
+        assert!(!s.needs_refresh);
+    }
+
+    #[test]
+    fn nudges_move_the_position() {
+        let mut s = state();
+        s.nudge([0.0, 500.0], [100.0, 100.0]);
+        assert!(s.autopilot() && s.maintain_pos());
+        assert_eq!(s.position, Some([100.0, 600.0]));
+        s.nudge([-250.0, 0.0], [0.0, 0.0]);
+        assert_eq!(s.position, Some([-150.0, 600.0]));
+        // From a level destination it starts at the sub again.
+        s.select(Destination::LevelEnd);
+        s.nudge([1.0, 0.0], [10.0, 0.0]);
+        assert_eq!(s.position, Some([11.0, 0.0]));
+    }
+
+    #[test]
+    fn follow_step_limits_the_length() {
+        let mut s = state();
+        s.set_target_velocity([100.0, 0.0]);
+        s.follow_step([100.0, 1000.0]);
+        let v = s.target_velocity();
+        assert!((length(v) - 100.0).abs() < 1e-3);
+        assert!((v[0] - v[1]).abs() < 1e-3, "{v:?}");
     }
 }

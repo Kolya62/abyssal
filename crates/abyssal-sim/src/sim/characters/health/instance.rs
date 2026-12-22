@@ -45,6 +45,8 @@ pub struct HuskState {
     pub subscribed: bool,
     /// Final damage cooldown.
     pub final_timer: f32,
+    /// The stage of the last message.
+    pub told: Option<HuskStage>,
 }
 
 impl Default for HuskState {
@@ -57,6 +59,7 @@ impl Default for HuskState {
             removed_air: false,
             subscribed: false,
             final_timer: 0.0,
+            told: None,
         }
     }
 }

@@ -140,6 +140,34 @@ fn close(a: f32, b: f32, eps: f32) -> bool {
     (a - b).abs() <= eps
 }
 
+/// `hull-water.md` §4.6, §4.7 (audit G4): two holes in the same place let in
+/// as much as one, also after the one that gave way opens wider.
+#[test]
+fn overlapping_holes_look_again_when_one_changes() {
+    let mut sim = sim_of(
+        r#"<Hull ID="1" rect="0,100,200,100"/>
+  <Gap ID="3" rect="-5,100,10,100" horizontal="true"/>
+  <Gap ID="4" rect="-5,100,10,100" horizontal="true"/>"#,
+    );
+    let set = |sim: &mut Simulation, n: usize, open: f32| {
+        let e = sim.world().resource::<EntityOrder>().gaps[n];
+        let mut g = sim.world_mut().get_mut::<GapState>(e).expect("gap");
+        g.set_open(open);
+    };
+    set(&mut sim, 0, 0.5);
+    set(&mut sim, 1, 0.5);
+    for _ in 0..16 {
+        sim.tick();
+    }
+    // Equally open: the older one stays whole.
+    assert_eq!((gap(&sim, 0).overlap, gap(&sim, 1).overlap), (0.0, 0.5));
+    set(&mut sim, 1, 1.0);
+    for _ in 0..16 {
+        sim.tick();
+    }
+    assert_eq!((gap(&sim, 0).overlap, gap(&sim, 1).overlap), (1.0, 0.0));
+}
+
 #[test]
 fn horizontal_room_to_room_example() {
     // §7.5.

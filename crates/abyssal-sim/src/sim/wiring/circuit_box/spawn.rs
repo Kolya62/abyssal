@@ -64,6 +64,7 @@ pub(crate) fn register_created(world: &mut World, e: Entity, prefab_index: usize
     if let Some(p) = panel_state(&prefab, &[], Vec::new(), record.connections.len()) {
         world.entity_mut(e).insert(p);
     }
+    super::load::create(world, e, id, &prefab, None);
 }
 
 /// Removes an item created by [`spawn_wired`] (or any wired item): its

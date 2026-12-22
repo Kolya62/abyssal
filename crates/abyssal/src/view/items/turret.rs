@@ -84,6 +84,41 @@ pub struct TurretPose {
     pub recoil: f32,
     /// Charge ratio 0–1.
     pub charge: f32,
+    /// Turn of the spinning barrels (degrees).
+    pub spin: f32,
+    /// Rotation limits (rad).
+    pub limits: [f32; 2],
+}
+
+/// The spinning barrels' turn after `dt` seconds (§13): three turns per
+/// second at full charge.
+pub fn spin_step(spin: f32, charge: f32, dt: f32) -> f32 {
+    (spin + 360.0 * charge * dt * 3.0) % 360.0
+}
+
+/// How one of the spinning barrels is drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spinning {
+    /// Distance from the pivot across the barrel (px before the item
+    /// scale), to subtract.
+    pub shift: f32,
+    /// Grey level (0–1) the sprite colour is drawn to by 80 %.
+    pub shade: f32,
+    /// Depth added: the back half lies behind.
+    pub depth: f32,
+}
+
+/// Barrel `i` of `n` on its circle turned by `spin` degrees (§13).
+pub fn spinning(i: usize, n: usize, spin: f32, distance: f32) -> Spinning {
+    let at = (360.0 * i as f32 / n.max(1) as f32 + spin) % 360.0;
+    let t = (at - 180.0).abs() / 180.0;
+    let lit = ((at + 90.0) % 360.0 - 180.0).abs() / 180.0;
+    Spinning {
+        shift: t * t * (3.0 - 2.0 * t) * distance,
+        // Matches original behaviour: from black to mid grey (128).
+        shade: lit * 128.0 / 255.0,
+        depth: if at > 180.0 { 0.0 } else { 0.001 },
+    }
 }
 
 /// The unit direction of a turret angle (§3.1: (cos θ, −sin θ), Y up).
@@ -195,6 +230,37 @@ pub fn parts(
     for (sprite, motion) in &def.charge_sprites {
         push(sprite, Some(*motion), [0.0; 2]);
     }
+    if at.broken && def.hide_barrel_when_broken {
+        return;
+    }
+    // The spinning barrels circle around the barrel's axis.
+    let rotation = pose.rotation + FRAC_PI_2;
+    let base = unit(at.color);
+    let n = def.spinning_barrels.len();
+    for (i, sprite) in def.spinning_barrels.iter().enumerate() {
+        let (Some(src), Some(path)) = (source(sprite), sprite.texture.clone()) else {
+            continue;
+        };
+        let s = spinning(i, n, pose.spin, def.spinning_barrel_distance);
+        let across = rotate_ccw([s.shift * at.scale, 0.0], -rotation);
+        let mix = |c: f32| c + (s.shade - c) * 0.8;
+        out.push(simple(
+            Tex::File(path),
+            src,
+            sprite.origin,
+            [at.pivot[0] - across[0], at.pivot[1] - across[1]],
+            [at.scale; 2],
+            rotation,
+            [false; 2],
+            [
+                mix(base[0]),
+                mix(base[1]),
+                mix(base[2]),
+                base[3] + (1.0 - base[3]) * 0.8,
+            ],
+            at.depth + (sprite.depth - at.main_depth) + s.depth,
+        ));
+    }
 }
 
 /// A part's draw rotation (clockwise on screen) and charge offset (drawn
@@ -271,6 +337,28 @@ mod tests {
         // offset (1, 21 up) becomes (21 right, −1).
         let p = pivot(rect, [0.0; 2], 0.5, FRAC_PI_2, [126.0, 82.0]);
         assert!(close(p, [1250.0, 408.0]), "{p:?}");
+    }
+
+    #[test]
+    fn spinning_barrels_circle_with_the_charge() {
+        // Full charge: three turns a second; no charge: at rest.
+        assert!((spin_step(0.0, 1.0, 1.0 / 60.0) - 18.0).abs() < 1e-3);
+        assert!((spin_step(350.0, 1.0, 1.0 / 60.0) - 8.0).abs() < 1e-3);
+        assert_eq!(spin_step(40.0, 0.0, 1.0 / 60.0), 40.0);
+        // Five barrels, chaingun distance 45: the first at the far side,
+        // half lit; opposite it nothing is shifted.
+        let a = spinning(0, 5, 0.0, 45.0);
+        assert!((a.shift - 45.0).abs() < 1e-3 && a.depth == 0.001);
+        assert!((a.shade - 0.5 * 128.0 / 255.0).abs() < 1e-3);
+        assert!(spinning(0, 5, 180.0, 45.0).shift.abs() < 1e-3);
+        // At 90° it is darkest and drawn behind, at 270° lightest in front.
+        let (dark, light) = (spinning(0, 5, 90.0, 45.0), spinning(0, 5, 270.0, 45.0));
+        assert!(dark.shade < 1e-3 && dark.depth == 0.001);
+        assert!((light.shade - 128.0 / 255.0).abs() < 1e-3 && light.depth == 0.0);
+        assert!((dark.shift - 22.5).abs() < 1e-3);
+        // The five are spread evenly.
+        let all: Vec<f32> = (0..5).map(|i| spinning(i, 5, 0.0, 45.0).shift).collect();
+        assert!((all[1] - all[4]).abs() < 1e-3 && (all[2] - all[3]).abs() < 1e-3);
     }
 
     #[test]

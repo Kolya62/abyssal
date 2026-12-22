@@ -6,6 +6,7 @@
 //! and inside their box, at 1920×1080 and 1280×720, in English, Russian
 //! and German (`docs/specs/tab-menu.md` §8.3, AGENTS.md §5); plain
 //! component tooltips keep `‖…‖` tags as written (`gui-layout.md` §7).
+//! Also the Mission tab's entries (§6.5) with long texts.
 //! Needs `ABYSSAL_GAME_DIR`.
 
 use std::collections::HashMap;
@@ -18,7 +19,9 @@ use abyssal_font::{StyleFile, collect_fonts};
 use abyssal_xml::Document;
 
 use super::character::talent_tooltip;
-use super::model::TalentView;
+use super::model::{MissionEntry, TalentView};
+use super::tests::{campaign_model, open};
+use super::{Tab, TabMenu};
 use crate::draw::{DrawCmd, UiDrawList};
 use crate::input::InputEvent;
 use crate::rect::Rect;
@@ -162,6 +165,8 @@ fn talent_tooltips_are_rich_and_fit_their_box() {
                 description: p.description_text(&lookup),
                 icon: None,
                 color_override: None,
+                tracked: None,
+                showcase: None,
             })
             .collect();
         // The talent of the user's screenshot has coloured values.
@@ -192,7 +197,10 @@ fn talent_tooltips_are_rich_and_fit_their_box() {
                 y as f32 + 30.0,
             ]));
             for view in &views {
-                ui.set_rich_tooltip(button, Some(talent_tooltip(view)));
+                ui.set_rich_tooltip(
+                    button,
+                    Some(talent_tooltip(view, None, &super::tests::Keys)),
+                );
                 ui.update(0.016);
                 let mut list = UiDrawList::default();
                 ui.draw_tooltip_layer(&mut list);
@@ -262,4 +270,54 @@ fn plain_tooltips_show_tags_raw_and_rich_ones_parse_them() {
     // Setting a plain tooltip again drops the rich flag.
     ui.set_tooltip(button, Some(tip.to_owned()));
     assert_eq!(draw(&mut ui).0, tip);
+}
+
+/// Long texts make the entry higher; none leaves it or covers the next.
+#[test]
+#[ignore = "needs ABYSSAL_GAME_DIR"]
+fn mission_texts_stay_in_their_entry() {
+    let root = PathBuf::from(std::env::var_os("ABYSSAL_GAME_DIR").expect("ABYSSAL_GAME_DIR"));
+    let long = "Ladungsübergabebestätigung ".repeat(30);
+    let mut model = campaign_model();
+    let entry = MissionEntry {
+        header: long.clone(),
+        difficulty: 3,
+        texts: vec![long.clone(), "Short.".into(), long],
+        ..MissionEntry::default()
+    };
+    if let Some(v) = &mut model.mission {
+        v.missions = Some(vec![entry.clone(), entry]);
+    }
+    for size in [(1920, 1080), (1280, 720)] {
+        let mut m = TabMenu::new(resources(&root, "German"), size).expect("menu");
+        m.selected = Tab::Mission;
+        open(&mut m, &model);
+        // An entry: a column of the name, the difficulty and three texts.
+        let mut columns = Vec::new();
+        let mut open_nodes = vec![m.built.holder.expect("holder")];
+        while let Some(id) = open_nodes.pop() {
+            let children = m.ui.children(id);
+            if children.len() == 5 && m.ui.children(children[1]).len() == 4 {
+                columns.push(id);
+            }
+            open_nodes.extend(children);
+        }
+        assert_eq!(columns.len(), 2, "{size:?}");
+        for c in columns {
+            let row = m.ui.rect(m.ui.node_parent(c).expect("a row"));
+            let mut bottom = row.y;
+            for t in m.ui.children(c) {
+                let r = m.ui.rect(t);
+                assert!(r.h > 0);
+                assert!(
+                    r.y >= bottom
+                        && r.bottom() <= row.bottom()
+                        && r.x >= row.x
+                        && r.right() <= row.right() + 1,
+                    "{size:?}: {r:?} outside {row:?} or over {bottom}"
+                );
+                bottom = r.bottom();
+            }
+        }
+    }
 }

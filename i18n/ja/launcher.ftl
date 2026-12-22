@@ -139,8 +139,6 @@ content-summary = パッケージ { $packages } 個、拒否 { $refused } 個
 # review
 status-checking = 確認中…
 # review
-about-title = Abyssal について
-# review
 gfx-resolution-auto = 自動（モニター: { $size }）
 # review
 lang-auto = システムの言語（{ $name }）

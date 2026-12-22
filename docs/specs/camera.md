@@ -519,6 +519,23 @@ First round: `P` = centre of the start outpost's (else the main sub's) docked bo
 **`MinZoom` stays lowered for the rest of the session** (the camera object persists), so
 with a very large outpost (`zi < 0.1`) mouse-look zoom-out later goes below 0.1 (derived).
 
+### 10.4 End mission
+
+Three looks at the boss (`missions.md` §7.14), each a transition of §10.1 with the boss as
+target and end alignment *centre*, no fade to black, no sight ramp, control removed, not
+interruptible, **stopped while the game is paused**:
+
+| Phase entered | Starts after | Pan | Zoom | Stays |
+|---|---|---|---|---|
+| no item destroyed | 3 s | 8 s | 1 → 0.3 × UI y-scale | 3 s |
+| all items destroyed | 5 s | 5 s | 1 → 0.4 × y-scale | 7 s |
+| boss killed | 3 s | 3 s | current → 0.1 × y-scale | for good |
+
+The HUD is not switched off: without a controlled character its own parts are gone, the crew
+list and the chat stay. While a look runs the released character is a bot of the crew. The
+last look never gives the control back, so nobody is "last controlled" in the save of the
+campaign's end (`round-flow.md` §10).
+
 ## 11. Shake and spin sources
 
 All client-side; most only when the local controlled character is involved.
@@ -720,10 +737,15 @@ of the free camera. Without `--dev` the view starts controlling the captain and 
 camera can only follow; `--camera X,Y,ZOOM` (scripted screenshots) starts the view free
 as before (wheel zoom and WASD work there).
 
-Not yet: the spin rotation is computed but not applied to the drawn transform (the world
-shaders have no rotation); the item multiplier `offsetonselectedmultiplier` and the
-turret ammo factor (§8) count as 1; the other §11 sources (limb impacts, water flow, docking, level triggers, psychosis, status-effect `camerashake`
-and `collapseeffectstrength`, end mission, console `shake`); camera transitions (§10);
+The spin rotation turns every world pass and the cursor's screen ↔ world conversion
+(`Camera::rotation`, 2026-12-22); HUD elements anchored in the world (`HudCamera`: name tags,
+labels) do not turn with it yet.
+
+Not yet: the item multiplier `offsetonselectedmultiplier` and the
+turret ammo factor (§8) count as 1; of the §11 sources docking and the console's
+`shake`; camera transitions (§10) other than
+the opening and closing pans of a round (`view/cinematics.rs`) and the looks of the end mission
+(§10.4, `view/end_scene.rs`, with the collapse's shake and turn);
 multiplayer death/spectating (§9.2); console commands (§13); sub editor (§3.6);
 `followSub` (the view draws in submarine 0's frame, so following the sub is implicit).
 "Aimable" Holdables (§4.2 case 3) are read as any Holdable-family component (`holdable`,

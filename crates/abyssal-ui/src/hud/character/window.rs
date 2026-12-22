@@ -17,13 +17,18 @@ use super::model::{CharHudModel, HudAffliction, HudHealth};
 use super::paint;
 use crate::color::Color;
 use crate::draw::{DrawCmd, TextureKey, UiDrawList};
-use crate::hud::inventory::HudTexts;
+use crate::hud::inventory::{HealthPanel, HudTexts, Icon};
 use crate::rect::Rect;
 use crate::style::State;
 use crate::ui::Ui;
 
-// Matches original behaviour: §7.3 relative heights of the window rows.
-const ROWS: [f32; 7] = [0.2, 0.07, 0.05, 0.95, 0.1, 0.15, 0.05];
+// Matches original behaviour: §7.3 relative heights of the window rows
+// above the tick box, whose height its style sets.
+const ROWS: [f32; 6] = [0.2, 0.07, 0.05, 0.95, 0.1, 0.15];
+// Matches original behaviour: §7.3 the tick box flashes half a second after
+// the panel was opened for the player, for 1.5 s.
+const FLASH_DELAY: f32 = 0.5;
+const FLASH: f32 = 1.5;
 // §7.3 character area columns: CPR column, figure, affliction list.
 const COLUMNS: [f32; 3] = [0.2, 0.5, 0.25];
 
@@ -91,6 +96,8 @@ pub enum WindowAction {
     },
     /// Toggle the controlled character's CPR (§7.10).
     Cpr,
+    /// The prosthesis tick box was clicked.
+    Panel,
 }
 
 /// The health window's state (§7).
@@ -124,6 +131,18 @@ pub struct HealthWindow {
     list: Vec<((usize, Option<usize>), Rect)>,
     /// Limb figure rect.
     figure: [f32; 4],
+    /// The "augments and prostheses" panel is on (§7.3 item 7).
+    pub panel: bool,
+    /// The clickable part of its tick box, when it is shown.
+    pub tick: Option<Rect>,
+    /// The mouse was pressed on the tick box.
+    tick_pressed: bool,
+    /// Height of the tick box row.
+    pub(super) tick_height: i32,
+    /// Seconds left of the delay and the flash of the tick box.
+    flash: f32,
+    /// Frame of the `<MedUIExtra>` animation.
+    extra: f32,
 }
 
 /// Indicator limb types → limb health: the first limb health named like
@@ -146,23 +165,35 @@ pub fn indicator_of(health: &HudHealth) -> impl Fn(LimbType) -> Option<usize> {
     }
 }
 
-/// Window rows (§7.3) inside the frame: inner (0.9, 0.95) centred, rows
-/// stretched proportionally.
-pub fn rows(frame: Rect) -> [Rect; 7] {
+/// The height the style gives a tick box (without one: 20 px).
+pub fn tick_height(ui: &Ui) -> i32 {
+    let (w, h) = ui.screen();
+    let style = ui.resources().styles.style("GUITickBox");
+    style
+        .and_then(|s| s.size_at(w, h).1)
+        .map_or(20, |v| v as i32)
+}
+
+/// Window rows (§7.3) inside the frame: inner (0.9, 0.95) centred, the tick
+/// box as high as its style wants (`tick`), the others stretched
+/// proportionally over the rest.
+pub fn rows(frame: Rect, tick: i32) -> [Rect; 7] {
     let iw = int(frame.w as f32 * 0.9);
     let ih = int(frame.h as f32 * 0.95);
     let x = frame.x + (frame.w - iw) / 2;
     let mut y = frame.y + (frame.h - ih) / 2;
     let sum: f32 = ROWS.iter().sum();
     let mut out = [Rect::new(0, 0, 0, 0); 7];
+    let rest = (ih - tick).max(0) as f32;
     for (k, r) in ROWS.iter().enumerate() {
-        let mut h = int(r / sum * ih as f32);
+        let mut h = int(r / sum * rest);
         if k == 0 {
             h = h.max(20);
         }
         out[k] = Rect::new(x, y, iw, h);
         y += h;
     }
+    out[6] = Rect::new(x, y, iw, tick);
     out
 }
 
@@ -186,6 +217,8 @@ pub struct WindowInput {
     pub mouse: [f32; 2],
     /// Primary click (release).
     pub clicked: bool,
+    /// Primary button pressed this frame.
+    pub pressed: bool,
 }
 
 impl HealthWindow {
@@ -196,6 +229,49 @@ impl HealthWindow {
             left,
             ..Self::default()
         };
+    }
+
+    /// Shows or hides the prosthesis panel (§7.3): the limbs are no longer
+    /// chosen while it is on. `flash`: the player did not tick it.
+    pub fn set_panel(&mut self, on: bool, flash: bool) {
+        self.panel = on;
+        if on {
+            self.hovered = None;
+            self.selected = None;
+        }
+        if flash {
+            self.flash = FLASH_DELAY + FLASH;
+        }
+    }
+
+    /// The tick box flashes.
+    pub fn flashing(&self) -> bool {
+        self.flash > 0.0 && self.flash <= FLASH
+    }
+
+    /// Where the slots of the open panel go (`inventory-hud.md` §2.8).
+    pub fn panel_slots(&self, health: &HudHealth) -> Option<HealthPanel> {
+        if !self.panel {
+            return None;
+        }
+        let area = rows(self.frame, self.tick_height)[3];
+        let figure = columns(area)[1].to_f32();
+        let limb = |l: usize| {
+            let [x, y, w, h] = limbs::highlight_rect(health.limbs.get(l)?, figure)?;
+            Some(Rect::new(x, y, w, h))
+        };
+        let limbs = health.prosthetic_limbs.iter();
+        let overlay = health.extra.as_ref().map(|sheet| Icon {
+            source: sheet.frame(self.extra as u32),
+            origin: [0.5, 0.5],
+            ..sheet.icon.clone()
+        });
+        Some(HealthPanel {
+            owner: health.character,
+            area,
+            limbs: limbs.filter_map(|&(t, l)| Some((t, limb(l)?))).collect(),
+            overlay,
+        })
     }
 
     /// One frame of input: hovered limb, selections, buttons (§7.5, §7.6,
@@ -214,16 +290,33 @@ impl HealthWindow {
             if self.anim >= 34.0 {
                 self.anim = 0.0;
             }
+            // Matches original behaviour: 16 frames, ten a second.
+            self.extra = (self.extra + 10.0 * dt) % 16.0;
+        }
+        self.flash = (self.flash - dt).max(0.0);
+        let on_tick = self.tick.is_some_and(|r| r.contains(input.mouse));
+        if input.pressed {
+            self.tick_pressed = on_tick;
+        }
+        if !health.panel_access {
+            self.panel = false;
+        } else if input.clicked && on_tick && std::mem::take(&mut self.tick_pressed) {
+            self.set_panel(!self.panel, false);
+            out.push(WindowAction::Panel);
         }
         let reg = &model.afflictions;
-        self.hovered = limbs::hovered_limb(&health.limbs, self.figure, input.mouse);
+        self.hovered = if self.panel {
+            None
+        } else {
+            limbs::hovered_limb(&health.limbs, self.figure, input.mouse)
+        };
         if model.dragging && self.hovered.is_some() {
             self.selected = self.hovered;
         }
         if input.clicked && self.hovered.is_some() {
             self.selected = self.hovered;
         }
-        if self.hovered.is_none() && self.selected.is_none() {
+        if !self.panel && self.hovered.is_none() && self.selected.is_none() {
             let ind = indicator_of(health);
             self.selected = limbs::auto_select(reg, health, &ind);
         }
@@ -278,7 +371,12 @@ impl HealthWindow {
         if let Some(sprite) = paint::style_sprite(ui, "GUIFrameListBox", State::None) {
             paint::ui_sprite(ui, list, &sprite, frame, frame_color);
         }
-        let [name_row, bar_row, _, area, heading, treat_row, _tick] = rows(frame);
+        self.tick_height = tick_height(ui);
+        let [name_row, bar_row, _, area, heading, treat_row, tick] = rows(frame, self.tick_height);
+        self.tick = None;
+        if health.panel_access {
+            self.draw_tick(ui, list, texts, tick, mouse);
+        }
         // 1. Name row.
         let hw = int(name_row.w as f32 * 0.2);
         let head_r = Rect::new(name_row.x, name_row.y, hw, name_row.h);
@@ -581,6 +679,72 @@ impl HealthWindow {
                 }
                 self.treatments.push((item.clone(), r, enabled));
             }
+        }
+    }
+
+    /// The tick box of the prosthesis panel (§7.3 item 7).
+    fn draw_tick(
+        &mut self,
+        ui: &mut Ui,
+        list: &mut UiDrawList,
+        texts: &dyn HudTexts,
+        row: Rect,
+        mouse: [f32; 2],
+    ) {
+        let label = texts
+            .text("augmentsandprostheses")
+            .unwrap_or_else(|| "Augments and prostheses".to_owned());
+        let style = ui.resources().styles.style("GUITickBox").cloned();
+        let child = style.as_ref().and_then(|s| s.child("GUITextBlock"));
+        let [pl, _, pr, _] = child.map_or([0.0; 4], |c| c.padding);
+        // A label too long for the row is made smaller.
+        let size = paint::measure(ui, "SmallFont", &label);
+        let room = row.w as f32 - row.h as f32 - pl - pr;
+        let scale = if size[0] > room {
+            (room / size[0]).max(0.0)
+        } else {
+            1.0
+        };
+        let width = row.h as f32 + pl + size[0] * scale + pr;
+        let hit = Rect::new(row.x, row.y, (width as i32).min(row.w), row.h);
+        self.tick = Some(hit);
+        let hover = hit.contains(mouse);
+        let state = match (hover, self.panel) {
+            (true, true) => State::HoverSelected,
+            (true, false) => State::Hover,
+            (false, true) => State::Selected,
+            (false, false) => State::None,
+        };
+        if let Some(sprite) = paint::style_sprite(ui, "GUITickBox", state) {
+            let boxed = Rect::new(row.x, row.y, row.h, row.h);
+            paint::ui_sprite(ui, list, &sprite, boxed, Color::WHITE);
+        }
+        let color = child.map_or(Color::WHITE, |c| {
+            if hover {
+                c.hover_text_color
+            } else {
+                c.text_color
+            }
+        });
+        paint::text(
+            ui,
+            list,
+            "SmallFont",
+            &label,
+            [
+                row.x as f32 + row.h as f32 + pl,
+                row.y as f32 + (row.h as f32 - size[1] * scale) / 2.0,
+            ],
+            color,
+            scale,
+        );
+        if self.flashing()
+            && let Some(glow) = ui.resources().styles.sprite("UIGlow").cloned()
+        {
+            // `gui-layout.md` §4.5.
+            let strength = (self.flash.fract() * 0.8 * std::f32::consts::PI).sin();
+            let green = paint::named(ui, "gui.Green", Color::rgba(154, 213, 163, 255));
+            paint::ui_sprite(ui, list, &glow, row, green.mul_alpha(strength.max(0.0)));
         }
     }
 
@@ -927,7 +1091,7 @@ impl HealthWindow {
     }
 }
 
-type Icons = std::collections::HashMap<usize, crate::hud::inventory::Icon>;
+type Icons = std::collections::HashMap<usize, Icon>;
 
 /// Truncates a text with an ellipsis to `width` px.
 fn ellipsize(ui: &mut Ui, s: &str, width: i32) -> String {
@@ -1076,14 +1240,15 @@ mod tests {
 
     #[test]
     fn window_rows_at_1080p() {
-        let r = rows(Rect::new(1531, 140, 378, 648));
-        // Inner 340 × 615.
+        let r = rows(Rect::new(1531, 140, 378, 648), 30);
+        // Inner 340 × 615, the tick box 30.
         assert_eq!(r[0].w, 340);
-        assert_eq!(r[0].h, 78);
-        assert_eq!(r[1].h, 27);
+        assert_eq!(r[0].h, 76);
+        assert_eq!(r[1].h, 26);
         assert_eq!(r[2].h, 19);
-        assert_eq!(r[3].h, 372);
-        assert_eq!(r[5].h, 58);
+        assert_eq!(r[3].h, 365);
+        assert_eq!(r[5].h, 57);
+        assert_eq!(r[6].h, 30);
         let total: i32 = r.iter().map(|x| x.h).sum();
         assert!(total <= 615);
         let c = columns(r[3]);

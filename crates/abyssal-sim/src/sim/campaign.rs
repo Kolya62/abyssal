@@ -31,6 +31,16 @@ pub enum CampaignEvent {
         /// The latest hit's damage.
         damage: f32,
     },
+    /// A monster was hit while it was after somebody or something in a
+    /// submarine (`missions.md` §7.9 "Character attacked").
+    MonsterAttacked {
+        /// Who hit it.
+        attacker: EntityId,
+        /// The hit's damage.
+        damage: f32,
+        /// The submarine of what it was after.
+        prey_sub: usize,
+    },
     /// An item became stolen during the round (`reputation.md` §4.3 "item
     /// taken"); `noticed` = a camera or an NPC saw it (the stealing loss
     /// applies once now).
@@ -46,6 +56,24 @@ pub enum CampaignEvent {
         /// Somebody noticed.
         noticed: bool,
     },
+    /// The player pulled out a plant that grew in this submarine or
+    /// outpost of another team (`ai-human.md` §6.7).
+    PlantUprooted {
+        /// Its submarine.
+        sub: usize,
+    },
+    /// The player damaged a wall or a door of another team, and somebody
+    /// minded (`ai-human.md` §6.7).
+    StructureDamaged {
+        /// Its submarine.
+        sub: usize,
+        /// The damage.
+        damage: f32,
+    },
+    /// An event action asks for a change of the campaign.
+    Request(crate::sim::events::CampaignRequest),
+    /// A talent does (ADR 0028).
+    Talent(crate::sim::talents::TalentRequest),
 }
 
 /// Campaign events since the last [`Simulation::take_campaign_events`].
@@ -83,7 +111,7 @@ pub struct CharacterBrief {
     pub hull: Option<EntityId>,
     /// World position (display units).
     pub position: [f32; 2],
-    /// The info's team (`None` without an info).
+    /// Its team (`None` for monsters).
     pub team: Team,
 }
 
@@ -136,6 +164,8 @@ pub struct ItemSave {
     /// The origin given by the automatic item placer (`initial-supplies.md`
     /// §7.5 step 4.4).
     pub placed: Option<crate::sim::supplies::PlacedOrigin>,
+    /// What talents gave the item, if they gave it anything.
+    pub stats: Option<crate::sim::talents::item_stats::ItemStats>,
 }
 
 impl Simulation {
@@ -296,6 +326,7 @@ impl Simulation {
                     id_card: world.get::<crate::sim::info::idcard::IdCard>(e).cloned(),
                     containers,
                     placed: world.get::<crate::sim::supplies::PlacedOrigin>(e).copied(),
+                    stats: world.get(e).cloned(),
                 })
             })
             .collect()

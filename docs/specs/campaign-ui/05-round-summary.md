@@ -183,3 +183,20 @@ step 2).
 - `ledger/gamesession.toml`: `…/ClientSource/GameSession/RoundSummary.cs`: notes += "Summary
   frame layout, crew rows, placement, game-over buttons. (spec:
   docs/specs/campaign-ui/05-round-summary.md)"
+
+## Implementation status (Abyssal, 2026-12-22)
+
+`crates/abyssal-ui/src/screens/round_summary.rs`, content from
+`crates/abyssal-world/src/campaign/summary.rs` and `missions/result.rs`, shown by
+`crates/abyssal/src/play/summary.rs` while the next round is built and by `view/viewer.rs` over the
+running round afterwards; Close, Escape or the right mouse button ends it once the round runs.
+Rows and mission entries fade in and the marks of finished missions appear one after the other.
+
+Abyssal's own choice (`AGENTS.md` §5; §8 of this spec says the original lets it happen): a header
+that would leave the screen gets a smaller font until all its lines fit.
+
+Since 2026-12-22: column heads, job icons and colours, causes of death, the faction list of the tab
+menu with bars and path notices, the "no mission" icon, and the summary over the running world when
+the crew died. Abyssal's own rules for narrow panels (`AGENTS.md` §5): a long job head widens its
+column, a long faction name or reputation value is drawn smaller, and the bar gives room to the
+value. Not done: a value that changes while the summary is open.

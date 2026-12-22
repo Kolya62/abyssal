@@ -14,6 +14,8 @@ use abyssal_formats::save::session::{Campaign, MetaValue};
 use crate::level::math::nearly_equal;
 use crate::map::MapContent;
 use crate::map::content::FactionDef;
+use crate::store::CrewStats;
+use abyssal_content::talents::stats::StatType;
 
 // Matches original behaviour: reputation constants (`reputation.md` §4).
 /// Loss per point of damage to an outpost NPC.
@@ -118,45 +120,17 @@ pub fn set(campaign: &mut Campaign, f: &FactionDef, v: f32) -> Option<Change> {
     })
 }
 
-/// The largest saved-stat value of a type for a reputation among the
-/// campaign's crew records (`reputation.md` §3 step 2).
-fn max_saved_stat(campaign: &Campaign, stat: &str, identifier: &str) -> f32 {
-    campaign
-        .crew
-        .characters
-        .iter()
-        .map(|c| {
-            c.saved_stats
-                .stats
-                .iter()
-                .filter(|s| {
-                    s.stat_type.eq_ignore_ascii_case(stat)
-                        && s.identifier.eq_ignore_ascii_case(identifier)
-                })
-                .map(|s| s.value)
-                .sum::<f32>()
-        })
-        .fold(None, |m: Option<f32>, v| Some(m.map_or(v, |m| m.max(v))))
-        .unwrap_or(0.0)
-}
-
-/// The change multiplier M(c) (`missions.md` Appendix B). Live talent
-/// stats are 0 until talents exist; the saved stats come from the crew
-/// records.
-pub fn multiplier(campaign: &Campaign, f: &FactionDef, c: f32) -> f32 {
+/// The change multiplier M(c) (`missions.md` Appendix B): the best of the
+/// crew's talents, then the best permanent stat for the faction.
+pub fn multiplier(crew: &CrewStats, f: &FactionDef, c: f32) -> f32 {
     let stat = if c > 0.0 {
-        "ReputationGainMultiplier"
+        StatType::ReputationGainMultiplier
     } else if c < 0.0 {
-        "ReputationLossMultiplier"
+        StatType::ReputationLossMultiplier
     } else {
         return 1.0;
     };
-    if campaign.crew.characters.is_empty() {
-        return 1.0;
-    }
-    let live = 0.0;
-    let saved = max_saved_stat(campaign, stat, &identifier(&f.identifier));
-    (1.0 + live) * (1.0 + saved)
+    (1.0 + crew.best_current(stat)) * (1.0 + crew.best_saved(stat, &identifier(&f.identifier)))
 }
 
 fn over_limit(new: f32, change: f32, start: f32, limit: f32) -> bool {
@@ -178,6 +152,7 @@ fn sign(v: f32) -> i32 {
 /// (§3; `f32::MAX` = no limit).
 pub fn add(
     campaign: &mut Campaign,
+    crew: &CrewStats,
     f: &FactionDef,
     c: f32,
     limit: f32,
@@ -187,7 +162,7 @@ pub fn add(
     if over_limit(prev, c, round_start, limit) {
         return None;
     }
-    let mut new = prev + c * multiplier(campaign, f, c);
+    let mut new = prev + c * multiplier(crew, f, c);
     if over_limit(new, new - prev, round_start, limit) {
         new = round_start + limit * sign(c) as f32;
     }
@@ -248,7 +223,7 @@ pub fn reset_all(campaign: &mut Campaign, content: &MapContent) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use abyssal_formats::save::session::{CharacterInfo, SavedStat};
+    use crate::store::CrewMemberStats;
 
     fn faction() -> FactionDef {
         FactionDef {
@@ -262,6 +237,11 @@ mod tests {
             menu_order: 0,
             recovery_threshold: -50.0,
             recovery_per_world_step: 1.0,
+            opposing_faction: String::new(),
+            name: None,
+            icon_color: [255; 4],
+            automatic_missions: Vec::new(),
+            hireables: Vec::new(),
         }
     }
 
@@ -274,6 +254,7 @@ mod tests {
         let hit = |c: &mut Campaign| {
             add(
                 c,
+                &CrewStats::default(),
                 &f,
                 -8.0 / LOSS_PER_NPC_DAMAGE * LOSS_PER_NPC_DAMAGE,
                 MAX_LOSS_FROM_NPC_DAMAGE,
@@ -291,7 +272,14 @@ mod tests {
         // Over the limit in the same direction: ignored.
         assert!(hit(&mut c).is_none());
         // The other direction still applies.
-        add(&mut c, &f, 5.0, MAX_LOSS_FROM_NPC_DAMAGE, start);
+        add(
+            &mut c,
+            &CrewStats::default(),
+            &f,
+            5.0,
+            MAX_LOSS_FROM_NPC_DAMAGE,
+            start,
+        );
         assert_eq!(value(&c, &f), 35.0);
     }
 
@@ -355,18 +343,19 @@ mod tests {
     fn saved_stats_multiply_gains() {
         let f = faction();
         let mut c = Campaign::default();
-        let mut info = CharacterInfo::default();
-        info.saved_stats.stats.push(SavedStat {
-            stat_type: "ReputationGainMultiplier".into(),
-            identifier: "faction.coalition".into(),
-            value: 0.5,
-            ..SavedStat::default()
-        });
-        c.crew.characters.push(info);
-        add(&mut c, &f, 10.0, f32::MAX, 50.0);
+        let gain = StatType::ReputationGainMultiplier;
+        let mut crew = CrewStats::without_talents(2);
+        crew.members[1].saved = vec![(gain, "faction.coalition".into(), 0.5)];
+        add(&mut c, &crew, &f, 10.0, f32::MAX, 50.0);
         assert_eq!(value(&c, &f), 65.0);
         // Losses use the loss stat (none): × 1.
-        add(&mut c, &f, -10.0, f32::MAX, 50.0);
+        add(&mut c, &crew, &f, -10.0, f32::MAX, 50.0);
         assert_eq!(value(&c, &f), 55.0);
+        // The best live stat and the best permanent one multiply.
+        crew.members[0] = CrewMemberStats {
+            current: vec![(gain, 0.1)],
+            ..CrewMemberStats::default()
+        };
+        assert_eq!(multiplier(&crew, &f, 1.0), 1.1 * 1.5);
     }
 }

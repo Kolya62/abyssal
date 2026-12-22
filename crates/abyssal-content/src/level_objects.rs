@@ -3,9 +3,9 @@
 
 //! `LevelObjectPrefabs` content: the level object prefabs with the data
 //! their placement needs (attributes, sprites and their sizes, child
-//! objects, triggers and their override slots, bodies). Trigger runtime
-//! data and the client presentation (lights, emitters, sounds,
-//! deformations) stay as elements for the later runtime spec work.
+//! objects, triggers and their override slots, bodies) and their client
+//! presentation (sprites, deformations, lights, emitters, sounds). Trigger
+//! runtime data stays in the elements for the later runtime work.
 //!
 //! Rules: `docs/specs/level-objects.md` §2 (data), §3.1 (trigger element
 //! attributes read here: position and body size).
@@ -16,8 +16,17 @@ use std::path::{Path, PathBuf};
 
 use abyssal_xml::{Element, values};
 
+use crate::characters::appearance::DeformParams;
+use crate::prefabs::LightDef;
+use crate::prefabs::item::parse_light;
+use crate::prefabs::particles::EmitterPrefab;
 use crate::prefabs::recipes::identifier_hash;
-use crate::prefabs::sprite::{Resolve, TextureContext, parse_sprite};
+use crate::prefabs::sprite::{Resolve, SpriteDef, TextureContext, parse_sprite};
+use crate::round_sound::{RoundSound, parse_round_sound};
+
+/// Largest number of mesh cells per axis of a deformable sprite (guards
+/// against broken data; vanilla uses at most 5).
+const MAX_SUBDIVISIONS: usize = 64;
 
 /// Spawn position flags (§2.7).
 pub mod spawn_pos {
@@ -157,6 +166,88 @@ pub struct TriggerDef {
     pub parent: Option<usize>,
 }
 
+/// How a prefab looks and sounds ([client] walk, §2.3). Nothing here takes
+/// part in placement.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LevelObjectVisual {
+    /// The sprites, in the order of [`LevelObjectPrefab::sprites`].
+    pub sprites: Vec<SpriteDef>,
+    /// The deformable sprite.
+    pub deformable: Option<LevelDeformable>,
+    /// Lights with the trigger they are bound to (§2.4).
+    pub lights: Vec<Bound<LightDef>>,
+    /// Particle emitters.
+    pub emitters: Vec<Bound<PlacedEmitter>>,
+    /// Sounds.
+    pub sounds: Vec<Bound<PlacedSound>>,
+}
+
+/// Something that runs while its trigger is triggered (§2.4).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bound<T> {
+    /// The trigger (index into [`LevelObjectPrefab::triggers`]); `None` =
+    /// always on.
+    pub trigger: Option<usize>,
+    /// What runs.
+    pub item: T,
+}
+
+/// A particle emitter at an object-local position.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacedEmitter {
+    /// The emitter.
+    pub emitter: EmitterPrefab,
+    /// `position` (display units).
+    pub position: [f32; 2],
+}
+
+/// A sound at an object-local position.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacedSound {
+    /// The sound.
+    pub sound: RoundSound,
+    /// `position` (display units).
+    pub position: [f32; 2],
+}
+
+/// The deformable sprite of a level object (`character-rendering.md`
+/// §6.1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LevelDeformable {
+    /// The sprite.
+    pub sprite: SpriteDef,
+    /// Mesh cells in x and y.
+    pub subdivisions: [usize; 2],
+    /// Deformations in document order (unknown types dropped).
+    pub deformations: Vec<DeformParams>,
+    /// Declared inside a trigger: its deformations are not set up (§6.1).
+    pub in_trigger: bool,
+}
+
+impl LevelDeformable {
+    /// The mesh and deformations of element `c`, whose sprite is read.
+    pub(crate) fn read(c: &Element, sprite: SpriteDef, errors: &mut Vec<String>) -> Self {
+        // `subdivisions`, else `resolution` (`character-rendering.md` §6.1);
+        // an unusable value draws one cell.
+        let cells = if c.attr("subdivisions").is_some() {
+            vec2_or(c, "subdivisions", [1.0; 2])
+        } else {
+            vec2_or(c, "resolution", [1.0; 2])
+        };
+        Self {
+            sprite,
+            subdivisions: cells.map(|v| (v as usize).clamp(1, MAX_SUBDIVISIONS)),
+            deformations: c
+                .children
+                .iter()
+                .filter(|d| d.is("spritedeformation"))
+                .filter_map(|d| DeformParams::read(d, errors))
+                .collect(),
+            in_trigger: false,
+        }
+    }
+}
+
 /// One level object prefab (§2).
 #[derive(Debug, Clone, PartialEq)]
 #[allow(missing_docs)] // fields are the data-format attributes of §2.2
@@ -209,6 +300,8 @@ pub struct LevelObjectPrefab {
     pub body: Option<Element>,
     /// The trigger the body element was declared in (−1 = top level).
     pub body_trigger_index: i32,
+    /// Looks and sounds.
+    pub visual: LevelObjectVisual,
 }
 
 impl LevelObjectPrefab {
@@ -250,6 +343,7 @@ impl LevelObjectPrefab {
             overrides: Vec::new(),
             body: None,
             body_trigger_index: -1,
+            visual: LevelObjectVisual::default(),
         }
     }
 
@@ -292,13 +386,13 @@ fn png_size(path: &Path) -> Option<[f32; 2]> {
     Some([w as f32, h as f32])
 }
 
-fn sprite_size(
+pub(crate) fn sprite_size(
     el: &Element,
     ctx: TextureContext<'_>,
     errors: &mut Vec<String>,
-) -> Option<SpriteSize> {
+) -> Option<(SpriteSize, SpriteDef)> {
     match parse_sprite(el, ctx, false) {
-        Ok(s) => {
+        Ok(mut s) => {
             let size = if s.uses_whole_texture() {
                 s.texture
                     .as_deref()
@@ -313,11 +407,18 @@ fn sprite_size(
                     "PhysicsBody" | "Body" | "physicsbody" | "body"
                 )
             });
-            Some(SpriteSize {
-                size,
-                origin: s.origin,
-                has_body,
-            })
+            if s.uses_whole_texture() {
+                s.source = [0.0, 0.0, size[0], size[1]];
+            }
+            let origin = s.origin;
+            Some((
+                SpriteSize {
+                    size,
+                    origin,
+                    has_body,
+                },
+                s,
+            ))
         }
         Err(e) => {
             errors.push(e);
@@ -326,19 +427,19 @@ fn sprite_size(
     }
 }
 
-fn f32_or(el: &Element, n: &str, d: f32) -> f32 {
+pub(crate) fn f32_or(el: &Element, n: &str, d: f32) -> f32 {
     el.attr(n)
         .and_then(|v| values::parse_f32(v).ok())
         .unwrap_or(d)
 }
 
-fn vec2_or(el: &Element, n: &str, d: [f32; 2]) -> [f32; 2] {
+pub(crate) fn vec2_or(el: &Element, n: &str, d: [f32; 2]) -> [f32; 2] {
     el.attr(n)
         .and_then(|v| values::parse_vec2(v).ok())
         .unwrap_or(d)
 }
 
-fn bool_or(el: &Element, n: &str, d: bool) -> bool {
+pub(crate) fn bool_or(el: &Element, n: &str, d: bool) -> bool {
     el.attr(n)
         .and_then(|v| values::parse_bool(v).ok())
         .unwrap_or(d)
@@ -413,16 +514,55 @@ impl Walk<'_> {
     }
 
     /// The first walk (sprites) over `el`'s children.
-    fn sprites(&mut self, p: &mut LevelObjectPrefab, el: &Element) {
+    fn sprites(&mut self, p: &mut LevelObjectPrefab, el: &Element, in_trigger: bool) {
         for c in &el.children {
             if c.is("sprite") {
-                if let Some(s) = sprite_size(c, self.ctx, &mut self.errors) {
+                if let Some((s, def)) = sprite_size(c, self.ctx, &mut self.errors) {
                     p.sprites.push(s);
+                    p.visual.sprites.push(def);
                 }
             } else if c.is("deformablesprite")
-                && let Some(s) = sprite_size(c, self.ctx, &mut self.errors)
+                && let Some((s, def)) = sprite_size(c, self.ctx, &mut self.errors)
             {
                 p.deformable_sprite = Some(s);
+                p.visual.deformable = Some(LevelDeformable {
+                    in_trigger,
+                    ..LevelDeformable::read(c, def, &mut self.errors)
+                });
+            }
+        }
+    }
+
+    /// The client walk's part of one child (§2.3): lights, emitters and
+    /// sounds with the current trigger. Broken ones are dropped.
+    fn presentation(&mut self, p: &mut LevelObjectPrefab, c: &Element, trigger: i32) {
+        let trigger = usize::try_from(trigger).ok();
+        let position = vec2_or(c, "position", [0.0; 2]);
+        if c.is("lightsource") {
+            p.visual.lights.push(Bound {
+                trigger,
+                item: parse_light(c, 0, self.ctx),
+            });
+        } else if c.is("particleemitter") {
+            p.visual.emitters.push(Bound {
+                trigger,
+                item: PlacedEmitter {
+                    emitter: EmitterPrefab::parse(c),
+                    position,
+                },
+            });
+        } else if c.is("sound") {
+            // A missing sound file drops the sound, not the package
+            // (`world-audio.md` §5.2).
+            let mut problems = Vec::new();
+            if let Some(sound) = parse_round_sound(c, self.ctx.resolve, &mut problems) {
+                p.visual.sounds.push(Bound {
+                    trigger,
+                    item: PlacedSound { sound, position },
+                });
+            }
+            for problem in problems {
+                tracing::warn!("level object {}: {problem}", p.identifier);
             }
         }
     }
@@ -455,7 +595,7 @@ impl Walk<'_> {
                     position: vec2_or(c, "position", [0.0, 0.0]),
                     parent: usize::try_from(trigger).ok(),
                 });
-                self.sprites(p, c);
+                self.sprites(p, c, true);
                 self.second(p, c, index as i32, base_id, overrides);
             } else if c.is("childobject") {
                 let names = c
@@ -487,6 +627,8 @@ impl Walk<'_> {
                 if o.sprites.is_empty() && o.deformable_sprite.is_none() {
                     o.sprites = p.sprites.clone();
                     o.deformable_sprite = p.deformable_sprite;
+                    o.visual.sprites.clone_from(&p.visual.sprites);
+                    o.visual.deformable.clone_from(&p.visual.deformable);
                 }
                 match p.overrides.last_mut() {
                     Some(slot) => *slot = Some(Box::new(o)),
@@ -497,6 +639,8 @@ impl Walk<'_> {
             } else if c.is("body") || c.is("physicsbody") {
                 p.body = Some(c.clone());
                 p.body_trigger_index = trigger;
+            } else {
+                self.presentation(p, c, trigger);
             }
         }
     }
@@ -504,7 +648,7 @@ impl Walk<'_> {
     fn prefab(&mut self, el: &Element, identifier: String) -> LevelObjectPrefab {
         let mut p = LevelObjectPrefab::defaults(identifier.clone());
         self.attributes(&mut p, el);
-        self.sprites(&mut p, el);
+        self.sprites(&mut p, el, false);
         let mut overrides = 0;
         self.second(&mut p, el, -1, &identifier, &mut overrides);
         if el.attr("minsurfacewidth").is_none() {
@@ -541,13 +685,34 @@ pub struct LevelObjectPrefabs {
     pub errors: Vec<(usize, String)>,
 }
 
-struct Candidate<'a> {
-    el: &'a Element,
+/// A prefab element of a file of a simple registry.
+pub(crate) struct Candidate<'a> {
+    /// The element.
+    pub(crate) el: &'a Element,
     priority: usize,
     is_override: bool,
-    identifier: String,
-    file: usize,
+    /// Its identifier, else its name.
+    pub(crate) identifier: String,
+    /// Index of its file.
+    pub(crate) file: usize,
 }
+
+/// What a file of a simple registry holds.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RegistryKind {
+    /// Root element of a file with many prefabs.
+    pub(crate) root: &'static str,
+    /// The kind's name in messages.
+    pub(crate) name: &'static str,
+    /// A prefab without an identifier is worth a message.
+    pub(crate) wants_identifier: bool,
+}
+
+const LEVEL_OBJECTS: RegistryKind = RegistryKind {
+    root: "levelobjects",
+    name: "level object",
+    wants_identifier: true,
+};
 
 #[allow(clippy::too_many_arguments)] // the recursion's state
 fn collect<'a>(
@@ -555,20 +720,31 @@ fn collect<'a>(
     file: usize,
     priority: usize,
     is_override: bool,
-    top: bool,
+    top: Option<RegistryKind>,
+    kind: RegistryKind,
     out: &mut Vec<Candidate<'a>>,
     clears: &mut bool,
     errors: &mut Vec<(usize, String)>,
 ) {
     if el.is("override") {
         for c in &el.children {
-            collect(c, file, priority, true, false, out, clears, errors);
+            collect(c, file, priority, true, None, kind, out, clears, errors);
         }
     } else if el.is("clear") {
         *clears = true;
-    } else if top && el.is("levelobjects") {
+    } else if top.is_some_and(|k| el.is(k.root)) {
         for c in &el.children {
-            collect(c, file, priority, is_override, false, out, clears, errors);
+            collect(
+                c,
+                file,
+                priority,
+                is_override,
+                None,
+                kind,
+                out,
+                clears,
+                errors,
+            );
         }
     } else {
         let identifier = match el
@@ -578,13 +754,11 @@ fn collect<'a>(
         {
             Some(i) => i.to_owned(),
             None => {
-                errors.push((
-                    priority,
-                    format!(
-                        "level object <{}> has no identifier; using the element name",
-                        el.name
-                    ),
-                ));
+                if kind.wants_identifier {
+                    let (kind, name) = (kind.name, &el.name);
+                    let text = format!("{kind} <{name}> has no identifier; using the element name");
+                    errors.push((priority, text));
+                }
                 el.name.clone()
             }
         };
@@ -598,63 +772,116 @@ fn collect<'a>(
     }
 }
 
+/// The prefab elements that count (`content-packages.md` §5.2 override
+/// rules), in the order their identifiers appeared.
+pub(crate) fn registry<'a>(
+    files: &'a [LevelObjectFile<'_>],
+    kind: RegistryKind,
+    errors: &mut Vec<(usize, String)>,
+) -> Vec<Candidate<'a>> {
+    let mut candidates = Vec::new();
+    let mut floor: Option<usize> = None;
+    for (i, f) in files.iter().enumerate() {
+        let mut clears = false;
+        collect(
+            f.root,
+            i,
+            f.priority,
+            false,
+            Some(kind),
+            kind,
+            &mut candidates,
+            &mut clears,
+            errors,
+        );
+        if clears {
+            floor = Some(floor.map_or(f.priority, |x| x.max(f.priority)));
+        }
+    }
+    let mut order: Vec<String> = Vec::new();
+    let mut chosen: HashMap<String, Candidate<'_>> = HashMap::new();
+    for c in candidates {
+        if floor.is_some_and(|f| c.priority < f) {
+            continue;
+        }
+        let key = c.identifier.to_lowercase();
+        match chosen.get(&key) {
+            None => {
+                order.push(key.clone());
+                chosen.insert(key, c);
+            }
+            Some(existing) => {
+                if c.is_override {
+                    if !existing.is_override || c.priority < existing.priority {
+                        chosen.insert(key, c);
+                    }
+                } else if !existing.is_override {
+                    let (kind, id) = (kind.name, &c.identifier);
+                    let text = format!("{kind} \"{id}\" already exists; try overriding");
+                    errors.push((c.priority, text));
+                }
+            }
+        }
+    }
+    let found = order.into_iter().filter_map(|k| chosen.remove(&k));
+    found.collect()
+}
+
+/// Calls `build` with the files of a content type (lower case) of the
+/// enabled packages and their texture resolvers.
+pub(crate) fn with_files<T>(
+    content_type: &str,
+    selected: &[crate::ContentPackage],
+    reports: &[crate::PackageLoadReport],
+    installed: &[crate::ContentPackage],
+    install_root: &Path,
+    resolver: &abyssal_platform::CaseInsensitiveResolver,
+    build: impl FnOnce(&[LevelObjectFile<'_>]) -> T,
+) -> T {
+    type Resolver<'a> = Box<dyn Fn(&str) -> Option<PathBuf> + 'a>;
+    let resolvers: Vec<Resolver<'_>> = selected
+        .iter()
+        .map(|owner| {
+            let f: Resolver<'_> = Box::new(move |raw: &str| {
+                let wanted = crate::ContentPath::new(raw)
+                    .resolve(owner, install_root, installed)
+                    .ok()?;
+                resolver.resolve(&wanted).map(|r| r.path)
+            });
+            f
+        })
+        .collect();
+    let mut files = Vec::new();
+    for report in reports {
+        for (entry, result) in &report.files {
+            if !entry.kind.eq_ignore_ascii_case(content_type) {
+                continue;
+            }
+            let Ok(loaded) = result else { continue };
+            let Some(doc) = &loaded.document else {
+                continue;
+            };
+            let Some(resolve) = resolvers.get(report.package) else {
+                continue;
+            };
+            files.push(LevelObjectFile {
+                root: &doc.root,
+                priority: report.package,
+                resolve: resolve.as_ref(),
+            });
+        }
+    }
+    build(&files)
+}
+
 impl LevelObjectPrefabs {
     /// Builds the registry (`content-packages.md` §5.2 override rules).
     pub fn build(files: &[LevelObjectFile<'_>]) -> Self {
         let mut errors = Vec::new();
-        let mut candidates = Vec::new();
-        let mut floor: Option<usize> = None;
-        for (i, f) in files.iter().enumerate() {
-            let mut clears = false;
-            collect(
-                f.root,
-                i,
-                f.priority,
-                false,
-                true,
-                &mut candidates,
-                &mut clears,
-                &mut errors,
-            );
-            if clears {
-                floor = Some(floor.map_or(f.priority, |x| x.max(f.priority)));
-            }
-        }
-        let mut order: Vec<String> = Vec::new();
-        let mut chosen: HashMap<String, Candidate<'_>> = HashMap::new();
-        for c in candidates {
-            if floor.is_some_and(|f| c.priority < f) {
-                continue;
-            }
-            let key = c.identifier.to_lowercase();
-            match chosen.get(&key) {
-                None => {
-                    order.push(key.clone());
-                    chosen.insert(key, c);
-                }
-                Some(existing) => {
-                    if c.is_override {
-                        if !existing.is_override || c.priority < existing.priority {
-                            chosen.insert(key, c);
-                        }
-                    } else if !existing.is_override {
-                        errors.push((
-                            c.priority,
-                            format!(
-                                "level object \"{}\" already exists; try overriding",
-                                c.identifier
-                            ),
-                        ));
-                    }
-                }
-            }
-        }
+        let chosen = registry(files, LEVEL_OBJECTS, &mut errors);
         let mut prefabs = Vec::new();
         let mut used = std::collections::HashSet::new();
-        for key in order {
-            let Some(c) = chosen.remove(&key) else {
-                continue;
-            };
+        for c in chosen {
             let f = &files[c.file];
             let mut walk = Walk {
                 ctx: TextureContext {
@@ -683,40 +910,15 @@ impl LevelObjectPrefabs {
         install_root: &Path,
         resolver: &abyssal_platform::CaseInsensitiveResolver,
     ) -> Self {
-        type Resolver<'a> = Box<dyn Fn(&str) -> Option<PathBuf> + 'a>;
-        let resolvers: Vec<Resolver<'_>> = selected
-            .iter()
-            .map(|owner| {
-                let f: Resolver<'_> = Box::new(move |raw: &str| {
-                    let wanted = crate::ContentPath::new(raw)
-                        .resolve(owner, install_root, installed)
-                        .ok()?;
-                    resolver.resolve(&wanted).map(|r| r.path)
-                });
-                f
-            })
-            .collect();
-        let mut files = Vec::new();
-        for report in reports {
-            for (entry, result) in &report.files {
-                if !entry.kind.eq_ignore_ascii_case("levelobjectprefabs") {
-                    continue;
-                }
-                let Ok(loaded) = result else { continue };
-                let Some(doc) = &loaded.document else {
-                    continue;
-                };
-                let Some(resolve) = resolvers.get(report.package) else {
-                    continue;
-                };
-                files.push(LevelObjectFile {
-                    root: &doc.root,
-                    priority: report.package,
-                    resolve: resolve.as_ref(),
-                });
-            }
-        }
-        Self::build(&files)
+        with_files(
+            "levelobjectprefabs",
+            selected,
+            reports,
+            installed,
+            install_root,
+            resolver,
+            Self::build,
+        )
     }
 
     /// Prefab indices sorted by numeric id.
@@ -749,7 +951,14 @@ mod tests {
                 <trigger position="10,20" radius="5">
                   <overrideproperties><sprite texture="y.png" sourcerect="0,0,8,8"/></overrideproperties>
                   <trigger/>
+                  <lightsource color="10,20,30,40" range="300"/>
                 </trigger>
+                <lightsource range="100"/>
+                <particleemitter particle="smoke" position="1,2"/>
+                <sound file="missing.ogg"/>
+                <deformablesprite texture="z.png" sourcerect="0,0,20,30" resolution="3,4">
+                  <spritedeformation typename="inflate" resolution="3,3"/>
+                </deformablesprite>
               </rock>
               <noid spawnpos="Wall" minsurfacewidth="0"/>
             </levelobjects>"#,
@@ -780,6 +989,21 @@ mod tests {
         let o = p.overrides[0].as_ref().unwrap();
         assert_eq!(o.identifier, "rock-0");
         assert_eq!(o.sprites[0].size, [8.0, 8.0]);
+        // The client walk: what is bound to which trigger.
+        let v = &p.visual;
+        assert_eq!(v.sprites.len(), 1);
+        assert_eq!(v.sprites[0].source, [0.0, 0.0, 100.0, 50.0]);
+        let lights: Vec<_> = v.lights.iter().map(|l| (l.trigger, l.item.range)).collect();
+        assert_eq!(lights, vec![(Some(0), 300.0), (None, 100.0)]);
+        assert_eq!(v.lights[0].item.color, [10, 20, 30, 40]);
+        assert_eq!(v.emitters[0].trigger, None);
+        assert_eq!(v.emitters[0].item.position, [1.0, 2.0]);
+        assert_eq!(v.emitters[0].item.emitter.particle, "smoke");
+        assert!(v.sounds.is_empty(), "the file does not exist");
+        let d = v.deformable.as_ref().unwrap();
+        assert_eq!((d.subdivisions, d.deformations.len()), ([3, 4], 1));
+        assert!(!d.in_trigger);
+        assert_eq!(o.visual.sprites[0].texture_raw, "y.png");
         let q = &reg.prefabs[1];
         assert_eq!(q.identifier, "noid");
         assert_eq!(q.spawn_pos, spawn_pos::WALL);

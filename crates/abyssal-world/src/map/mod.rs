@@ -10,13 +10,18 @@
 //! steps and transitions (§10), radiation steps (§12) and the map screen
 //! (§14).
 
+pub mod automatic;
 pub mod content;
+pub mod drawing;
 pub mod generate;
 pub mod level_data;
+pub mod missions;
 pub mod model;
 pub mod names;
+pub mod round_list;
 pub mod rules;
 pub mod save;
+pub mod selection;
 pub mod type_change;
 
 #[cfg(test)]

@@ -56,6 +56,8 @@ pub(crate) struct ContactChar {
     pub in_water: bool,
     /// Current stairs; the handler updates it.
     pub stairs: Option<EntityId>,
+    /// The slot of the character dragging this one.
+    pub dragger: Option<usize>,
     /// Impacts queued during the step.
     pub impacts: Vec<QueuedImpact>,
 }
@@ -84,6 +86,8 @@ pub(crate) struct CharacterContacts<'a> {
     /// Limb impacts the submarines queued: sub, slot, limb id, velocity,
     /// point, record number.
     pub limb_hits: Vec<(usize, usize, usize, Vec2, Vec2, u64)>,
+    /// Held shields and the slots of their holders.
+    pub pushers: HashMap<BodyHandle, Option<usize>>,
     /// The record counter shared with the level-impact layer, so limb and
     /// level records keep their event order (physics.md §6.8.6).
     pub seq: &'a std::cell::Cell<u64>,
@@ -176,6 +180,10 @@ impl CharacterContacts<'_> {
             return true;
         };
         let other_body = other_fixture.body();
+        // A shield does not block who holds it.
+        if let Some(holder) = self.pushers.get(&other_body) {
+            return *holder != Some(slot);
+        }
         let other_sub = self.sub_bodies.get(&other_body).copied();
         let Some(c) = self.chars.get(slot) else {
             return true;
@@ -264,13 +272,26 @@ impl CharacterContacts<'_> {
                     return false;
                 }
             }
-            // 7. Stairs (nobody drags characters yet).
+            // 7. Stairs; a dragged body takes them from who drags it.
             StructureKind::Stairs(_) => {
                 let id = EntityId(body.map_or(0, |b| b.user_data as u16));
-                let decision = stair_decision(c, st.top, st.bottom, &manifold, wm.points[0], id);
+                let dragger = c.dragger.and_then(|d| self.chars.get(d));
+                let mut now = c.clone();
+                if let Some(d) = dragger {
+                    now.stairs = d.stairs;
+                }
+                let below = dragger
+                    .is_some_and(|d| d.collider_bottom < st.bottom + 0.10 && d.raw_target_y < 0.5);
+                let decision = if below {
+                    Stairs::No
+                } else {
+                    stair_decision(&now, st.top, st.bottom, &manifold, wm.points[0], id)
+                };
+                let taken = now.stairs;
                 let Some(c) = self.chars.get_mut(slot) else {
                     return true;
                 };
+                c.stairs = taken;
                 match decision {
                     Stairs::Climb => c.stairs = Some(id),
                     Stairs::No => {

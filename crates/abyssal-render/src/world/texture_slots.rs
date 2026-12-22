@@ -50,9 +50,17 @@ pub(super) fn frame_textures(frame: &WorldFrame) -> Vec<u32> {
             frame.gap_glows.as_slice(),
             frame.halos.as_slice(),
             frame.electrical_arcs.as_slice(),
+            frame.light.sprites.as_slice(),
         ])
         .flat_map(|l| l.iter().map(|s| s.texture))
         .chain(frame.dynamic_lights.iter().map(|l| l.texture))
+        .chain(
+            frame
+                .los
+                .iter()
+                .filter_map(|l| l.vision.as_ref())
+                .map(|s| s.texture),
+        )
         .collect()
 }
 

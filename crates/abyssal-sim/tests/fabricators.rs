@@ -79,6 +79,17 @@ const ITEMS: &str = r#"<Items>
       <Item identifier="steel" commonness="0.6"/>
     </Deconstruct>
   </Item>
+  <Item identifier="roll" health="100">
+    <Sprite texture="r.png" sourcerect="0,0,8,8"/><Pickable slots="Any"/>
+    <ItemComponent canbecombined="true" removeoncombined="true"/>
+  </Item>
+  <Item identifier="kit" health="100">
+    <Sprite texture="r.png" sourcerect="0,0,8,8"/><Pickable slots="Any"/>
+    <ItemContainer capacity="1"><Containable items="roll"/></ItemContainer>
+    <Deconstruct time="1" timeinoutposts="2">
+      <Item identifier="roll" amount="2" outcondition="0.3"/>
+    </Deconstruct>
+  </Item>
 </Items>"#;
 
 fn prefabs() -> MapPrefabs {
@@ -98,8 +109,12 @@ fn prefabs() -> MapPrefabs {
 
 /// Runtime ids are 1.. in file-id order for these fixtures.
 fn build(body: &str) -> Simulation {
+    build_as("Player", body)
+}
+
+fn build_as(kind: &str, body: &str) -> Simulation {
     let xml = format!(
-        r#"<Submarine name="Fab" type="Player" gameversion="1.15.40.0">{body}</Submarine>"#
+        r#"<Submarine name="Fab" type="{kind}" gameversion="1.15.40.0">{body}</Submarine>"#
     );
     let prefabs = prefabs();
     let doc = Document::parse(&xml).expect("sub");
@@ -268,6 +283,65 @@ fn deconstructs_a_crowbar_into_two_steel() {
     assert!(items_in(&sim, input).is_empty());
     sim.tick();
     assert!(!sim.deconstructor(decon).expect("d").active);
+}
+
+/// What comes out is combined with what lies in the output (§4.8): with the
+/// things in an item there first, and with each other.
+#[test]
+fn half_used_outputs_are_combined() {
+    let mut sim = build(
+        r#"<Item ID="1" name="" identifier="decon" rect="0,0,64,64">
+             <ItemContainer contained=",,2"/><ItemContainer contained="3,,,,"/>
+           </Item>
+           <Item ID="2" name="" identifier="kit" rect="0,0,8,8"/>
+           <Item ID="3" name="" identifier="kit" rect="0,0,8,8"><ItemContainer contained="4"/></Item>
+           <Item ID="4" name="" identifier="roll" rect="0,0,8,8" conditionpercentage="50"/>"#,
+    );
+    let decon = EntityId(1);
+    assert!(sim.set_item_condition(EntityId(4), 50.0));
+    sim.set_deconstructor_active(decon, true, None);
+    for _ in 0..70 {
+        sim.tick();
+    }
+    let store = sim.inventories().expect("i");
+    let output = store.owned_by(decon)[1];
+    // 50 + 30 in the kit, + 20 of the second; its last 10 are left.
+    assert_eq!(items_in(&sim, output), ["kit", "roll"]);
+    let world = sim.world();
+    let of = |id| {
+        let e = world.resource::<abyssal_sim::sim::EntityIndex>().get(id);
+        let c = world.get::<abyssal_sim::sim::ItemCondition>(e.expect("there"));
+        c.expect("a condition").value
+    };
+    assert!(
+        (of(EntityId(4)) - 100.0).abs() < 1e-3,
+        "{}",
+        of(EntityId(4))
+    );
+    let rest = store.get(output).expect("it").slots[1][0];
+    assert!((of(rest) - 10.0).abs() < 1e-3, "{}", of(rest));
+}
+
+/// An outpost's machine takes `timeinoutposts` (§2.1).
+#[test]
+fn outposts_take_things_apart_slower() {
+    let body = r#"<Item ID="1" name="" identifier="decon" rect="0,0,64,64">
+             <ItemContainer contained=",,2"/><ItemContainer contained=",,,,"/>
+           </Item>
+           <Item ID="2" name="" identifier="kit" rect="0,0,8,8"/>"#;
+    for (kind, ticks) in [("Player", 60_i32), ("Outpost", 120)] {
+        let mut sim = build_as(kind, body);
+        let decon = EntityId(1);
+        sim.set_deconstructor_active(decon, true, None);
+        let input = sim.inventories().expect("i").owned_by(decon)[0];
+        let mut n = 0;
+        while !items_in(&sim, input).is_empty() {
+            sim.tick();
+            n += 1;
+            assert!(n < 1000);
+        }
+        assert!((n - ticks).abs() <= 1, "{kind}: {n} ticks");
+    }
 }
 
 #[test]

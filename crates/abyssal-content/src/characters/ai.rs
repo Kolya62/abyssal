@@ -12,6 +12,7 @@
 use abyssal_core::random::{MtRandom, range_i32, string_to_int, weighted_index};
 use abyssal_xml::Element;
 
+use super::pet::PetParams;
 use super::ragdoll::LimbType;
 use super::read::{Reader, XmlEnum};
 
@@ -65,6 +66,11 @@ impl XmlEnum for AiState {
 }
 
 impl AiState {
+    /// Reads a name of the data format, ignoring case.
+    pub fn parse(name: &str) -> Option<Self> {
+        <Self as XmlEnum>::parse(name)
+    }
+
     /// The data-format name.
     pub fn name(self) -> &'static str {
         Self::NAMES
@@ -398,8 +404,8 @@ pub struct EnemyAiDef {
     pub latch: Option<LatchParams>,
     /// Swarm block of the chosen element.
     pub swarm: Option<SwarmParams>,
-    /// The chosen element has a pet block.
-    pub pet: bool,
+    /// Pet block of the chosen element.
+    pub pet: Option<PetParams>,
     /// Content errors.
     pub errors: Vec<String>,
 }
@@ -409,7 +415,7 @@ fn load_block(def: &mut EnemyAiDef, el: &Element) {
     match name.as_str() {
         "latchonto" => def.latch = Some(LatchParams::read(el, &mut def.errors)),
         "swarm" | "swarmbehavior" => def.swarm = Some(SwarmParams::read(el, &mut def.errors)),
-        "petbehavior" => def.pet = true,
+        "petbehavior" => def.pet = Some(PetParams::read(el, &mut def.errors)),
         _ => {}
     }
 }
@@ -598,6 +604,14 @@ pub struct LimbAttackAi {
     pub required_angle: f32,
     pub required_angle_to_shoot: f32,
     pub avoid_friendly_fire: bool,
+    /// `aimrotationtorque`: how hard the aiming limbs turn to the target.
+    pub aim_rotation_torque: f32,
+    /// `swayamount`, `swayfrequency`: a held weapon sways while aiming.
+    pub sway_amount: f32,
+    pub sway_frequency: f32,
+    /// `aimwithlimbs` (ragdoll limb indices; the old `rotationlimbindex`
+    /// counts as one).
+    pub aim_with_limbs: Vec<i32>,
     pub priority: f32,
     pub priority_ignores_distance: bool,
     pub blink: bool,
@@ -624,6 +638,16 @@ impl LimbAttackAi {
             .split(',')
             .filter_map(|s| s.trim().parse::<i32>().ok())
             .collect();
+        let mut aim_with_limbs: Vec<i32> = r
+            .string("aimwithlimbs", "")
+            .split(',')
+            .filter_map(|s| s.trim().parse::<i32>().ok())
+            .collect();
+        aim_with_limbs.extend(
+            el.attr("rotationlimbindex")
+                .and_then(|v| v.trim().parse::<i32>().ok())
+                .filter(|&i| i > -1),
+        );
         Self {
             context: r.enumeration("context", AttackContext::Any),
             target_type: TargetTypes::parse(&r.string("targettype", "Any")),
@@ -649,6 +673,10 @@ impl LimbAttackAi {
             required_angle: r.f32("requiredangle", 20.0),
             required_angle_to_shoot: r.f32("requiredangletoshoot", 0.0),
             avoid_friendly_fire: r.bool("avoidfriendlyfire", false),
+            aim_rotation_torque: r.f32("aimrotationtorque", 0.0),
+            sway_amount: r.f32("swayamount", 0.0),
+            sway_frequency: r.f32("swayfrequency", 5.0),
+            aim_with_limbs,
             priority: r.f32("priority", 0.0),
             priority_ignores_distance: r.bool("priorityignoresdistance", false),
             blink: r.bool("blink", false),

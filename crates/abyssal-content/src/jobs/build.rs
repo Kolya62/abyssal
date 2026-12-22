@@ -31,6 +31,8 @@ pub struct CrewContent {
     pub traits: PersonalityTraits,
     /// Name sources by lower-cased species identifier.
     pub names: HashMap<String, SpeciesNames>,
+    /// Talents and talent trees.
+    pub talents: std::sync::Arc<crate::talents::TalentContent>,
     /// Content errors: (package index, message), jobs' included.
     pub errors: Vec<(usize, String)>,
 }
@@ -99,6 +101,7 @@ impl CrewContent {
             skill_settings,
             traits,
             names: HashMap::new(),
+            talents: Default::default(),
             errors,
         }
     }
@@ -227,5 +230,6 @@ pub fn build_from_reports(
             .to_owned())
     };
     out.add_names(characters, &resolve, vanilla.as_deref(), &read);
+    out.talents = std::sync::Arc::new(crate::talents::build_from_reports(reports));
     out
 }

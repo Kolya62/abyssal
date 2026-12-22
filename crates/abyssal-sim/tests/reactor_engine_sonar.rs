@@ -154,15 +154,21 @@ fn warm_up_scene(reactor_attrs: &str) -> Simulation {
     build(&body)
 }
 
+/// An unskilled player works the reactor: no quick adjustment at the start
+/// of the round (reactor.md §4.1 step 3).
+fn player_at_the_controls(sim: &mut Simulation) {
+    let mut r = sim.reactor_mut(EntityId(2)).expect("reactor");
+    r.set_last_user(Some((0.0, true)));
+}
+
 /// One row of the §17.1 table.
 type Row = (u64, f32, f32, f32, f32, f32, f32, f32, f32);
 
 /// reactor.md §17.1: warming up with default settings, tick by tick.
 #[test]
 fn reactor_warms_up_like_the_worked_example() {
-    let mut sim = warm_up_scene(
-        r#"PowerOn="True" AutoTemp="True" LastUserWasPlayer="True" AvailableFuel="80""#,
-    );
+    let mut sim = warm_up_scene(r#"PowerOn="True" AutoTemp="True" AvailableFuel="80""#);
+    player_at_the_controls(&mut sim);
     sim.set_signal_log(true);
     // tick, F*, F, t*, t, C, T, output, rod condition
     let table: [Row; 7] = [
@@ -259,7 +265,8 @@ fn reactor_warms_up_like_the_worked_example() {
 /// with auto temperature makes it supply the load (reactor.md §14).
 #[test]
 fn reactor_power_switch_and_shutdown_signal() {
-    let mut sim = warm_up_scene(r#"LastUserWasPlayer="True""#);
+    let mut sim = warm_up_scene("");
+    player_at_the_controls(&mut sim);
     for _ in 0..120 {
         sim.tick();
     }

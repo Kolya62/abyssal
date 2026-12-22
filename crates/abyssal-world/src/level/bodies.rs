@@ -79,7 +79,7 @@ pub fn sort_ccw(points: &mut [Vec2], c: Vec2) {
 }
 
 /// A fan (centre, vᵢ, vᵢ₊₁) including the wrap-around.
-fn fan(points: &[Vec2], c: Vec2) -> Vec<[Vec2; 3]> {
+pub(super) fn fan(points: &[Vec2], c: Vec2) -> Vec<[Vec2; 3]> {
     (0..points.len())
         .map(|i| [c, points[i], points[(i + 1) % points.len()]])
         .collect()

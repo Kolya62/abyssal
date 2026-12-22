@@ -75,6 +75,7 @@ enum Command {
     Gain(Category, f32),
     Listener(bool, bool),
     FadeOut(VoiceId),
+    FadeOutWorld,
     ListenerPosition(Listener),
     Position(VoiceId, [f32; 2]),
     Range(VoiceId, f32, f32),
@@ -271,6 +272,7 @@ where
                             mixer.set_listener(mute, compression);
                         }
                         Command::FadeOut(id) => mixer.fade_out(id),
+                        Command::FadeOutWorld => mixer.fade_out_world(),
                         Command::ListenerPosition(l) => mixer.set_listener_position(l),
                         Command::Position(id, p) => mixer.set_voice_position(id, p),
                         Command::Range(id, near, far) => mixer.set_voice_range(id, near, far),
@@ -440,6 +442,12 @@ impl AudioEngine {
     /// Fade-out-and-dispose (`world-audio.md` §4.9).
     pub fn fade_out(&self, id: VoiceId) {
         let _ = self.commands.send(Command::FadeOut(id));
+    }
+
+    /// Fades out every sound that belongs to a place in the world, when the
+    /// world goes away; music and UI sounds play on.
+    pub fn fade_out_world(&self) {
+        let _ = self.commands.send(Command::FadeOutWorld);
     }
 
     /// Places the listener (`world-audio.md` §3.1).

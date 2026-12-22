@@ -207,7 +207,8 @@ impl SupportBlock {
             };
             if let Some((button, address)) = self.buttons.iter().find(|(b, _)| b == id) {
                 ui.copy_to_clipboard(address);
-                ui.flash(*button, Some(Color::rgba(0, 255, 0, 255)));
+                let green = ui.resources().styles.color("Green");
+                ui.flash(*button, green);
                 tracing::info!("copied support address {address}");
             }
         }

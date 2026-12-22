@@ -73,6 +73,29 @@ const ITEMS: &str = r#"<Items>
       <StatusEffect type="Always" target="This" indestructible="true"/>
     </ItemComponent>
   </Item>
+  <Item identifier="spiller"><Sprite texture="x.png" sourcerect="0,0,10,10"/>
+    <ItemContainer capacity="2" hideitems="true"><Containable items="rock,jumper"/></ItemContainer>
+    <ItemComponent>
+      <StatusEffect type="Always" target="This" delay="0.5" oneshot="true"><DropContainedItems/></StatusEffect>
+    </ItemComponent>
+  </Item>
+  <Item identifier="jumper"><Sprite texture="x.png" sourcerect="0,0,4,4"/>
+    <ItemComponent>
+      <StatusEffect type="Always" target="This" oneshot="true"><DropItem/></StatusEffect>
+    </ItemComponent>
+  </Item>
+  <Item identifier="hider"><Sprite texture="x.png" sourcerect="0,0,10,10"/>
+    <aitarget maxsoundrange="9000" maxsightrange="9000" staticsight="true"/>
+    <ItemComponent>
+      <StatusEffect type="Always" target="This" indetectable="true"/>
+    </ItemComponent>
+  </Item>
+  <Item identifier="decoy"><Sprite texture="x.png" sourcerect="0,0,10,10"/>
+    <aitarget maxsoundrange="9000" maxsightrange="9000"/>
+    <ItemComponent>
+      <StatusEffect type="Always" target="This" SoundRange="6000" setvalue="true"/>
+    </ItemComponent>
+  </Item>
   <Item identifier="airer"><Sprite texture="x.png" sourcerect="0,0,10,10"/>
     <ItemComponent>
       <StatusEffect type="Always" target="Hull" oxygen="-1000"/>
@@ -379,8 +402,13 @@ const RAGDOLL: &str = r#"<Ragdoll limbscale="1" jointscale="1" colliderheightfro
 const WALK: &str = r#"<SlowpokeWalk animationtype="Walk" movementspeed="1" headposition="1.0" torsoposition="0.8"/>"#;
 
 fn characters() -> CharacterPrefabs {
+    characters_of(SLOWPOKE)
+}
+
+/// The species `Slowpoke` with this main file.
+fn characters_of(main: &str) -> CharacterPrefabs {
     let files = [
-        ("/Content/Characters/Slowpoke/Slowpoke.xml", SLOWPOKE),
+        ("/Content/Characters/Slowpoke/Slowpoke.xml", main),
         (
             "/Content/Characters/Slowpoke/Ragdolls/SlowpokeDefaultRagdoll.xml",
             RAGDOLL,
@@ -396,7 +424,7 @@ fn characters() -> CharacterPrefabs {
             .map(|(p, c)| ((*p).to_owned(), (*c).to_owned()))
             .collect(),
     );
-    let doc: &'static Document = Box::leak(Box::new(Document::parse(SLOWPOKE).expect("character")));
+    let doc: &'static Document = Box::leak(Box::new(Document::parse(main).expect("character")));
     let list = [CharacterFile {
         root: &doc.root,
         priority: 0,
@@ -431,4 +459,112 @@ fn character_speed_multipliers_stack() {
         Some(Value::Float(v)) => assert!((v - 0.8).abs() < 1e-5, "{v}"),
         other => panic!("{other:?}"),
     }
+}
+
+/// `ai-core.md` §4.7.3 (audit N26): an effect that sets the sound range makes
+/// the item heard by monsters.
+#[test]
+fn effects_set_the_sound_range() {
+    let mut s = sim(r#"<Item ID="2" name="" identifier="decoy" rect="0,0,10,10"/>"#);
+    for _ in 0..3 {
+        s.tick();
+    }
+    let t = s.ai_target(EntityId(2)).expect("AI target");
+    assert!(t.sound > 5000.0 && t.sound <= 6000.0, "{}", t.sound);
+}
+
+/// §11.4: `<DropItem>` leaves its container at once, `<DropContainedItems>`
+/// lets out the rest later.
+#[test]
+fn effects_drop_items() {
+    let mut s = sim(r#"<Item ID="2" name="" identifier="spiller" rect="0,0,10,10"/>"#);
+    let holder = EntityId(2);
+    let rock = s.spawn_item_in_container(holder, 0, "rock").expect("rock");
+    let jumper = s
+        .spawn_item_in_container(holder, 0, "jumper")
+        .expect("jumper");
+    let inside = |s: &Simulation, i| s.inventories().is_some_and(|v| v.parent(i).is_some());
+    assert!(inside(&s, rock) && inside(&s, jumper));
+    for _ in 0..5 {
+        s.tick();
+    }
+    assert!(inside(&s, rock) && !inside(&s, jumper));
+    for _ in 0..60 {
+        s.tick();
+    }
+    assert!(!inside(&s, rock));
+}
+
+/// `ai-core.md` §4.5: an effect hides an item from every AI.
+#[test]
+fn effects_make_indetectable() {
+    let mut s = sim(r#"<Item ID="2" name="" identifier="hider" rect="0,0,10,10"/>"#);
+    for _ in 0..3 {
+        s.tick();
+    }
+    let t = s.ai_target(EntityId(2)).expect("AI target");
+    assert!(t.is_indetectable(), "{t:?}");
+}
+
+/// §11.5: a hidden limb comes back after its time; §11.4: a removed
+/// character is gone.
+#[test]
+fn effects_hide_limbs_and_remove_characters() {
+    let main = r#"<Character SpeciesName="Slowpoke" humanoid="true">
+      <health vitality="100"/>
+      <ragdolls folder="default"/>
+      <animations folder="default"/>
+      <StatusEffect type="Always" target="This,Limb" targetlimbs="Head" oneshot="true"><HideLimb duration="0.5"/></StatusEffect>
+      <StatusEffect type="Always" target="This" delay="2" oneshot="true"><RemoveCharacter/></StatusEffect>
+    </Character>"#;
+    let mut s = sim("");
+    let chars = characters_of(main);
+    let id = s
+        .spawn_character(&chars, "Slowpoke", [0.0, 0.0])
+        .expect("spawns");
+    let hidden = |s: &Simulation| {
+        s.character(id).map(|(_, rd)| {
+            let hidden = rd.limbs.iter().enumerate().filter(|(_, l)| l.hidden);
+            hidden.map(|(i, _)| i).collect::<Vec<_>>()
+        })
+    };
+    for _ in 0..5 {
+        s.tick();
+    }
+    assert_eq!(hidden(&s), Some(vec![1]));
+    for _ in 0..60 {
+        s.tick();
+    }
+    assert_eq!(hidden(&s), Some(Vec::new()));
+    for _ in 0..90 {
+        s.tick();
+    }
+    assert_eq!(hidden(&s), None, "removed");
+}
+
+/// §11.6: `<ForceSay>` makes a character speak the text, once.
+#[test]
+fn effects_make_characters_speak() {
+    let main = r#"<Character SpeciesName="Slowpoke" humanoid="true" canspeak="true">
+      <health vitality="100"/>
+      <ragdolls folder="default"/>
+      <animations folder="default"/>
+      <StatusEffect type="Always" target="This" oneshot="true"><ForceSay message="Bonk!"/></StatusEffect>
+    </Character>"#;
+    let mut s = sim("");
+    let crew = std::sync::Arc::new(abyssal_content::jobs::CrewContent::default());
+    s.set_crew_content(crew, false, false);
+    let chars = characters_of(main);
+    let id = s
+        .spawn_character(&chars, "Slowpoke", [0.0, 0.0])
+        .expect("spawns");
+    s.set_controlled(Some(id));
+    let mut said = Vec::new();
+    for _ in 0..60 {
+        s.tick();
+        said.extend(s.take_chat_events());
+    }
+    let lines: Vec<String> = said.iter().map(|e| format!("{e:?}")).collect();
+    let count = lines.iter().filter(|l| l.contains("Bonk!")).count();
+    assert!(count >= 1, "{lines:?}");
 }

@@ -5,13 +5,15 @@
 //! the closest item under the cursor, the focused character.
 //! Rules: `docs/specs/interaction.md` §4.
 
-use bevy_ecs::prelude::{Entity, World};
+use bevy_ecs::prelude::{Entity, Resource, World};
 
 use super::Interactor;
 use super::data::ItemInteract;
 use super::geometry::{WRect, focus_distance};
 use super::reach::{self, ItemGeo, Spaces, Who};
 use crate::sim::characters::{Character, Ragdoll};
+use crate::sim::inventory::Inventories;
+use crate::sim::weapons::Weapon;
 use crate::sim::{EntityOrder, GameId, Physics};
 
 /// One tick (s).
@@ -20,6 +22,37 @@ const DT: f32 = crate::sim::clock::STEP as f32;
 const REFRESH: f32 = 0.05;
 /// The default `aimassistamount` (`config_player.xml`).
 pub const AIM_ASSIST: f32 = 0.05;
+
+/// The aim assist the player chose (settings).
+#[derive(Resource, Debug, Clone, Copy, PartialEq)]
+pub struct AimAssist(pub f32);
+
+/// The aim assist of a character: none while it lays a wire, so that a new
+/// node does not grab the item beside it.
+pub(super) fn aim_assist_of(world: &World, id: crate::EntityId) -> f32 {
+    let wiring = world.get_resource::<Inventories>().is_some_and(|s| {
+        let index = world.resource::<crate::sim::EntityIndex>();
+        s.held_items(id).into_iter().any(|w| {
+            index
+                .get(w)
+                .and_then(|e| world.get::<crate::sim::wiring::WireState>(e))
+                .is_some_and(|w| w.active)
+        })
+    });
+    if wiring {
+        return 0.0;
+    }
+    world
+        .get_resource::<AimAssist>()
+        .map_or(AIM_ASSIST, |a| a.0)
+}
+
+impl crate::sim::Simulation {
+    /// Sets the aim assist (0…1, `interaction.md` §4.3).
+    pub fn set_aim_assist(&mut self, amount: f32) {
+        self.world_mut().insert_resource(AimAssist(amount));
+    }
+}
 const CHARACTER_FOCUS: f32 = 150.0;
 
 /// The focus refresh of §4.1 for the controlled character.
@@ -58,7 +91,8 @@ pub(crate) fn refresh(world: &mut World, e: Entity, who: &Who, spaces: &Spaces) 
             } else {
                 None
             };
-            character = focused_character(world, who, cursor, spaces);
+            character = focused_character(world, who, cursor, spaces)
+                .filter(|&c| item.is_none_or(|i| !item_wins(world, c, i, cursor)));
             timer = REFRESH;
         }
     }
@@ -68,6 +102,20 @@ pub(crate) fn refresh(world: &mut World, e: Entity, who: &Who, spaces: &Spaces) 
         s.focused_character = character;
         s.focus_timer = timer;
     }
+}
+
+/// The item takes the focus from a character that can be played or talked
+/// with, when the cursor is closer to it (`pets.md` §5).
+fn item_wins(world: &World, character: Entity, item: Entity, cursor: [f32; 2]) -> bool {
+    let special = crate::sim::talents::is_pet(world, character)
+        || crate::sim::npcs::interaction_type(world, character)
+            != crate::sim::npcs::InteractionType::None;
+    let far = |e| {
+        crate::sim::ai::items::world_pos(world, e).map_or(f32::INFINITY, |p| {
+            (p[0] - cursor[0]).hypot(p[1] - cursor[1])
+        })
+    };
+    special && far(item) < far(character)
 }
 
 /// An item with its geometry and whether it has a physics body.
@@ -95,19 +143,28 @@ pub fn interactables_in_range(world: &World, who: &Who, spaces: &Spaces) -> Vec<
         let Some(ii) = world.get::<ItemInteract>(e) else {
             continue;
         };
-        if ii.def.require_campaign_interact {
+        if ii.def.require_campaign_interact && !crate::sim::events::item_examinable(world, e) {
             continue;
         }
         let id = world.get::<GameId>(e).map(|g| g.0);
         let (body, enabled) = match (physics, id) {
-            (Some(p), Some(id)) if p.0.item_submarine(id).is_some() => {
+            (Some(p), Some(id)) if p.0.has_item_body(id) => {
                 let on =
                     p.0.body(id)
                         .and_then(|b| p.0.solver().body(b))
                         .is_some_and(|b| b.is_enabled());
                 (true, on)
             }
-            _ => (false, true),
+            // A projectile that sticks somewhere has a body of its own.
+            _ => match world.get::<Weapon>(e).and_then(|w| w.body) {
+                Some(b) => (
+                    true,
+                    physics
+                        .and_then(|p| p.0.solver().body(b.handle))
+                        .is_some_and(|b| b.is_enabled()),
+                ),
+                None => (false, true),
+            },
         };
         if !enabled || reach::parent_inventory(world, e).is_some() {
             continue;
@@ -145,8 +202,7 @@ pub fn closest_item(
     who: &Who,
     has_selection: bool,
 ) -> Option<Entity> {
-    // Aim assist ×1.5 in water; 0 while rewiring (no wiring yet).
-    let assist = AIM_ASSIST * if who.in_water { 1.5 } else { 1.0 };
+    let assist = who.aim_assist * if who.in_water { 1.5 } else { 1.0 };
     let base = if has_selection { 1.0 } else { 100.0 * assist };
     let mut best: Option<(usize, f32)> = None;
     let mut best_d = base.max(2.0);
@@ -275,6 +331,8 @@ mod tests {
             head_in_water: false,
             in_water: false,
             knocked_down: false,
+            remote: Vec::new(),
+            aim_assist: AIM_ASSIST,
         }
     }
 

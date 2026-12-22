@@ -102,6 +102,14 @@ pub struct EventView {
     /// Inventory highlights waiting for the inventory HUD.
     slot_highlights: Vec<(u32, usize)>,
     reported: Vec<String>,
+    /// The missions' progress bars.
+    mission_bars: abyssal_ui::hud::character::mission_bars::MissionBars,
+    /// Bosses hit since the last frame by somebody of the player's team.
+    boss_hits: Vec<EntityId>,
+    /// The setting for enemies' health bars hides all of them.
+    hide_bosses: bool,
+    /// Sizes of the mission icons' textures.
+    icon_sizes: HashMap<std::path::PathBuf, Option<[f32; 2]>>,
 }
 
 impl EventView {
@@ -157,6 +165,11 @@ impl EventView {
             ui_highlights: Vec::new(),
             slot_highlights: Vec::new(),
             reported: Vec::new(),
+            mission_bars: Default::default(),
+            boss_hits: Vec::new(),
+            hide_bosses: settings.gameplay.show_enemy_health_bars
+                == abyssal_config::EnemyHealthBars::HideAll,
+            icon_sizes: HashMap::new(),
         })
     }
 
@@ -209,6 +222,33 @@ impl EventView {
         }
         self.sprites.insert(key, found.clone());
         found
+    }
+
+    /// Shows a campaign message box (`missions.md` §9.3): it waits while a
+    /// dialog is open.
+    pub fn notify(
+        &mut self,
+        b: &abyssal_world::campaign::round_state::NoticeBox,
+        missions: &abyssal_content::missions::MissionContent,
+    ) {
+        use abyssal_world::campaign::round_state::BoxIcon;
+        let (icon, style) = match &b.icon {
+            BoxIcon::Style(s) => (None, *s),
+            BoxIcon::Mission(id) => {
+                let icon = missions.get(id).and_then(|p| {
+                    let el = &p.presentation.icon.as_ref()?.element;
+                    let file = |raw: &str| Some(std::path::PathBuf::from(raw));
+                    let i = super::crew::sprite_icon(el, &file, &mut HashMap::new())?;
+                    let c = p.icon_color();
+                    Some((i, Color::rgba(c[0], c[1], c[2], c[3])))
+                });
+                (icon, "")
+            }
+        };
+        let text = self.inputs(&b.text, true);
+        let mut shown = TutorialBox::notification(&text, icon, style);
+        shown.header.clone_from(&b.header);
+        self.hud.notify(shown);
     }
 
     fn report(&mut self, what: &str) {
@@ -583,7 +623,10 @@ impl EventView {
                 return;
             }
             let position = super::hud::frame_position(&s.collider, alpha, drift);
-            if examine && (position[0] - viewer[0]).hypot(position[1] - viewer[1]) > EXAMINE_RANGE {
+            if examine
+                && ((position[0] - viewer[0]).hypot(position[1] - viewer[1]) > EXAMINE_RANGE
+                    || !sim.clear_line_between(me.id, id))
+            {
                 return;
             }
             targets.push(IconTarget {
@@ -591,6 +634,7 @@ impl EventView {
                 style: style.to_owned(),
                 label,
                 same_hull: s.hull.is_some() && s.hull == me.hull,
+                item: false,
             });
         };
         for n in &npcs {
@@ -608,7 +652,177 @@ impl EventView {
         for (e, style) in &self.icons {
             push(*e, style, false, None);
         }
+        // Items an event wants examined and delivered goods (§6.6), near
+        // ones in view only.
+        let examined = sim.event_snapshot().interactions.into_iter();
+        let marked = examined
+            .map(|(id, _)| (id, "CampaignInteractionIcon.Examine"))
+            .chain(
+                sim.waiting_cargo()
+                    .iter()
+                    .map(|&id| (id, "CampaignInteractionIcon.Cargo")),
+            );
+        for (id, style) in marked {
+            let Some((r, _)) = sim.item_interaction_rects(id) else {
+                continue;
+            };
+            let centre = [r[0] + r[2] / 2.0 - drift[0], r[1] - r[3] / 2.0 - drift[1]];
+            if (centre[0] - viewer[0]).hypot(centre[1] - viewer[1]) > EXAMINE_RANGE
+                || !sim.clear_line_between(me.id, id)
+            {
+                continue;
+            }
+            targets.push(IconTarget {
+                position: [centre[0], centre[1] + r[3] * 0.65],
+                style: style.to_owned(),
+                label: None,
+                same_hull: false,
+                item: true,
+            });
+        }
         markers::draw_icons(&mut self.ui, list, &camera, viewer, &targets, mouse);
+    }
+
+    /// After a tick: bosses that were hit get a bar (`character-hud.md`
+    /// §15).
+    pub fn note_hits(
+        &mut self,
+        sim: &mut Simulation,
+        characters: &abyssal_content::characters::CharacterPrefabs,
+    ) {
+        let hits = sim.take_monster_hits();
+        if hits.is_empty() {
+            return;
+        }
+        let team = |id| sim.character_brief(id).map(|b| b.team);
+        let Some(mine) = sim.controlled().and_then(team) else {
+            return;
+        };
+        for (monster, by) in hits {
+            let boss = sim
+                .character_brief(monster)
+                .and_then(|b| characters.get(&b.species))
+                .is_some_and(|p| p.params.boss_health_bar);
+            if boss && team(by) == Some(mine) && !self.boss_hits.contains(&monster) {
+                self.boss_hits.push(monster);
+            }
+        }
+    }
+
+    /// The bosses with a bar or a new hit.
+    fn boss_health(
+        &mut self,
+        sim: &Simulation,
+        characters: &abyssal_content::characters::CharacterPrefabs,
+    ) -> Vec<abyssal_ui::hud::character::mission_bars::BossHealth> {
+        let hits = std::mem::take(&mut self.boss_hits);
+        let mut all = self.mission_bars.bosses();
+        for h in &hits {
+            if !all.contains(&h.0) {
+                all.push(h.0);
+            }
+        }
+        all.into_iter()
+            .filter_map(|id| {
+                let b = sim.character_brief(EntityId(id)).filter(|b| !b.removed)?;
+                Some(abyssal_ui::hud::character::mission_bars::BossHealth {
+                    id,
+                    name: characters.get(&b.species).map_or_else(
+                        || b.species.clone(),
+                        |p| p.shown_name(&|t| self.texts.text(t)),
+                    ),
+                    ratio: b.vitality_ratio,
+                    poisoned: sim.poisoned(EntityId(id)),
+                    dead: !b.alive,
+                    hit: hits.contains(&EntityId(id)),
+                })
+            })
+            .collect()
+    }
+
+    /// Draws the icons over the missions' targets, the missions' bars and
+    /// those of bosses (`character-hud.md` §11.3, §15); `button`: the
+    /// end-round button is shown; `give_in`: height of the "give in"
+    /// button.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_missions(
+        &mut self,
+        list: &mut UiDrawList,
+        sim: &Simulation,
+        controlled: Option<EntityId>,
+        hud: &super::hud::HudView,
+        missions: &abyssal_content::missions::MissionContent,
+        characters: &abyssal_content::characters::CharacterPrefabs,
+        drift: [f32; 2],
+        dt: f32,
+        button: bool,
+        give_in: i32,
+    ) {
+        use abyssal_ui::hud::character::mission_bars::{MissionProgress, TargetIcon, draw_targets};
+        let (targets, stands) = sim.mission_hud();
+        let progress: Vec<MissionProgress> = stands
+            .iter()
+            .filter_map(|m| {
+                let p = &missions.get(&m.mission)?;
+                let shown = &p.presentation;
+                let tag = &p.progress_bar_label;
+                Some(MissionProgress {
+                    key: m.key,
+                    label: self.texts.text(tag).unwrap_or_else(|| tag.clone()),
+                    state: [m.state, shown.max_progress_state],
+                    numbers: shown.progress_in_numbers,
+                    color: shown.progress_bar_color,
+                    running: !m.failed,
+                    over: m.failed,
+                })
+            })
+            .collect();
+        self.mission_bars.update(&progress, dt);
+        let bosses = self.boss_health(sim, characters);
+        self.mission_bars
+            .update_bosses(&bosses, self.hide_bosses, dt);
+        let screen = self.ui.screen();
+        // Matches original behaviour: 1.5 × the height of the button
+        // (`round-flow.md` §7.6: 40 px at 1080p).
+        let height = (40.0 * self.ui.scale().y_scale) as i32;
+        let push = if button { height } else { give_in } * 3 / 2;
+        let screen = [screen.0 as i32, screen.1 as i32];
+        self.mission_bars.draw(&mut self.ui, list, screen, push);
+        let me = controlled
+            .and_then(|c| sim.character_brief(c))
+            .filter(|b| b.alive);
+        let Some(me) = me.filter(|_| !targets.is_empty()) else {
+            return;
+        };
+        let mut icons = Vec::new();
+        for t in targets.iter().filter(|t| t.sub == me.sub) {
+            let Some(p) = missions.get(&t.mission) else {
+                continue;
+            };
+            let shown = &p.presentation;
+            let Some(sprite) = shown.hud_icon.as_ref().or(shown.icon.as_ref()) else {
+                continue;
+            };
+            let file = |raw: &str| Some(std::path::PathBuf::from(raw));
+            let Some(icon) = super::crew::sprite_icon(&sprite.element, &file, &mut self.icon_sizes)
+            else {
+                continue;
+            };
+            let [r, g, b, a] = sprite.color.unwrap_or_else(|| p.icon_color());
+            icons.push(TargetIcon {
+                position: [t.position[0] - drift[0], t.position[1] - drift[1]],
+                icon,
+                color: Color::rgba(r, g, b, a),
+                max_distance: shown.hud_icon_max_distance,
+            });
+        }
+        let at = [me.position[0] - drift[0], me.position[1] - drift[1]];
+        draw_targets(&mut self.ui, list, &hud.hud_camera(), at, &icons);
+    }
+
+    /// A conversation is open.
+    pub fn talking(&self) -> bool {
+        !self.hud.dialogs.is_empty()
     }
 
     /// Draws the message boxes and the dialog (GUI pass, above the HUD).
@@ -621,6 +835,10 @@ impl EventView {
         self.hud.draw_tooltip(&mut self.ui, list);
     }
 }
+
+#[cfg(test)]
+#[path = "events_notice_tests.rs"]
+mod notice_tests;
 
 #[cfg(test)]
 mod tests {

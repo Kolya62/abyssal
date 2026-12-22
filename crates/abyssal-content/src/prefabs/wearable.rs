@@ -48,6 +48,9 @@ pub struct ItemWearableSprite {
     pub alpha_clip_other_wearables: bool,
     /// `sound`: a step sound tag played with the limb's own (§8.4).
     pub sound: Option<String>,
+    /// Lights nested in the sprite (`light-component.md` §6.5): indices
+    /// into the item's lights.
+    pub lights: Vec<usize>,
 }
 
 /// An item's `<Wearable>` component.
@@ -132,6 +135,8 @@ fn parse_sprite(el: &Element, ctx: TextureContext<'_>) -> ItemWearableSprite {
         .collect(),
         alpha_clip_other_wearables: bool_or(el, "alphaclipotherwearables", false),
         sound: (!sound.is_empty()).then(|| sound.to_owned()),
+        // The item's components are not known here (`item.rs`).
+        lights: Vec::new(),
         sprite,
     }
 }

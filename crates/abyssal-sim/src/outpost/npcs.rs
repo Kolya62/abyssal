@@ -117,7 +117,9 @@ mod tests {
             manually_outfitted: false,
             hull_decals: Vec::new(),
             docked_at_load: None,
+            left_here: false,
             id_offset: 0,
+            context: Default::default(),
         };
         let loc = OutpostLocation {
             primary_faction: Some("coalition".into()),

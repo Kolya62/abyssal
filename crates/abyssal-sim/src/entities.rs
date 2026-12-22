@@ -91,6 +91,8 @@ pub struct Structure {
     /// Damage per wall section index, raw as saved (`wall-damage.md`
     /// §10.1: no clamp, indices not checked yet).
     pub sections: Vec<(i32, f32)>,
+    /// Sections the crew was ordered to ignore.
+    pub ignored_sections: Vec<usize>,
     /// `MaxHealth` (default 100 when absent, not the prefab health:
     /// `wall-damage.md` §3.4).
     pub max_health: f32,
@@ -169,6 +171,9 @@ pub struct Item {
     pub health_multiplier: f32,
     /// `InvulnerableToDamage` (`repair.md` §1.1).
     pub invulnerable_to_damage: bool,
+    /// `ImpactTolerance`, `ImpactDamage` and `ImpactDamageProbability` of
+    /// this item (`repair.md` §5.6; `None` = prefab values).
+    pub impact: [Option<f32>; 3],
     /// Component elements from the file, aligned with the prefab's
     /// components (`None` = prefab values).
     pub components: Vec<Option<Element>>,
@@ -176,6 +181,9 @@ pub struct Item {
     /// or plugin components), kept to be written back unchanged
     /// (`misc-item-components.md` §7).
     pub unknown_components: Vec<UnknownComponent>,
+    /// `<itemstats>`: what talents gave the item
+    /// (`talents/05-stats-and-effects.md` §5.4).
+    pub item_stats: Option<Element>,
     /// Container slots (each a stack of items).
     pub contained: Vec<Vec<EntityId>>,
     /// Every container's slots after loading (`item-containers.md` §10.2);
@@ -209,6 +217,10 @@ pub struct Item {
     pub non_player_team_interactable: bool,
     /// `DisplaySideBySideWhenLinked` (`interaction.md` §3.4 step 7).
     pub display_side_by_side: bool,
+    /// `OrderedToBeIgnored`: the crew was ordered to leave it alone.
+    pub ignored: bool,
+    /// `markedfordeconstruction`.
+    pub to_deconstruct: bool,
     /// Stored upgrades in document order (`upgrades.md` §7, §9); their
     /// results are already in `components` and `health_multiplier`.
     pub upgrades: Vec<crate::upgrades::UpgradeEntry>,
@@ -274,6 +286,8 @@ pub struct Hull {
     /// The saved `<BallastFloraBehavior>` child (`ballast-flora.md` §18.3),
     /// loaded by the simulation; the first one when there are several.
     pub ballast_flora: Option<Box<SavedFlora>>,
+    /// The saved `backgroundsections`: paint and dirt (`decals.md` §12).
+    pub paint: String,
 }
 
 /// A hull's saved ballast flora element and the runtime ids of the item
@@ -356,6 +370,8 @@ pub struct LinkedSubPlaceholder {
     pub child: Option<usize>,
     /// `linkedto`, remapped by the parent (docking ports, ammo sources).
     pub linked_to: Vec<EntityId>,
+    /// `originallinkedto`: the parent's docking port in the original file.
+    pub original_linked_to: Option<EntityId>,
     /// `originalmyport` as written (remapped by the child's own remap).
     pub original_my_port: Option<i64>,
 }

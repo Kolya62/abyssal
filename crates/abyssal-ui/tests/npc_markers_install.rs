@@ -117,6 +117,7 @@ fn indicator_labels_stay_on_screen() {
                 position: [0.0, 0.0],
                 zoom: 1.0,
                 screen,
+                ..HudCamera::default()
             };
             // Icons all over the screen and beyond it (clamped to the
             // ellipse); nearer than 100 units to the view centre they hide
@@ -135,6 +136,7 @@ fn indicator_labels_stay_on_screen() {
                     style: "CampaignInteractionIcon.Crew".to_owned(),
                     label: Some(title.to_owned()),
                     same_hull: false,
+                    item: false,
                 };
                 // Where the icon lands: draw once with the mouse far away
                 // to find the quad, then measure the label there.

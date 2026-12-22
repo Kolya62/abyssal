@@ -6,7 +6,7 @@
 //! other characters, and the ranged weapon crosshair.
 //! Rules: `docs/specs/character-hud.md` §10.4, §10.5, §12, §13.3.
 
-use super::model::{CrosshairModel, HudCamera, OtherCharacter};
+use super::model::{CrosshairModel, HudCamera, MoodIcon, OtherCharacter, SprayModel};
 use super::paint;
 use crate::color::Color;
 use crate::draw::UiDrawList;
@@ -352,6 +352,9 @@ pub fn draw_others(
                 1.0,
             );
         }
+        if let Some(mood) = o.mood.as_ref().filter(|_| zoom > 0.4) {
+            draw_mood(ui, list, camera, mood, alpha);
+        }
         if let Some(v) = o.health.filter(|_| o.alive) {
             let a = alpha;
             let tl = camera.to_screen([pos[0] - 50.0, pos[1]]);
@@ -370,6 +373,29 @@ pub fn draw_others(
             );
         }
     }
+}
+
+/// The icon of a pet's mood beside its head (`pets.md` §9).
+fn draw_mood(ui: &mut Ui, list: &mut UiDrawList, camera: &HudCamera, mood: &MoodIcon, alpha: f32) {
+    // Matches original behaviour: the same width at every zoom, the offset
+    // in world units.
+    const WIDTH: f32 = 30.0;
+    const OFFSET: [f32; 2] = [-35.0, 25.0];
+    let Some(style) = ui.resources().styles.style(mood.style).cloned() else {
+        return;
+    };
+    let sprite = style.sprites_for(crate::style::State::None).next().cloned();
+    let Some(icon) = sprite.and_then(|s| paint::slot_icon_of(ui, &s)) else {
+        return;
+    };
+    let at = camera.to_screen([mood.head[0] + OFFSET[0], mood.head[1] + OFFSET[1]]);
+    let h = WIDTH * icon.source[3] / icon.source[2].max(1.0);
+    paint::icon_quad(
+        list,
+        &icon,
+        [at[0] - WIDTH / 2.0, at[1] - h / 2.0, WIDTH, h],
+        style.color.mul_alpha(alpha),
+    );
 }
 
 /// The crosshair's screen state (§13.3 HUD update).
@@ -416,6 +442,22 @@ pub fn place_crosshair(
         out.pointer_scale = out.scale;
     }
     out
+}
+
+/// Draws the mark of a sprayer on the wall (§13.4): the crosshair as wide
+/// as three sections, the pointer as wide as the sections it covers.
+pub fn draw_spray(list: &mut UiDrawList, camera: &HudCamera, s: &SprayModel) {
+    let at = camera.to_screen(s.center);
+    let across = [3.0, f32::from(s.across)];
+    for (icon, across) in [&s.crosshair, &s.pointer].into_iter().zip(across) {
+        let Some(icon) = icon else {
+            continue;
+        };
+        let w = across * s.section * camera.zoom;
+        let h = w * icon.source[3] / icon.source[2].max(1.0);
+        let dst = [at[0] - icon.origin[0] * w, at[1] - icon.origin[1] * h, w, h];
+        paint::icon_quad(list, icon, dst, Color::WHITE);
+    }
 }
 
 /// Draws the crosshair and the pointer (§13.3 draw).
@@ -511,6 +553,7 @@ mod tests {
             position: [500.0, 300.0],
             zoom: 1.0,
             screen: [1920.0, 1080.0],
+            ..HudCamera::default()
         };
         let b = &bars.bars[0];
         let a = bar_anchor(b, &camera, &subs);
@@ -654,6 +697,7 @@ mod tests {
                 position: [5000.0, -3000.0],
                 zoom,
                 screen: [1920.0, 1080.0],
+                ..HudCamera::default()
             };
             for barrel_screen in [[960.0f32, 540.0], [1500.0, 700.0], [100.0, 90.0]] {
                 // World y is up: the aim angle from the barrel to the cursor.

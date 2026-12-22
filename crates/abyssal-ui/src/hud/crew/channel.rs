@@ -310,7 +310,7 @@ impl ChannelPanel {
             }
         }
         if self.state.flash > 0.0 && self.state.memory_mode {
-            let mut c = Color::rgba(0, 255, 0, 255);
+            let mut c = paint::named(ui, "gui.Green", Color::rgba(0, 255, 0, 255));
             c.a = (120.0 * self.state.flash / FLASH) as u8;
             let g = (5.0 * ui.scale().scale) as i32;
             list.rect(
@@ -419,15 +419,8 @@ impl ChannelPanel {
                 ),
                 Some(Color::BLACK),
             );
-            paint::text(
-                ui,
-                list,
-                "Font",
-                &texts.jammed,
-                at,
-                Color::rgba(255, 165, 0, 255),
-                1.0,
-            );
+            let orange = paint::named(ui, "gui.Orange", Color::rgba(255, 165, 0, 255));
+            paint::text(ui, list, "Font", &texts.jammed, at, orange, 1.0);
             if panel.contains(mouse) {
                 *tip = Some(Tip(panel, texts.jammed_hint.clone()));
             }

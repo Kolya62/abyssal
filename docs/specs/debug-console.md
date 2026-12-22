@@ -1452,5 +1452,7 @@ Deviations and gaps:
   10c), wired in `abyssal/src/view/console.rs`; `disablecrewai`/`enablecrewai` and
   `disableenemyai`/`enableenemyai` are wired too (keys `console-crewai-*`,
   `console-enemyai-*`).
+- `togglecampaignteleport` (2026-12-22): `campaign-ui/01-campaign-map.md` §3.5; keys
+  `console-campaign-teleport-on`, `-off`, `console-no-campaign`.
 - Not yet: screenshot parity tests (§16 items 13–18), install-based command tests (items
   11–12), the multiplayer routing of §5.3–§5.6 (phase 6), the plugin API (phase 7).

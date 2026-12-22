@@ -11,12 +11,11 @@
 //! Dragging and CPR: [`super::drag`], [`super::cpr`]
 //! (`cpr-and-dragging.md` §3, §4).
 //!
-//! Hooks (no code yet behind them): items (use, hold, aim, handcuffs,
+//! Hooks (no code yet behind them): items (use, hold, aim,
 //! pose-controlling controllers), ropes, the editor test
-//! pose, health penalties (limp, leg and hand penalties, space herpes),
-//! status-effect speed multipliers and temporary animation swaps.
+//! pose. Injuries and temporary animations: [`super::slowdown`].
 
-use std::f32::consts::{FRAC_PI_2, PI};
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 use abyssal_content::characters::{
     AnimationDetail, AnimationType, GroundedAnimation, HumanoidGrounded, LimbType,
@@ -24,10 +23,10 @@ use abyssal_content::characters::{
 use abyssal_physics::{NoListener, Vec2};
 
 use super::anim::{
-    Animator, LEFT, NEARLY_ZERO, PRONE_ALL, PRONE_LEGS, RIGHT, Side, clamp_lo_wins,
-    constant_torque, enable_pull, fall_prone, foot_ik, glue_limbs, hand_ik, inverse_lerp, lerp,
-    lerp_v, limb_any, mass, move_limb, omega, place_limb, placement_mask, pull, rotate, rotate_v,
-    set_pull_target, shortest, smooth, smooth_v, step_event, torque, up, wrap_pi,
+    Animator, LEFT, NEARLY_ZERO, PRONE_ALL, PRONE_LEGS, RIGHT, Side, constant_torque, enable_pull,
+    fall_prone, foot_ik, glue_limbs, hand_ik, inverse_lerp, lerp, lerp_v, limb_any, mass,
+    move_limb, omega, place_limb, placement_mask, pull, rotate, rotate_v, set_pull_target,
+    shortest, smooth, smooth_v, step_event, torque, up, wrap_pi,
 };
 use super::drag::{Held, PassResult};
 use super::math::{dot, len, mul, normalize};
@@ -35,13 +34,6 @@ use super::ragdoll::{Ragdoll, enabled, pose, reset_dynamics, set_pose, velocity,
 use super::update::{Cx, sign};
 use super::{Character, DISPLAY_TO_SIM};
 use bevy_ecs::prelude::Entity;
-
-/// Health hook: the leg penalty (`character-health.md`); 0 while healthy.
-const LEG_PENALTY: f32 = 0.0;
-/// Health hook: a hand's penalty; 0 while healthy.
-const HAND_PENALTY: f32 = 0.0;
-/// Health hook: space-herpes strength over its maximum.
-const HERPES: f32 = 0.0;
 
 /// One humanoid controller update (§5). `held`: the character this one
 /// holds, lent for the drag step and CPR (`cpr-and-dragging.md` §3, §4).
@@ -89,6 +81,7 @@ fn run(
     refresh_heights(anim, true, rd);
     // 2.
     constant_torque(cx.solver, ch, rd, anim);
+    super::blink::animate(cx.solver, rd, dt);
     rd.levitating = true;
     // 3.
     let can_move = ch.can_move(rd);
@@ -133,9 +126,11 @@ fn run(
     reenable_collider(cx, rd);
     // 8.
     collider_rotation(cx, rd, anim.swimming);
-    // 9. A held character keeps the joints its holder pulls; handcuffs
-    // are an item hook.
+    // 9. A held character keeps the joints its holder pulls.
     if !rd.dragged {
+        if rd.hands_locked() {
+            hands_behind_back(cx, rd, anim);
+        }
         match anim.state {
             s if !s.using_item() => rd.reset_pull_joints(cx.solver),
             super::anim::AnimState::UsingItemWhileClimbing => reset_lower_body(cx, rd),
@@ -165,7 +160,15 @@ fn run(
         anim.cpr_timer = 0.0;
         anim.cpr_pump_timer = 0.0;
     }
-    // 12. Timed picking reach is a hook.
+    // 12. The hands reach for what is being picked up, or hold on to an
+    // opened cabinet.
+    if let Some(r) = anim.reach
+        && (r.picking || !(anim.state.climbing() || anim.state == super::anim::AnimState::Cpr))
+    {
+        std::mem::swap(&mut rd.anim, anim);
+        super::use_item::use_pose(cx.solver, ch, rd, r.allow_movement, r.target, r.motion);
+        std::mem::swap(&mut rd.anim, anim);
+    }
     // 13.
     if anim.state.climbing() {
         rd.levitating = false;
@@ -187,7 +190,7 @@ fn run(
         }
         if anim.swimming {
             swim(cx, ch, rd, anim);
-        } else {
+        } else if !anim.hand.seated {
             stand(cx, ch, rd, anim);
         }
     }
@@ -202,6 +205,40 @@ fn run(
     anim.was_melee_aiming = anim.melee_aiming;
     anim.aiming = false;
     anim.melee_aiming = false;
+}
+
+/// §5 step 9: locked hands are held together behind the waist.
+fn hands_behind_back(cx: &mut Cx<'_>, rd: &Ragdoll, anim: &mut Animator) {
+    let Some(waist) = rd
+        .limb_of_type(LimbType::Waist)
+        .or_else(|| rd.limb_of_type(LimbType::Torso))
+    else {
+        return;
+    };
+    let p = pose(cx.solver, rd.limbs[waist].body);
+    // Matches original behaviour: the offset from the waist (m).
+    let target = p.position + rotate_v(Vec2::new(-0.3 * rd.dir, -0.2), p.angle);
+    let (arm_k, hand_k) = anim.current(true, rd).map_or((1.0, 1.0), |a| {
+        (a.common.arm_ik_strength, a.common.hand_ik_strength)
+    });
+    for t in [LimbType::RightHand, LimbType::LeftHand] {
+        let Some(hand) = rd.limb_of_type(t) else {
+            continue;
+        };
+        if let Some(d) = anim.disabled.get_mut(hand) {
+            *d = true;
+        }
+        hand_ik(
+            cx.solver,
+            rd,
+            anim,
+            hand,
+            target,
+            arm_k,
+            hand_k,
+            f32::INFINITY,
+        );
+    }
 }
 
 /// §5 step 7: re-enables a disabled collider above the limbs.
@@ -280,9 +317,6 @@ fn reset_lower_body(cx: &mut Cx<'_>, rd: &Ragdoll) {
             continue;
         }
         let Some(j) = l.pull_joint else { continue };
-        if let Some(anchor) = cx.solver.joint_anchor_b(j) {
-            warn_err("pull target", cx.solver.set_mouse_target(j, anchor));
-        }
         warn_err("pull joint", cx.solver.set_joint_enabled(j, false));
     }
 }
@@ -318,7 +352,7 @@ pub(crate) fn cursor_sim(cx: &Cx<'_>, ch: &Character, rd: &Ragdoll) -> Option<Ve
 }
 
 /// §12.3: turns the head toward the cursor within the neck's limits.
-fn look_at_cursor(cx: &mut Cx<'_>, ch: &Character, rd: &Ragdoll, head_torque: f32) {
+pub(super) fn look_at_cursor(cx: &mut Cx<'_>, ch: &Character, rd: &Ragdoll, head_torque: f32) {
     let Some(cursor) = cursor_sim(cx, ch, rd) else {
         return;
     };
@@ -331,10 +365,17 @@ fn look_at_cursor(cx: &mut Cx<'_>, ch: &Character, rd: &Ragdoll, head_torque: f3
         && let Some((joint, _)) = super::anim::joint_anchor(rd, torso, head, head)
         && let Some(Some(j)) = rd.joints.get(joint)
     {
-        let ta = pose(cx.solver, rd.limbs[torso].body).angle;
-        target = clamp_lo_wins(target, wrap_pi(ta + j.lower), wrap_pi(ta + j.upper));
+        let torso = pose(cx.solver, rd.limbs[torso].body).angle;
+        target = within_neck(target, torso, [j.lower, j.upper]);
     }
     rotate(cx.solver, rd.limbs[head].body, target, head_torque, true);
+}
+
+/// The head's angle within the limits of the neck; only the torso's angle
+/// is wrapped, not the limits.
+fn within_neck(target: f32, torso: f32, limits: [f32; 2]) -> f32 {
+    let [a, b] = limits.map(|l| wrap_pi(torso) + l);
+    target.clamp(a.min(b), a.max(b))
 }
 
 /// Severed state of a side pair (any left or right limb of the types).
@@ -364,7 +405,7 @@ pub(crate) fn walk_advance(cycle_speed: f32, multiplier: f32, movement_x: f32) -
 /// A walking foot's offset from the feet level (§6.8 steps 1–6): `i` is −1
 /// for the left foot, +1 for the right; `xd` the foot's signed distance
 /// ahead of the waist (`None` without a foot); `waist_above` the waist's
-/// height above the feet level.
+/// height above the feet level; `damage` the damage strength of the foot.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn walk_foot_offset(
     h: &HumanoidGrounded,
@@ -375,12 +416,15 @@ pub(crate) fn walk_foot_offset(
     xd: Option<f32>,
     uphill_not_stairs: bool,
     waist_above: f32,
+    damage: f32,
 ) -> Vec2 {
     let off = Vec2::new(h.foot_move_offset[0] * js, h.foot_move_offset[1] * js);
     let mut f = Vec2::new(-i * step.x + sign(movement_x) * off.x, -i * step.y + off.y);
     if f.y < 0.0 {
         f.y = -0.15;
     }
+    // An injured foot takes shorter steps.
+    f.x *= lerp(1.0, 0.75, (damage / 50.0).clamp(0.0, 1.0));
     let hf = h.foot_lift_horizontal_factor;
     if hf > 0.0
         && let Some(xd) = xd
@@ -418,7 +462,9 @@ pub(crate) fn swing_hands(
 
 /// §6: standing and walking.
 pub(crate) fn stand(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, anim: &mut Animator) {
-    let Some(params) = anim.current(true, rd).cloned() else {
+    // The stance keeps its own parameters while the water flag flickers.
+    let aims = anim.aims(cx.time);
+    let Some(params) = anim.params(anim.grounded_type(true, rd)).cloned() else {
         return;
     };
     let AnimationDetail::HumanoidGrounded(g, h) = &params.detail else {
@@ -473,7 +519,7 @@ pub(crate) fn stand(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, anim: &mu
     let (wy, wx) = anim.walk_pos.sin_cos();
     let step = Vec2::new(g.step_size[0] * js * wx, g.step_size[1] * js * wy);
     let mut foot_mid = feet.x;
-    let limp = -0.1 + LEG_PENALTY * 1.1 + HERPES;
+    let limp = anim.penalties.limp * 1.1 + anim.penalties.herpes[1];
     if limp > 0.0 {
         foot_mid += wx.abs() * limp * rd.target_movement.x.abs().min(0.3) * dir;
     }
@@ -580,10 +626,10 @@ pub(crate) fn stand(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, anim: &mu
     // 6.6 Angles. The crouch extras are used as radians as written.
     if !common.torso_angle.is_nan() && !anim.is_disabled(torso) {
         let extra = match crouch {
-            Some(c) if still && !anim.aiming => c.extra_torso_angle_when_stationary,
+            Some(c) if still && !aims => c.extra_torso_angle_when_stationary,
             _ => 0.0,
         };
-        let a = common.torso_angle - extra - HERPES / 150.0;
+        let a = common.torso_angle - extra - anim.penalties.herpes[0] / 150.0;
         rotate(
             cx.solver,
             rd.limbs[torso].body,
@@ -593,7 +639,7 @@ pub(crate) fn stand(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, anim: &mu
         );
     }
     if !anim.is_disabled(head) {
-        if !anim.aiming && h.fixed_head_angle && !common.head_angle.is_nan() {
+        if !aims && h.fixed_head_angle && !common.head_angle.is_nan() {
             let extra = match crouch {
                 Some(c) if still => c.extra_head_angle_when_stationary,
                 _ => 0.0,
@@ -620,6 +666,7 @@ pub(crate) fn stand(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, anim: &mu
     }
     let frame = Frame {
         h,
+        cycle: common.cycle_speed,
         common_foot_torque: common.foot_torque,
         js,
         feet,
@@ -640,6 +687,7 @@ pub(crate) fn stand(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, anim: &mu
 /// What the walking and standing parts share.
 struct Frame<'a> {
     h: &'a HumanoidGrounded,
+    cycle: f32,
     common_foot_torque: f32,
     js: f32,
     feet: Vec2,
@@ -656,9 +704,8 @@ fn walk(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, anim: &mut Animator, 
     let h = f.h;
     let mv = rd.movement;
     let dir = rd.dir;
-    let cycle = anim.current(true, rd).map_or(0.0, |p| p.common.cycle_speed);
     let old = anim.walk_pos;
-    let new = old + walk_advance(cycle, f.multiplier, mv.x);
+    let new = old + walk_advance(f.cycle, f.multiplier, mv.x);
     anim.walk_pos = new;
     let waist = rd.limb_of_type(LimbType::Waist).unwrap_or(f.torso);
     let waist_pos = pose(cx.solver, rd.limbs[waist].body).position;
@@ -676,6 +723,7 @@ fn walk(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, anim: &mut Animator, 
             xd,
             f.uphill && !f.stairs,
             waist_pos.y - f.feet.y,
+            anim.penalties.feet[usize::from(i < 0.0)],
         );
         let (so, sn) = (old.sin(), new.sin());
         let crossed = if i > 0.0 {
@@ -683,8 +731,7 @@ fn walk(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, anim: &mut Animator, 
         } else {
             so > 0.0 && sn < 0.0
         };
-        let any_foot = foot.or_else(|| limb_any(rd, side.foot));
-        if crossed && let Some(ft) = any_foot {
+        if crossed && let Some(ft) = foot {
             step_event(cx, ch, ft, false);
         }
         let target = f.feet + offset;
@@ -710,7 +757,7 @@ fn walk(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, anim: &mut Animator, 
             }
             Some(_) => {}
             None => {
-                if let Some(ft) = any_foot {
+                if let Some(ft) = limb_any(rd, side.foot) {
                     foot_ik(
                         cx.solver,
                         rd,
@@ -867,7 +914,8 @@ fn wrist_torque(cx: &mut Cx<'_>, rd: &Ragdoll, hand: usize, forearm: Option<usiz
 /// §9: swimming.
 fn swim(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, anim: &mut Animator) {
     rd.ignore_platforms = true;
-    let Some(params) = anim.current(true, rd).cloned() else {
+    let aims = anim.aims(cx.time);
+    let Some(params) = anim.params(anim.swim_type(rd)).cloned() else {
         return;
     };
     let AnimationDetail::HumanoidSwim(sw, hs) = &params.detail else {
@@ -889,12 +937,13 @@ fn swim(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, anim: &mut Animator) 
     // 1. Surface limiter (px).
     let mut limiter = 1.0f32;
     if let Some(hi) = rd.hull.and_then(|e| cx.env.hull(e)) {
-        let surface = cx.env.hull_surface_hidden(hi);
+        let (surface, _) =
+            super::update::surface_walk(cx.env, hi, cp.position.x / DISPLAY_TO_SIM, cp.position.y);
         limiter = ((cp.position.y + 1.0) / DISPLAY_TO_SIM - surface).max(1.0);
     }
     // 2. Facing from roll.
     let tm = rd.target_movement;
-    if len(tm) > 0.1 && !anim.aiming && !anim.state.using_item() {
+    if len(tm) > 0.1 && !aims && !anim.state.using_item() {
         let r = super::anim::wrap_two_pi(cp.angle).to_degrees();
         if r > 20.0 && r < 170.0 {
             anim.target_dir = -1.0;
@@ -902,8 +951,16 @@ fn swim(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, anim: &mut Animator) 
             anim.target_dir = 1.0;
         }
     }
-    // 3. Steering (aiming is an item hook).
-    if len(tm) > 0.1 {
+    // 3. Steering: to the cursor while aiming, else along the movement.
+    if aims {
+        let from = pose(cx.solver, rd.limbs[torso].body).position;
+        if let Some(d) = cursor_sim(cx, ch, rd).map(|c| c - from)
+            && d.length_squared() > 0.4 * 0.4
+        {
+            let target = wrap_pi(super::anim::angle_of(mul(d, dir)) - FRAC_PI_4 * dir);
+            rotate(cx.solver, c, target, sw.steer_torque * sm, true);
+        }
+    } else if len(tm) > 0.1 {
         let target = super::anim::angle_of(tm) - FRAC_PI_2;
         rotate(cx.solver, c, target, sw.steer_torque * sm, true);
     }
@@ -925,7 +982,7 @@ fn swim(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, anim: &mut Animator) 
         common.torso_torque,
         true,
     );
-    if !anim.aiming && hs.fixed_head_angle && !common.head_angle.is_nan() {
+    if !aims && hs.fixed_head_angle && !common.head_angle.is_nan() {
         let t = cp.angle + common.head_angle * dir;
         rotate(cx.solver, rd.limbs[head].body, t, common.head_torque, true);
     } else {
@@ -985,7 +1042,7 @@ fn swim(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, anim: &mut Animator) 
         ),
         cp.angle,
     );
-    let leg_torque = sw.leg_torque * sm * (1.2 - LEG_PENALTY);
+    let leg_torque = sw.leg_torque * sm * (1.2 - anim.penalties.legs);
     for (t, target) in [
         (LimbType::RightFoot, base - kick),
         (LimbType::LeftFoot, base + kick),
@@ -1048,8 +1105,9 @@ fn swim(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, anim: &mut Animator) 
             local.x.min(-0.3)
         };
         let target = hp + rotate_v(local, tp.angle);
-        // Holding an item would cap this at 0.1 (item hook).
-        let k = (sm * (1.0 - HAND_PENALTY)).min(1.0);
+        let side = usize::from(t == LimbType::LeftHand);
+        let most = if anim.hand.full[side] { 0.1 } else { 1.0 };
+        let k = (sm * (1.0 - anim.penalties.hands[side])).min(most);
         hand_ik(
             cx.solver,
             rd,
@@ -1069,11 +1127,8 @@ fn swim(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, anim: &mut Animator) 
 pub(crate) fn flip(cx: &mut Cx<'_>, rd: &mut Ragdoll, anim: &mut Animator) {
     rd.flip(cx.solver);
     anim.walk_pos = -anim.walk_pos;
-    // Held items are an item hook. In water nothing is negated: the body
-    // rolls with the collider.
-    if rd.in_water {
-        return;
-    }
+    // In water only the arms are mirrored: the body rolls with the collider.
+    let wet = rd.in_water;
     let Some(torso) = rd.limb_of_type(LimbType::Torso).or_else(|| rd.main_limb()) else {
         return;
     };
@@ -1099,11 +1154,14 @@ pub(crate) fn flip(cx: &mut Cx<'_>, rd: &mut Ragdoll, anim: &mut Animator) {
                 | LimbType::LeftHand
                 | LimbType::RightHand
         );
+        // The arms keep their number of turns.
         let (position, angle) = if arm_part {
             (p.position, -p.angle)
+        } else if wet {
+            (p.position, p.angle)
         } else if t.is_leg_part() {
             let position = if crouching && !super::anim::pull_enabled(cx.solver, l) {
-                mirror_about_torso(p.position, tp.position, tp.angle)
+                Vec2::new(2.0 * tp.position.x - p.position.x, p.position.y)
             } else {
                 p.position
             };
@@ -1116,15 +1174,13 @@ pub(crate) fn flip(cx: &mut Cx<'_>, rd: &mut Ragdoll, anim: &mut Animator) {
         } else {
             (p.position, if l.mirrors { -p.angle } else { p.angle })
         };
-        let angle = wrap_pi(angle);
+        let angle = if arm_part || wet {
+            angle
+        } else {
+            wrap_pi(angle)
+        };
         place_limb(cx.solver, &mut rd.limbs[i], from, position, angle, mask);
     }
-}
-
-/// Mirrors a point about the torso's long axis (its local y axis).
-fn mirror_about_torso(p: Vec2, torso: Vec2, angle: f32) -> Vec2 {
-    let local = rotate_v(p - torso, -angle);
-    torso + rotate_v(Vec2::new(-local.x, local.y), angle)
 }
 
 #[cfg(test)]
@@ -1136,6 +1192,22 @@ mod tests {
 
     fn close(a: f32, b: f32, eps: f32) -> bool {
         (a - b).abs() <= eps
+    }
+
+    /// §12.3: with the body almost upside down one limit lies beyond half a
+    /// turn; the head stays at the near one.
+    #[test]
+    fn the_head_does_not_flip_to_the_other_limit() {
+        let limits = [-0.4, 0.8];
+        assert!(close(within_neck(0.2, 0.0, limits), 0.2, 1e-6));
+        assert!(close(within_neck(2.0, 0.0, limits), 0.8, 1e-6));
+        assert!(close(within_neck(3.1, 3.0, limits), 3.1, 1e-6));
+        assert!(close(within_neck(1.0, 3.0, limits), 2.6, 1e-6));
+        assert!(close(
+            within_neck(1.0, 3.0 + std::f32::consts::TAU, limits),
+            2.6,
+            1e-5
+        ));
     }
 
     /// The §19.3 walk values that §20.1 uses (written here, not copied
@@ -1182,10 +1254,30 @@ mod tests {
         assert!(close(dw, -0.096_002_3, 1e-6), "{dw}");
         let new = w + dw;
         // Feet: the stance foot 0.270 m ahead, the swinging foot behind.
-        let left = walk_foot_offset(h, js, step, -1.0, movement, Some(0.270_151), false, 10.0);
+        let left = walk_foot_offset(
+            h,
+            js,
+            step,
+            -1.0,
+            movement,
+            Some(0.270_151),
+            false,
+            10.0,
+            0.0,
+        );
         assert!(close(left.x, 0.270_151, 1e-5));
         assert!(close(left.y, -0.1257, 1e-4), "{left:?}");
-        let right = walk_foot_offset(h, js, step, 1.0, movement, Some(-0.270_151), false, 10.0);
+        let right = walk_foot_offset(
+            h,
+            js,
+            step,
+            1.0,
+            movement,
+            Some(-0.270_151),
+            false,
+            10.0,
+            0.0,
+        );
         assert!(close(right.y, 0.1907, 1e-4), "{right:?}");
         // No step event this tick.
         assert!(w.sin() < 0.0 && new.sin() < 0.0);
@@ -1204,8 +1296,14 @@ mod tests {
     }
 
     #[test]
-    fn mirroring_about_an_upright_torso_negates_x() {
-        let m = mirror_about_torso(Vec2::new(1.3, 0.5), Vec2::new(1.0, 0.0), 0.0);
-        assert!(close(m.x, 0.7, 1e-6) && close(m.y, 0.5, 1e-6));
+    fn an_injured_foot_takes_shorter_steps() {
+        let p = walk();
+        let AnimationDetail::HumanoidGrounded(_, h) = &p.detail else {
+            panic!("grounded");
+        };
+        let step = Vec2::new(0.4, 0.2);
+        let x = |damage| walk_foot_offset(h, 0.5, step, -1.0, 1.0, None, false, 10.0, damage).x;
+        assert!(close(x(25.0) / x(0.0), 0.875, 1e-5));
+        assert!(close(x(100.0) / x(0.0), 0.75, 1e-5));
     }
 }

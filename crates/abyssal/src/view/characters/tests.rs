@@ -119,6 +119,7 @@ fn inputs() -> ColorInputs {
         random: None,
         ragdoll: [255; 4],
         skin: None,
+        tints: [[0; 4]; 2],
         burn: 0.0,
         dead: 0.0,
         alpha: 1.0,
@@ -173,7 +174,7 @@ fn colour_pipeline() {
             ..inputs()
         },
     );
-    assert!(close(c.color[0], 0.25) && close(c.color[3], 0.5));
+    assert!(close(c.color[0], 0.5) && close(c.color[3], 0.5));
     assert!(close(c.untinted[0], 0.5) && close(c.untinted[3], 1.0));
     assert!(close(c.blank[3], 0.5));
     // Severed: last second of the fade.
@@ -184,7 +185,7 @@ fn colour_pipeline() {
             ..inputs()
         },
     );
-    assert!(close(c.color[0], 0.25) && close(c.color[3], 0.25));
+    assert!(close(c.color[0], 1.0) && close(c.color[3], 0.25));
     // Override colour replaces all three.
     let c = limb_colors(
         &p,
@@ -262,6 +263,7 @@ fn human_art_with(character_xml: &str) -> Arc<Art> {
         head,
         extents,
         deformable: false,
+        husk: false,
     })
 }
 
@@ -278,6 +280,7 @@ fn snapshot(id: u16, art: &Art, dir: f32, hull: Option<EntityId>) -> CharacterSn
         enabled: true,
     };
     CharacterSnapshot {
+        appendages: Vec::new(),
         id: EntityId(id),
         species: "human".to_owned(),
         submarine: None,
@@ -306,6 +309,7 @@ fn snapshot(id: u16, art: &Art, dir: f32, hull: Option<EntityId>) -> CharacterSn
                 fade_time: 10.0,
                 hidden: false,
                 in_water: false,
+                blink_origin: None,
             })
             .collect(),
         health: None,
@@ -429,7 +433,9 @@ fn facing_left_mirrors_origins_not_depths() {
 fn frame_passes_silhouettes_and_culling() {
     let art = human_art();
     let mut views = views();
-    views.art.insert("human".to_owned(), Some(Arc::clone(&art)));
+    views
+        .art
+        .insert(("human".to_owned(), Vec::new()), Some(Arc::clone(&art)));
     let chars = [
         snapshot(1, &art, 1.0, Some(EntityId(7))),
         snapshot(2, &art, 1.0, None),
@@ -448,12 +454,17 @@ fn frame_passes_silhouettes_and_culling() {
             &FrameInputs {
                 characters: &chars,
                 alpha: 1.0,
+                skin: &|_| None,
+                invisible: &|_| false,
                 ticks: 1,
                 dt: 1.0 / 60.0,
                 view,
                 zoom,
                 hull_ambient: &ambient,
                 items: &[],
+                focused: None,
+                lights: None,
+                holds: &|_, _, _, _| false,
             },
         )
     };
@@ -504,6 +515,95 @@ fn sprite_tag_names() {
     assert!(bracket_tags("Human_male_heads").is_empty());
 }
 
+/// §7: a glowing limb gives a light source and a glow sprite at the limb's
+/// depth; the focused character is highlighted and hides no glows.
+#[test]
+fn limb_lights_and_the_focused_character() {
+    const GLOWING: &str = r#"<Ragdoll texture="m.png" texturescale="0.5">
+      <limb id="0" type="Torso" radius="10">
+        <sprite sourcerect="0,0,40,20" depth="0.2"/>
+        <lightsource range="150" color="255,0,0,255" castshadows="false">
+          <lightsprite texture="glow.png" sourcerect="0,0,40,20" alpha="0.5"/>
+        </lightsource>
+        <lightsource range="150" color="0,255,0,255">
+          <conditional isdead="true"/>
+        </lightsource>
+      </limb></Ragdoll>"#;
+    let mut errors = Vec::new();
+    let ragdoll = RagdollParams::read(&Document::parse(GLOWING).unwrap().root, &mut errors);
+    let character = Document::parse("<Character/>").unwrap().root;
+    let looks = RagdollAppearance::read(&character, &ragdoll, None);
+    let art = Arc::new(Art {
+        extents: vec![10.0],
+        deformable: false,
+        husk: false,
+        head: None,
+        ragdoll,
+        looks,
+    });
+    let mut views = views();
+    views
+        .art
+        .insert(("human".to_owned(), Vec::new()), Some(Arc::clone(&art)));
+    let chars = [snapshot(1, &art, 1.0, Some(EntityId(7)))];
+    let prefabs = CharacterPrefabs::default();
+    let textures = HashMap::new();
+    let mut frame = |focused: Option<EntityId>, severed: bool| {
+        let mut chars = chars.clone();
+        chars[0].limbs[0].severed = severed;
+        let frame = views.frame(
+            &prefabs,
+            &FrameInputs {
+                characters: &chars,
+                alpha: 1.0,
+                skin: &|_| None,
+                invisible: &|_| false,
+                ticks: 1,
+                dt: 1.0 / 60.0,
+                view: ViewRect {
+                    left: 0.0,
+                    right: 200.0,
+                    top: 100.0,
+                    height: 100.0,
+                },
+                zoom: 1.0,
+                hull_ambient: &|_| Some([0.5; 4]),
+                items: &[],
+                focused,
+                holds: &|_, _, _, _| false,
+                lights: Some(LightInputs {
+                    time: 0.0,
+                    textures: &textures,
+                    default_texture: Some(3),
+                    // Alive: the second light's condition fails.
+                    limb_holds: &|_, _, l| l.conditionals.is_empty(),
+                }),
+            },
+        );
+        (frame, views.take_lights(), views.take_focus())
+    };
+    let (f, lights, focus) = frame(None, false);
+    let [light] = lights.as_slice() else {
+        panic!("one light: {lights:?}");
+    };
+    assert_eq!((light.position, light.range), ([100.0, 50.0], 150.0));
+    assert_eq!((light.color, light.texture), ([1.0, 0.0, 0.0, 1.0], 3));
+    assert!(!light.cast_shadows);
+    let [glow] = f.limb_lights.sprites.as_slice() else {
+        panic!("one glow");
+    };
+    // Only the alpha of the glow sprite is its own.
+    assert_eq!(glow.sprite.color, [1.0, 0.0, 0.0, 0.5]);
+    assert_eq!(glow.sprite.size, [20.0, 10.0]);
+    assert_eq!(glow.depth, f.sorted[0].depth);
+    assert_eq!((f.silhouettes.sprites.len(), focus.len()), (1, 0));
+    let (f, _, focus) = frame(Some(EntityId(1)), false);
+    assert_eq!((f.silhouettes.sprites.len(), focus.len()), (0, 1));
+    // A severed limb is dark.
+    let (f, lights, _) = frame(None, true);
+    assert!(lights.is_empty() && f.limb_lights.sprites.is_empty());
+}
+
 const MONSTER: &str = r#"<Ragdoll texture="monster.png" limbscale="1" jointscale="1" texturescale="0.5">
   <limb id="0" type="Torso" radius="10">
     <deformablesprite sourcerect="0,0,100,50" origin="0.5,0.5" depth="0.2" subdivisions="4,2">
@@ -530,12 +630,15 @@ fn deformable_characters_use_the_deferred_batch() {
     let art = Arc::new(Art {
         extents: vec![10.0; 3],
         deformable: true,
+        husk: false,
         head: None,
         ragdoll,
         looks,
     });
     let mut views = views();
-    views.art.insert("human".to_owned(), Some(Arc::clone(&art)));
+    views
+        .art
+        .insert(("human".to_owned(), Vec::new()), Some(Arc::clone(&art)));
     let mut a = snapshot(1, &art, 1.0, Some(EntityId(3)));
     // Bend the joint: body B turned 0.4 rad against body A.
     a.limbs[1].body.rotation = 0.4;
@@ -547,6 +650,8 @@ fn deformable_characters_use_the_deferred_batch() {
         &FrameInputs {
             characters: &chars,
             alpha: 1.0,
+            skin: &|_| None,
+            invisible: &|_| false,
             ticks: 1,
             dt: 1.0 / 60.0,
             view: ViewRect {
@@ -558,6 +663,9 @@ fn deformable_characters_use_the_deferred_batch() {
             zoom: 1.0,
             hull_ambient: &ambient,
             items: &[],
+            focused: None,
+            lights: None,
+            holds: &|_, _, _, _| false,
         },
     );
     assert!(frame.sorted.is_empty());
@@ -589,6 +697,165 @@ fn deformable_characters_use_the_deferred_batch() {
         frame.silhouettes.meshes[0].instance.color,
         [0.0, 0.0, 0.0, 1.0]
     );
+}
+
+/// §5.8: a decorative sprite turns with its limb and by itself, and stops
+/// showing when its conditions fail (vanilla: the defence bot's rotors).
+#[test]
+fn limbs_carry_decorations() {
+    let xml = r#"<Ragdoll texture="bot.png" limbscale="1" jointscale="1" texturescale="0.5">
+      <limb id="0" type="Torso" radius="10" scale="2">
+        <sprite sourcerect="0,0,40,40" origin="0.5,0.5" depth="0.2"/>
+        <decorativesprite texture="rotor.png" sourcerect="0,0,20,10" origin="0.5,0" offset="10,0"
+          rotation="0" rotationspeed="90" color="255,255,255,100" fliphorizontally="true">
+          <IsActiveConditional isdead="false"/></decorativesprite>
+      </limb>
+    </Ragdoll>"#;
+    let mut errors = Vec::new();
+    let ragdoll = RagdollParams::read(&Document::parse(xml).unwrap().root, &mut errors);
+    let character = Document::parse("<Character/>").unwrap().root;
+    let looks = RagdollAppearance::read(&character, &ragdoll, None);
+    let art = Arc::new(Art {
+        extents: vec![10.0],
+        deformable: false,
+        husk: false,
+        head: None,
+        ragdoll,
+        looks,
+    });
+    let mut views = views();
+    views
+        .art
+        .insert(("human".to_owned(), Vec::new()), Some(Arc::clone(&art)));
+    let mut c = snapshot(1, &art, 1.0, None);
+    c.limbs[0].body.rotation = std::f32::consts::FRAC_PI_2;
+    c.limbs[0].body.prev_rotation = std::f32::consts::FRAC_PI_2;
+    let at = c.limbs[0].body.position;
+    let chars = [c];
+    let mut draw = |alive: bool| {
+        views
+            .frame(
+                &CharacterPrefabs::default(),
+                &FrameInputs {
+                    characters: &chars,
+                    alpha: 1.0,
+                    skin: &|_| None,
+                    invisible: &|_| false,
+                    ticks: 60,
+                    dt: 1.0 / 60.0,
+                    view: ViewRect {
+                        left: at[0] - 100.0,
+                        right: at[0] + 100.0,
+                        top: at[1] + 100.0,
+                        height: 200.0,
+                    },
+                    zoom: 1.0,
+                    hull_ambient: &|_| None,
+                    items: &[],
+                    focused: None,
+                    lights: None,
+                    holds: &|_, limb, list, _| limb == Some(0) && (list.is_empty() || alive),
+                },
+            )
+            .sorted
+    };
+    let shown = draw(true);
+    assert_eq!(shown.len(), 2);
+    let (torso, rotor) = (&shown[0], &shown[1]);
+    assert!(rotor.depth < torso.depth, "in front of its limb");
+    assert_eq!(rotor.sprite.src, [20.0, 0.0, -20.0, 10.0], "mirrored");
+    // Limb scale 2, without the texture scale.
+    assert_eq!(rotor.sprite.size, [40.0, 20.0]);
+    assert_eq!(rotor.sprite.color[3], 100.0 / 255.0);
+    // The limb points up: 10 px × 2 to its right are 20 px up; after a
+    // second the rotor has turned by 90° clockwise.
+    let d = [rotor.sprite.pivot[0] - at[0], rotor.sprite.pivot[1] - at[1]];
+    assert!(d[0].abs() < 0.01 && (d[1] - 20.0).abs() < 0.01, "{d:?}");
+    assert!(
+        rotor.sprite.rotation.abs() < 0.01,
+        "{}",
+        rotor.sprite.rotation
+    );
+    assert_eq!(draw(false).len(), 1);
+}
+
+/// §4.1: an exclusive conditional sprite takes the place of the limb's own
+/// while its conditions hold (vanilla: dead molochs and guardians).
+#[test]
+fn the_dead_show_their_conditional_sprites() {
+    let xml = r#"<Ragdoll texture="monster.png" limbscale="1" jointscale="1" texturescale="1">
+      <limb id="0" type="Torso" radius="10">
+        <deformablesprite sourcerect="0,0,100,50" origin="0.5,0.5" depth="0.2" subdivisions="4,2"/>
+        <conditionalsprite exclusive="true"><conditional isdead="true"/>
+          <deformablesprite sourcerect="100,0,100,50" origin="0.25,0.5" subdivisions="2,2"/></conditionalsprite>
+      </limb>
+      <limb id="1" type="Head" radius="10">
+        <sprite sourcerect="0,100,20,20" origin="0.5,0.5" depth="0.1"/>
+        <conditionalsprite exclusive="true" target="character"><conditional isdead="true"/>
+          <sprite texture="corpse.png" sourcerect="40,100,30,20" origin="0.5,0.5"/></conditionalsprite>
+        <conditionalsprite><sprite sourcerect="9,9,9,9"/></conditionalsprite>
+      </limb>
+    </Ragdoll>"#;
+    let mut errors = Vec::new();
+    let ragdoll = RagdollParams::read(&Document::parse(xml).unwrap().root, &mut errors);
+    let character = Document::parse("<Character/>").unwrap().root;
+    let looks = RagdollAppearance::read(&character, &ragdoll, None);
+    let own = &looks.limbs[1].conditionals[0];
+    assert!(own.on_character && own.conditionals.len() == 1);
+    assert!(!looks.limbs[0].conditionals[0].on_character);
+    let art = Arc::new(Art {
+        extents: vec![10.0; 2],
+        deformable: true,
+        husk: false,
+        head: None,
+        ragdoll,
+        looks,
+    });
+    let mut views = views();
+    views
+        .art
+        .insert(("human".to_owned(), Vec::new()), Some(Arc::clone(&art)));
+    let chars = [snapshot(1, &art, 1.0, None)];
+    let mut draw = |dead: bool| {
+        let f = views.frame(
+            &CharacterPrefabs::default(),
+            &FrameInputs {
+                characters: &chars,
+                alpha: 1.0,
+                skin: &|_| None,
+                invisible: &|_| false,
+                ticks: 1,
+                dt: 1.0 / 60.0,
+                view: ViewRect {
+                    left: 0.0,
+                    right: 200.0,
+                    top: 100.0,
+                    height: 100.0,
+                },
+                zoom: 1.0,
+                hull_ambient: &|_| None,
+                items: &[],
+                focused: None,
+                lights: None,
+                holds: &|_, _, list, _| dead && !list.is_empty(),
+            },
+        );
+        assert_eq!((f.deferred_meshes.len(), f.deferred_sprites.len()), (1, 1));
+        let m = &f.deferred_meshes[0].instance;
+        (
+            (m.src, m.cells, m.origin),
+            f.deferred_sprites[0].sprite.src,
+            f.deferred_sprites[0].texture,
+        )
+    };
+    let (torso, head, texture) = draw(false);
+    assert_eq!(torso, ([0.0, 0.0, 100.0, 50.0], [4.0, 2.0], [50.0, 25.0]));
+    assert_eq!(head, [0.0, 100.0, 20.0, 20.0]);
+    let (torso, head, dead_texture) = draw(true);
+    assert_eq!(torso, ([100.0, 0.0, 100.0, 50.0], [2.0, 2.0], [25.0, 25.0]));
+    assert_eq!(head, [40.0, 100.0, 30.0, 20.0]);
+    assert_ne!(texture, dead_texture, "a file of its own");
+    assert_eq!(draw(false).1, [0.0, 100.0, 20.0, 20.0]);
 }
 
 // ---------------------------------------------------------------------
@@ -628,7 +895,11 @@ const GEAR: &str = r#"<Items>
 </Items>"#;
 
 fn gear() -> Vec<ItemPrefab> {
-    let doc = Document::parse(GEAR).unwrap();
+    items_of(GEAR)
+}
+
+fn items_of(xml: &str) -> Vec<ItemPrefab> {
+    let doc = Document::parse(xml).unwrap();
     let resolve = |p: &str| -> Option<PathBuf> { Some(PathBuf::from(p)) };
     let ctx = abyssal_content::prefabs::sprite::TextureContext {
         folder: "Content/Items/Jobgear",
@@ -649,6 +920,7 @@ fn worn(prefab: usize, slot: u32) -> abyssal_sim::sim::weapons::hold::WornItemSn
         id: EntityId(100 + prefab as u16),
         prefab,
         slot,
+        slots: slot,
     }
 }
 
@@ -743,6 +1015,49 @@ fn captain_gear_draw_list() {
     assert_eq!(head.sprites[2].sprite.src, [256.0, 0.0, 128.0, 128.0]);
 }
 
+/// A helmet cuts everything else worn on the head, hair included, by its
+/// own shape (§5.6).
+#[test]
+fn a_helmet_clips_what_is_worn_under_it() {
+    use abyssal_content::prefabs::inventory::slot;
+    let art = human_art_with(CHARACTER_HAT);
+    let xml = r#"<Items>
+      <Item identifier="helmet"><Sprite texture="s.png" sourcerect="0,0,1,1"/>
+        <Wearable slots="OuterClothes">
+          <sprite texture="helmet.png" limb="Head" alphaclipotherwearables="true"
+            sourcerect="10,20,80,90" origin="0.5,0.5" scale="2"/>
+        </Wearable></Item>
+      <Item identifier="glasses"><Sprite texture="s.png" sourcerect="0,0,1,1"/>
+        <Wearable slots="Head">
+          <sprite texture="glasses.png" limb="Head" sourcerect="0,0,30,10"/>
+        </Wearable></Item></Items>"#;
+    let items = items_of(xml);
+    let mut views = views();
+    let visual = views.create_with(Arc::clone(&art), EntityId(1), 0, Some(head_choice()));
+    let mut c = snapshot(1, &art, 1.0, None);
+    c.worn = vec![worn(1, slot::HEAD), worn(0, slot::OUTER_CLOTHES)];
+    let w = views.worn(&art, &c, &items, 1.0);
+    let mut grids = Vec::new();
+    let head = limb_parts_worn(&visual, &c, 1, 1.0, None, &w, &mut grids).sprites;
+    let modes: Vec<f32> = head.iter().map(|s| s.sprite.pad[1]).collect();
+    // The head itself, beard, hair, glasses, helmet.
+    assert_ne!(modes[0], SpriteMode::Clip.value());
+    assert!(
+        modes[1..modes.len() - 1]
+            .iter()
+            .all(|m| *m == SpriteMode::Clip.value())
+    );
+    let helmet = head.last().expect("helmet");
+    assert_eq!(helmet.sprite.pad[1], SpriteMode::Plain.value());
+    let glasses = &head[head.len() - 2];
+    assert_eq!(glasses.mask, Some(helmet.texture));
+    let at = glasses.sprite.pad[2] as usize;
+    assert_eq!(grids[at], helmet.sprite.offset);
+    assert_eq!(grids[at + 1], helmet.sprite.size);
+    assert_eq!(grids[at + 2..at + 4], [[10.0, 20.0], [80.0, 90.0]]);
+    assert_eq!(grids[at + 4][0], helmet.sprite.rotation);
+}
+
 #[test]
 fn hide_other_wearables_and_hidden_by_item() {
     use abyssal_content::prefabs::inventory::slot;
@@ -801,7 +1116,9 @@ fn held_revolver_follows_the_pose_behind_the_right_arm() {
     let art = human_art();
     let items = gear();
     let mut views = views();
-    views.art.insert("human".to_owned(), Some(Arc::clone(&art)));
+    views
+        .art
+        .insert(("human".to_owned(), Vec::new()), Some(Arc::clone(&art)));
     let mut c = snapshot(1, &art, -1.0, None);
     c.held = vec![HeldItemSnapshot {
         id: EntityId(50),
@@ -824,6 +1141,8 @@ fn held_revolver_follows_the_pose_behind_the_right_arm() {
         &FrameInputs {
             characters: &chars,
             alpha: 1.0,
+            skin: &|_| None,
+            invisible: &|_| false,
             ticks: 1,
             dt: 1.0 / 60.0,
             view: ViewRect {
@@ -835,6 +1154,9 @@ fn held_revolver_follows_the_pose_behind_the_right_arm() {
             zoom: 1.0,
             hull_ambient: &ambient,
             items: &items,
+            focused: None,
+            lights: None,
+            holds: &|_, _, _, _| false,
         },
     );
     let gun = frame
@@ -849,4 +1171,55 @@ fn held_revolver_follows_the_pose_behind_the_right_arm() {
     assert!(close(gun.sprite.offset[0], -45.0 * 0.5));
     // §4.4: right upper arm depth + 2 s.
     assert!(close(gun.depth, 0.10010 + 2.0 * STEP));
+}
+
+/// Afflictions are looked at twice a second while a character lives, and
+/// once more when it dies: a corpse keeps the wounds that killed it.
+#[test]
+fn a_corpse_keeps_the_wounds_it_died_of() {
+    let art = human_art();
+    let mut views = views();
+    views
+        .art
+        .insert(("human".to_owned(), Vec::new()), Some(Arc::clone(&art)));
+    let prefabs = CharacterPrefabs::default();
+    let mut burn_of = |alive: bool, burn: f32| {
+        let mut c = snapshot(1, &art, 1.0, None);
+        c.alive = alive;
+        let skin = |_: EntityId| {
+            Some(SkinLook {
+                burns: vec![burn; 8],
+                wounds: vec![0.0; 8],
+                ..SkinLook::default()
+            })
+        };
+        views.frame(
+            &prefabs,
+            &FrameInputs {
+                characters: &[c],
+                alpha: 1.0,
+                skin: &skin,
+                invisible: &|_| false,
+                ticks: 1,
+                dt: 1.0 / 60.0,
+                view: ViewRect {
+                    left: -200.0,
+                    right: 200.0,
+                    top: 200.0,
+                    height: 400.0,
+                },
+                zoom: 1.0,
+                hull_ambient: &|_| None,
+                items: &[],
+                focused: None,
+                lights: None,
+                holds: &|_, _, _, _| false,
+            },
+        );
+        views.visuals[&EntityId(1)].skin.burns[0]
+    };
+    assert_eq!(burn_of(true, 0.0), 0.0);
+    assert_eq!(burn_of(true, 1.0), 0.0, "not looked at again yet");
+    assert_eq!(burn_of(false, 1.0), 1.0, "the last look at death");
+    assert_eq!(burn_of(false, 0.0), 1.0, "it stays so");
 }

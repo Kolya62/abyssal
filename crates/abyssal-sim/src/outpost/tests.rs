@@ -282,10 +282,12 @@ fn generates_the_fixture_outpost() {
     ids.sort_unstable();
     ids.dedup();
     assert_eq!(ids.len(), sub.entities.len());
-    // Water between 10 and 50 % in every hull.
+    // Water between 10 and 50 % in every hull; full of air, the stretched
+    // hallways too.
     for e in &sub.entities {
         if let EntityKind::Hull(h) = &e.kind {
             let v = (e.rect.w * e.rect.h) as f32;
+            assert!((h.oxygen - v).abs() < 1.0, "{} of {v}", h.oxygen);
             assert!(
                 h.water >= v * 0.1 - 1.0 && h.water <= v * 0.5 + 1.0,
                 "{}",

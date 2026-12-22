@@ -7,15 +7,15 @@
 //! Rules: `docs/specs/attacks-and-explosions.md` §7 (data), §8 (sources),
 //! §9 (exploding), §10 (client hooks, reported as [`ExplosionEvent`]).
 //! Not modelled (no system yet): quality and talent multipliers (§9.2:
-//! the factors are 1), level walls and level objects, ballast flora,
-//! light flicker of EMP, tinnitus, severance (§9.3 step 6). The hull
-//! decal follows `decals.md` §7.
+//! the factors are 1), tinnitus. The hull decal follows `decals.md` §7.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use abyssal_content::characters::LimbType;
 use abyssal_content::prefabs::weapons::ExplosionDef;
 use abyssal_content::status_effects::{ActionType, StatusEffectDef};
+use abyssal_content::talents::stats::StatType;
 use abyssal_core::random::vector;
 use abyssal_physics::Vec2;
 use bevy_ecs::prelude::{Entity, Resource, World};
@@ -24,13 +24,13 @@ use super::attack::{capped_impulse, shape_extent, templates};
 use super::{CompiledAttack, Weapon, WeaponLibrary, gid, to_space, to_world};
 use crate::EntityId;
 use crate::physics::{DISPLAY_TO_SIM, SIM_TO_DISPLAY, category};
-use crate::sim::characters::health::with_healths;
+use crate::sim::characters::health::{Blow, LimbHit, deal_with};
 use crate::sim::characters::{Character, Ragdoll};
 use crate::sim::doors::DoorState;
 use crate::sim::effects::{EffectHook, EffectRef, StateKey, Target, apply_effect_list};
 use crate::sim::walls::{RangedDamage, WallState};
 use crate::sim::water::HullState;
-use crate::sim::{EntityOrder, ItemCondition, ItemRef, Physics, Unsynced};
+use crate::sim::{EntityOrder, ItemCondition, ItemRef, Physics, TickCount, Unsynced};
 
 /// Force impulses of explosions are capped at 0.2 × 64 m/s (§9.3, §9.4).
 // Matches original behaviour: explosion impulse cap.
@@ -57,6 +57,9 @@ pub struct Explosion<'a> {
     /// Submarines whose walls the explosion does not damage (`reactor.md`
     /// §8.2: a meltdown with `ExplosionDamagesOtherSubs` false).
     pub ignored_subs: &'a [usize],
+    /// A character the explosion does not touch (the monster that made a
+    /// breach).
+    pub ignored_character: Option<Entity>,
 }
 
 /// The client side of an explosion (§10).
@@ -75,6 +78,8 @@ pub struct ExplosionEvent {
     /// Particle flags: sparks, shockwave, flames, underwater bubble, smoke,
     /// debris.
     pub particles: [bool; 6],
+    /// The whole screen lights up: colour, range (px), duration (s).
+    pub screen: Option<([u8; 4], f32, f32)>,
 }
 
 /// Nesting depth of explosions being processed.
@@ -178,6 +183,7 @@ pub(crate) fn from_effect(world: &mut World, hook: &EffectHook, n: usize) {
             attacker,
             ignored_cover: None,
             ignored_subs: &ignored,
+            ignored_character: None,
         },
     );
 }
@@ -227,8 +233,7 @@ fn run(world: &mut World, x: &Explosion<'_>) {
     // 1. The hull decal (`decals.md` §7: authority, in the hull at the
     // point).
     crate::sim::decals::explosion_decal(world, x.position, &def.decal, def.decal_size);
-    // 1–2. Client effects; the multiplier is reset to 1 and no quality or
-    // attacker stat exists, so the effective range is the plain range.
+    // 1–2. Client effects use the plain range.
     let range = attack.range;
     let underwater = underwater_at(world, x.position);
     super::event(
@@ -249,6 +254,11 @@ fn run(world: &mut World, x: &Explosion<'_>) {
                 def.smoke,
                 def.debris,
             ],
+            screen: (def.screen_color != [0; 4]).then_some((
+                def.screen_color,
+                def.screen_color_range,
+                def.screen_color_duration,
+            )),
         }),
     );
     // The client sonars' disruption blips (`sonar-level-content.md` §7).
@@ -259,10 +269,6 @@ fn run(world: &mut World, x: &Explosion<'_>) {
         def.attack.structure_damage > 0.0 || def.attack.item_damage > 0.0,
         def.emp_strength,
     );
-    // 3.
-    if range < 0.1 {
-        return;
-    }
     let attacker = x.attacker.or_else(|| {
         let w = world.get::<Weapon>(x.source?)?;
         w.projectile
@@ -271,19 +277,45 @@ fn run(world: &mut World, x: &Explosion<'_>) {
             .or(w.melee.as_ref().and_then(|m| m.user))
     });
     let attacker_id = attacker.and_then(|a| gid(world, a));
-    // 4. Structures (§9.5); no levels.
-    if attack.structure_damage > 0.0 || attack.level_wall_damage() != 0.0 {
+    // The attacker's stats (§9.2); effects and sonar keep the plain range.
+    let stat =
+        |s: StatType| attacker.map_or(0.0, |a| crate::sim::info::stat_value(world, a, s.key()));
+    // The quality of what explodes and of what fired it.
+    let launcher = x
+        .source
+        .and_then(|s| world.get::<Weapon>(s)?.projectile.as_ref()?.launcher);
+    let quality = |stat: &str| -> f32 {
+        let items = x.source.into_iter().chain(launcher);
+        items.map(|i| super::quality_modifier(world, i, stat)).sum()
+    };
+    let range = range
+        * (1.0 + quality("explosionradius"))
+        * (1.0 + stat(StatType::ExplosionRadiusMultiplier));
+    let multiplier =
+        (1.0 + quality("explosiondamage")) * (1.0 + stat(StatType::ExplosionDamageMultiplier));
+    // 3.
+    if range < 0.1 {
+        return;
+    }
+    // 4. Structures, level objects and level walls (§9.5).
+    let level_damage = attack.level_wall_damage() * multiplier;
+    if attack.structure_damage > 0.0 || level_damage != 0.0 {
         let r = RangedDamage {
             position: x.position,
             range,
-            damage: attack.structure_damage,
+            damage: attack.structure_damage * multiplier,
             attacker: attacker_id,
             ignored_subs: x.ignored_subs.to_vec(),
             distance_falloff: def.distance_falloff,
             create_projectiles: attack.create_wall_damage_projectiles,
+            emit_particles: attack.emit_structure_damage_particles,
         };
         if attack.structure_damage > 0.0 {
             crate::sim::walls::ranged_damage(world, &r);
+        }
+        crate::sim::level_triggers::explode(world, x.position, range, level_damage);
+        if level_damage != 0.0 {
+            crate::sim::sub_level::blast_level_walls(world, x.position, range, level_damage);
         }
     }
     // 5. Ballast flora (§9.7, `ballast-flora.md` §10.2).
@@ -324,8 +356,8 @@ fn run(world: &mut World, x: &Explosion<'_>) {
         effects: x.effects.to_vec(),
         key_base: 0,
     };
-    characters(world, x, &compiled, range, attacker);
-    items(world, x, range);
+    characters(world, x, &compiled, (range, multiplier), attacker);
+    items(world, x, range, multiplier);
 }
 
 /// Is a world point under water (no hull, or below the hull's surface)?
@@ -346,8 +378,25 @@ fn characters(
     world: &mut World,
     x: &Explosion<'_>,
     attack: &CompiledAttack,
-    range: f32,
+    force: (f32, f32),
     attacker: Option<Entity>,
+) {
+    let mut before = None;
+    hurt_characters(world, x, attack, force, attacker, &mut before);
+    if let Some(before) = before {
+        crate::sim::characters::release_env(world, before);
+    }
+}
+
+/// `kept_env`: set when somebody was in range and the surroundings were
+/// kept.
+fn hurt_characters(
+    world: &mut World,
+    x: &Explosion<'_>,
+    attack: &CompiledAttack,
+    (range, multiplier): (f32, f32),
+    attacker: Option<Entity>,
+    kept_env: &mut Option<Option<crate::sim::characters::KeptSurroundings>>,
 ) {
     let def = x.def;
     let chars = world.resource::<EntityOrder>().characters.clone();
@@ -362,7 +411,7 @@ fn characters(
         if attack.def.only_humans && !ch.species.eq_ignore_ascii_case("human") {
             continue;
         }
-        if def.ignore_user && attacker == Some(e) {
+        if (def.ignore_user && attacker == Some(e)) || x.ignored_character == Some(e) {
             continue;
         }
         let Some(rd) = world.get::<Ragdoll>(e).cloned() else {
@@ -425,44 +474,61 @@ fn characters(
         if kept.is_empty() {
             continue;
         }
+        if kept_env.is_none() {
+            *kept_env = Some(crate::sim::characters::keep_env(world));
+        }
         let count = kept.len();
+        // Only the limb hit hardest sounds (§9.3 step 4).
+        let loudest = kept
+            .iter()
+            .fold(None, |best: Option<(usize, f32)>, &(limb, f, _)| {
+                if best.is_none_or(|(_, b)| f > b) {
+                    Some((limb, f))
+                } else {
+                    best
+                }
+            })
+            .map(|(limb, _)| limb)
+            .filter(|_| def.play_damage_sounds);
+        let mut sound = None;
         let underwater = underwater_at(world, x.position);
         // Per limb: its damage after resistances (step 6).
         let mut results: Vec<(usize, f32, f32)> = Vec::new();
         for &(limb, factor, p) in &kept {
             if attack.def.hits_characters() {
-                let list = templates(world, attack, factor, Some((count, true)), attacker_id);
+                // Talents answer every limb that is hit (§9.3).
+                let data = crate::sim::talents::begin_attack(world, attack, x.source, attacker, e);
+                let mut list = templates(world, attack, factor, Some((count, true)), attacker_id);
+                list.extend(data.afflictions);
                 let stun = attack.def.stun * factor;
-                let centre_world = x.position;
-                with_healths(world, &[e], |hc, _, _, _, _| {
-                    // §9.3 step 4: the hit point is 0.01 px from the limb
-                    // towards the centre, in f32 world px (armour sectors
-                    // then face the explosion).
-                    let point = hc
-                        .body
-                        .limbs
-                        .get(limb)
-                        .map(|l| explosion_hit_point(l.position, centre_world, hc.rng));
-                    let hit = crate::sim::characters::health::LimbHit {
+                // §9.3 step 4: the hit point is 0.01 px from the limb
+                // towards the centre, in f32 world px (armour sectors
+                // then face the explosion).
+                let at = crate::sim::effects::target::limb_world_position(world, e, limb as u16);
+                let point = at.map(|l| {
+                    let rng = &mut world.resource_mut::<Unsynced>().0;
+                    explosion_hit_point(l, x.position, rng)
+                });
+                let blow = Blow {
+                    limb,
+                    templates: &list,
+                    multiplier: multiplier * data.multiplier,
+                    attacker: attacker_id,
+                    recalc: true,
+                    hit: LimbHit {
                         point,
                         ..Default::default()
-                    };
-                    let r = hc.health.damage_limb_hit(
-                        hc.reg,
-                        hc.rng,
-                        hc.body,
-                        hc.out,
-                        limb,
-                        &list,
-                        stun,
-                        1.0,
-                        attacker_id,
-                        true,
-                        &hit,
-                    );
+                    },
+                };
+                deal_with(world, e, &blow, stun, |hc, r, _| {
+                    if loudest == Some(limb)
+                        && let Some(at) = hc.body.limbs.get(limb).map(|l| l.position)
+                    {
+                        sound = hc.health.heard(hc.reg, r).map(|s| (at, s));
+                    }
                     if r.damage > 0.0 {
                         let lt = hc.body.limbs.get(limb).map(|l| l.limb_type);
-                        let d = hc.health.damage_after_resistances(hc.reg, &r, lt);
+                        let d = hc.health.damage_after_resistances(hc.reg, r, lt);
                         results.push((limb, factor, d));
                     }
                 });
@@ -538,6 +604,20 @@ fn characters(
                     );
                 }
             }
+        }
+        if let Some((position, sound)) = sound {
+            super::event(world, super::WeaponEvent::LimbSound { position, sound });
+        }
+        // A blow to the head makes the ears ring.
+        let head = rd.limb_of_type(LimbType::Head);
+        if def.play_tinnitus
+            && let Some(&(_, factor, _)) = results
+                .iter()
+                .find(|(l, _, d)| Some(*l) == head && *d > 0.0)
+            && let Some(character) = gid(world, e)
+        {
+            let volume = factor;
+            super::event(world, super::WeaponEvent::Tinnitus { character, volume });
         }
         // §9.3 step 6: severance, limb by limb.
         if attack.def.sever_limbs_probability > 0.0 {
@@ -617,12 +697,56 @@ fn sever_limbs(
     }
 }
 
+/// Where the items were when the first explosion of a tick looked at them:
+/// a hull that is crushed breaks in many places at once, and every breach is
+/// an explosion.
+#[derive(Resource, Debug, Default)]
+struct ItemPlaces {
+    tick: u64,
+    /// In item list order.
+    places: Vec<(Entity, [f32; 2])>,
+}
+
+/// Items this much farther away than the range (px) are left out without a
+/// closer look. An explosion moves nothing before the next physics step, so
+/// this only has to cover the items' own size.
+const PLACES_MARGIN: f32 = 1000.0;
+
+/// The items that may be in range, in list order.
+fn items_near(world: &mut World, centre: [f32; 2], range: f32) -> Vec<Entity> {
+    let tick = world.get_resource::<TickCount>().map_or(0, |t| t.0);
+    let known = world
+        .remove_resource::<ItemPlaces>()
+        .filter(|p| p.tick == tick);
+    let order = &world.resource::<EntityOrder>().items;
+    let cache = known.unwrap_or_else(|| ItemPlaces {
+        tick,
+        places: order
+            .iter()
+            .map(|&e| (e, super::item_world_position(world, e)))
+            .collect(),
+    });
+    let far = range + PLACES_MARGIN;
+    let near = order
+        .iter()
+        .enumerate()
+        .filter(|&(i, e)| {
+            // Whatever came or went since then is looked at.
+            cache.places.get(i).is_none_or(|(known, p)| {
+                known != e || (p[0] - centre[0]).hypot(p[1] - centre[1]) <= far
+            })
+        })
+        .map(|(_, e)| *e)
+        .collect();
+    world.insert_resource(cache);
+    near
+}
+
 /// §9.4 (authority): OnFire within half the range, item damage, forces.
-fn items(world: &mut World, x: &Explosion<'_>, range: f32) {
+fn items(world: &mut World, x: &Explosion<'_>, range: f32, multiplier: f32) {
     let def = x.def;
     let attack = &def.attack;
-    let list = world.resource::<EntityOrder>().items.clone();
-    for e in list {
+    for e in items_near(world, x.position, range) {
         let Some(condition) = world.get::<ItemCondition>(e).map(|c| c.value) else {
             continue;
         };
@@ -687,10 +811,11 @@ fn items(world: &mut World, x: &Explosion<'_>, range: f32) {
                 to_space(world, space, x.position),
                 x.ignored_cover,
             );
-            let amount = super::attack::per_dt(attack.item_damage, attack.duration, 1.0)
-                * facts.durability.explosion_damage_multiplier
-                * cover
-                * factor;
+            let amount =
+                super::attack::per_dt(attack.item_damage * multiplier, attack.duration, 1.0)
+                    * facts.durability.explosion_damage_multiplier
+                    * cover
+                    * factor;
             if amount != 0.0 {
                 let now = world.get::<ItemCondition>(e).map_or(0.0, |c| c.value);
                 crate::sim::repair::set_condition(world, e, now - amount);

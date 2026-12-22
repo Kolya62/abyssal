@@ -964,7 +964,8 @@ require faction = true)`:
 - Otherwise a breadth-first walk: ring 0 = {start}; for each location of the ring (in the
   ring's order: rings are built as sets in insertion order of discovery through
   `Connections` order) — if valid (below) → return it; else add its unchecked neighbours to
-  the next ring. Distance increases per ring; stop when the next ring is empty or distance >
+  the next ring (quirk: a neighbour later in the same ring is still unchecked, so it comes up
+  again in the next ring and can become valid by the larger distance). Distance increases per ring; stop when the next ring is empty or distance >
   max distance.
 - **Valid**: not a biome gate when disallowed; type changes allowed when required; faction
   (if required and set) is the location's primary or secondary faction; level difficulty in
@@ -1188,7 +1189,7 @@ Files:
 
 *Normal mode* tries interpretations in order:
 1. **Bool** (skipped if `ForceString`): if the value parses as a bool, read the metadata as a bool and compare.
-   - Missing key → false.
+   - Missing key → the value false (compared like a stored one).
    - Stored value of a different type → console error, then false is used.
    - Only Equals/NotEquals are allowed; any other operator → false.
    - The result is final.
@@ -4517,28 +4518,62 @@ follow order, facing and objective restore of §5.4.1/§5.4.2 step 3 and the AI'
 interaction test are not modelled; force-say only when not "only to others"); §6
 `SpawnAction` (items by identifier/tag, into an inventory or at a position; creatures; NPCs
 from NPC sets with job items instead of the prefab's item sets; spawn point search without the
-level-dependent steps 8, 10, 11, module tags and airlock preference; NPCs are registered as
+level-dependent steps 8, 10, 11; NPCs are registered as
 outpost NPCs by prefab identifier); §7 `TriggerAction` (distance, rectangle and interaction
-modes; module mode never finds an outpost module because hull module tags are not loaded; "in
+and module modes; items offer `Examine` while it waits, `npc-interactions.md` §6.6; "in
 combat" not modelled); §9.1–§9.5, §9.8, §9.9, §9.13, §9.14, §9.16, §9.21–§9.25 (TagAction:
-`persistenttag`, `structurespecialtag`, `RequiredModuleTag` and the outpost entrance hull
+`persistenttag`, `structurespecialtag` and the outpost entrance hull
 need data not loaded yet; traitor criteria never match in single player); §10.2, §10.5,
 §10.6 (characters), §10.9, §10.13 (no dismissal order or ID card team), §10.14–§10.16 (resets
 abandon top-level objectives), §10.18, §10.21 (no `NearbyCharacters` path), §10.22, §10.28–
 §10.33; §11.1–§11.6 as client messages (objective list state is kept in the simulation;
 `CloseOn*` conditions are evaluated by the client).
 
-Decided without a campaign: §9.7, §9.11, §9.12, §9.15 evaluate as with no session (false, or
-the null-set rule of §9.11); `MoneyAction` does nothing.
+Campaign actions (2026-12-22): the simulation knows no campaign, so §8, §10.11, §10.19 and
+§10.24 leave as `CampaignRequest`s in the campaign event list
+(`abyssal-sim/src/sim/events/campaign.rs`) and are answered after the tick by
+`abyssal-world/src/campaign/event_requests.rs`, before the event's next action runs.
+- §8 `MissionAction` complete for a scripted event (`campaign/mission_action.rs`: search,
+  creating a location, levels leading to it, expiry, discovery, notification). The action's
+  generator travels with the request and is given back.
+- §9.6 reads the faction values the campaign keeps up to date in the simulation (the ones of
+  the NPC hostility rule); §10.7, §10.8 change the character info; the messages are campaign
+  notices (`RoundNotice`).
+- §10.3 `CombatAction` (`sim/events/combat.rs`; the reactions in `sim/ai/reactions.rs`,
+  `ai-human.md` §6.5.1 steps 5–7). Resets end the running fight. Not modelled: instigators do
+  not seek weapons and are not rescued (neither exists yet), the enemy spotting rule.
+- In-game message boxes (`missions.md` §9.3): `EventHud::notify`, one queue with the
+  conversation dialogs, 15 s, no sound.
+
+Campaign metadata and checks (2026-12-22): the campaign owns the metadata; the event manager
+has a mirror of it that is renewed at the round start and after every change
+(`abyssal-world/src/campaign/facts.rs`). `SetDataAction` (§9.5) changes the mirror at once and
+leaves as `CampaignRequest::Metadata`; values of types no check reads (`Identifier`, unknown
+types) are visible as existing keys and never rewritten. `CampaignFacts` carries what §9.7
+(default target only), §9.11 and §9.12 read: the level's difficulty, the round's, selected and
+offered missions, the bank.
+- §10.27 `MissionStateAction` and §10.12 `ModifyLocationAction` run in `event_requests.rs`
+  (hires do not exist yet, so none are reset).
+- Actions of a mission's result (`missions.md` §6.6) run through
+  `Simulation::run_mission_actions`; what they ask of the campaign is answered after the whole
+  list, with the mission as "parent mission" (§8.3, §8.4, §10.12).
+- Round-end actions (§10.31) run when a campaign round ends.
+
+Decided without a campaign: §9.15 evaluates as with no session (false), also in a campaign.
+
+`LayerAction` (§10.10): `sim/layers.rs`; its shake and acceleration (never used by vanilla) are
+ignored. The client draws a layer that was hidden at the start as soon as it is shown
+(`view/end_scene.rs` `Loose`, `view/items`), but its structures get no body and no shadow (vanilla's
+are decorations), and item labels in it stay hidden. `UnhideSubmarineEncounterAction` (§10.23):
+`missions::unhide_encounters`.
+
+`SetPriceMultiplierAction` (§10.20) and `CheckVisibilityAction` (§9.20) work since 2026-12-22.
 
 Not implemented (parsed, reported once at run time, finish at once; binary ones decide
-Failure): `MissionAction`, `MissionStateAction`, `ModifyLocationAction`, `UnlockPathAction`,
-`ReputationAction`, `SetPriceMultiplierAction`, `AddScoreAction`, `CombatAction`,
-`DamageBeaconStationAction`, `LayerAction`, `PersistentTagCharacterAction`,
-`UnhideSubmarineEncounterAction`, `WaitForItemFabricatedAction`, `WaitForItemUsedAction`,
-`GiveExpAction`, `GiveSkillExpAction`, `CheckReputationAction`, `CheckLocationAction`,
-`CheckTraitorEventStateAction`, `CheckTraitorVoteAction`, `CheckTalentAction`,
-`CheckVisibilityAction`, and every Home & Harbor action of §12.0's registration list.
+Failure); vanilla uses them in traitor and PvP events only: `AddScoreAction`, `PersistentTagCharacterAction`, `WaitForItemFabricatedAction`, `WaitForItemUsedAction`,
+`CheckLocationAction`, `CheckTraitorEventStateAction`, `CheckTraitorVoteAction`,
+`CheckTalentAction`, and every Home & Harbor action of §12.0's
+registration list.
 
 Property gaps found by the tutorial install test (resolved 2026-12-21; the report now gives 148
 of 148 tutorial events without a gap): character job tests `IsAssistant`, `IsCaptain`, `IsEngineer`, `IsMechanic`,

@@ -143,6 +143,7 @@ impl RoundBuilder for Fake {
             summary: format!("kind {kind} over {game_over}"),
             save,
             next: !game_over,
+            ending: kind == ENDING,
         })
     }
 
@@ -228,6 +229,8 @@ const LOADING_T: FlowState = FlowState::LoadingRound {
     mode: RoundMode::Test,
     ready: true,
 };
+/// The transition kind that ends the campaign.
+const ENDING: u8 = 7;
 const RUNNING_C: FlowState = FlowState::Running {
     mode: RoundMode::Campaign,
 };
@@ -609,4 +612,37 @@ fn game_over_offers_quit_and_reload_without_saving() {
     q.command(FlowCommand::Quit).unwrap();
     q.poll();
     assert_eq!(q.state(), FlowState::MainMenu);
+}
+
+#[test]
+fn the_end_of_the_campaign_waits_for_its_credits() {
+    let end = || {
+        let mut f = reach(Setup::RunningCampaign);
+        f.command(FlowCommand::EndRound(ENDING)).unwrap();
+        assert_eq!(f.state(), FlowState::CampaignEnd);
+        let events = f.take_events();
+        assert!(!events.contains(&FlowEvent::ShowSummary));
+        assert!(events.contains(&FlowEvent::Saving(true)));
+        assert!(f.command(FlowCommand::RoundShown).is_err());
+        f
+    };
+    let mut f = end();
+    f.command(FlowCommand::CampaignEndFinished).unwrap();
+    assert_eq!(
+        f.take_events(),
+        [
+            FlowEvent::OpenLoadingScreen { wait_for_key: true },
+            FlowEvent::RoundInstalled { round: 2 }
+        ]
+    );
+    f.command(FlowCommand::RoundShown).unwrap();
+    assert_eq!(f.state(), RUNNING_C);
+
+    let mut quit = end();
+    quit.command(FlowCommand::Quit).unwrap();
+    quit.poll();
+    assert_eq!(quit.state(), FlowState::MainMenu);
+    let mut retry = end();
+    retry.command(FlowCommand::Reload).unwrap();
+    assert_eq!(retry.state(), LOADING_C);
 }

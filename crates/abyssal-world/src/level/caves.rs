@@ -202,6 +202,7 @@ impl Gen<'_, '_> {
                 position_type,
                 cave: Some(cave_id),
                 ruin: None,
+                submarine: None,
                 is_valid: true,
             });
             self.level.caves[cave_id].tunnels.push(t);

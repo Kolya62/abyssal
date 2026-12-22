@@ -226,3 +226,41 @@ console-ballastflora-unknown = バラストフローラ「{ $name }」はあり�
 console-ballastflora-growthwarp = バラストフローラの成長加速: 次の { $amount } 本の枝が連続したティックで成長します。
 # review
 console-ballastflora-usage = 使い方: ballastflora infect [識別子] | ballastflora growthwarp [数]
+
+# Talents and experience (docs/specs/talents/06-ui.md §7).
+# review
+console-talent-unknown = タレント「{ $name }」が見つかりません。
+# review
+console-talent-given = { $name } がタレント「{ $talent }」を習得しました。
+# review
+console-talent-job-unknown = 職業「{ $name }」が見つかりません。
+# review
+console-talent-no-tree = 職業「{ $name }」にはタレントがありません。
+# review
+console-experience-missing = 経験値の量を指定してください。
+# review
+console-experience-no-info = このキャラクターは経験値を得られません。
+# review
+console-experience-bad = 「{ $value }」は整数ではありません。
+# review
+console-experience-given = { $name }: 経験値 { $amount } を追加しました
+# review
+console-garden-number = 数値を指定してください。
+# review
+console-garden-delay = 植物は { $value } 秒ごとに成長を試みます。
+# review
+console-garden-speed = 植物の生育速度: { $value } 倍。
+# review
+console-garden-health = { $count } 本の植物の体力を { $value } % にしました。
+# review
+console-tainted-no-gene = カーソルの下に遺伝物質がありません。
+# review
+console-tainted-on = 遺伝物質は汚染されました。
+# review
+console-tainted-off = 遺伝物質は清浄になりました。
+# review
+console-campaign-teleport-on = キャンペーンマップでのテレポートが有効です。場所をダブルクリックすると移動し、Altを押しながらだとすぐに読み込みます。
+# review
+console-campaign-teleport-off = キャンペーンマップでのテレポートは無効です。
+# review
+console-no-campaign = キャンペーンがありません。

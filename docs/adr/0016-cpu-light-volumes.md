@@ -26,7 +26,8 @@ and the rim makes every boundary a 25-unit gradient.
   light-facing hull edges, splitting at crossings, ±6-unit ray pairs, merging
   within 6 units) and the fan + mitred rim mesh. The GPU draws the meshes
   additively into the light map (`light.wgsl` `vs_volume`/`fs_volume`): light
-  texture around the light × vertex colour² × colour × brightness.
+  texture around the light × vertex alpha × colour × brightness (corrected 2026-12-22:
+  the first version squared the vertex value, which made every edge fade too fast).
 - The shadow-mask atlas, the edge pass and the per-pixel wedge test are removed.
   Lights without shadows and background lights stay plain additive sprites.
 - Caching (§10): static lights' polygons are built once when the scene is
@@ -49,6 +50,7 @@ and the rim makes every boundary a 25-unit gradient.
   original; light leaks up to 25 units into walls, as in the original.
 - No fixed atlas memory (64 MiB at 8192²) and no per-light mask redraws.
 - A visibility polygon is a straight-line approximation: shadow boundaries
-  start 6 units beside occluder corners (the ray offset), as in the original.
+  start beside occluder corners by the ray offset, as in the original: 6 units at the far
+  end of the ray, less near the corner (corrected 2026-12-22).
 - Moving hulls (other submarines, docking) will need the remaining §10 triggers
   when they exist; the code path (rebuild the affected lights) is the same.

@@ -305,6 +305,7 @@ fn skill_roll_salary_and_gain() {
         start_items_given: false,
         experience: 0,
         additional_talent_points: 0,
+        talents: Default::default(),
     };
     assert_eq!(info.compute_salary(0.0, 1.0), 1995);
     let mut unnamed = info.clone();
@@ -537,6 +538,7 @@ fn identity_hash_and_info_ids() {
         start_items_given: false,
         experience: 0,
         additional_talent_points: 0,
+        talents: Default::default(),
     };
     let expected =
         string_to_int("Test Namehead1male") ^ (1 << 12) ^ (1 << 18) ^ string_to_int("mechanic");

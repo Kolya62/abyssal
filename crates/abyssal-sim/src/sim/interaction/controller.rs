@@ -18,11 +18,12 @@ use super::data::ItemInteract;
 use super::reach::{self, Spaces};
 use super::{CameraHook, InteractionEvent, Interactor, act, emit};
 use crate::sim::characters::{AnimState, Character, Ragdoll, anim};
+use crate::sim::inventory::{InvId, Inventories};
 use crate::sim::power::PowerNet;
 use crate::sim::signals::logic::{Logic, LogicParts};
 use crate::sim::signals::text::float_text;
 use crate::sim::signals::{self, Signal};
-use crate::sim::{GameId, ItemCondition, Physics, TickCount};
+use crate::sim::{EntityIndex, GameId, ItemCondition, Physics, TickCount};
 
 /// One tick (s).
 const DT: f32 = crate::sim::clock::STEP as f32;
@@ -30,8 +31,15 @@ const DT: f32 = crate::sim::clock::STEP as f32;
 const RECHECK_INTERVAL: f32 = 1.0;
 const TOGGLE_SPACING: f64 = 0.1;
 const FLIP_LOCK: f64 = 0.5;
+/// Stun of somebody put into a machine, and of a pet (s).
+const PUT_STUN: f32 = 1.0;
+const PET_STUN: f32 = 4.0;
 const WATER_POSITION_MARGIN: f32 = 30.0;
 const LAND_POSITION_MARGIN: f32 = 10.0;
+/// How fast a user that sticks to the item gets there (1/s), and how far
+/// off it may be (px²).
+const WAY_IN_SPEED: f32 = 8.0;
+const STICK_MARGIN: f32 = 0.1;
 
 fn now(world: &World) -> f64 {
     world
@@ -59,6 +67,11 @@ fn signal_part(world: &World, item: Entity, k: usize) -> Option<signals::panels:
         Logic::Controller(c) => Some(c.clone()),
         _ => None,
     }
+}
+
+/// The toggle state of controller `k`.
+pub(crate) fn state(world: &World, item: Entity, k: usize) -> bool {
+    signal_part(world, item, k).is_some_and(|c| c.state)
 }
 
 fn with_signal_part<R>(
@@ -106,9 +119,13 @@ fn user(world: &World, item: Entity, k: usize) -> Option<Entity> {
 }
 
 fn set_user(world: &mut World, item: Entity, k: usize, who: Option<Entity>) {
+    let from = who.and_then(|u| crate::sim::ai::items::world_pos(world, u));
     if let Some(mut ii) = world.get_mut::<ItemInteract>(item)
         && let Some(c) = ii.controller_mut(k)
     {
+        if c.user != who {
+            c.way_in = (from.unwrap_or_default(), 0.0);
+        }
         c.user = who;
         if who.is_none() {
             c.user_in_position = false;
@@ -151,10 +168,18 @@ pub(crate) fn select(world: &mut World, e: Entity, item: Entity, k: usize) -> bo
     if removed || (broken && !updates_broken) || wrong_environment(&d, in_water) {
         return false;
     }
+    let dragged = d
+        .allow_putting_in_other_characters
+        .then(|| crate::sim::characters::drag::selected(world, e))
+        .flatten()
+        .filter(|&c| reach::can_be_put_inside(world, c));
     // 2. Someone uses it.
     if let Some(u) = user(world, item, k)
         && world.get::<Character>(u).is_some_and(|c| !c.removed)
     {
+        if dragged.is_some() {
+            return false;
+        }
         if u == e || d.selecting_kicks_character_out {
             set_active(world, item, k, false);
             stop_using(world, item, k);
@@ -169,12 +194,26 @@ pub(crate) fn select(world: &mut World, e: Entity, item: Entity, k: usize) -> bo
         }
         return d.allow_selecting_when_selected_by_other;
     }
-    // 3. Putting a dragged character in needs dragging (hook).
+    // 3. Put a dragged character in.
+    if let Some(c) = dragged {
+        put_inside(world, item, k, &d, c);
+        return false;
+    }
     // 4. Use it yourself.
     if d.can_be_selected_by_characters {
         crate::sim::characters::drag::release(world, e);
         set_user(world, item, k, Some(e));
         set_active(world, item, k, true);
+        // Inside a container the container takes the selection now; the
+        // item gets it back at its next update.
+        if d.force_user_to_stay_attached && in_container(world, item) {
+            if let Some(mut ii) = world.get_mut::<ItemInteract>(item)
+                && let Some(c) = ii.controller_mut(k)
+            {
+                c.select_again = true;
+            }
+            return false;
+        }
     }
     // 5.
     if out_of_power(world, item, k) {
@@ -185,6 +224,88 @@ pub(crate) fn select(world: &mut World, e: Entity, item: Entity, k: usize) -> bo
         && !c.output.is_empty()
     {
         send(world, item, "signal_out", c.output, Some(e));
+    }
+    true
+}
+
+/// §9.2 step 3: `c` becomes the user, stunned for a moment.
+fn put_inside(world: &mut World, item: Entity, k: usize, d: &ControllerDef, c: Entity) {
+    let stun = if crate::sim::talents::is_pet(world, c) {
+        PET_STUN
+    } else {
+        PUT_STUN
+    };
+    crate::sim::characters::health::with_healths(world, &[c], |hc, _, _, _, _| {
+        hc.health.set_stun(hc.reg, stun, false, hc.body, hc.out);
+    });
+    set_user(world, item, k, Some(c));
+    act::set_selected(world, c, Some(item));
+    set_active(world, item, k, true);
+    if d.force_user_to_stay_attached
+        && in_container(world, item)
+        && let Some(mut ii) = world.get_mut::<ItemInteract>(item)
+        && let Some(u) = ii.controller_mut(k)
+    {
+        u.select_again = true;
+    }
+}
+
+/// The first container of the item, when the controller makes an item in it
+/// for its user (`SpawnItemOnSelected`).
+fn spawn_container(world: &World, item: Entity, d: &ControllerDef) -> Option<InvId> {
+    if d.spawn_item_on_selected.is_empty() {
+        return None;
+    }
+    let id = world.get::<GameId>(item)?.0;
+    let store = world.get_resource::<Inventories>()?;
+    store.owned_by(id).first().copied()
+}
+
+/// §9.2 "not enough space": the container for the item that comes with a
+/// user is full.
+pub(crate) fn spawn_container_full(world: &World, item: Entity, d: &ControllerDef) -> bool {
+    spawn_container(world, item, d)
+        .and_then(|inv| world.get_resource::<Inventories>()?.get(inv))
+        .is_some_and(|inv| inv.slots.iter().all(|s| !s.is_empty()))
+}
+
+/// §9.4 step 5, the spawn check: false when the item made for the user left
+/// the container, or there is no room for one; makes it.
+fn spawn_check(world: &mut World, item: Entity, k: usize, d: &ControllerDef) -> bool {
+    let Some(inv) = spawn_container(world, item, d) else {
+        return true;
+    };
+    let made = world
+        .get::<ItemInteract>(item)
+        .and_then(|ii| ii.controller(k)?.spawned);
+    if let Some(made) = made {
+        return world
+            .get_resource::<Inventories>()
+            .and_then(|s| s.parent(made))
+            == Some(inv);
+    }
+    if spawn_container_full(world, item, d) {
+        return false;
+    }
+    let prefab = world
+        .get_resource::<crate::sim::inventory::InventoryDefs>()
+        .and_then(|defs| {
+            defs.0
+                .iter()
+                .position(|p| p.identifier.eq_ignore_ascii_case(&d.spawn_item_on_selected))
+        });
+    let spawned = prefab.and_then(|p| {
+        use crate::sim::weapons::spawn::{Place, spawn_item};
+        spawn_item(world, p, Place::Inventory(inv))
+    });
+    if let (Some(made), Some(u)) = (spawned, user(world, item, k)) {
+        crate::sim::occupant::link(world, made, u);
+    }
+    let spawned = spawned.and_then(|e| world.get::<GameId>(e)).map(|g| g.0);
+    if let Some(mut ii) = world.get_mut::<ItemInteract>(item)
+        && let Some(c) = ii.controller_mut(k)
+    {
+        c.spawned = spawned;
     }
     true
 }
@@ -256,6 +377,14 @@ pub(crate) fn item_update(world: &mut World, item: Entity, logic: usize) {
     };
     let current = user(world, item, k);
     let attached = d.force_user_to_stay_attached && current.is_some();
+    // 3.
+    let again = world
+        .get_mut::<ItemInteract>(item)
+        .and_then(|mut ii| Some(std::mem::take(&mut ii.controller_mut(k)?.select_again)))
+        .unwrap_or(false);
+    if again && let Some(u) = current {
+        act::set_selected(world, u, Some(item));
+    }
     // 1., 4.
     let recheck = {
         let Some(mut ii) = world.get_mut::<ItemInteract>(item) else {
@@ -284,8 +413,10 @@ pub(crate) fn item_update(world: &mut World, item: Entity, logic: usize) {
     let Some(u) = current else {
         return;
     };
-    // 6. The attached teleport needs attached users (boarding pods,
-    // deconstructors): hook.
+    // 6.
+    if d.force_user_to_stay_attached {
+        stick(world, item, k, u);
+    }
     // 7.
     start_using(world, u);
     // 8. Walk to the user position.
@@ -294,6 +425,17 @@ pub(crate) fn item_update(world: &mut World, item: Entity, logic: usize) {
         return;
     }
     // 9.
+    let args = crate::sim::effects::ApplyArgs {
+        character: Some(u),
+        ..crate::sim::effects::ApplyArgs::new(DT)
+    };
+    crate::sim::effects::apply_component_effects(
+        world,
+        item,
+        k,
+        abyssal_content::status_effects::ActionType::OnActive,
+        &args,
+    );
     emit(
         world,
         InteractionEvent::ControllerActive {
@@ -305,6 +447,60 @@ pub(crate) fn item_update(world: &mut World, item: Entity, logic: usize) {
     // 10.
     if d.controls_pose() {
         pose(world, item, k, &d, u, &spaces);
+    }
+}
+
+fn in_container(world: &World, item: Entity) -> bool {
+    crate::sim::effects::container_item(world, item).is_some()
+}
+
+/// §9.4 step 6: the user goes where the item is, and stays there.
+fn stick(world: &mut World, item: Entity, k: usize, u: Entity) {
+    let Some((from, progress)) = world.get_mut::<ItemInteract>(item).and_then(|mut ii| {
+        let c = ii.controller_mut(k)?;
+        c.way_in.1 = (c.way_in.1 + DT * WAY_IN_SPEED).min(1.0);
+        Some(c.way_in)
+    }) else {
+        return;
+    };
+    if progress >= 1.0 {
+        crate::sim::characters::drag::release_holders_of(world, u);
+    }
+    let to = if reach::parent_inventory(world, item).is_some() {
+        crate::sim::ai::items::world_pos(world, item)
+    } else {
+        Some(crate::sim::weapons::item_world_position(world, item))
+    };
+    let Some(to) = to else {
+        return;
+    };
+    let off = crate::sim::ai::items::world_pos(world, u).map_or(f32::MAX, |p| {
+        (p[0] - to[0]).powi(2) + (p[1] - to[1]).powi(2)
+    });
+    if progress < 1.0 || off > STICK_MARGIN {
+        let at = [
+            from[0] + (to[0] - from[0]) * progress,
+            from[1] + (to[1] - from[1]) * progress,
+        ];
+        crate::sim::characters::teleport(world, u, at);
+    }
+}
+
+/// An item that is about to be removed lets its users go.
+pub(crate) fn release_users(world: &mut World, item: Entity) {
+    let used: Vec<usize> = world
+        .get::<ItemInteract>(item)
+        .map(|ii| {
+            ii.controllers
+                .iter()
+                .filter(|c| c.user.is_some())
+                .map(|c| c.component)
+                .collect()
+        })
+        .unwrap_or_default();
+    for k in used {
+        stop_using(world, item, k);
+        set_user(world, item, k, None);
     }
 }
 
@@ -326,7 +522,8 @@ fn keeps_user(
     if ch.removed {
         return false;
     }
-    let free = ch.stun <= 0.0 && !ch.ragdolled && !ch.incapacitated;
+    let locked = world.get::<Ragdoll>(u).is_some_and(|rd| rd.hands_locked());
+    let free = ch.stun <= 0.0 && !ch.ragdolled && !ch.incapacitated && !locked;
     let in_water = world.get::<Ragdoll>(u).is_some_and(|rd| rd.in_water);
     if free || !d.force_user_to_stay_attached {
         let selects = world
@@ -353,8 +550,7 @@ fn keeps_user(
     if reach::parent_inventory(world, item).is_some() && !d.force_user_to_stay_attached {
         return false;
     }
-    // The spawn check (`SpawnItemOnSelected`) needs item spawning: hook.
-    !wrong_environment(d, in_water)
+    !wrong_environment(d, in_water) && spawn_check(world, item, k, d)
 }
 
 fn start_using(world: &mut World, u: Entity) {
@@ -473,7 +669,7 @@ fn pose(world: &mut World, item: Entity, _k: usize, d: &ControllerDef, u: Entity
     let held = {
         let id = world.get::<GameId>(u).map(|g| g.0);
         world
-            .get_resource::<crate::sim::inventory::Inventories>()
+            .get_resource::<Inventories>()
             .zip(id)
             .map(|(s, id)| hand_items(s, id))
             .unwrap_or([false; 2])
@@ -568,7 +764,7 @@ fn start_using_anim(anim: &mut crate::sim::characters::Animator) {
 }
 
 /// Whether the right and left hands hold an item.
-fn hand_items(store: &crate::sim::inventory::Inventories, id: crate::EntityId) -> [bool; 2] {
+fn hand_items(store: &Inventories, id: crate::EntityId) -> [bool; 2] {
     use abyssal_content::prefabs::inventory::slot;
     let Some(inv) = store.character_inventory(id).and_then(|i| store.get(i)) else {
         return [false; 2];
@@ -587,6 +783,13 @@ fn hand_items(store: &crate::sim::inventory::Inventories, id: crate::EntityId) -
 /// Stop using (§9.6): limbs released, flip lock, selection cleared, the
 /// stored rotation sent once without a sender.
 pub(crate) fn stop_using(world: &mut World, item: Entity, k: usize) {
+    // 1.
+    let made = world
+        .get_mut::<ItemInteract>(item)
+        .and_then(|mut ii| ii.controller_mut(k)?.spawned.take());
+    if let Some(made) = made.and_then(|id| world.resource::<EntityIndex>().get(id)) {
+        crate::sim::weapons::spawn::remove_item(world, made);
+    }
     let Some(u) = user(world, item, k) else {
         return;
     };
@@ -734,7 +937,7 @@ fn aim_angle(from: [f32; 2], to: [f32; 2]) -> f32 {
 /// `position_out`, from the last backwards, the first live,
 /// non-power, `focusonselected` item; else the first such item reached
 /// recursively through connection panels.
-fn focus_target(world: &World, item: Entity) -> Option<Entity> {
+pub(crate) fn focus_target(world: &World, item: Entity) -> Option<Entity> {
     let net = world.get_resource::<PowerNet>()?;
     let p = power_index(world, item)?;
     let conn = net.item_connection_named(p, "position_out")?;

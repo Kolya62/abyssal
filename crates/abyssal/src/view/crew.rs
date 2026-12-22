@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use abyssal_config::Settings;
 use abyssal_content::ContentPath;
+use abyssal_content::conversations::Conversations;
 use abyssal_content::orders::{OrderPrefab, OrderPrefabs};
 use abyssal_content::prefabs::MapPrefabs;
 use abyssal_l10n::TextStore;
@@ -50,7 +51,7 @@ impl Texts {
 
 /// An icon from a content `<sprite>` element: `sourcerect`, or
 /// `sheetindex` × `sheetelementsize`, else the whole texture.
-pub(super) fn sprite_icon(
+pub(crate) fn sprite_icon(
     el: &Element,
     resolve: &dyn Fn(&str) -> Option<PathBuf>,
     sizes: &mut HashMap<PathBuf, Option<[f32; 2]>>,
@@ -92,7 +93,8 @@ pub(super) fn sprite_icon(
 
 /// Fills a bot line (`ai-human.md` §5.2, `ai-objectives.md` lines):
 /// `[roomname]` with the room name, each argument `[k]` with its value,
-/// where `@key` values are text keys and `#room` is the room name.
+/// where `@key` values are text keys, `#room` is the room name and
+/// `#or:a|b|c` offers items to choose from.
 fn fill_line(
     text: &str,
     args: &[(String, String)],
@@ -105,6 +107,8 @@ fn fill_line(
             room.to_owned()
         } else if let Some(key) = v.strip_prefix('@') {
             lookup(key)
+        } else if let Some(items) = v.strip_prefix("#or:") {
+            choices(items, lookup)
         } else {
             v.clone()
         };
@@ -113,8 +117,48 @@ fn fill_line(
     out
 }
 
+/// "A, B or C" with the language's joining texts (`ai-objectives.md` §8.3
+/// step 4).
+fn choices(items: &str, lookup: &dyn Fn(&str) -> String) -> String {
+    let join = |key: &str, a: &str, b: &str| {
+        lookup(key)
+            .replace("[treatment1]", a)
+            .replace("[treatment2]", b)
+    };
+    let mut names = items
+        .split('|')
+        .map(|i| lookup(&format!("entityname.{i}")))
+        .peekable();
+    let mut out = names.next().unwrap_or_default();
+    while let Some(n) = names.next() {
+        let key = if names.peek().is_some() {
+            "dialogrequiredtreatmentoptionsfirst"
+        } else {
+            "dialogrequiredtreatmentoptionslast"
+        };
+        out = join(key, &out, &n);
+    }
+    out
+}
+
 #[cfg(test)]
 mod bot_line_tests {
+    #[test]
+    fn choices_are_joined() {
+        let lookup = |k: &str| match k {
+            "dialogrequiredtreatmentoptionsfirst" => "[treatment1], [treatment2]".to_owned(),
+            "dialogrequiredtreatmentoptionslast" => "[treatment1] or [treatment2]".to_owned(),
+            k => k.trim_start_matches("entityname.").to_uppercase(),
+        };
+        let fill = |v: &str| {
+            let args = vec![("list".to_owned(), v.to_owned())];
+            super::fill_line("I need [list]!", &args, "", &lookup)
+        };
+        assert_eq!(fill("#or:a"), "I need A!");
+        assert_eq!(fill("#or:a|b"), "I need A or B!");
+        assert_eq!(fill("#or:a|b|c|d"), "I need A, B, C or D!");
+    }
+
     #[test]
     fn roomname_and_name_are_filled() {
         let lookup = |k: &str| match k {
@@ -198,6 +242,21 @@ fn atlas_icon(path: &Path, rect: [f32; 4]) -> Icon {
 /// Every `Orders` file of the enabled packages, core first.
 pub fn load_orders(content: &crate::play::Content) -> OrderPrefabs {
     let mut prefabs = OrderPrefabs::default();
+    for_each_file(content, "Orders", |root| prefabs.add_file(root));
+    let _ = ContentPath::new;
+    tracing::info!("{} order prefabs", prefabs.orders.len());
+    prefabs
+}
+
+/// Every `NPCConversations` file of the enabled packages, core first.
+fn load_conversations(content: &crate::play::Content) -> Conversations {
+    let mut out = Conversations::default();
+    for_each_file(content, "NPCConversations", |root| out.add_file(root));
+    out
+}
+
+/// The documents of every content file of a kind, core package first.
+fn for_each_file(content: &crate::play::Content, kind: &str, mut f: impl FnMut(&Element)) {
     let resolver = CaseInsensitiveResolver::new();
     let packages = &content.mods.packages;
     let enabled = &content.mods.enabled;
@@ -206,7 +265,7 @@ pub fn load_orders(content: &crate::play::Content) -> OrderPrefabs {
             continue;
         };
         for entry in &package.files {
-            if !entry.kind.eq_ignore_ascii_case("orders") {
+            if !entry.kind.eq_ignore_ascii_case(kind) {
                 continue;
             }
             let Some(path) = entry
@@ -215,21 +274,18 @@ pub fn load_orders(content: &crate::play::Content) -> OrderPrefabs {
                 .ok()
                 .and_then(|p| resolver.resolve(&p).map(|r| r.path))
             else {
-                tracing::warn!("{}: Orders file not found", package.name);
+                tracing::warn!("{}: {kind} file not found", package.name);
                 continue;
             };
             match std::fs::read(&path)
                 .map_err(|e| e.to_string())
                 .and_then(|b| Document::parse_bytes(&b).map_err(|e| e.to_string()))
             {
-                Ok(doc) => prefabs.add_file(&doc.root),
+                Ok(doc) => f(&doc.root),
                 Err(e) => tracing::error!("{}: {e}", path.display()),
             }
         }
     }
-    let _ = ContentPath::new;
-    tracing::info!("{} order prefabs", prefabs.orders.len());
-    prefabs
 }
 
 /// Mouse and keys between frames.
@@ -285,8 +341,14 @@ pub struct CrewView {
     /// (`chatopen`, `crewmenuopen`), written back when they change.
     settings_path: Option<PathBuf>,
     loaded_prefs: (bool, bool),
+    /// Which creatures the player knows, with the file; how many the
+    /// simulation knew and had killed when they were last compared.
+    creatures: (abyssal_config::creatures::CreatureMetrics, Option<PathBuf>),
+    creatures_seen: (usize, usize),
     /// Auto-hide events of the crew list and chat (`turret-hud.md` §2.2).
     hiding: abyssal_ui::hud::crew::hiding::Hiding,
+    /// The campaign map is open: whether the chat was open before it.
+    under_map: Option<bool>,
 }
 
 impl CrewView {
@@ -302,6 +364,7 @@ impl CrewView {
         let own = abyssal_l10n::fluent::Localizer::new(settings.language.as_deref());
         let language = own.language().original.to_owned();
         let texts = Texts(TextStore::build(&content.text_files, &language));
+        let resources_language = language.clone();
         let g = &settings.graphics;
         let resources = UiResources {
             styles: Arc::new(content.styles.clone()),
@@ -315,6 +378,16 @@ impl CrewView {
         let ui = Ui::new(resources, size)?;
         let prefabs = Arc::new(load_orders(content));
         sim.set_order_prefabs(Arc::clone(&prefabs));
+        sim.set_conversations(load_conversations(content).of(&resources_language));
+        let creatures = {
+            use abyssal_config::creatures::CreatureMetrics;
+            let path = settings_path.as_deref().map(CreatureMetrics::path_beside);
+            let known = path
+                .as_deref()
+                .map(|p| CreatureMetrics::load(p, &content.install_root));
+            (known.unwrap_or_default(), path)
+        };
+        sim.set_known_creatures(creatures.0.encountered.iter().cloned());
         let root = content.install_root.clone();
         let resolver = CaseInsensitiveResolver::new();
         let resolve: Box<super::screen_effects::ContentResolve> =
@@ -365,8 +438,11 @@ impl CrewView {
             time: 0.0,
             escape_used: false,
             settings_path,
+            creatures_seen: (creatures.0.encountered.len(), 0),
+            creatures,
             loaded_prefs: prefs,
             hiding: Default::default(),
+            under_map: None,
             hud: CrewHud::new(1, 1, 1.0, 1.0, true, true),
         };
         hud.data = view.wheel_data();
@@ -715,6 +791,42 @@ impl CrewView {
         )
     }
 
+    /// The campaign map opened over the HUD, or it is gone. The chat closes
+    /// with it, its button stays; without the map it is as it was before
+    /// (`campaign-ui/01-campaign-map.md` §2.3).
+    pub fn set_under_map(&mut self, map: bool) {
+        match (map, self.under_map) {
+            (true, None) => {
+                self.under_map = Some(self.hud.chat.open);
+                self.hud.chat.open = false;
+            }
+            (false, Some(open)) => {
+                self.under_map = None;
+                self.hud.chat.open = open;
+                self.ui.release_focus();
+            }
+            _ => {}
+        }
+    }
+
+    /// The chat's toggle button and its input (tests).
+    #[cfg(test)]
+    pub(super) fn chat_parts(&self) -> [abyssal_ui::Rect; 2] {
+        let l = self.hud.chat_layout();
+        [self.hud.chat.toggle_rect(&l), l.input]
+    }
+
+    /// The chat is open (tests).
+    #[cfg(test)]
+    pub(super) fn chat_open(&self) -> bool {
+        self.hud.chat.open
+    }
+
+    /// A game text in the player's language.
+    pub fn game_text(&self, key: &str) -> Option<String> {
+        self.texts.get(key)
+    }
+
     /// The chat input has the keyboard focus.
     pub fn has_text_focus(&self) -> bool {
         self.ui.keyboard_focus().is_some()
@@ -766,7 +878,11 @@ impl CrewView {
         // is the line's hull (the target's), else the speaker's hull, named
         // by the room name rules (`room_name`).
         for line in sim.take_ai_lines() {
-            let Some(text) = self.texts.get(&line.identifier) else {
+            let text = self
+                .texts
+                .get(&line.identifier)
+                .or_else(|| self.texts.get(line.fallback?));
+            let Some(text) = text else {
                 tracing::debug!("bot line {} has no text", line.identifier);
                 continue;
             };
@@ -784,7 +900,7 @@ impl CrewView {
                 &text,
                 kind,
                 line.delay,
-                Some(&line.identifier),
+                Some(&line.key),
                 line.min_interval,
             );
         }
@@ -969,25 +1085,11 @@ impl CrewView {
 
     /// The display name of a hull's room (`[roomname]`).
     fn room_name(&self, sim: &Simulation, hull: Option<EntityId>) -> String {
-        let world = sim.world();
-        let key = hull
-            .and_then(|h| {
-                world
-                    .get_resource::<abyssal_sim::sim::EntityIndex>()?
-                    .get(h)
-            })
-            .and_then(|e| {
-                world
-                    .get_resource::<abyssal_sim::sim::minimap::MiniMapLibrary>()?
-                    .room_names
-                    .get(&e)
-                    .cloned()
-            })
-            .unwrap_or_default();
+        let key = hull.and_then(|h| sim.room_name_key(h)).unwrap_or_default();
         if key.is_empty() {
             return String::new();
         }
-        self.texts.or_key(&key)
+        self.texts.or_key(key)
     }
 
     /// The order's chat line (`ai-human.md` §12.2 chat text).
@@ -1077,6 +1179,21 @@ impl CrewView {
         sim.issue_order(r, order, &text, true);
     }
 
+    /// Writes down creatures met or killed for the first time.
+    fn remember_creatures(&mut self, sim: &Simulation) {
+        let Some((met, killed)) = sim.known_creatures(self.creatures_seen) else {
+            return;
+        };
+        self.creatures_seen = (met.len(), killed.len());
+        let (metrics, path) = &mut self.creatures;
+        if metrics.add(met, killed)
+            && let Some(p) = path
+            && let Err(e) = metrics.save(p)
+        {
+            tracing::warn!("cannot save {}: {e}", p.display());
+        }
+    }
+
     /// One frame: model, update, actions.
     #[allow(clippy::too_many_arguments)]
     pub fn update(
@@ -1091,6 +1208,7 @@ impl CrewView {
     ) -> CrewFrame {
         let mut frame = CrewFrame::default();
         self.time += dt;
+        self.remember_creatures(sim);
         let c = sim.controlled();
         // Crew init: rows sorted by the saved index (§4.7).
         if !self.sorted && !self.hud.list.rows.is_empty() {
@@ -1431,6 +1549,7 @@ impl CrewView {
             list_shown: !members.is_empty() && !health_window,
             members,
             hud_shown,
+            map_open: self.under_map.is_some(),
             can_report,
             report_glow,
             dead_or_mute: cs
@@ -1454,6 +1573,122 @@ impl CrewView {
                 }
             }),
         };
+    }
+
+    /// Icons of the crew's active orders and of the character's own top
+    /// order at their targets (`character-hud.md` §11.3).
+    pub fn draw_order_icons(
+        &mut self,
+        list: &mut UiDrawList,
+        sim: &Simulation,
+        me: EntityId,
+        camera: &abyssal_ui::hud::character::model::HudCamera,
+        drift: [f32; 2],
+    ) {
+        use abyssal_sim::sim::ai::enemy::perception;
+        use abyssal_ui::hud::character::indicators::{self, Indicators, OrderIcon};
+        // Matches original behaviour: targets in another submarine are shown
+        // up to this distance only.
+        const OTHER_SUB: f32 = 1000.0;
+        let world = sim.world();
+        let entity = |id| abyssal_sim::sim::ai::items::entity_of(world, id);
+        let Some(who) = entity(me) else { return };
+        let Some(my_pos) = perception::world_pos(world, who) else {
+            return;
+        };
+        let my_sub = perception::sub_of(world, who);
+        let mut orders: Vec<(Order, Option<Option<f32>>)> = sim
+            .active_orders()
+            .into_iter()
+            .map(|a| (a.order, Some(a.fade_out)))
+            .collect();
+        orders.extend(
+            sim.character_orders(me)
+                .into_iter()
+                .next()
+                .map(|o| (o, None)),
+        );
+        let mut icons: Vec<OrderIcon> = Vec::new();
+        let mut counts: Vec<(OrderTarget, usize)> = Vec::new();
+        for (order, active) in orders {
+            let p = &order.prefab;
+            let mine = order.giver == Some(me)
+                || self
+                    .model
+                    .controlled_orders
+                    .iter()
+                    .any(|o| o.eq_ignore_ascii_case(&p.identifier));
+            if p.is_report() && !mine {
+                continue;
+            }
+            let shown_at = sim.order_icon_target(&order);
+            let target = shown_at.and_then(entity);
+            if let Some(id) = order.target_entity()
+                && !p.draw_icon_when_contained
+                && sim.item_draw_state(id).is_some_and(|s| {
+                    !matches!(s.place, abyssal_sim::sim::item_view::ItemPlace::Free)
+                })
+            {
+                continue;
+            }
+            let (pos, sub) = match (&order.target, target) {
+                (OrderTarget::Position { pos, hull }, _) => (
+                    *pos,
+                    hull.and_then(entity)
+                        .and_then(|h| perception::sub_of(world, h)),
+                ),
+                (_, Some(e)) => match perception::world_pos(world, e) {
+                    Some(pos) => (pos, perception::sub_of(world, e)),
+                    None => continue,
+                },
+                _ => continue,
+            };
+            let far = (pos[0] - my_pos[0]).hypot(pos[1] - my_pos[1]);
+            if sub != my_sub && far > OTHER_SUB {
+                continue;
+            }
+            let (alpha, small) = match active {
+                Some(fade) => (indicators::order_alpha(fade, my_pos, pos), fade.is_none()),
+                None => (1.0, false),
+            };
+            if alpha <= 0.0 {
+                continue;
+            }
+            let Some(icon) = p
+                .symbol
+                .as_ref()
+                .and_then(|el| sprite_icon(el, &*self.resolve, &mut self.sizes))
+            else {
+                continue;
+            };
+            let at = shown_at.map_or_else(|| order.target.clone(), OrderTarget::Entity);
+            let nth = match counts.iter_mut().find(|(t, _)| *t == at) {
+                Some((_, n)) => {
+                    *n += 1;
+                    *n - 1
+                }
+                None => {
+                    counts.push((at, 1));
+                    0
+                }
+            };
+            let [r, g, b, a] = p.color_with(&self.prefabs.categories);
+            icons.push(OrderIcon {
+                position: [pos[0] - drift[0], pos[1] - drift[1]],
+                icon,
+                color: Color::rgba(r, g, b, a),
+                alpha,
+                small,
+                nth,
+            });
+        }
+        indicators::draw_orders(
+            &mut self.ui,
+            list,
+            &mut Indicators::default(),
+            camera,
+            &icons,
+        );
     }
 
     /// Draws the speech bubbles (world pass, `chat.md` §10.3).
@@ -1675,7 +1910,7 @@ fn hull_breached(sim: &Simulation, hull: EntityId) -> bool {
 /// target matching: tags or identifier, or a component of the target
 /// type; `ReactorBase` with subclasses covers the reactor). Required items
 /// and interactability are not checked yet.
-fn matching_items(
+pub(super) fn matching_items(
     sim: &Simulation,
     prefabs: &MapPrefabs,
     order: &OrderPrefab,

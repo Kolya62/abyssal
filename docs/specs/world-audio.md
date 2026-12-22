@@ -870,7 +870,10 @@ water.
   bleeding afflictions (only if the character bleeds). Type = `LimbSlash` if bleeding >
   damage else `LimbBlunt`; the first applied damage modifier with a non-empty
   `damagesound` replaces it (vanilla armour: `LimbArmor`, `MetalImpact`, …). Damage
-  sound with D = max(damage, bleeding) at the limb, default range 2000.
+  sound with D = max(damage, bleeding) at the limb, default range 2000. D may be 0: an armour
+  that lets nothing through still rings (`LimbArmor` has no `damagerange`), and an affliction
+  without damage particles plays the lowest `LimbBlunt`; only a hit whose afflictions were all
+  refused (probability draw) is silent.
 - **Monster limb attacks**: the attacking limb asks for a sound when 0.4 s passed since
   its last attack sound. Derived quirk: the stored "last time" is the constant 0.4, not
   the current time, so after the first 0.8 s of the session the throttle never blocks:
@@ -1438,12 +1441,14 @@ screen with a main submarine and no level:
   joint-break sounds on severing (§8.5); limb splashes (§8.5); `Die` on death and
   `implode` (§8.6); the character sound gate (§8.2). The view's debug explosion (key B)
   plays `StructureBlunt` damage sounds with the walls' tags.
-- **Music** (`crates/abyssal/src/play/sound.rs`): six slots; game-screen type from the
-  view (`flooded` when the controlled character's sub is > 25 % flooded, else
-  `default`, §14.1 rules 7 and 9), intensity 0, the `default` memory quirk (§14.5),
-  slot 1 cleared without a level (§14.2), intensity layers in slots 3–5 with
-  `muteintensitytracks` / `forceintensitytrack` (§14.3), muting by
-  `mutebackgroundmusic` channels (§14.4).
+- **Music** (`crates/abyssal/src/play/sound.rs`, `view/music.rs`, 2026-12-22): six slots, all type
+  rules of §14.1 (`MusicWatch`), the biome's noise loop, the intensity of `events.md` §6
+  (`sim/music.rs`) for the layers of slots 3–5, forced types at the end of a round, the `default`
+  memory quirk (§14.5), muting (§14.4). The sound system lives on over screen changes, so music fades
+  instead of stopping.
+- **Bodies** (2026-12-22): item impacts and splashes (§6.8) from `ItemContact`, limb splashes from
+  `CharacterEvent::Splash`, `OnFailure` of doors, the low-pass multiplier from
+  `Simulation::hearing`.
 
 - **Weapons and status-effect sounds** (2026-12-20, `crates/abyssal/src/view/audio/weapons.rs`,
   driven by `Simulation::take_weapon_events` and the tick's effect hooks): items created
@@ -1454,20 +1459,20 @@ screen with a main submarine and no level:
   (§7.1: one channel per effect object, `loop` and `selectionmode` of the last child,
   `dontmuffle`, looping keep-alive 0.1 s) — explosions' booms, pin pulls, casings, reloads;
   the turret move channel (`startmovesound`/`movesound`/`endmovesound` by |ω|).
-  Still hooks there: `chargesound` of ranged weapons and turrets, tinnitus, the second
+  `chargesound` of ranged weapons and turrets and the tinnitus (`WeaponEvent::Tinnitus`) since 2026-12-22.
+  Still hooks there: the second
   generic turret `OnUse` on sender-less triggers, status-effect volume properties, the 1 s
   decode delay (a sound still decoding is skipped), duration-entry restarts.
 
 Not yet (documented hooks; each needs a system that does not exist yet):
 
 - Status-effect sounds (§7, `status-effects.md` §12.1), attack sounds, explosion
-  sounds and tinnitus; level object sounds (§7.2).
+  sounds; level object sounds (§7.2).
 - Item use and its triggers: `OnUse` of weapons/tools/controllers, `OnSecondaryUse`,
   `OnPicked`, `OnFailure`/`OnSuccess`, `OnImpact`, `OnWearing`,
-  `OnEquippedAsProsthetic`; door `OnFailure` and crowbar `OnPicked`; turret, ranged
+  `OnEquippedAsProsthetic`; door crowbar `OnPicked`; turret, ranged
   weapon, rope, connection panel, repairable, light zap, junction box zap, swappable
-  prosthetic and reactor boost channels (§6.7); item impact sounds and item splashes
-  (§6.8: no item collision or water-entry events).
+  prosthetic and reactor boost channels (§6.7).
 - Character sounds that need AI, attacks or info: idle/attack/happy/unhappy triggers
   (§8.3; the timer runs, nothing is played), `Damage` from attacks, tagged sounds (no
   character info, so humans' `Male`/`Female` damage sounds never match), limb hit sounds
@@ -1476,9 +1481,7 @@ Not yet (documented hooks; each needs a system that does not exist yet):
   (`view/audio/mod.rs` `step_sound`).
 - Level-dependent parts: hull creak depth (volume stays 0.4), `waterambiencevolume`,
   depth/pressure damage sounds, submarine collision sounds (§9), the pressure timer of
-  the water ambience, biome noise loop, monster/deep/ruins/wreck/outpost/level-end/start
-  music and mission/round-end override types (§14.1), psychosis fake flood/impact sounds.
-- The low-pass multiplier is always 1 (no status effects set it; diving suits will).
+  the water ambience, psychosis fake flood/impact sounds.
 - Streams are decoded whole (`stream="true"` round sounds play buffered; one vanilla
   element).
 
@@ -1490,8 +1493,6 @@ Assumptions (Abyssal choices, not spec facts):
   positions are in simulation world space (the view draws shifted by the sub's drift).
 - `LimbBlunt` damage on impact uses D = max(the character's strongest impact after the
   tick, impact damage ÷ 10); the per-limb hit sound is not available (no event).
-- Limb splash detection is client-side: a limb that enters water this tick, while the
-  character's hull is unchanged, moving down faster than 5 m/s.
 - The footstep water rule uses the limb's body position as its bottom and
   max(width, height, 2 × radius) × scale × limb scale as its extent.
 - Joint-break sounds play at the severing midpoint (not limb A's draw position).

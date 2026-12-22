@@ -5,10 +5,10 @@
 //!
 //! Rules: `docs/specs/campaign-map.md` §13, `docs/specs/save-format.md`
 //! §5.11 and §12.2–§12.6. Every record keeps its source element with the
-//! known children cut out (holes): unknown attributes, unknown children and
-//! the opaque `missions` children are written back unchanged (stores:
-//! `crate::store`), and an attribute whose value did not change keeps its
-//! source text.
+//! known children cut out (holes): unknown attributes and unknown children
+//! are written back unchanged (stores: `crate::store`, missions:
+//! `super::missions`), and an attribute whose value did not change keeps
+//! its source text.
 
 use abyssal_core::GameVersion;
 use abyssal_core::random::{MtRandom, range_f32, value};
@@ -50,6 +50,8 @@ pub struct Loaded {
     pub map: CampaignMap,
     /// The synced stream after loading.
     pub synced: MtRandom,
+    /// The connections' crack lines (client mode; empty otherwise).
+    pub crack_lines: Vec<super::drawing::CrackLine>,
     /// Problems reported while loading (also logged).
     pub issues: Vec<String>,
 }
@@ -73,7 +75,7 @@ impl Issues {
 
 // ---- reading helpers -------------------------------------------------------------------------
 
-fn int(el: &RawElement, name: &str, default: i32) -> i32 {
+pub(super) fn int(el: &RawElement, name: &str, default: i32) -> i32 {
     el.attr(name)
         .and_then(|v| values::parse_i32(v).ok())
         .unwrap_or(default)
@@ -83,7 +85,7 @@ fn float(el: &RawElement, name: &str, default: f32) -> f32 {
     el.attr(name).and_then(parse_float_any).unwrap_or(default)
 }
 
-fn boolean(el: &RawElement, name: &str, default: bool) -> bool {
+pub(super) fn boolean(el: &RawElement, name: &str, default: bool) -> bool {
     el.attr(name)
         .map_or(default, |v| values::parse_bool(v).unwrap_or(false))
 }
@@ -95,7 +97,7 @@ fn opt_str(el: &RawElement, name: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn int_list(text: &str) -> Vec<i32> {
+pub(super) fn int_list(text: &str) -> Vec<i32> {
     values::identifier_list(text)
         .filter_map(|s| values::parse_i32(s).ok())
         .collect()
@@ -272,6 +274,13 @@ fn read_location(
     let killed_el = cut(&mut source, |e| e.is("killedcharacter"));
     let store_el = cut(&mut source, |e| e.is("store"));
     let lifetime_el = cut(&mut source, |e| e.is("lifetimestock"));
+    // Only the first `missions` child is read; the missions are created once
+    // the whole map is loaded.
+    let missions_slot = source
+        .elements()
+        .find(|(_, e)| e.is("missions"))
+        .map(|(i, _)| i);
+    let missions_el = missions_slot.and_then(|i| source.take_element(i));
     let type_text = el.attr("type").unwrap_or("").trim().to_owned();
     let was_lair = type_text.eq_ignore_ascii_case("lair");
     let ty = content
@@ -392,6 +401,7 @@ fn read_location(
     for m in store_issues {
         issues.error(m);
     }
+    loc.missions = super::missions::LocationMissions::from_source(missions_el);
     loc.portrait_id = abyssal_core::random::string_to_int(&loc.name_identifier);
     loc.source = Some(source);
     (loc, was_lair)
@@ -624,9 +634,10 @@ pub fn load(
         map.height = map.height.max((l.position[1] + 10.0) as i32);
     }
     // Step 10.
-    if opts.mode == GenerationMode::Client {
-        crack_lines(&map, content, &mut synced);
-    }
+    let crack_lines = match opts.mode {
+        GenerationMode::Client => crack_lines(&map, content, &mut synced),
+        _ => Vec::new(),
+    };
     // Step 11.
     load_state(
         &mut map,
@@ -641,6 +652,7 @@ pub fn load(
     Ok(Loaded {
         map,
         synced,
+        crack_lines,
         issues: issues.0,
     })
 }
@@ -831,6 +843,7 @@ fn load_state(
             }
         }
     }
+    super::missions::instantiate_loaded(map, content, &mut |m| issues.warn(m));
     // Pre-1.0 saves without factions.
     if parsed < GameVersion::new(1, 0, 0, 0) && map.locations.iter().all(|l| l.faction.is_none()) {
         reseed(synced, &map.seed)?;
@@ -891,28 +904,29 @@ fn load_state(
         }
         map.locations[b].forbid_type_changes = true;
     }
+    super::missions::settle(map, content, unsynced);
     Ok(())
 }
 
 // ---- writing ---------------------------------------------------------------------------------
 
 /// Attribute writer that keeps the source text of unchanged values.
-struct Out {
-    el: RawElement,
+pub(super) struct Out {
+    pub(super) el: RawElement,
 }
 
 impl Out {
-    fn new(source: Option<&RawElement>, name: &str) -> Self {
+    pub(super) fn new(source: Option<&RawElement>, name: &str) -> Self {
         Self {
             el: source.cloned().unwrap_or_else(|| RawElement::new(name)),
         }
     }
 
-    fn str(&mut self, name: &str, v: &str) {
+    pub(super) fn str(&mut self, name: &str, v: &str) {
         self.el.set_attr(name, v);
     }
 
-    fn int(&mut self, name: &str, v: i64) {
+    pub(super) fn int(&mut self, name: &str, v: i64) {
         let same = self
             .el
             .attr(name)
@@ -923,7 +937,7 @@ impl Out {
         }
     }
 
-    fn float(&mut self, name: &str, v: f32, fmt: fn(f32) -> String) {
+    pub(super) fn float(&mut self, name: &str, v: f32, fmt: fn(f32) -> String) {
         let same = self
             .el
             .attr(name)
@@ -934,7 +948,7 @@ impl Out {
         }
     }
 
-    fn boolean(&mut self, name: &str, v: bool, fmt: fn(bool) -> &'static str) {
+    pub(super) fn boolean(&mut self, name: &str, v: bool, fmt: fn(bool) -> &'static str) {
         let same = self
             .el
             .attr(name)
@@ -945,7 +959,7 @@ impl Out {
         }
     }
 
-    fn ints(&mut self, name: &str, v: &[i64]) {
+    pub(super) fn ints(&mut self, name: &str, v: &[i64]) {
         let same = self.el.attr(name).is_some_and(|s| {
             int_list(s)
                 .iter()
@@ -958,7 +972,7 @@ impl Out {
         }
     }
 
-    fn vec2(&mut self, name: &str, v: [f32; 2]) {
+    pub(super) fn vec2(&mut self, name: &str, v: [f32; 2]) {
         let same = self
             .el
             .attr(name)
@@ -970,7 +984,7 @@ impl Out {
         }
     }
 
-    fn list(&mut self, name: &str, v: &[String]) {
+    pub(super) fn list(&mut self, name: &str, v: &[String]) {
         let same = self
             .el
             .attr(name)
@@ -980,13 +994,13 @@ impl Out {
         }
     }
 
-    fn remove(&mut self, name: &str) {
+    pub(super) fn remove(&mut self, name: &str) {
         self.el.remove_attr(name);
     }
 
     /// Fills the holes with `fresh` children in order; extra children go
     /// after the last filled hole, or at the start (`at_start`) or the end.
-    fn children(&mut self, fresh: Vec<RawElement>, at_start: bool) {
+    pub(super) fn children(&mut self, fresh: Vec<RawElement>, at_start: bool) {
         let holes: Vec<usize> = self
             .el
             .children()
@@ -1216,6 +1230,7 @@ fn write_location(loc: &Location, index: usize) -> RawElement {
         fresh.push(e);
     }
     fresh.extend(crate::store::write_location_stores(&loc.stores));
+    fresh.extend(super::missions::write(&loc.missions, index));
     o.children(fresh, true);
     o.el
 }

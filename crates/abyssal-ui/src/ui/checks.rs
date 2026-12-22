@@ -1,0 +1,172 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! Finds text that does not fit its place (`AGENTS.md` §5 "Text and
+//! numbers never overflow"): the layout tests of a screen expect none.
+
+use abyssal_font::LineAlign;
+
+use super::*;
+
+/// A text as it is drawn.
+struct Drawn {
+    id: NodeId,
+    text: String,
+    /// The pixels it covers.
+    ink: Rect,
+    /// Where it may be: its own parent and that one's parent.
+    parents: [Option<NodeId>; 2],
+}
+
+impl Ui {
+    /// The padding of a text block (or label): left, top, right, bottom.
+    pub fn text_padding(&self, id: NodeId) -> [f32; 4] {
+        match self.node(self.label_of(id)).map(|n| &n.kind) {
+            Some(Kind::Text(block)) => block.params.padding,
+            _ => [0.0; 4],
+        }
+    }
+
+    /// A text block's text with the line breaks of its wrapping.
+    pub fn wrapped_text(&self, id: NodeId) -> String {
+        match self.node(self.label_of(id)).map(|n| &n.kind) {
+            Some(Kind::Text(block)) => block
+                .layout
+                .as_ref()
+                .map_or_else(|| block.raw.clone(), |l| l.wrapped.clone()),
+            _ => String::new(),
+        }
+    }
+
+    /// Drops the last lines of a wrapped text until it fits its block, and
+    /// says so with `more` at its end. Returns whether it had to.
+    pub fn cut_lines(&mut self, id: NodeId, more: &str) -> bool {
+        let fits = |ui: &Self| ui.text_size(id)[1] <= ui.rect(id).h as f32;
+        if fits(self) {
+            return false;
+        }
+        let whole = self.wrapped_text(id);
+        let mut lines: Vec<&str> = whole.split('\n').map(str::trim_end).collect();
+        while lines.len() > 1 {
+            lines.pop();
+            let mut text = lines.join("\n");
+            // The mark needs room in the last line.
+            loop {
+                self.set_text(id, &format!("{text}{more}"));
+                let kept = self.text_line_count(id) <= lines.len();
+                if kept || text.pop().is_none() {
+                    break;
+                }
+            }
+            if fits(self) {
+                break;
+            }
+        }
+        true
+    }
+
+    /// Texts of the last update that are cut off, stick out of their
+    /// component or the window, or run into a neighbour.
+    pub fn text_problems(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut seen: Vec<Drawn> = Vec::new();
+        let screen = Rect::new(0, 0, self.screen.0 as i32, self.screen.1 as i32);
+        for &id in &self.update_list {
+            let Some(node) = self.node(id) else { continue };
+            let Kind::Text(block) = &node.kind else {
+                continue;
+            };
+            let Some(l) = &block.layout else { continue };
+            if l.wrapped.trim().is_empty() || !node.visible {
+                continue;
+            }
+            // Scrolled out of its list.
+            if node
+                .clip
+                .is_some_and(|c| c.intersect(node.t.rect).is_empty())
+            {
+                continue;
+            }
+            let text: String = l.wrapped.chars().take(40).collect();
+            let r = node.t.rect;
+            let lines = l.wrapped.split('\n').count() as i32;
+            let (w, h) = (
+                (l.size[0] * l.scale) as i32,
+                (l.size[1] * l.scale / lines as f32) as i32,
+            );
+            // Wrapped lines end with a space nobody sees.
+            let slack = if lines > 1 { h / 2 } else { 1 };
+            if l.overflow || w > r.w + slack {
+                out.push(format!("{text:?}: {w} px wide in {r:?}"));
+            }
+            // The empty rows above and below the letters may stick out.
+            if h * lines > r.h + h / 2 {
+                out.push(format!("{text:?}: {} px high in {r:?}", h * lines));
+            }
+            if r.intersect(screen) != r {
+                out.push(format!("{text:?}: {r:?} outside the window"));
+            }
+            let parent = self.node_parent(id);
+            if let Some(p) = parent.map(|p| self.rect(p)).filter(|p| !p.is_empty())
+                && node.clip.is_none()
+                && (r.x < p.x - 1
+                    || r.right() > p.right() + 1
+                    || r.y < p.y - 1
+                    || r.bottom() > p.bottom() + 1)
+            {
+                out.push(format!("{text:?}: {r:?} outside its parent {p:?}"));
+            }
+            let ink = Rect::new(
+                r.x + left_edge(l.offset[0] as i32, w, l.line_align),
+                r.y + l.offset[1] as i32 + h / 6,
+                w - slack,
+                h * lines - h / 3,
+            );
+            let here = Drawn {
+                id,
+                text,
+                ink,
+                parents: [parent, parent.and_then(|p| self.node_parent(p))],
+            };
+            for other in &seen {
+                let near = other
+                    .parents
+                    .iter()
+                    .flatten()
+                    .any(|p| here.parents.contains(&Some(*p)) || *p == here.id)
+                    || here.parents.contains(&Some(other.id));
+                let both = other.ink.intersect(here.ink);
+                if near && both.w > 1 && both.h > 1 {
+                    out.push(format!(
+                        "{:?} at {:?} runs into {:?} at {:?}",
+                        here.text, here.ink, other.text, other.ink
+                    ));
+                }
+            }
+            seen.push(here);
+        }
+        out
+    }
+}
+
+/// Where a text of this width starts: the offset is the pen's anchor, on
+/// the side the lines are aligned to.
+fn left_edge(anchor: i32, width: i32, align: LineAlign) -> i32 {
+    match align {
+        LineAlign::Left => anchor,
+        LineAlign::Center => anchor - width / 2,
+        LineAlign::Right => anchor - width,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_anchor_is_on_the_aligned_side() {
+        assert_eq!(left_edge(10, 30, LineAlign::Left), 10);
+        assert_eq!(left_edge(50, 30, LineAlign::Center), 35);
+        assert_eq!(left_edge(100, 30, LineAlign::Right), 70);
+    }
+}

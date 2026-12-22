@@ -1406,10 +1406,9 @@ probability 0 immunity, last damage; fixture `tests/weapons.rs` (worn vest halve
 wounds, own + worn lists); install `real_subs.rs::vanilla_human_limbs_have_their_damage_modifiers`.
 
 Hooks / not yet: status effects (OnDamaged, OnDeath, OnFire, eating regeneration),
-talents, friendly fire, attacker skill gain (§15.4), client damage particles and blood
-decals from the collected modifiers (§5.5.1 "Sounds and particles"; the sound type is in the
-result), CPR (§11.3), suitable treatments for AI/HUD (§15.3), network (§16), saves
-(§17), client visuals (blood particles, oxygen sounds, tints), the level's max
+talents, friendly fire, attacker skill gain (§15.4), sounds of the collected modifiers (§5.5.1; the
+types are in `HealthEvent::LimbHit`; their particles are done, `particles.md` §9.1), CPR (§11.3), suitable treatments in the HUD (§15.3; bots use them: `health/treatment.rs`), network (§16), saves
+(§17), client oxygen sounds, the level's max
 entity depth and real-world depth (no level: depth 1.0 m), joint-limit release on
 implosion.
 

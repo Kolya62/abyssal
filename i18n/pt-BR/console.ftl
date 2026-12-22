@@ -215,3 +215,41 @@ console-ballastflora-unknown = Não existe flora de lastro "{ $name }".
 console-ballastflora-growthwarp = Crescimento acelerado da flora de lastro: os próximos { $amount } ramos crescem em ticks consecutivos.
 # review
 console-ballastflora-usage = Uso: ballastflora infect [identificador] | ballastflora growthwarp [quantidade]
+
+# Talents and experience (docs/specs/talents/06-ui.md §7).
+# review
+console-talent-unknown = Talento "{ $name }" não encontrado.
+# review
+console-talent-given = { $name } agora tem o talento "{ $talent }".
+# review
+console-talent-job-unknown = Profissão "{ $name }" não encontrada.
+# review
+console-talent-no-tree = A profissão "{ $name }" não tem talentos.
+# review
+console-experience-missing = Informe uma quantidade de experiência.
+# review
+console-experience-no-info = Este personagem não pode ganhar experiência.
+# review
+console-experience-bad = "{ $value }" não é um número inteiro.
+# review
+console-experience-given = { $name }: { $amount } de experiência adicionada
+# review
+console-garden-number = Informe um número.
+# review
+console-garden-delay = As plantas tentam crescer a cada { $value } s.
+# review
+console-garden-speed = As plantas crescem { $value } vezes mais rápido.
+# review
+console-garden-health = Saúde de { $count } plantas definida em { $value } %.
+# review
+console-tainted-no-gene = Não há material genético sob o cursor.
+# review
+console-tainted-on = O material genético agora está contaminado.
+# review
+console-tainted-off = O material genético agora está limpo.
+# review
+console-campaign-teleport-on = O teletransporte no mapa da campanha está ativado. Clique duas vezes em um local para ir até lá; com Alt ele é carregado na hora.
+# review
+console-campaign-teleport-off = O teletransporte no mapa da campanha está desativado.
+# review
+console-no-campaign = Não há campanha.

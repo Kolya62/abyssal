@@ -12,15 +12,17 @@ use std::sync::Arc;
 
 use abyssal_config::Settings;
 use abyssal_content::prefabs::inventory::PickableKind;
-use abyssal_content::prefabs::{ItemPrefab, MapPrefabs, SpriteDef};
+use abyssal_content::prefabs::{ItemPrefab, MapPrefabs, SpriteDef, TextureContext};
+use abyssal_content::round_sound::ActionType;
 use abyssal_l10n::TextStore;
 use abyssal_platform::CaseInsensitiveResolver;
 use abyssal_sim::sim::inventory::{InvId, Inventories, QuickAction, QuickFlags};
+use abyssal_sim::sim::medical::TreatmentRefusal;
 use abyssal_sim::{EntityId, Simulation};
 use abyssal_ui::hud::inventory::{
-    DropResult, FrameSpec, HudAtlas, HudCharacter, HudContainer, HudInput, HudItem, HudModel,
-    HudOutput, HudTexts, HudWindow, Icon, Indicator, InvKey, InventoryBackend, InventoryHud,
-    ItemId, QuickKind, QuickResult, QuickUse,
+    DropResult, FrameSpec, HealthPanel, HudAtlas, HudCharacter, HudContainer, HudInput, HudItem,
+    HudModel, HudOutput, HudTexts, HudWindow, Icon, Indicator, InvKey, InventoryBackend,
+    InventoryHud, ItemId, ItemMark, QuickKind, QuickResult, QuickUse,
 };
 use abyssal_ui::{Color, InputEvent, MouseButton, Ui, UiDrawList, UiResources};
 
@@ -73,6 +75,13 @@ pub fn item_name(prefab: &ItemPrefab, texts: &dyn HudTexts) -> String {
                 prefab.name.clone()
             }
         });
+    // A gene is named after its species (`genetics.md` §6).
+    let name = match &prefab.gene {
+        Some(g) if !g.species_name.is_empty() => {
+            name.replace("[type]", &species_name(&g.species_name, texts))
+        }
+        _ => name,
+    };
     if ui.wrecked
         && let Some(format) = texts.text("wreckeditemformat")
     {
@@ -81,7 +90,46 @@ pub fn item_name(prefab: &ItemPrefab, texts: &dyn HudTexts) -> String {
     name
 }
 
-fn description(prefab: &ItemPrefab, texts: &dyn HudTexts) -> String {
+/// The name of the species a gene is from.
+fn species_name(key: &str, texts: &dyn HudTexts) -> String {
+    texts.text(key).unwrap_or_else(|| key.to_owned())
+}
+
+/// Name and description of a gene with the one inside it (`genetics.md`
+/// §6); `None` for other items.
+fn gene_texts(
+    sim: &Simulation,
+    id: EntityId,
+    prefab: &ItemPrefab,
+    texts: &dyn HudTexts,
+) -> Option<(String, Option<String>)> {
+    let genes = sim.genes(id);
+    let first = genes.first()?;
+    let mut name = item_name(prefab, texts);
+    if genes.len() > 1 && !first.species_name.is_empty() {
+        let names: Vec<String> = genes
+            .iter()
+            .map(|g| species_name(&g.species_name, texts))
+            .collect();
+        name = name.replace(&names[0], &names.join(", "));
+    }
+    if genes.iter().any(|g| g.tainted)
+        && let Some(t) = texts.text("entityname.taintedgeneticmaterial")
+    {
+        name = t.replace("[geneticmaterialname]", &name);
+    }
+    let lines: Vec<String> = genes
+        .iter()
+        .filter_map(|g| {
+            let id = sim.gene_prefab(g)?;
+            let text = texts.text(&format!("entitydescription.{id}"))?;
+            Some(text.replace("[value]", &g.value.to_string()))
+        })
+        .collect();
+    Some((name, (!lines.is_empty()).then(|| lines.join("\n"))))
+}
+
+pub fn description(prefab: &ItemPrefab, texts: &dyn HudTexts) -> String {
     let ui = &prefab.inventory_ui;
     let key = ui
         .description_identifier
@@ -92,8 +140,80 @@ fn description(prefab: &ItemPrefab, texts: &dyn HudTexts) -> String {
         .unwrap_or_else(|| ui.description.clone())
 }
 
+/// The skills an item asks for beside those of the controlled character
+/// (`inventory-hud.md` §9.3 step 9).
+pub fn skill_hints(
+    prefab: &ItemPrefab,
+    sim: &Simulation,
+    texts: &dyn HudTexts,
+) -> Vec<(String, f32, i32)> {
+    let me = sim.controlled();
+    let hints = prefab.interaction.skill_hints.iter();
+    hints
+        .map(|h| {
+            let key = format!("skillname.{}", h.identifier);
+            let name = texts.text(&key).unwrap_or(key);
+            let own = me.map_or(0.0, |c| sim.skill_level(c, &h.identifier));
+            (name, h.level, own as i32)
+        })
+        .collect()
+}
+
+/// The tooltip of a kind of item: its name and description
+/// (`fabricators.md` §9.3).
+pub fn prefab_tooltip(prefab: &ItemPrefab, texts: &dyn HudTexts) -> String {
+    let name = item_name(prefab, texts);
+    let mut out = format!("‖color:gui.TextColorBright‖{name}‖end‖");
+    let about = description(prefab, texts);
+    if !about.is_empty() {
+        out.push('\n');
+        out.push_str(&about);
+    }
+    out
+}
+
+/// The description with whose ID card or duffel bag it is in front
+/// (`inventory-hud.md` §9.3 step 6).
+fn owner_line(prefab: &ItemPrefab, tags: &[String], texts: &dyn HudTexts) -> String {
+    let own = description(prefab, texts);
+    let tagged = |tag: &str| tags.iter().any(|t| t.eq_ignore_ascii_case(tag));
+    if !tagged("identitycard") && !tagged("despawncontainer") {
+        return own;
+    }
+    // The last tag of a kind counts.
+    let value = |keys: &[&str]| {
+        tags.iter()
+            .rev()
+            .filter_map(|t| t.split_once(':'))
+            .find(|(k, _)| keys.contains(k))
+            .map(|(_, v)| v.split(':').next().unwrap_or(v).to_owned())
+    };
+    let Some(name) = value(&["name"]) else {
+        return own;
+    };
+    let line = match value(&["job", "jobid"]) {
+        Some(job) => {
+            let job = texts.text(&format!("jobname.{job}")).unwrap_or(job);
+            let mut c = job.chars();
+            let job: String = c
+                .next()
+                .map(|first| first.to_uppercase().chain(c).collect())
+                .unwrap_or_default();
+            texts
+                .text("IDCardNameJob")
+                .map(|t| t.replace("[name]", &name).replace("[job]", &job))
+        }
+        None => texts.text("IDCardName").map(|t| t.replace("[name]", &name)),
+    };
+    match line {
+        Some(line) if own.is_empty() => line,
+        Some(line) => format!("{line} {own}"),
+        None => own,
+    }
+}
+
 /// The `Wearable` tooltip lines of an item prefab (`inventory-hud.md` §9.4).
-fn equipment_lines(
+pub(super) fn equipment_lines(
     prefab: &ItemPrefab,
     afflictions: &abyssal_content::afflictions::AfflictionPrefabs,
     texts: &dyn HudTexts,
@@ -158,6 +278,27 @@ fn first_container(inv: &Inventories, item: EntityId) -> Option<InvId> {
         .find(|&i| inv.get(i).and_then(|x| x.container()).is_some())
 }
 
+/// Whether the character allows input, has locked hands, and has both hands
+/// disabled (locked or lost).
+fn hands_of(sim: &Simulation, id: EntityId) -> (bool, bool, bool) {
+    let world = sim.world();
+    let Some(e) = world
+        .get_resource::<abyssal_sim::sim::EntityIndex>()
+        .and_then(|i| i.get(id))
+    else {
+        return (true, false, false);
+    };
+    let allow = world
+        .get::<abyssal_sim::sim::characters::Character>(e)
+        .is_none_or(|c| c.input_allowed());
+    let rd = world.get::<abyssal_sim::sim::characters::Ragdoll>(e);
+    (
+        allow,
+        rd.is_some_and(|r| r.hands_locked()),
+        rd.is_some_and(abyssal_sim::sim::interaction::reach::hands_disabled),
+    )
+}
+
 /// A character inventory for the interface.
 fn hud_character(sim: &Simulation, store: &Inventories, owner: EntityId) -> Option<HudCharacter> {
     let id = store.character_inventory(owner)?;
@@ -179,6 +320,56 @@ fn hud_character(sim: &Simulation, store: &Inventories, owner: EntityId) -> Opti
         types: sim.character_slot_types(owner),
         locked: inv.locked,
         handcuffed: false,
+        dead: !sim.character_alive(owner),
+        intact_limbs: sim.intact_prosthetic_slots(owner),
+    })
+}
+
+/// Is the item in a prosthetic slot now, and does its first wearable sound
+/// when it is fitted (`inventory-hud.md` §8.7)?
+fn installed_with_sound(sim: &Simulation, prefabs: &MapPrefabs, item: EntityId) -> bool {
+    use abyssal_content::prefabs::inventory::slot;
+    let fitted = sim.inventories().is_some_and(|s| {
+        s.parent(item)
+            .and_then(|p| s.get(p)?.owner_character())
+            .is_some_and(|c| s.slots_holding(c, item) & slot::PROSTHETICS != 0)
+    });
+    let sounds = || {
+        let prefab = prefabs.items.get(prefab_of(sim, item)?)?;
+        let first = prefab.wearables.first()?.component;
+        let mut all = prefab.sounds.components.iter();
+        let own = all.find(|c| c.component == first)?;
+        own.group(ActionType::OnEquippedAsProsthetic)
+    };
+    fitted && sounds().is_some()
+}
+
+/// Can the item go into a health-interface slot of the character that has
+/// it, or into something installed there (`inventory-hud.md` §5.2)?
+fn fits_health_interface(sim: &Simulation, prefab: &ItemPrefab, item: EntityId) -> bool {
+    use abyssal_content::prefabs::inventory::slot;
+    let health = |s: &u32| s & slot::HEALTH_INTERFACE_SLOTS != 0;
+    if prefab.inventory.allowed_slots().iter().any(health) {
+        return true;
+    }
+    let Some(store) = sim.inventories() else {
+        return false;
+    };
+    let installed = store.owning_character_inventory(item).and_then(|own| {
+        let types = store.get(own)?;
+        let slots = types.slots.iter().enumerate();
+        let of_health = slots.filter(|(k, _)| types.slot_type(*k).is_some_and(|t| health(&t)));
+        Some(
+            of_health
+                .filter_map(|(_, s)| s.first().copied())
+                .collect::<Vec<_>>(),
+        )
+    });
+    installed.into_iter().flatten().any(|x| {
+        let open = first_container(store, x)
+            .and_then(|c| store.get(c)?.container())
+            .is_some_and(|c| c.def.allow_drag_and_drop);
+        open && x != item && sim.container_can_take(x, item)
     })
 }
 
@@ -205,6 +396,9 @@ struct SimBackend<'a> {
     prefabs: &'a MapPrefabs,
     treat: Option<TreatTarget>,
     treated: &'a mut bool,
+    refused: &'a mut Option<TreatmentRefusal>,
+    /// Text keys of what did not work.
+    complaints: &'a mut Vec<&'static str>,
 }
 
 impl InventoryBackend for SimBackend<'_> {
@@ -213,6 +407,14 @@ impl InventoryBackend for SimBackend<'_> {
     }
 
     fn container_can_take(&self, container: ItemId, item: ItemId) -> bool {
+        use abyssal_sim::sim::gardening::SeedChoice;
+        // A planter takes nothing but seeds it plants (`growables.md` §4).
+        if self.sim.planter(EntityId(container)).is_some()
+            && self.sim.planter_placed(EntityId(container))
+        {
+            let choice = self.sim.seed_choice(EntityId(container), EntityId(item));
+            return choice != SeedChoice::Nothing;
+        }
         self.sim
             .container_can_take(EntityId(container), EntityId(item))
     }
@@ -251,9 +453,12 @@ impl InventoryBackend for SimBackend<'_> {
         open_equipped: &[ItemId],
     ) -> QuickUse {
         let open: Vec<EntityId> = open_equipped.iter().map(|&i| EntityId(i)).collect();
-        let ctx = self
-            .sim
-            .quick_context(EntityId(actor), selector.map(EntityId), &open, false);
+        let ctx = self.sim.quick_context(
+            EntityId(actor),
+            selector.map(EntityId),
+            &open,
+            self.treat.is_some(),
+        );
         quick_use(
             self.sim
                 .quick_action_choice(EntityId(item), quick_flags(kind), &ctx),
@@ -269,9 +474,12 @@ impl InventoryBackend for SimBackend<'_> {
         open_equipped: &[ItemId],
     ) -> QuickResult {
         let open: Vec<EntityId> = open_equipped.iter().map(|&i| EntityId(i)).collect();
-        let ctx = self
-            .sim
-            .quick_context(EntityId(actor), selector.map(EntityId), &open, false);
+        let ctx = self.sim.quick_context(
+            EntityId(actor),
+            selector.map(EntityId),
+            &open,
+            self.treat.is_some(),
+        );
         let ids: Vec<EntityId> = items.iter().map(|&i| EntityId(i)).collect();
         let out = self.sim.quick_action(&ids, quick_flags(kind), &ctx);
         tracing::debug!("quick action {:?}: {} moved", out.action, out.moved.len());
@@ -287,13 +495,29 @@ impl InventoryBackend for SimBackend<'_> {
         let out = self
             .sim
             .drop_on_slot(&ids, InvId(inv.0), slot, self.controlled);
+        let installed = |i: &EntityId| installed_with_sound(self.sim, self.prefabs, *i);
         DropResult {
+            installed: out.moved.iter().any(installed),
             moved: out.moved.iter().map(|e| e.0).collect(),
             redirected: out.redirected,
         }
     }
 
     fn put_into(&mut self, items: &[ItemId], target: ItemId) -> usize {
+        let planter = EntityId(target);
+        if self.sim.planter(planter).is_some() && self.sim.planter_placed(planter) {
+            let Some(&seed) = items.first() else { return 0 };
+            return match self
+                .sim
+                .plant_seed(self.controlled, planter, EntityId(seed))
+            {
+                Ok(started) => usize::from(started),
+                Err(complaint) => {
+                    self.complaints.push(complaint);
+                    0
+                }
+            };
+        }
         let ids: Vec<EntityId> = items.iter().map(|&i| EntityId(i)).collect();
         self.sim
             .put_into_target(&ids, EntityId(target), self.controlled)
@@ -342,7 +566,7 @@ impl InventoryBackend for SimBackend<'_> {
     }
 
     fn treat(&mut self, item: ItemId, mouse: Option<[f32; 2]>) -> bool {
-        use abyssal_sim::sim::medical::TreatmentRefusal as R;
+        use TreatmentRefusal as R;
         let Some(t) = self.treat else {
             return false;
         };
@@ -373,8 +597,7 @@ impl InventoryBackend for SimBackend<'_> {
             Err(R::Dead | R::NotTreatment) => true,
             Err(R::Unknown) => false,
             Err(e) => {
-                // UI warnings (`Warning.RequiresUserIntactHand`, …): hook.
-                tracing::info!("treatment refused: {e:?}");
+                *self.refused = Some(e);
                 true
             }
         }
@@ -402,6 +625,10 @@ pub struct InventoryView {
     install_root: PathBuf,
     resolver: CaseInsensitiveResolver,
     atlas: HudAtlas,
+    /// The symbols of orders about items, once looked up.
+    marks: Option<[Option<(Icon, Color)>; 2]>,
+    /// The style's red.
+    red: Color,
     sizes: HashMap<Arc<Path>, Option<[f32; 2]>>,
     inventory_keys: Vec<String>,
     take_one: String,
@@ -424,8 +651,12 @@ pub struct InventoryView {
     health_window_open: bool,
     /// The open health window as a treatment drop target.
     treat_target: Option<TreatTarget>,
+    /// Its prosthesis panel, when that is on.
+    health_panel: Option<HealthPanel>,
     /// A treatment was applied since [`InventoryView::take_treated`].
     treated: bool,
+    /// Why the last treatment did not work.
+    refused: Option<TreatmentRefusal>,
     /// H and L of `turret-hud.md` §2.1: the own inventory is hidden /
     /// gets no input.
     hud_hidden: bool,
@@ -435,6 +666,10 @@ pub struct InventoryView {
     /// Affliction prefabs: labels of the equipment lines
     /// (`inventory-hud.md` §9.4.2 step 5).
     afflictions: Arc<abyssal_content::afflictions::AfflictionPrefabs>,
+    /// The seed slot of the open planter interface.
+    seed_slot: Option<(ItemId, abyssal_ui::Rect)>,
+    /// Text keys of what the player tried in vain.
+    complaints: Vec<&'static str>,
 }
 
 impl InventoryView {
@@ -496,6 +731,11 @@ impl InventoryView {
             install_root: content.install_root.clone(),
             resolver,
             atlas,
+            marks: None,
+            red: content
+                .styles
+                .color("Red")
+                .unwrap_or(Color::rgba(245, 105, 105, 255)),
             sizes: HashMap::new(),
             inventory_keys,
             take_one,
@@ -513,11 +753,15 @@ impl InventoryView {
             container_tags: content.container_tags.clone(),
             health_window_open: false,
             treat_target: None,
+            health_panel: None,
             treated: false,
+            refused: None,
             hud_hidden: false,
             hud_locked: false,
             turret: None,
             afflictions: Arc::clone(&content.characters.afflictions),
+            seed_slot: None,
+            complaints: Vec::new(),
         })
     }
 
@@ -588,6 +832,26 @@ impl InventoryView {
     /// An inventory slot is selected (hovered, `inventory-hud.md` §1.2).
     pub fn slot_selected(&self) -> bool {
         self.hud.selected_slot().is_some()
+    }
+
+    /// The first item in the selected slot.
+    pub fn hovered_item(&self) -> Option<EntityId> {
+        let s = self.hud.selected_slot()?;
+        let items = |c: &HudCharacter| (c.inv == s.inv).then(|| c.slots.get(s.slot).cloned());
+        let characters = [&self.model.own, &self.model.grabbed];
+        let mut found = characters.into_iter().flatten().find_map(items);
+        if found.is_none() {
+            let boxes = self
+                .model
+                .items
+                .values()
+                .filter_map(|i| i.container.as_ref());
+            found = boxes
+                .filter(|c| c.inv == s.inv)
+                .map(|c| c.slots.get(s.slot).cloned())
+                .next();
+        }
+        found??.first().map(|&i| EntityId(i))
     }
 
     /// The inventory's top (`character-hud.md` §2.1).
@@ -671,10 +935,60 @@ impl InventoryView {
             prefabs,
             treat: self.treat_target,
             treated: &mut treated,
+            refused: &mut self.refused,
+            complaints: &mut self.complaints,
         };
         let out = self.hud.update(&input, &self.model, &mut backend);
         self.treated |= treated;
+        if let Some((item, id)) = out.order
+            && let Some(prefab) = sim.order_prefabs().get(id)
+        {
+            use abyssal_sim::sim::crew::{Order, OrderTarget};
+            let mut order = Order::new(Arc::clone(prefab));
+            order.giver = Some(controlled);
+            order.target = OrderTarget::Entity(EntityId(item));
+            sim.issue_order(None, order, "", true);
+        }
         out
+    }
+
+    /// Text keys of what the player tried in vain since the last call.
+    pub fn take_complaints(&mut self) -> Vec<&'static str> {
+        std::mem::take(&mut self.complaints)
+    }
+
+    /// The seed slot of the open planter interface, for the next update.
+    pub fn set_seed_slot(&mut self, slot: Option<(ItemId, abyssal_ui::Rect)>) {
+        self.seed_slot = slot;
+    }
+
+    /// Where the first dragged item would be planted (`growables.md`
+    /// §15.3).
+    fn planting(
+        &self,
+        sim: &Simulation,
+        prefabs: &MapPrefabs,
+        focused: Option<ItemId>,
+    ) -> Option<abyssal_ui::hud::inventory::Planting> {
+        use abyssal_sim::sim::gardening::SeedChoice;
+        let item = EntityId(*self.hud.dragged().first()?);
+        let (planter, slot) = match self.seed_slot {
+            Some((planter, r)) => (planter, Some(r)),
+            None => (focused?, None),
+        };
+        let id = EntityId(planter);
+        if !sim.planter_placed(id) {
+            return None;
+        }
+        sim.planter(id)?;
+        let prefab = prefab_of(sim, id).and_then(|p| prefabs.items.get(p))?;
+        Some(abyssal_ui::hud::inventory::Planting {
+            planter,
+            name: item_name(prefab, &self.texts),
+            slot,
+            seed: sim.plant(item).is_some(),
+            fits: matches!(sim.seed_choice(id, item), SeedChoice::Fits(_)),
+        })
     }
 
     /// The open health window as a treatment drop target for the next
@@ -683,10 +997,26 @@ impl InventoryView {
         self.treat_target = target;
     }
 
+    /// The open prosthesis panel for the next update (`inventory-hud.md`
+    /// §2.8).
+    pub fn set_health_panel(&mut self, panel: Option<HealthPanel>) {
+        self.health_panel = panel;
+    }
+
+    /// Draws the slots of the prosthesis panel over the health window.
+    pub fn draw_health_panel(&mut self, list: &mut UiDrawList) {
+        self.hud.draw_health_panel(&mut self.ui, &self.model, list);
+    }
+
     /// A treatment was applied through the inventory since the last call
     /// (the client starts its cooldown).
     pub fn take_treated(&mut self) -> bool {
         std::mem::take(&mut self.treated)
+    }
+
+    /// Why a treatment did not work since the last call.
+    pub fn take_refused(&mut self) -> Option<TreatmentRefusal> {
+        self.refused.take()
     }
 
     /// The containers machine interfaces draw inside their frames and the
@@ -820,6 +1150,29 @@ impl InventoryView {
     }
 
     #[allow(clippy::too_many_lines)]
+    /// The symbols of the orders "ignore this" (in its colour) and
+    /// "deconstruct this" (red).
+    fn order_marks(&mut self, sim: &Simulation) -> [Option<(Icon, Color)>; 2] {
+        if let Some(m) = &self.marks {
+            return m.clone();
+        }
+        let orders = sim.order_prefabs();
+        let root = &self.install_root;
+        let resolver = &self.resolver;
+        let resolve = |raw: &str| resolver.resolve(&root.join(raw)).map(|r| r.path);
+        let mut sizes = HashMap::new();
+        let red = self.red;
+        let marks = [("ignorethis", None), ("deconstructthis", Some(red))].map(|(id, color)| {
+            let p = orders.get(id)?;
+            let icon = super::crew::sprite_icon(p.symbol.as_ref()?, &resolve, &mut sizes)?;
+            let own = p
+                .color
+                .map_or(Color::WHITE, |[r, g, b, a]| Color::rgba(r, g, b, a));
+            Some((icon, color.unwrap_or(own)))
+        });
+        self.marks.insert(marks).clone()
+    }
+
     fn build_model(
         &mut self,
         sim: &Simulation,
@@ -828,10 +1181,12 @@ impl InventoryView {
     ) -> HudModel {
         let mut model = HudModel {
             health_window_open: self.health_window_open,
+            health_panel: self.health_panel.clone(),
             hotkey_names: self.hotkey_names.clone(),
             take_keys: self.take_names.clone(),
             command_key: self.command_name.clone(),
             atlas: self.atlas.clone(),
+            marks: self.order_marks(sim),
             ..HudModel::default()
         };
         let Some(controlled) = controlled else {
@@ -842,9 +1197,14 @@ impl InventoryView {
         };
         let view = sim.interaction(controlled);
         model.own = hud_character(sim, store, controlled);
-        if model.own.is_none() {
+        let Some(own) = model.own.as_mut() else {
             return model;
-        }
+        };
+        // The own inventory's lock (`inventory-hud.md` §2.12,
+        // `cpr-and-dragging.md` §2.6).
+        let (allow_input, cuffed, no_hands) = hands_of(sim, controlled);
+        own.locked |= !allow_input || no_hands;
+        own.handcuffed = cuffed;
         model.grabbed = view
             .as_ref()
             .and_then(|v| v.selected_character)
@@ -970,6 +1330,8 @@ impl InventoryView {
             .as_ref()
             .and_then(|v| v.focused_character)
             .map(|c| (c.0, String::new()));
+        let focused = view.as_ref().and_then(|v| v.focused_item).map(|f| f.0);
+        model.planting = self.planting(sim, prefabs, focused);
         model
     }
 
@@ -999,7 +1361,7 @@ impl InventoryView {
                 icons
                     .iter()
                     .rev()
-                    .find(|s| s.covers(k))
+                    .find(|s| s.covers(k) && c.plain_from.is_none_or(|p| k < p))
                     .and_then(|s| self.icon(&self.resolve_icon_texture(&s.sprite)))
             })
             .collect();
@@ -1043,7 +1405,15 @@ impl InventoryView {
         let prefab = prefabs.items.get(prefab_of(sim, id)?)?;
         let condition = condition_of(sim, id);
         let ui = &prefab.inventory_ui;
-        let (icon, color) = match &ui.icon {
+        // Somebody in a machine has a picture of their own kind.
+        let picture = sim.occupant_picture(id).and_then(|el| {
+            let ctx = TextureContext {
+                folder: "",
+                resolve: &|_| None,
+            };
+            abyssal_content::prefabs::sprite::parse_sprite(&el, ctx, false).ok()
+        });
+        let (icon, color) = match picture.as_ref().or(ui.icon.as_ref()) {
             Some(icon) => {
                 let s = self.resolve_icon_texture(icon);
                 (self.icon(&s), bytes(ui.icon_color))
@@ -1083,10 +1453,12 @@ impl InventoryView {
             }
         }
         let equipment = equipment_lines(prefab, &self.afflictions, &self.texts);
+        let gene = gene_texts(sim, id, prefab, &self.texts);
+        let (name, about) = gene.unwrap_or_else(|| (item_name(prefab, &self.texts), None));
         Some(HudItem {
             id: id.0,
             identifier: prefab.identifier.clone(),
-            name: item_name(prefab, &self.texts),
+            name,
             icon,
             color,
             condition: condition.map_or(100.0, |c| c.value),
@@ -1105,19 +1477,41 @@ impl InventoryView {
                 .tags
                 .iter()
                 .any(|t| t.eq_ignore_ascii_case("medical")),
-            quality: 0,
+            quality: sim.quality_of_item(id),
             has_quality: prefab
                 .components
                 .iter()
                 .any(|c| c.name.eq_ignore_ascii_case("quality")),
-            illegitimate: false,
+            illegitimate: sim.item_illegitimate(id),
             container,
-            description: description(prefab, &self.texts),
+            description: about
+                .unwrap_or_else(|| owner_line(prefab, &sim.tags_of_item(id), &self.texts)),
             equipment,
             contents: counts,
             package: None,
+            skill_hints: skill_hints(prefab, sim, &self.texts),
+            mark: sim.item_mark(id).map(|ignored| match ignored {
+                true => ItemMark::Ignored,
+                false => ItemMark::Deconstruct,
+            }),
+            recipes_known: taught_recipes(prefab).map(|mut r| r.all(|i| sim.crew_recipe(i))),
+            dimmed: self.health_window_open
+                && match self.health_panel {
+                    Some(_) => !fits_health_interface(sim, prefab, id),
+                    None => !sim.is_treatment_item(id),
+                },
         })
     }
+}
+
+/// The recipes the item's tooltip speaks of (`unlockedrecipeintooltip`).
+fn taught_recipes(prefab: &ItemPrefab) -> Option<impl Iterator<Item = &str>> {
+    let list = prefab
+        .attributes
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("unlockedrecipeintooltip"))?;
+    let ids = list.1.split([',', ';']).map(str::trim);
+    Some(ids.filter(|i| !i.is_empty()))
 }
 
 /// Debug: gives the controlled human the equipment of the screenshot
@@ -1155,6 +1549,29 @@ mod tests {
         fn text(&self, tag: &str) -> Option<String> {
             self.0.get(tag).map(|s| (*s).to_owned())
         }
+    }
+
+    #[test]
+    fn a_card_says_whose_it_is() {
+        let texts = Keys(HashMap::from([
+            ("EntityDescription.t", "A card."),
+            ("IDCardName", "Card of [name]."),
+            ("IDCardNameJob", "Card of [name], [job]."),
+            ("jobname.captain", "captain"),
+        ]));
+        let mut prefab = crate::view::items::tests::empty_prefab();
+        prefab.identifier = "t".to_owned();
+        let line = |tags: &[&str]| {
+            let tags: Vec<String> = tags.iter().map(|t| (*t).to_owned()).collect();
+            owner_line(&prefab, &tags, &texts)
+        };
+        assert_eq!(line(&["name:Ann"]), "A card.");
+        assert_eq!(line(&["identitycard"]), "A card.");
+        assert_eq!(line(&["identitycard", "name:Ann"]), "Card of Ann. A card.");
+        assert_eq!(
+            line(&["identitycard", "name:Ann", "jobid:captain"]),
+            "Card of Ann, Captain. A card."
+        );
     }
 
     /// A name key defined twice (vanilla Russian does this for the diving

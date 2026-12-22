@@ -373,6 +373,19 @@ not counted in `[current]`).
 - **U7** Controlled character missing from the crew list (§3.2). Check: open the crew tab
   while controlling a crew member; count the rows against the crew size text.
 
+## Implementation status (Abyssal, 2026-12-22)
+
+Implemented: the tab, candidates, pending hires, validation, firing, nicknames, preview, sounds.
+
+- Rules: `crates/abyssal-world/src/services/hiring.rs`; faction hires come from
+  the `<Hireable>` elements of factions (`abyssal-content/src/factions.rs`); a hired NPC gets its items and
+  experience when the next round spawns it (`abyssal-sim/src/sim/info/hired.rs`).
+- Screen: `crates/abyssal-ui/src/screens/crew_hiring/`; client: `crates/abyssal/src/view/services/hiring.rs`.
+- Abyssal's own choice (`AGENTS.md` §5): a list that will scroll gives its scroll bar room before its
+  rows are built, so the bar does not cut the buttons.
+
+Not done: the hire price stats of talents (read as 0), the reserve bench (multiplayer).
+
 ## Ledger notes (applied 2026-12-21)
 
 - `ledger/gui.toml`: `…/GUI/HRManagerUI.cs`: notes += "Crew tab layout, rows, sorting,

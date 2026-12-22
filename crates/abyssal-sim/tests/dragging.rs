@@ -143,9 +143,9 @@ const EATER: &str = r#"<Character SpeciesName="Eater" humanoid="false" caneat="t
 
 const EATER_RAGDOLL: &str = r#"<Ragdoll canwalk="false" mainlimb="Torso" spritesheetorientation="90">
   <collider radius="25" height="60"/>
-  <limb id="0" type="Torso" radius="20" density="30"/>
-  <limb id="1" type="Head" radius="16" density="30" mouthpos="0,0"/>
-  <limb id="2" type="Tail" width="40" height="14" density="30"/>
+  <limb id="0" type="Torso" radius="20" density="20"/>
+  <limb id="1" type="Head" radius="16" density="20" mouthpos="0,0"/>
+  <limb id="2" type="Tail" width="40" height="14" density="20"/>
   <joint limb1="0" limb2="1" limb1anchor="20,0" limb2anchor="-14,0" lowerlimit="-30" upperlimit="30"/>
   <joint limb1="0" limb2="2" limb1anchor="-20,0" limb2anchor="18,0" lowerlimit="-45" upperlimit="45"/>
 </Ragdoll>"#;
@@ -635,6 +635,7 @@ fn climbing_releases_a_conscious_target() {
             top: p[1] + 200.0,
             width: 40.0,
             height: 400.0,
+            sub: None,
         }),
     );
     run(&mut sim, 3);
@@ -916,6 +917,9 @@ fn eating_a_dead_body_changes_no_health() {
     let mut sim = room();
     let body = walker(&mut sim, &chars, 0.0, false, false);
     run(&mut sim, 30);
+    let carried = sim
+        .spawn_item_in_inventory(body, "wrench")
+        .expect("something in its pockets");
     assert!(sim.apply_affliction(body, "bleeding", 30.0, Some(0), false));
     sim.kill_character(body);
     // A flooded room: a fish out of water cannot move and so cannot hold
@@ -967,7 +971,7 @@ fn eating_a_dead_body_changes_no_health() {
         hits += sim
             .take_health_events()
             .iter()
-            .filter(|e| matches!(e, HealthEvent::CosmeticHit { .. }))
+            .filter(|e| matches!(e, HealthEvent::LimbHit { .. }))
             .count();
         severed += sim
             .take_character_events()
@@ -979,6 +983,8 @@ fn eating_a_dead_body_changes_no_health() {
     assert!(severed > 0, "bites sever joints");
     // With nothing severable left the body is eaten up: removed, released.
     assert_eq!(selected(&sim, eater), None);
+    // The eater is lighter: it leaves what the body carried (audit M22).
+    assert!(exists(&sim, carried), "the wrench is left behind");
 }
 
 #[test]
@@ -990,4 +996,90 @@ fn bite_boundary_needs_a_previous_fraction_above_half() {
     assert!(!bite(1.0, 0.5), "previous fraction exactly 0.5");
     assert!(!bite(0.6, 0.02), "no integer crossed");
     assert!(!bite(1.6, 0.2), "fraction above 0.5 now");
+}
+
+/// `ragdoll.md` §9.4 (audit M33): a corpse at rest wakes when somebody takes
+/// hold of it.
+#[test]
+fn a_corpse_at_rest_wakes_when_grabbed() {
+    let chars = characters(true);
+    let mut sim = room();
+    let h = walker(&mut sim, &chars, -60.0, true, false);
+    let t = walker(&mut sim, &chars, 0.0, false, false);
+    run(&mut sim, 30);
+    let damage = sim
+        .affliction_prefabs()
+        .and_then(|r| r.index("internaldamage"))
+        .expect("affliction");
+    sim.damage_character(
+        t,
+        abyssal_sim::sim::characters::health::DamageTarget::Limb(0),
+        &[abyssal_sim::sim::characters::health::AttackAffliction::new(
+            damage, 5000.0,
+        )],
+        0.0,
+        1.0,
+        None,
+    );
+    let awake = |sim: &Simulation| {
+        let rd = sim.world().get::<Ragdoll>(entity(sim, t)).expect("ragdoll");
+        let solver = sim.physics().solver();
+        rd.limbs
+            .iter()
+            .any(|l| solver.body(l.body).is_some_and(|b| b.is_enabled()))
+    };
+    let rested = (0..1800).any(|_| {
+        sim.tick();
+        !awake(&sim)
+    });
+    assert!(rested, "the corpse comes to rest");
+    sim.set_selected_character(h, Some(t));
+    run(&mut sim, 3);
+    assert!(awake(&sim), "it wakes in the hands");
+}
+
+/// `level-ruins-wrecks.md` §6 step 5.9: the money a body carries goes to the
+/// bank when the player takes hold of it, once.
+#[test]
+fn a_body_gives_up_its_money() {
+    use abyssal_sim::sim::campaign::CampaignEvent;
+    use abyssal_sim::sim::corpses::Purse;
+    use abyssal_sim::sim::events::CampaignRequest;
+    let chars = characters(true);
+    let mut sim = room();
+    let h = walker(&mut sim, &chars, -60.0, true, false);
+    let t = walker(&mut sim, &chars, 0.0, false, false);
+    sim.fill_purse(t, [10, 50]);
+    let e = entity(&sim, t);
+    let carried = sim.world().get::<Purse>(e).expect("purse").0;
+    assert!((10..50).contains(&carried), "{carried}");
+    let grab = |sim: &mut Simulation| -> Vec<i32> {
+        sim.set_selected_character(h, Some(t));
+        sim.tick();
+        sim.set_selected_character(h, None);
+        sim.take_campaign_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                CampaignEvent::Request(CampaignRequest::Money { amount }) => Some(amount),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(grab(&mut sim), [], "the living keep theirs");
+    assert!(sim.kill_character(t));
+    assert_eq!(grab(&mut sim), [carried]);
+    assert_eq!(grab(&mut sim), []);
+}
+
+/// `character-hud.md` §9: who gives in dies at once of what ails it most.
+#[test]
+fn giving_in_ends_it() {
+    let chars = characters(true);
+    let mut sim = room();
+    let me = walker(&mut sim, &chars, 0.0, true, false);
+    run(&mut sim, 10);
+    assert!(sim.character_brief(me).is_some_and(|b| b.alive));
+    sim.give_in(me);
+    run(&mut sim, 2);
+    assert!(sim.character_brief(me).is_some_and(|b| !b.alive));
 }

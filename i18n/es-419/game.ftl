@@ -43,15 +43,33 @@ round-start-failed =
 
     Tus partidas guardadas no se modificaron.
 
-# Notices of outpost NPC services whose window does not exist yet
+# Notice of an outpost NPC whose window does not exist yet (mods only)
 # (npc-interactions.md §4.2).
 # review
-npc-service-crew = La contratación de tripulación aún no está implementada en Abyssal.
-# review
-npc-service-upgrade = Las mejoras del submarino aún no están implementadas en Abyssal.
-# review
-npc-service-submarines = La compra y el cambio de submarinos aún no están implementados en Abyssal.
-# review
-npc-service-clinic = La clínica médica aún no está implementada en Abyssal.
-# review
 npc-service-map = El mapa de campaña aún no está implementado en Abyssal.
+
+# Read-outs on the campaign map. The original shows these English words in every language: do not translate.
+map-flux = JOVIAN FLUX
+map-latitude = LAT
+map-longitude = LON
+
+# review
+gfx-anti-aliasing = Suavizado de bordes
+# review
+gfx-anti-aliasing-tooltip = Suaviza los bordes dentados de paredes, objetos girados y sombras. El texto y la interfaz se mantienen nítidos. No es parte del juego original.
+# review
+gfx-anti-aliasing-off = Desactivado
+# review
+gfx-anti-aliasing-fxaa = FXAA (rápido)
+# review
+gfx-anti-aliasing-smaa = SMAA (mejor)
+# review
+gfx-world-resolution = Resolución del mundo
+# review
+gfx-world-resolution-tooltip = Dibuja el mundo más grande que la ventana y lo reduce: la imagen más limpia, pero hasta cuatro veces más trabajo para la tarjeta gráfica. No es parte del juego original.
+# review
+gfx-world-resolution-window = Como la ventana
+# review
+gfx-mipmaps = Mipmaps
+# review
+gfx-mipmaps-tooltip = Calma el parpadeo de los detalles pequeños cuando la cámara está lejos. Usa un tercio más de memoria gráfica. No es parte del juego original.

@@ -400,6 +400,16 @@ fn sign(v: f32) -> f32 {
     }
 }
 
+/// Something triggers component `k` now (`TriggerActive`).
+pub(crate) fn is_triggered(world: &World, e: Entity, k: usize) -> bool {
+    world.get::<MiscParts>(e).is_some_and(|p| {
+        p.0.iter().any(|part| {
+            part.component == k
+                && matches!(&part.kind, MiscKind::Trigger(t) if t.active && t.trigger_active)
+        })
+    })
+}
+
 fn get(world: &World, e: Entity, index: usize) -> Option<&Trigger> {
     match &world.get::<MiscParts>(e)?.0.get(index)?.kind {
         MiscKind::Trigger(t) => Some(t),
@@ -531,7 +541,7 @@ fn build_body(world: &mut World, e: Entity, index: usize) {
 }
 
 /// The entity behind a touching fixture: (triggerer, severed limb).
-fn owner_of(world: &World, fixture: FixtureHandle) -> Option<Triggerer> {
+pub(crate) fn owner_of(world: &World, fixture: FixtureHandle) -> Option<Triggerer> {
     let physics = world.get_resource::<Physics>()?;
     let solver = physics.0.solver();
     let body_handle = solver.fixture(fixture)?.body();
@@ -614,7 +624,7 @@ fn passes(world: &World, t: &Trigger, who: Triggerer) -> bool {
     conditional::check_conditionals(&WorldEnv { world }, target, &t.conditionals, t.comparison)
 }
 
-fn gone(world: &World, who: Triggerer) -> bool {
+pub(crate) fn gone(world: &World, who: Triggerer) -> bool {
     match who {
         Triggerer::Character(c) => world
             .get::<Character>(c)
@@ -622,6 +632,55 @@ fn gone(world: &World, who: Triggerer) -> bool {
         Triggerer::Item(i) => world.get_entity(i).is_err(),
         Triggerer::Submarine(_) => false,
     }
+}
+
+/// The fixtures that touch a trigger body, oldest contact first.
+pub(crate) fn touching_fixtures(world: &World, body: BodyHandle) -> Option<Vec<FixtureHandle>> {
+    let physics = world.get_resource::<Physics>()?;
+    let solver = physics.0.solver();
+    let b = solver.body(body)?;
+    let own: Vec<FixtureHandle> = b.fixtures().to_vec();
+    // A contact another handler vetoed stays "not touching" in the solver,
+    // but the trigger's own handler saw it begin in the original: overlap
+    // decides here.
+    let overlaps = |c: &abyssal_physics::Contact| {
+        if c.is_touching() {
+            return true;
+        }
+        let (Some(fa), Some(fb)) = (solver.fixture(c.fixture_a()), solver.fixture(c.fixture_b()))
+        else {
+            return false;
+        };
+        let (Some(ba), Some(bb)) = (solver.body(c.body_a()), solver.body(c.body_b())) else {
+            return false;
+        };
+        if !(ba.is_enabled() && bb.is_enabled()) {
+            return false;
+        }
+        abyssal_physics::collision::test_overlap(
+            fa.shape(),
+            c.child_index_a(),
+            fb.shape(),
+            c.child_index_b(),
+            ba.transform(),
+            bb.transform(),
+        )
+    };
+    let mut list: Vec<FixtureHandle> = b
+        .contacts()
+        .filter_map(|c| solver.contact(c))
+        .filter(|c| overlaps(c))
+        .map(|c| {
+            if own.contains(&c.fixture_a()) {
+                c.fixture_b()
+            } else {
+                c.fixture_a()
+            }
+        })
+        .collect();
+    // Oldest contact first, as the callbacks came.
+    list.reverse();
+    Some(list)
 }
 
 /// Steps 2 (and the physics callbacks before it): new contacts are
@@ -633,57 +692,8 @@ fn collect(world: &mut World, item: Entity, index: usize) {
     let Some(body) = t.body else {
         return;
     };
-    let touching: Vec<FixtureHandle> = {
-        let Some(physics) = world.get_resource::<Physics>() else {
-            return;
-        };
-        let solver = physics.0.solver();
-        let Some(b) = solver.body(body) else {
-            return;
-        };
-        let own: Vec<FixtureHandle> = b.fixtures().to_vec();
-        // A contact another handler vetoed stays "not touching" in the
-        // solver, but the trigger's own handler saw it begin in the
-        // original: overlap decides here.
-        let overlaps = |c: &abyssal_physics::Contact| {
-            if c.is_touching() {
-                return true;
-            }
-            let (Some(fa), Some(fb)) =
-                (solver.fixture(c.fixture_a()), solver.fixture(c.fixture_b()))
-            else {
-                return false;
-            };
-            let (Some(ba), Some(bb)) = (solver.body(c.body_a()), solver.body(c.body_b())) else {
-                return false;
-            };
-            if !(ba.is_enabled() && bb.is_enabled()) {
-                return false;
-            }
-            abyssal_physics::collision::test_overlap(
-                fa.shape(),
-                c.child_index_a(),
-                fb.shape(),
-                c.child_index_b(),
-                ba.transform(),
-                bb.transform(),
-            )
-        };
-        let mut list: Vec<FixtureHandle> = b
-            .contacts()
-            .filter_map(|c| solver.contact(c))
-            .filter(|c| overlaps(c))
-            .map(|c| {
-                if own.contains(&c.fixture_a()) {
-                    c.fixture_b()
-                } else {
-                    c.fixture_a()
-                }
-            })
-            .collect();
-        // Oldest contact first, as the callbacks came.
-        list.reverse();
-        list
+    let Some(touching) = touching_fixtures(world, body) else {
+        return;
     };
     let mut set = t.triggerers.clone();
     let mut touched: Vec<Triggerer> = Vec::new();
@@ -935,6 +945,7 @@ fn attacks_on(world: &mut World, e: Entity, attacks: &[CompiledAttack], who: Tri
                     ignored_subs: Vec::new(),
                     distance_falloff: true,
                     create_projectiles: false,
+                    emit_particles: a.def.emit_structure_damage_particles,
                 };
                 crate::sim::walls::ranged_damage(world, &r);
                 let chars = world
@@ -1048,7 +1059,7 @@ fn forces_on(world: &mut World, e: Entity, t: &Trigger, who: Triggerer) {
 
 /// The max extent (m) of a body's first fixture: circle radius, polygon
 /// farthest vertex.
-fn body_extent(world: &World, b: BodyHandle) -> f32 {
+pub(crate) fn body_extent(world: &World, b: BodyHandle) -> f32 {
     let Some(physics) = world.get_resource::<Physics>() else {
         return 0.0;
     };

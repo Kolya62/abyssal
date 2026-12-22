@@ -5,11 +5,13 @@
 //! delay multiplier and the deterioration step.
 //! Rules: `docs/specs/repair.md` §4.1–§4.3, §7.10 (forced deterioration).
 
+use abyssal_content::talents::stats::ItemStat;
 use bevy_ecs::prelude::{Entity, World};
 
 use super::{ItemRepair, RepairEvent, RepairUnit, math, push_event, set_condition};
 use crate::sim::machines::{EngineState, OxygenGeneratorState, PumpState, ReactorState};
 use crate::sim::power::{ConsumerKind, PowerNet, PoweredKind, Role};
+use crate::sim::talents::item_stats;
 use crate::sim::{GameId, ItemCondition, TickCount};
 
 // Matches original behaviour: deterioration batching and thresholds
@@ -174,11 +176,15 @@ pub(crate) fn update_stress(world: &mut World, e: Entity, k: usize, dt: f32) {
     }
 }
 
-/// The wear rate per second (§4.2 step 4): the deterioration speed (the
-/// item's talent stat "deterioration speed" is 1 without talents), at
-/// least 1 during forced deterioration.
-fn rate(unit: &RepairUnit) -> f32 {
-    let r = unit.def.deterioration_speed;
+/// The wear rate per second (§4.2 step 4): the deterioration speed with
+/// the item's talent stats, at least 1 during forced deterioration.
+fn rate(world: &World, e: Entity, unit: &RepairUnit) -> f32 {
+    let r = item_stats::multiplied(
+        world,
+        e,
+        ItemStat::DetoriationSpeed,
+        unit.def.deterioration_speed,
+    );
     if unit.forced_timer > 0.0 {
         r.max(FORCED_MIN_RATE)
     } else {
@@ -216,7 +222,7 @@ pub(crate) fn deterioration_step(world: &mut World, e: Entity, k: usize, d: f32)
         return;
     }
     if c.ratio() * 100.0 > unit.def.min_deterioration_condition {
-        let loss = rate(&unit) * unit.stress_multiplier * d;
+        let loss = rate(world, e, &unit) * unit.stress_multiplier * d;
         set_condition(world, e, c.value - loss);
     }
 }
@@ -230,6 +236,6 @@ pub(crate) fn is_wearing(world: &World, e: Entity, unit: &RepairUnit) -> bool {
     c.value > 0.0
         && (unit.deterioration_timer <= 0.0 || unit.forced_timer > 0.0)
         && c.ratio() * 100.0 > unit.def.min_deterioration_condition
-        && rate(unit) > 0.0
+        && rate(world, e, unit) > 0.0
         && in_use(world, e, unit)
 }

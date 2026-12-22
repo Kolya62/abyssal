@@ -5,10 +5,13 @@
 //! body data.
 //! Rules: `docs/specs/map-entity-prefabs.md` §4, `docs/specs/physics.md` §3.2.
 
+use std::sync::Arc;
+
 use abyssal_xml::Element;
 
 use super::attrs::{bool_or, color_or, f32_or, i32_or, str_or, vec2_or};
 use super::decorative::{Condition, DecorativeSprite, parse_conditions, parse_decorative};
+use super::gardening::{GrowableDef, PlanterDef};
 use super::sprite::{SpriteDef, TextureContext, parse_sprite};
 
 /// A broken sprite (§4.2).
@@ -97,12 +100,28 @@ pub struct DoorDef {
     pub sprite: Option<SpriteDef>,
     /// Welded overlay.
     pub welded: Option<SpriteDef>,
+    /// What a damaged door shows (`<BrokenSprite>`).
+    pub wreck: Option<DoorWreck>,
     /// Opens horizontally.
     pub horizontal: bool,
     /// Window rectangle (x, y, w, h relative to the item), if any.
     pub window: Option<[f32; 4]>,
     /// `impassable`: the body stays solid when open (ducts, doors.md §2.1).
     pub impassable: bool,
+    /// `shadowscale`: size of the shadow-casting area relative to the leaf
+    /// (`world-rendering.md` §4.7).
+    pub shadow_scale: [f32; 2],
+}
+
+/// The broken sprite of a door (`doors.md` §11).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DoorWreck {
+    /// The sprite.
+    pub sprite: SpriteDef,
+    /// `scale`: it grows across the door with the damage.
+    pub grows: bool,
+    /// `fade`: it fades in with the damage.
+    pub fades: bool,
 }
 
 /// One `<Containable>` rule of a container.
@@ -162,6 +181,10 @@ pub struct TurretDef {
     pub rail_charge: Option<ChargeMotion>,
     /// `ChargeSprite` children with their movement.
     pub charge_sprites: Vec<(SpriteDef, ChargeMotion)>,
+    /// `SpinningBarrelSprite` children, each repeated `spriteamount` times.
+    pub spinning_barrels: Vec<SpriteDef>,
+    /// `SpinningBarrelDistance` (px).
+    pub spinning_barrel_distance: f32,
     /// `Crosshair`.
     pub crosshair: Option<SpriteDef>,
     /// `CrosshairPointer`.
@@ -288,6 +311,8 @@ pub struct BodyDef {
     pub collision_category: Option<String>,
     /// `collideswith` as a list of names.
     pub collides_with: Option<Vec<String>>,
+    /// `waterdragcoefficient` (default 5; `physics.md` §6.6).
+    pub water_drag: f32,
 }
 
 /// Parses an item `<Body>` element.
@@ -311,6 +336,7 @@ pub fn parse_body(el: &Element) -> BodyDef {
         gravity_scale: f32_or(el, "gravityscale", 1.0),
         angular_damping: f32_or(el, "angulardamping", 0.2),
         linear_damping: f32_or(el, "lineardamping", 0.1),
+        water_drag: f32_or(el, "waterdragcoefficient", 5.0),
         ignore_collision: bool_or(el, "ignorecollision", false),
         collision_category: el.attr("collisioncategory").map(|v| v.trim().to_owned()),
         collides_with: el.attr("collideswith").map(|v| {
@@ -371,6 +397,8 @@ pub struct ItemPrefab {
     pub size: [f32; 2],
     /// Maximum condition (`health`, default 100).
     pub max_condition: f32,
+    /// How much bots prefer it when they look for an item (`botpriority`).
+    pub bot_priority: f32,
     /// May the item be flipped at all.
     pub can_flip: [bool; 2],
     /// Rotation allowed.
@@ -395,6 +423,9 @@ pub struct ItemPrefab {
     pub attachable: bool,
     /// `attachedbydefault` of the holdable.
     pub attached_by_default: bool,
+    /// `spritedepthwhendropped` of the holdable: the draw depth of an
+    /// attachable item that is not attached (`holdable.md` §8.5).
+    pub dropped_depth: f32,
     /// Every component element in order.
     pub components: Vec<ComponentDef>,
     /// Lights.
@@ -447,6 +478,10 @@ pub struct ItemPrefab {
     pub quality_condition: f32,
     /// `<UpgradePreviewSprite>` (status monitor electrical view).
     pub upgrade_preview: Option<SpriteDef>,
+    /// `scale` of the upgrade preview sprite in the upgrade window (1).
+    pub upgrade_preview_scale: f32,
+    /// `<SwappableItem>`: an outpost exchanges it for another item.
+    pub swappable: Option<super::swap::SwappableItem>,
     /// `<InfectedSprite>`: drawn while a broken-through ballast flora
     /// claims the item (`ballast-flora.md` §9.2, `item-sprites.md` §1).
     pub infected_sprite: Option<SpriteDef>,
@@ -463,6 +498,12 @@ pub struct ItemPrefab {
     /// `<Wearable>` components with their sprites (`character-rendering.md`
     /// §5.6), in component order.
     pub wearables: Vec<super::wearable::WearableDef>,
+    /// `<Growable>`: it is a seed (`growables.md` §2.1).
+    pub growable: Option<Arc<GrowableDef>>,
+    /// `<Planter>` (`growables.md` §2.3).
+    pub planter: Option<Arc<PlanterDef>>,
+    /// `<GeneticMaterial>` (`genetics.md` §2).
+    pub gene: Option<Arc<super::genetics::GeneDef>>,
     /// The prefab comes from an `<Override>` (an item's saved `isoverride`
     /// differing from this means "use prefab values",
     /// `submarine-format.md` §3.3 step 9).
@@ -473,6 +514,48 @@ pub struct ItemPrefab {
     pub supplies: super::preferred::SupplyData,
     /// `<aitarget>` (`ai-core.md` §4.2).
     pub ai_target: Option<super::ai_target::AiTargetDef>,
+}
+
+impl ItemPrefab {
+    /// The wearables that are on while the item is in slots of the types
+    /// `held` (`prosthetics.md` §5.3 step 1): those in a slot of every type
+    /// they name. A prosthesis has one wearable for each side.
+    pub fn worn_parts(
+        &self,
+        held: u32,
+    ) -> impl Iterator<Item = &crate::prefabs::wearable::WearableDef> {
+        use crate::prefabs::inventory::slot;
+        self.wearables.iter().filter(move |w| {
+            let parts = &self.inventory.pickables;
+            parts.iter().any(|p| {
+                let mut slots = p
+                    .combinations
+                    .iter()
+                    .filter(|&&c| c != slot::ANY)
+                    .peekable();
+                p.component == w.component
+                    && slots.peek().is_some()
+                    && slots.all(|&c| held & c == c)
+            })
+        })
+    }
+
+    /// Is `light` a child of the item's turret? Those turn with the barrel
+    /// and are drawn by the turret alone (`docs/specs/light-component.md`
+    /// §7.2), never with the item's other lights.
+    pub fn is_turret_light(&self, light: &LightDef) -> bool {
+        light.parent.is_some() && light.parent == self.turret.as_ref().map(|t| t.component)
+    }
+
+    /// The limb that light `index` shines from while the item is worn; none
+    /// for lights outside a wearable's sprites (`light-component.md` §6.5).
+    pub fn worn_light_limb(&self, index: usize) -> Option<crate::characters::LimbType> {
+        self.wearables
+            .iter()
+            .flat_map(|w| &w.sprites)
+            .find(|s| s.lights.contains(&index))?
+            .limb
+    }
 }
 
 /// Item component class names (lowercase): child elements of a component
@@ -629,6 +712,19 @@ fn parse_turret(el: &Element, component: usize, ctx: TextureContext<'_>) -> Turr
                 Some((sprite, ChargeMotion::of(c).unwrap_or_default()))
             })
             .collect(),
+        spinning_barrels: el
+            .children
+            .iter()
+            .filter(|c| c.is("spinningbarrelsprite"))
+            .filter_map(|c| {
+                Some((
+                    parse_sprite(c, ctx, false).ok()?,
+                    i32_or(c, "spriteamount", 1),
+                ))
+            })
+            .flat_map(|(s, n)| std::iter::repeat_n(s, n.clamp(0, 64) as usize))
+            .collect(),
+        spinning_barrel_distance: f32_or(el, "spinningbarreldistance", 0.0),
         crosshair: sprite_child(el, &["crosshair"], ctx, false),
         crosshair_pointer: sprite_child(el, &["crosshairpointer"], ctx, false),
         barrel_pos: vec2_or(el, "barrelpos", [0.0; 2]),
@@ -644,7 +740,7 @@ fn parse_turret(el: &Element, component: usize, ctx: TextureContext<'_>) -> Turr
     }
 }
 
-fn parse_light(el: &Element, component: usize, ctx: TextureContext<'_>) -> LightDef {
+pub(crate) fn parse_light(el: &Element, component: usize, ctx: TextureContext<'_>) -> LightDef {
     let sprite_el = el
         .children
         .iter()
@@ -763,6 +859,7 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
         sprite_color: color_or(el, "spritecolor", [255; 4]),
         size: [0.0; 2],
         max_condition: f32_or(el, "health", 100.0),
+        bot_priority: f32_or(el, "botpriority", 1.0),
         can_flip: [
             bool_or(el, "canflipx", true),
             bool_or(el, "canflipy", el.child("holdable").is_none()),
@@ -785,6 +882,7 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
         damaged_by_repair_tools: bool_or(el, "damagedbyrepairtools", false),
         attachable: false,
         attached_by_default: false,
+        dropped_depth: 0.55,
         components: Vec::new(),
         lights: Vec::new(),
         door: None,
@@ -817,12 +915,17 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
             .filter_map(|v| abyssal_xml::values::parse_f32(v.trim()).ok())
             .sum(),
         upgrade_preview: None,
+        upgrade_preview_scale: 1.0,
+        swappable: None,
         infected_sprite: None,
         damaged_infected_sprite: None,
         upgrade_overrides: Vec::new(),
         recipe_errors: Vec::new(),
         recipe_warnings: Vec::new(),
         wearables: Vec::new(),
+        growable: None,
+        planter: None,
+        gene: None,
         from_override: false,
         uint_id: 0,
         supplies,
@@ -887,6 +990,10 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
             )),
             "upgradepreviewsprite" => {
                 prefab.upgrade_preview = parse_sprite(child, ctx, true).ok();
+                prefab.upgrade_preview_scale = child
+                    .attr("scale")
+                    .and_then(|v| abyssal_xml::values::parse_f32(v).ok())
+                    .unwrap_or(1.0);
             }
             "infectedsprite" => {
                 prefab.infected_sprite = parse_sprite(child, ctx, true).ok();
@@ -932,6 +1039,11 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
     prefab.inventory_ui = super::inventory_ui::parse_inventory_ui(el, &container_elements, ctx);
     let (mut errors, mut warnings) = (Vec::new(), Vec::new());
     let target = prefab.identifier.clone();
+    prefab.swappable = el
+        .children
+        .iter()
+        .rfind(|c| c.is("swappableitem"))
+        .map(|c| super::swap::SwappableItem::parse(c, &target, ctx, &mut errors));
     prefab.recipes = super::recipes::parse_recipes(el, &target, &mut errors, &mut warnings);
     prefab.deconstruct = super::recipes::parse_deconstruct(el, &target, &mut errors);
     // A recipe inside the fabricator component is the old format.
@@ -964,6 +1076,21 @@ fn add_component(
             add_component(prefab, c, Some(&mut nested_lights), ctx);
         }
     }
+    // Lights nested in the sprites of a wearable are components too
+    // (`light-component.md` §6.5); each sprite keeps its own.
+    let sprite_lights: Vec<Vec<usize>> = child
+        .children
+        .iter()
+        .filter(|c| lower == "wearable" && c.is("sprite"))
+        .map(|sprite| {
+            let mut own = Vec::new();
+            for c in sprite.children.iter().filter(|c| c.is("lightcomponent")) {
+                add_component(prefab, c, Some(&mut own), ctx);
+            }
+            nested_lights.extend(&own);
+            own
+        })
+        .collect();
     let index = prefab.components.len();
     prefab.components.push(ComponentDef {
         name: child.name.clone(),
@@ -982,17 +1109,44 @@ fn add_component(
     }
     match lower.as_str() {
         "lightcomponent" => prefab.lights.push(parse_light(child, index, ctx)),
-        "wearable" => prefab
-            .wearables
-            .push(super::wearable::parse_wearable(child, index, ctx)),
+        "wearable" => {
+            let mut w = super::wearable::parse_wearable(child, index, ctx);
+            for (sprite, lights) in w.sprites.iter_mut().zip(sprite_lights) {
+                sprite.lights = lights;
+            }
+            prefab.wearables.push(w);
+        }
+        "growable" if prefab.growable.is_none() => {
+            let def = GrowableDef::parse(child, index, &prefab.identifier, ctx);
+            prefab.growable = Some(Arc::new(def));
+        }
+        "planter" if prefab.planter.is_none() => {
+            let def = PlanterDef::parse(child, index, &prefab.identifier);
+            prefab.planter = Some(Arc::new(def));
+        }
+        "geneticmaterial" if prefab.gene.is_none() => {
+            prefab.gene = Some(Arc::new(super::genetics::GeneDef::parse(child, index)));
+        }
         "door" => {
             prefab.door = Some(DoorDef {
                 component: index,
                 sprite: sprite_child(child, &["sprite"], ctx, true),
                 welded: sprite_child(child, &["weldedsprite"], ctx, true),
+                wreck: child
+                    .children
+                    .iter()
+                    .rfind(|c| c.is("brokensprite"))
+                    .and_then(|c| {
+                        Some(DoorWreck {
+                            sprite: sprite_child(child, &["brokensprite"], ctx, true)?,
+                            grows: bool_or(c, "scale", false),
+                            fades: bool_or(c, "fade", false),
+                        })
+                    }),
                 horizontal: bool_or(child, "horizontal", false),
                 window: child.attr("window").map(super::attrs::vec4),
                 impassable: bool_or(child, "impassable", false),
+                shadow_scale: vec2_or(child, "shadowscale", [1.0; 2]),
             });
         }
         "itemcontainer" if prefab.container.is_none() => {
@@ -1012,6 +1166,7 @@ fn add_component(
         "holdable" => {
             prefab.attachable = bool_or(child, "attachable", false);
             prefab.attached_by_default = bool_or(child, "attachedbydefault", false);
+            prefab.dropped_depth = f32_or(child, "spritedepthwhendropped", 0.55);
         }
         _ => {}
     }
@@ -1057,6 +1212,28 @@ mod tests {
         parse_item(&doc.root, "x".into(), ctx)
     }
 
+    /// Helmet lights are components of the item, before their wearable
+    /// (`light-component.md` §6.5).
+    #[test]
+    fn lights_in_worn_sprites_are_components() {
+        let p = item(
+            r#"<Item identifier="suit"><Wearable slots="OuterClothes">
+                 <sprite texture="a.png" limb="Torso"/>
+                 <sprite texture="a.png" limb="Head">
+                   <LightComponent range="200" powerconsumption="10" ison="true"/>
+                   <LightComponent range="100"/>
+                 </sprite></Wearable></Item>"#,
+        );
+        let names: Vec<&str> = p.components.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["LightComponent", "LightComponent", "Wearable"]);
+        assert_eq!(p.wearables[0].sprites[1].lights, [0, 1]);
+        assert!(p.lights.iter().all(|l| l.parent == Some(2)));
+        assert_eq!(
+            p.worn_light_limb(1),
+            Some(crate::characters::LimbType::Head)
+        );
+    }
+
     #[test]
     fn nested_components_come_before_their_parent() {
         // submarine-format.md §3.3.2: coilgun → [LightComponent, Turret,
@@ -1075,6 +1252,7 @@ mod tests {
         assert_eq!(p.turret.as_ref().map(|t| t.component), Some(1));
         assert_eq!(p.lights.len(), 1);
         assert_eq!((p.lights[0].component, p.lights[0].parent), (0, Some(1)));
+        assert!(p.is_turret_light(&p.lights[0]));
         // A reactor with two nested lights and two top-level lights, and a
         // trigger nested in a trigger.
         let p = item(
@@ -1100,6 +1278,7 @@ mod tests {
         );
         let parents: Vec<Option<usize>> = p.lights.iter().map(|l| l.parent).collect();
         assert_eq!(parents, [Some(2), Some(2), None, None]);
+        assert!(p.lights.iter().all(|l| !p.is_turret_light(l)));
     }
 
     #[test]

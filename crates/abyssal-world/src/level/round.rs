@@ -133,6 +133,13 @@ pub struct RoundRequest<'a> {
     pub mission_requires_cave: bool,
     /// A current mission requires a ruin.
     pub mission_requires_ruin: bool,
+    /// What the missions want of the wrecks.
+    pub wrecks: super::WreckRequest,
+    /// What the missions want of the beacon station.
+    pub beacon: super::BeaconRequest,
+    /// A campaign round: real-world depths use the level data's initial
+    /// depth (§25).
+    pub campaign: bool,
     /// Where to put the main sub afterwards.
     pub place_main_sub: MainSubPlacement,
     /// Set by another thread to stop the build between stages
@@ -160,6 +167,9 @@ impl<'a> RoundRequest<'a> {
             allow_invalid_outpost: false,
             mission_requires_cave: false,
             mission_requires_ruin: false,
+            wrecks: super::WreckRequest::default(),
+            beacon: super::BeaconRequest::default(),
+            campaign: false,
             place_main_sub: MainSubPlacement::Start { dock: true },
             cancel: None,
         }
@@ -340,15 +350,9 @@ impl Late<'_, '_, '_, '_> {
         self.cancelled()?;
         // Stage 20.
         self.finish_positions();
-        self.g.reset()?;
-        self.warn_once("wrecks are not placed yet (level-ruins-wrecks.md §3–§5)");
-        self.g.reset()?;
-        if self.g.level.params.force_beacon_station.is_empty() && !self.req.data.has_beacon_station
-        {
-            // No beacon station: nothing drawn after the reset.
-        } else {
-            self.warn_once("beacon stations are not placed yet (level-ruins-wrecks.md §7)");
-        }
+        self.wrecks()?;
+        self.beacon_station()?;
+        self.physics_sync();
         self.g.check(CheckStage::TopAndBottom);
         self.cancelled()?;
         // Stage 21.
@@ -358,7 +362,8 @@ impl Late<'_, '_, '_, '_> {
         self.cancelled()?;
         // Stage 22.
         self.g.reset()?;
-        self.warn_once("level resources are not placed yet (level-resources.md §3)");
+        self.flush_ids();
+        self.level_resources();
         self.g.check(CheckStage::GenerateItems);
         // Stage 23.
         self.flush_ids();
@@ -575,7 +580,8 @@ impl Late<'_, '_, '_, '_> {
             0.0,
             0.0,
         );
-        self.world.submarines[m].position = p;
+        // Its shuttles and drones come along.
+        abyssal_sim::outpost::dock::move_with_docked(self.world, m, p);
         None
     }
 }

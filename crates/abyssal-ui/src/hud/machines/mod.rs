@@ -23,10 +23,12 @@ mod devices;
 mod fabricator;
 pub mod frame;
 mod model;
-mod monitor;
+pub(crate) mod monitor;
+pub(crate) mod planter;
 mod reactor;
 mod repair;
 mod sonar;
+mod sonar_ping;
 mod steering;
 mod terminal;
 #[cfg(test)]
@@ -44,6 +46,7 @@ pub use connection_panel::{
 };
 pub use frame::{GuiFrameDef, HudProps};
 pub use model::*;
+pub use planter::{PlanterModel, PlanterPlant, Salt as PlanterSalt, Supply as PlanterSupply};
 pub use repair::{
     QuickTimeView, RepairModel, RepairRequest, RepairSkillLine, RepairUiAction,
     bar_color as repair_bar_color, fill_color as repair_fill_color,
@@ -151,6 +154,7 @@ enum Panel {
     Connections(Box<connection_panel::ConnectionPanelUi>),
     CircuitBox(Box<circuit_box::CircuitBoxUi>),
     Repair(Box<repair::RepairUi>),
+    Planter(Box<planter::PlanterUi>),
 }
 
 /// Shared state a panel's update reads and writes.
@@ -273,6 +277,16 @@ impl MachineHud {
                 return None;
             };
             Some((model.item, p.selected_target(m)))
+        })
+    }
+
+    /// The seed slot of the open planter interface: its item and the square
+    /// a seed is dropped on (`growables.md` §15.3).
+    pub fn seed_slot(&self) -> Option<(ItemId, Rect)> {
+        let (item, _) = self.key.as_ref()?;
+        self.open.iter().find_map(|o| match &o.panel {
+            Panel::Planter(p) => Some((*item, p.seed_slot(&self.ui))),
+            _ => None,
         })
     }
 
@@ -440,6 +454,12 @@ impl MachineHud {
                     PanelKind::CircuitBox(m) => Panel::CircuitBox(Box::new(
                         circuit_box::CircuitBoxUi::build(&mut self.ui, frame, m, texts),
                     )),
+                    PanelKind::Planter(m) => Panel::Planter(Box::new(planter::PlanterUi::build(
+                        &mut self.ui,
+                        frame,
+                        m,
+                        texts,
+                    ))),
                     PanelKind::Repair(m) => Panel::Repair(Box::new(repair::RepairUi::build(
                         &mut self.ui,
                         frame,
@@ -633,6 +653,9 @@ impl MachineHud {
                 (Panel::Repair(p), PanelKind::Repair(m)) => {
                     p.update(&mut self.ui, o.component, m, &events, &mut ctx);
                 }
+                (Panel::Planter(p), PanelKind::Planter(m)) => {
+                    p.update(&mut self.ui, m, &events, &mut ctx);
+                }
                 _ => {}
             }
         }
@@ -784,6 +807,9 @@ impl MachineHud {
                     (Panel::Repair(p), PanelKind::Repair(m)) => {
                         p.draw_custom(ui, id, list, m);
                     }
+                    (Panel::Planter(p), PanelKind::Planter(m)) => {
+                        p.draw_custom(ui, id, list, m);
+                    }
                     _ => {}
                 }
             }
@@ -876,7 +902,10 @@ impl MachineHud {
                     p.draw_overlay(&mut self.ui, list, m, slots, time);
                 }
                 (Panel::Deconstructor(p), PanelKind::Deconstructor(m)) => {
-                    p.draw_overlay(list, m, slots);
+                    p.draw_overlay(&self.ui, list, m, slots);
+                }
+                (Panel::Planter(p), PanelKind::Planter(m)) => {
+                    p.draw_overlay(&mut self.ui, list, m);
                 }
                 _ => {}
             }
@@ -908,6 +937,41 @@ impl MachineHud {
 
 #[cfg(test)]
 impl MachineHud {
+    /// Every shown text of the nav terminal's interfaces: name, the
+    /// element it must stay in, and the text's size (tests).
+    #[cfg(test)]
+    pub(crate) fn debug_texts(&self) -> Vec<(String, Rect, [f32; 2])> {
+        let mut out = Vec::new();
+        for o in &self.open {
+            let texts = match &o.panel {
+                Panel::Steering(p) => p.texts(&self.ui),
+                Panel::Sonar(p) => p.texts(),
+                Panel::Planter(p) => p.texts(),
+                Panel::Deconstructor(p) => p.texts(),
+                _ => continue,
+            };
+            for (name, id) in texts {
+                out.push((name.to_owned(), self.ui.rect(id), self.ui.text_size(id)));
+            }
+        }
+        out
+    }
+
+    /// The text of a named element of the open planter or deconstructor
+    /// interface (tests).
+    #[cfg(test)]
+    pub(crate) fn debug_words(&self, name: &str) -> Option<String> {
+        self.open.iter().find_map(|o| {
+            let texts = match &o.panel {
+                Panel::Planter(p) => p.texts(),
+                Panel::Deconstructor(p) => p.texts(),
+                _ => return None,
+            };
+            let (_, id) = texts.into_iter().find(|(n, _)| *n == name)?;
+            self.ui.words(id)
+        })
+    }
+
     /// The interaction state of a named element of the open sonar or
     /// steering interfaces (tests).
     #[cfg(test)]
@@ -970,6 +1034,11 @@ impl MachineHud {
                     out.push((n.to_owned(), self.ui.rect(id)));
                 }
             }
+            if let Panel::Planter(r) = &o.panel {
+                for (n, id) in r.named() {
+                    out.push((n.to_owned(), self.ui.rect(id)));
+                }
+            }
         }
         out
     }
@@ -995,6 +1064,7 @@ impl Open {
             Panel::Connections(p) => p.controls(),
             Panel::CircuitBox(p) => p.controls(),
             Panel::Repair(p) => p.controls(),
+            Panel::Planter(p) => p.controls(),
         };
         let mut cur = Some(node);
         while let Some(c) = cur {

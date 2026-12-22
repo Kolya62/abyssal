@@ -26,16 +26,19 @@ use abyssal_content::prefabs::inventory::slot;
 use crate::color::Color;
 use crate::rect::Rect;
 use crate::ui::UiSound;
+pub use draw::SMALL_SLOT;
+pub(crate) use draw::glow;
 pub use equipment::EquipmentLine;
 use layout::{
     CharLayout, Grid, HudAreas, Metrics, SlotGeom, SubLayout, SubParams, character_positions,
     character_slot, inflate, int, intersects, item_grid, offset, union,
 };
 pub use model::{
-    DropResult, FrameSpec, HudAtlas, HudCharacter, HudContainer, HudEmbedded, HudItem, HudModel,
-    HudTexts, HudWindow, Icon, Indicator, InvKey, InventoryBackend, ItemId, QuickKind, QuickResult,
-    QuickUse,
+    DropResult, FrameSpec, HealthPanel, HudAtlas, HudCharacter, HudContainer, HudEmbedded, HudItem,
+    HudModel, HudTexts, HudWindow, Icon, Indicator, InvKey, InventoryBackend, ItemId, ItemMark,
+    Planting, QuickKind, QuickResult, QuickUse,
 };
+pub use tooltip::{skill_lines, with_equipment};
 
 /// One frame of mouse and keyboard input for the interface.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -78,6 +81,10 @@ pub struct HudOutput {
     pub sounds: Vec<UiSound>,
     /// The container window asks to be closed (deselect the item).
     pub close_window: bool,
+    /// An order about an item, given by a click on its icon (§5.6).
+    pub order: Option<(ItemId, &'static str)>,
+    /// The health window with its prosthesis panel is asked for (§8.6).
+    pub open_prosthetics: bool,
 }
 
 /// A slot of a shown inventory.
@@ -147,6 +154,8 @@ struct CharView {
     keys: Vec<Option<usize>>,
     hidden: Vec<bool>,
     locked: bool,
+    /// The panel the health-interface slots are laid out for.
+    panel: Option<HealthPanel>,
 }
 
 impl CharView {
@@ -160,8 +169,9 @@ impl CharView {
             geoms: Vec::new(),
             dirs: Vec::new(),
             keys: Vec::new(),
-            hidden: hidden_slots(c),
+            hidden: hidden_slots(c, None),
             locked: c.locked,
+            panel: None,
         };
         // Number keys: visible `Any` slots in index order (§8.8).
         let mut next = 0;
@@ -186,15 +196,31 @@ impl CharView {
             self.layout,
             &self.positions,
         );
+        if let Some(p) = &self.panel {
+            layout::health_positions(m, p, &self.types, &mut self.positions);
+        }
         let (geoms, dirs) = self.positions.iter().map(|&p| character_slot(m, p)).unzip();
         self.geoms = geoms;
         self.dirs = dirs;
     }
+
+    /// Follows the model: visibility, lock and the open panel.
+    fn sync(&mut self, m: &Metrics, areas: &HudAreas, c: &HudCharacter, model: &HudModel) {
+        let panel = model.health_panel.as_ref().filter(|p| p.owner == c.owner);
+        self.hidden = hidden_slots(c, panel);
+        self.locked = c.locked;
+        // The overlay changes with every frame of its animation.
+        let place = |p: Option<&HealthPanel>| p.map(|p| (p.area, p.limbs.clone()));
+        if place(self.panel.as_ref()) != place(panel) {
+            self.panel = panel.cloned();
+            self.relayout(m, areas);
+        }
+    }
 }
 
-/// Slot visibility of a character inventory (§2.10; the health window does
-/// not exist yet, so health-interface slots are always hidden).
-pub fn hidden_slots(c: &HudCharacter) -> Vec<bool> {
+/// Slot visibility of a character inventory (§2.10). `panel`: the open
+/// prosthesis panel of this character.
+pub fn hidden_slots(c: &HudCharacter, panel: Option<&HealthPanel>) -> Vec<bool> {
     (0..c.types.len())
         .map(|i| {
             let t = c.types[i];
@@ -203,7 +229,7 @@ pub fn hidden_slots(c: &HudCharacter) -> Vec<bool> {
                 return true;
             }
             if layout::is_health(t) {
-                return true;
+                return panel.is_none() || (c.dead && items.is_empty());
             }
             let Some(&first) = items.first() else {
                 return false;
@@ -669,6 +695,13 @@ impl InventoryHud {
             self.update_character(Actor::Grabbed, input, model, backend, &mut out, double);
         }
 
+        if self.dragged.is_empty()
+            && input.primary_clicked
+            && let Some(s) = &self.selected
+        {
+            out.order = self.offered_order(model, s.slot);
+        }
+
         // Drag release (§8.5).
         if !self.dragged.is_empty() && !input.primary_held {
             self.release(model, backend, &mut out);
@@ -714,8 +747,7 @@ impl InventoryHud {
                     self.update_inventory_top();
                 }
                 if let Some(v) = &mut self.own {
-                    v.hidden = hidden_slots(c);
-                    v.locked = c.locked;
+                    v.sync(&self.m, &self.areas, c, model);
                 }
             }
             None => self.own = None,
@@ -730,8 +762,7 @@ impl InventoryHud {
                     self.grabbed = Some(CharView::new(&self.m, &self.areas, c, CharLayout::Left));
                 }
                 if let Some(v) = &mut self.grabbed {
-                    v.hidden = hidden_slots(c);
-                    v.locked = c.locked;
+                    v.sync(&self.m, &self.areas, c, model);
                 }
             }
             None => self.grabbed = None,
@@ -858,6 +889,7 @@ impl InventoryHud {
                 }
                 let filled = c.slots.get(i).is_some_and(|s| !s.is_empty());
                 if filled
+                    && !layout::is_health(v.types[i])
                     && self
                         .m
                         .equip_button(v.geoms[i].rect, v.dirs[i], [0.0; 2])
@@ -959,6 +991,10 @@ impl InventoryHud {
             return;
         }
         if self.dragged.is_empty() {
+            // The icon of an order takes the click (§5.6).
+            if self.offered_order(model, s).is_some() {
+                return;
+            }
             if input.primary_down {
                 self.dragging_slot = Some(s);
                 self.dragged = Self::take(input, &interactable);
@@ -989,7 +1025,7 @@ impl InventoryHud {
         };
         // Slot updates for visible slots.
         for i in 0..view.geoms.len() {
-            if view.hidden.get(i).copied().unwrap_or(true) || layout::is_health(view.types[i]) {
+            if view.hidden.get(i).copied().unwrap_or(true) {
                 continue;
             }
             let s = SlotRef {
@@ -1089,8 +1125,12 @@ impl InventoryHud {
                 }
                 return;
             }
-            Some(_) => {
+            Some(action) => {
+                if action == QuickUse::OpenProstheticInterface {
+                    out.open_prosthetics = true;
+                }
                 if result.moved.is_empty() {
+                    // As in the original, opening the panel sounds so too.
                     out.sounds.push(UiSound::PickItemFail);
                 } else {
                     out.sounds.push(UiSound::PickItem);
@@ -1135,7 +1175,8 @@ impl InventoryHud {
             Actor::Grabbed => model.own.as_ref().map(|o| o.owner),
         };
         for i in 0..view.geoms.len() {
-            if view.hidden.get(i).copied().unwrap_or(true) {
+            // The health window covers the buttons of its slots.
+            if view.hidden.get(i).copied().unwrap_or(true) || layout::is_health(view.types[i]) {
                 continue;
             }
             let Some(&first) = chr.slots.get(i).and_then(|s| s.first()) else {
@@ -1810,8 +1851,7 @@ impl InventoryHud {
             self.geom(s.slot)
                 .is_some_and(|(g, off, _)| offset(g.interact, off).contains(mouse))
         });
-        // Step 1: the open health window (the portrait drop and step 2,
-        // planters, are hooks).
+        // Step 1: the open health window (the portrait drop is a hook).
         if selected.is_none() && model.health_window_open {
             for &item in &dragged {
                 if backend.treat(item, Some(mouse)) {
@@ -1822,6 +1862,16 @@ impl InventoryHud {
                     return;
                 }
             }
+        }
+        // Step 2: the seed slot of an open planter interface.
+        if selected.is_none()
+            && let Some(p) = &model.planting
+            && p.slot.is_some_and(|r| r.contains(mouse))
+        {
+            if backend.put_into(&dragged[..1], p.planter) > 0 {
+                out.sounds.push(UiSound::PickItem);
+            }
+            return;
         }
         let Some(sel) = selected else {
             // Step 3: outside drop.
@@ -1881,7 +1931,11 @@ impl InventoryHud {
             self.subs
                 .retain(|s| Some(s.parent.inv) != source_inv && s.parent.inv != target);
             self.flash(sel.slot, Flash::new(white, 0.1, 0.4));
-            out.sounds.push(UiSound::PickItem);
+            // The sound of an installed prosthesis stands for this one
+            // (§8.7).
+            if !result.installed {
+                out.sounds.push(UiSound::PickItem);
+            }
         }
         // Keep a sub-inventory that took the drop open.
         if let Some(sub) = self.subs.iter_mut().find(|s| s.inv == sel.slot.inv) {

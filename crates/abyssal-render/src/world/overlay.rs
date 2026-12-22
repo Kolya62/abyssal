@@ -203,7 +203,7 @@ impl FrameSprites {
 struct DebugCamera {
     position: [f32; 2],
     zoom: f32,
-    pad0: f32,
+    rotation: f32,
     viewport: [f32; 2],
     pad1: [f32; 2],
 }
@@ -338,7 +338,7 @@ impl DebugPass {
         let uniform = DebugCamera {
             position: camera.position,
             zoom: camera.zoom,
-            pad0: 0.0,
+            rotation: camera.rotation,
             viewport: [size.0 as f32, size.1 as f32],
             pad1: [0.0; 2],
         };

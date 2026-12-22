@@ -1104,7 +1104,9 @@ Entries: (order, optional fade-out time). **Add**:
 **Update** (crew manager update, first): every fade-out time decreases by dt; entries whose
 fade-out reached ≤ 0 or whose target entity was removed are dropped.
 **Restore after loading a save**: one ignore entry per item/wall section flagged as ignored
-(saves keep the flags on the entities, AH §20.2).
+(saves keep the flags on the entities, AH §20.2). Nothing else of this list is saved: reports are
+gone after loading. (Saves of older versions have a crew-wide `activeorders` element, which the
+original still reads and Abyssal keeps out of the simulation.)
 Users: world indicators (CHUD §11.3), shortcut nodes (§7.4.2), status monitor cards (SM
 §9.5.2), AI (reports, AH §5.4).
 
@@ -1372,6 +1374,10 @@ Code: `crates/abyssal-content/src/orders.rs` (`Orders` content), `crates/abyssal
 command interface, reports; tests in `hud/crew/tests.rs`), client glue
 `crates/abyssal/src/view/crew.rs`.
 
+Parity audit P1 (2026-12-22): every order of the wheel has its objective (`ai-objectives.md` §17), the auto-dismissal
+(§9) covers every bot of the recipient's team and reaches its AI, the lines bots speak may offer a
+choice of items and a second text key; small talk (`ai-human.md` §17.2).
+
 Done:
 - §2: `play --sub` runs crew init (`Simulation::init_test_crew`); the captain is controlled.
   Debug key H (free camera only) spawns a human of C's team that joins the crew without a
@@ -1402,7 +1408,8 @@ Done:
 - §9: issuing: quick assignment, manual priority, hearing check, auto-dismiss, crew-wide
   reports and ignore/deconstruct marks, chat lines from `OrderDialog*` texts (composed by the
   client; the giver speaks them through the speech queue).
-- §10: active orders (add, refresh, unignore, fade, removed targets).
+- §10: active orders (add, refresh, unignore, fade, removed targets); marks and orders out of a
+  save (`sim/crew/saved.rs`), given when the order prefabs are known.
 - §11: `PopupMenu` on `CrewOrders` and key opening, `Select` on button clicks.
 
 Not done / deviations:

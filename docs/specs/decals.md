@@ -6,8 +6,8 @@ burns, explosions, splatters), how a decal is placed and clipped inside its hull
 and scale selection, colour and the fade timers, the per-hull limit, cleaning with the
 sprayer, the draw order in `world-rendering.md` terms, saving with the submarine, and the
 network messages (fields and timing only; byte layout is the hull serializer's job).
-The grime sprites that live in the same file are loaded here; painting and dirtying hull
-background sections is not (§12).
+The grime sprites that live in the same file are loaded here; they draw painted and dirty
+walls (§12).
 
 Written in our own words; no code copied. "Derived" = follows from reading the reference
 source; nothing here has been compared with the running game yet (§15 says how).
@@ -424,6 +424,11 @@ admitted on a multiplayer client and in single player, then sets the timer to
 entry (alpha ≤ 0) taking one of the 10 slots until the next server decal event rebuilds
 the list (§10.2).
 
+The callback passes the particle's position in the particle system's hidden frame as if it were a
+world position (reference), so inside a submarine the decal lands far outside the hull: it is never
+seen and only takes one of the ten slots. **UNVERIFIED** in the running game (bleed onto a floor and
+look for small stains that are not from hits). Abyssal makes none.
+
 ### 7.5 When severing makes no blood
 
 "Disable sever effects" is an input of the joint break (`ragdoll.md` §9.5), false by
@@ -469,9 +474,8 @@ A decal overlapping several cleaned sections is cleaned once per section per cal
 
 ### 8.2 Callers
 
-- **Sprayer** **[draw-side; the controlled character only]** (`Sprayer` component spec,
-  not yet written): with a liquid whose paint colour has alpha 0 (vanilla: ethanol — not
-  listed among the paint colours), per use tick it cleans each targeted section with
+- **Sprayer** (§8.3) **[draw-side; the controlled character only]**: with a liquid whose
+  paint colour has alpha 0 or that has none (vanilla: ethanol, alpha 0), per use tick it cleans each targeted section with
   `v = −CleanStrength / (targeted section count) × dt`. Vanilla `sprayer`:
   `cleanstrength = 50` (component default 10), `range = 300`. Remote players' sprayers
   never clean locally; the server never runs this.
@@ -480,6 +484,21 @@ A decal overlapping several cleaned sections is cleaned once per section per cal
 So in single player cleaning happens locally; in multiplayer the cleaning client sends the
 new base alphas (§10.3) and the server accepts them only from a client whose character
 holds a sprayer.
+
+### 8.3 The sprayer: what it hits **[client, controlled character]**
+
+The component is a ranged weapon that needs `Aim`; its use always succeeds, so its `OnUse`
+effects (the liquid is used up) and sound run whether or not a wall is hit. While aiming:
+
+1. The segment from the shoulder to the barrel (`barrelpos`) must be free of items that
+   block and of walls; so must the one from the barrel to the cursor (open and broken doors
+   let it through). The cursor must be within `range` px of the barrel.
+2. The hull is the first one in hull order that contains the cursor; its background
+   section (16 px, §4.6) under the cursor is the target, plus the neighbours of the chosen
+   size: 1 section, 2 × 2 (right and down), or 3 × 3 (around it, the default). Neighbours
+   outside the hull are left out. The previous and next fire mode keys change the size.
+3. The strength is divided by the number of sections. Cleaning: §8.1. Painting: the
+   sections' colour moves toward the paint's (`spraystrength`).
 
 ## 9. Drawing **[draw]**
 
@@ -627,16 +646,38 @@ Vanilla `.sub` files contain **no** `<decal>` children (checked: all 301 under
 - Decals refused by the limit are dropped, as the original does (behavioural refusal,
   not unknown content).
 
-## 12. Background sections, painting and grime (boundary)
+## 12. Background sections: paint and dirt
 
-Hull background sections (16 × 16 colour cells, colour strength 0…0.7, dirt colour from
-Perlin noise, painting and cleaning by the sprayer, their network sector events, and
-their drawing at depth 0.8 with the grime sprite `i mod G` at scale 1.25 with a
-noise-based offset of up to ±7.5 px) are **not** specified here. They are loaded from the
-`backgroundsections` hull attribute (`submarine-format.md` §3.4) and need a spec of their
-own together with the sprayer (follow-up). This spec only fixes: which sections a decal
-affects (§4.6), how cleaning a section cleans decals (§8), and the grime sprite list
-(§3.4).
+### 12.1 Cells
+
+The back wall of a hull is divided into cells of 16 × 16 px, `floor(W / 16)` ×
+`floor(H / 16)`, numbered row by row from the top left. A cell has a colour and a strength
+0 … 0.7. Cell (c, r) has two noise values from the tabulated noise (`perlin-noise.md` §3),
+with x = 16 c / 1000 and y = −16 r / 1000: `n1 = noise(x, y)`, `n2 = noise(y + 0.5,
+x + 0.5)`. Its first colour is that of **dirt**: from (10, 10, 10, 100) to (54, 57, 28, 200)
+by n1; its first strength is 0. Nothing in 1.15.40.0 makes walls dirty by itself (the
+functions for it have no caller), so cells change only by the sprayer and by loading.
+
+### 12.2 Painting and cleaning a cell
+
+- **Paint** with colour K and amount a: when the cell's colour differs from K, it moves
+  toward K by the fraction `0.1 × a / max(strength², 0.001)` (kept unclamped as four
+  numbers 0 … 1; the byte colour is cut to its range), so a clean wall takes the colour at
+  once and a painted one slowly. Then strength := clamp(strength + a, 0, 0.7).
+- **Clean** by v < 0: strength := clamp(strength + v, 0, 0.7); the colour stays.
+
+### 12.3 Drawing **[draw]**
+
+Every cell with strength ≥ 0.01 and a colour that is not fully transparent draws the grime
+sprite `i mod G` (§3.4) at scale 1.25, its origin at the cell's centre + (15 (n1 − 0.5),
+15 (n2 − 0.5)) (y down), colour × strength on all four channels, at depth 0.8 (over the
+decals). Without a grime sprite: a filled rectangle.
+
+### 12.4 Saving
+
+Attribute `backgroundsections` of the hull (`submarine-format.md` §3.4 item 6): cells with
+strength > 0.01 as `index:r,g,b,a:strength`, joined by `;`; empty without any. The network
+messages (sectors of 16 cells) are not specified here.
 
 ## 13. Tick stages (Abyssal)
 
@@ -827,8 +868,7 @@ Follow-ups for other specs (not edited here):
 
 - `character-health.md` §5.5 step 4 lists the hit blood decal under **[client]**; it is
   created on the authority (network flag false) and reaches clients through §10.2.
-- A spec for hull background sections (painting, dirt, grime drawing, sector events)
-  together with the `Sprayer` component (§12).
+- The network events of painted sections (§12.4).
 
 ## 21. Implementation status (Abyssal)
 
@@ -845,8 +885,8 @@ Implemented from this spec only (no reference source read):
   resource `DecalRegistry`): §4 placement, integer clipping, sections; §5 limit (no
   eviction); §6 timers, alpha, refresh, stop fade-in (alpha baked), authority removal (the
   client gate and client mode exist as `DecalRegistry::authority`); §8.1 cleaning
-  (`Simulation::clean_hull_section`), §8.2 `cleanhulls` (`Simulation::clean_all_hulls`, console
-  command; background sections themselves are not modelled, §12); §11 load/save
+  (`decals::clean_section`), §8.2 `cleanhulls` (`Simulation::clean_all_hulls`, console
+  command), §8.3 the sprayer (`sim/sprayer.rs`), §12 paint (`sim/hull_paint.rs`); §11 load/save
   (`Simulation::save_hull_decals`, unknown ids and unknown attributes kept, §11.3).
 - **Callers** (§7): limb hits and cosmetic (eating) hits note their bleeding damage in the
   health container (`CharacterHealth::note_blood`), the character pass turns them into
@@ -876,11 +916,11 @@ Deviations and gaps:
   the same.
 - Blood requests are created when the requests are flushed (same tick, after the
   character stage) rather than inside the damage call; the unsynced draws happen then.
-- The bleeding-particle splatter (§7.4) is not hooked: particles have no collision
-  callback that reports a hull yet. Hook: `Simulation::add_decal` with `network: true` and
-  the timer set to `lifetime − 2 × fade-out`.
+- The bleeding-particle splatter (§7.4) is left out on purpose: it cannot be seen in the original.
 - Network events (§10) and the sprayer (§8.2) are hooks only (no networking, no sprayer
-  component). Painted/dirty background sections (§12) are not drawn.
+  component). Paint (§12.3) is drawn right after the decals, so it is
+  under a sprite of depth 0.8 to 1 that the original draws below it; without a grime sprite
+  nothing is drawn.
 - Runtime hulls (docking) get a `HullDecals` on their first decal; fires in such hulls
   make no burn decals until then.
 

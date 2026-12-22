@@ -715,6 +715,46 @@ belongs to its subsystem's spec. Particles themselves never spawn decals; decals
 separate (`DecalPrefabs.xml`, own spec). The hull water surface creates **no** particles
 in 1.15.40.0 (the surface-mist code is disabled).
 
+### 9.1 Hits, bleeding, severing, implosion
+
+Sources: `C/Characters/Health/CharacterHealth.cs`, `C/Characters/Limb.cs` (`AddDamageProjSpecific`),
+`C/Characters/Animation/Ragdoll.cs` (`SeverLimbJointProjSpecific`), `C/Characters/Character.cs`
+(`ImplodeFX`). Emitters are children of the species element: `<damageemitter>`, `<bloodemitter>`,
+`<gibemitter>`. An emitter fits when its particle is not drawn only in air while the limb is in water,
+nor only in water while it is not.
+
+- **Hit** on a limb (not of an invisible character): damage D = the hit's vitality damage without
+  bleeding, B = its bleeding. The matching damage modifiers multiply each by their damage or bleed
+  multiplier and may name another particle.
+  - Damage emitters once with amount min(D ÷ 5, 1) × factor; D < 1 gives none.
+  - Blood emitters once with amount min(B ÷ 5, 1) × factor and size max(min(B ÷ 5, 1), 0.1).
+  - The same for hits that only show, as when a monster eats a body.
+- **Bleeding**: each wound counts down strength ÷ 10 per second; then one drop at the wounded limb
+  (the last limb with that limb health that is not severed or hidden, those that can be severed alive
+  first; else the main limb). Severity s = min(strength ÷ max × `bleedparticlemultiplier`, 1). Particle
+  `bleedparticleair` (`blooddrop`) or `bleedparticlewater` (`waterblood`); size = the scale range of the
+  first fitting blood emitter at s, × 2 in air; velocity: in water a random vector of length strength
+  × 0.1, in air the limb's. Next drop after lerp(2, 0.5, s).
+- **Severing** (unless its effects are disabled): the gib emitters at both limbs of the joint, amount
+  limb mass ÷ body mass within 0.1–1.
+- **Implosion**: ten times `waterblood` (size 2), `bubbles` and `gib` (speed 200–700); 30 `heavygib`
+  (50–500), within 50 px of the body. The bubbles lack the submarine's offset, so inside a submarine
+  they appear elsewhere: Abyssal makes them outside only.
+
+### 9.2 Splashes and drops
+
+Sources: `C/Characters/Animation/Ragdoll.cs` (`SplashProjSpecific`, limb update), `C/Items/Item.cs`
+(`Splash`).
+
+- **Limb** that crosses the surface of its hull (`ragdoll.md`), v in m/s, s = |v_y|: ⌈clamp(s, 1, 5)⌉
+  `watersplash` at the surface, velocity (0, 20 s) + a random vector of length 10 s, size clamp(0.1 s,
+  1, 2); one `bubbles` with v × 0.001, and, falling, a second with v × 10.
+- **Item** that falls into water faster than 1 m/s; m = mass within 0.5–20: ⌈clamp(s, 1, 10)⌉
+  `watersplash`, velocity (0, s m) + a random vector of length 10 s, size clamp(0.1 s m, 1, 4); one
+  `bubbles` with v × m; the water column under it gets a wave of v_y × m within ±5.
+- **Wet limbs** dry in 10 s and lose `waterdrop`s meanwhile: wetness × mass × 5 per second (× 50 while
+  wetter than 0.9), at a random point within the limb's radius, with the limb's velocity.
+
 ## 10. Randomness
 
 All particle draws use the **unsynced** stream (`random.md` §3.1): sprite index, size
@@ -931,8 +971,13 @@ Implemented (ADR 0014: CPU simulation on the client thread, instanced drawing):
   `ParticleSystem::placed` (used by the draw lists); frame poses set by their owner
   (turrets: `view/weapons.rs`) and forgotten when no live particle uses them.
 
-Not yet: the level-background call (no level), status-effect/item emitters and every
-other particle source of §9 except gaps, `copyentity*` caller flags, parent entities,
+The level-background call is `draw.rs` `CALLS[8]` (2026-12-22).
+
+§9.1 and §9.2: `view/body_particles.rs` (2026-12-22), from `HealthEvent::LimbHit`, `Imploded`,
+`CharacterEvent::{Severed, Splash}`, `ItemContact::Splash` and `Simulation::bleeding_wounds`. The check
+for prostheses when severing is left out.
+
+Not yet: sources of §9 whose spec says so, `copyentity*` caller flags, parent entities,
 the collision and hull-change callbacks (no callers), clearing on screen change (the
 view is the only screen), §12.5 removed hulls (hulls are never removed yet; the client
 indexes hulls by list position and would need the snapshot of rect, surface and

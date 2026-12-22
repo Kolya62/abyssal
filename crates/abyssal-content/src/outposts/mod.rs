@@ -38,6 +38,8 @@ pub struct OutpostContent {
     pub npc_sets: NpcSets,
     /// Location types in prefab order.
     pub location_types: Vec<Arc<LocationType>>,
+    /// Wrecks, beacon stations and their inhabitants.
+    pub level_subs: crate::level_subs::LevelSubs,
     /// Content errors, with the package priority.
     pub errors: Vec<(usize, String)>,
     /// Duplicate module numeric ids: generation throws (§2.3).
@@ -152,6 +154,8 @@ pub fn build_from_reports(reports: &[crate::PackageLoadReport]) -> OutpostConten
     for s in sources(reports, "npcsets") {
         out.npc_sets.add_file(s.root);
     }
+    out.level_subs = crate::level_subs::build_from_reports(reports);
+    out.errors.append(&mut out.level_subs.errors);
     // Tutorial outposts (any `outpostpath` in a tutorials file).
     let mut tutorial_paths = HashSet::new();
     for s in sources(reports, "tutorials") {

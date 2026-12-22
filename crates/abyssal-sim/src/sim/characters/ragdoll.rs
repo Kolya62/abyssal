@@ -60,6 +60,10 @@ pub struct Limb {
     pub dir: f32,
     /// Mirrors when the character turns (§4).
     pub mirrors: bool,
+    /// Its own `flip` (legs mirror without it).
+    pub flips: bool,
+    /// `secondarytype`: what it stands for on a ladder.
+    pub secondary_type: LimbType,
     /// Severed from the main limb.
     pub severed: bool,
     /// Own `severedfadeouttime`.
@@ -70,6 +74,8 @@ pub struct Limb {
     pub fade_timer: f32,
     /// `hide`.
     pub hidden: bool,
+    /// Hidden and switched off by a status effect.
+    pub concealed: Option<super::limbs::Concealed>,
     /// `ignorecollisions`.
     pub ignore_collisions: bool,
     /// Limb `canentersubmarine` (only used by `Partial` ragdolls).
@@ -80,6 +86,57 @@ pub struct Limb {
     pub hull: Option<Entity>,
     /// Previous transform (§11).
     pub prev: Pose,
+    /// The drawn body's distance from the body after a gliding placement.
+    pub glide: Glide,
+    /// Its blink (`blinkfrequency`).
+    pub blink: super::blink::Blink,
+}
+
+/// The drawn body's offset, which shrinks tick by tick after a placement
+/// that must not be seen as a jump (`ragdoll.md` §11).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Glide {
+    /// Position offset (m).
+    pub offset: Vec2,
+    /// Angle offset (rad).
+    pub angle: f32,
+    /// A fixed factor per tick while the offset is over 0.1 m.
+    pub factor: Option<f32>,
+}
+
+impl Glide {
+    /// The body goes from `from` to `to`; the drawing follows later.
+    pub(crate) fn start(&mut self, from: Pose, to: Pose) {
+        let d = to.position - from.position;
+        self.offset = if d.length_squared() < 100.0 {
+            from.position + self.offset - to.position
+        } else {
+            Vec2::ZERO
+        };
+        self.angle = -super::anim::shortest(from.angle + self.angle, to.angle);
+    }
+
+    /// One tick.
+    // Matches original behaviour: the draw smoothing of `ragdoll.md` §11.
+    pub(crate) fn tick(&mut self) {
+        let l = self.offset.length_squared();
+        if l < 0.01 {
+            self.factor = None;
+        }
+        self.offset = if l > 100.0 {
+            Vec2::ZERO
+        } else {
+            let k = self
+                .factor
+                .unwrap_or_else(|| super::anim::lerp(0.95, 0.8, l.clamp(0.0, 1.0)));
+            mul(self.offset, k)
+        };
+        self.angle = if self.angle > std::f32::consts::TAU {
+            0.0
+        } else {
+            self.angle * super::anim::lerp(0.95, 0.8, self.angle.abs().min(1.0))
+        };
+    }
 }
 
 impl Limb {
@@ -177,7 +234,7 @@ pub struct QueuedImpact {
 #[derive(Component, Debug, Clone)]
 pub struct Ragdoll {
     /// Parameters it was built from (variant scale applied).
-    pub params: RagdollParams,
+    pub params: std::sync::Arc<RagdollParams>,
     /// Limbs by id.
     pub limbs: Vec<Limb>,
     /// Joints in XML order; `None` for skipped ones.
@@ -268,6 +325,9 @@ pub struct Ragdoll {
     /// the controllers then keep its pull joints, which the holder sets
     /// (`ragdoll.md` §9.2, `animation.md` §5 step 9).
     pub dragged: bool,
+    /// The "hands locked" counter, 0–10 (handcuffs; `cpr-and-dragging.md`
+    /// §2.6).
+    pub lock_hands: f32,
 }
 
 /// Logs a rejected solver call; the ragdoll keeps going (the original's
@@ -489,26 +549,63 @@ impl Ragdoll {
         Vec2::new(body.position().x, lowest)
     }
 
-    /// Resets the pull joints (§3.2): disabled, target on the anchor.
+    /// The hands are locked (`cpr-and-dragging.md` §2.6).
+    pub fn hands_locked(&self) -> bool {
+        self.lock_hands > 0.0
+    }
+
+    /// One write of the `LockHands` property (§2.6): a step per call, not
+    /// per second.
+    pub fn write_lock_hands(&mut self, lock: bool) {
+        // Matches original behaviour: +1 / −0.5 per write, at most 10.
+        let step = if lock { 1.0 } else { -0.5 };
+        self.lock_hands = (self.lock_hands + step).clamp(0.0, 10.0);
+    }
+
+    /// Switches the pull joints off (§3.2). Their targets stay: a joint
+    /// switched on again goes on from where it was.
     pub fn reset_pull_joints(&self, solver: &mut Solver) {
         for l in &self.limbs {
             let Some(j) = l.pull_joint else { continue };
-            if let Some(anchor) = solver.joint_anchor_b(j) {
-                warn_err("pull target", solver.set_mouse_target(j, anchor));
-            }
             warn_err("pull joint", solver.set_joint_enabled(j, false));
         }
     }
 
-    /// Places the ragdoll (§12.4). `lerp` would glide the drawn bodies; the
-    /// simulation result is the same, so it only affects which previous
-    /// transform is kept (both reset it here, as no draw offsets exist yet).
+    /// Places the ragdoll (§12.4) at once.
     pub fn place(
         &mut self,
         solver: &mut Solver,
         target: Vec2,
         ignore_platforms: bool,
         main_limb_to_collider: bool,
+    ) {
+        self.put(
+            solver,
+            target,
+            ignore_platforms,
+            main_limb_to_collider,
+            false,
+        );
+    }
+
+    /// Places the ragdoll (§12.4) with lerp: the bodies jump, the drawn
+    /// limbs glide after them (§11), and the pull joints stay.
+    pub fn place_gliding(
+        &mut self,
+        solver: &mut Solver,
+        target: Vec2,
+        main_limb_to_collider: bool,
+    ) {
+        self.put(solver, target, true, main_limb_to_collider, true);
+    }
+
+    fn put(
+        &mut self,
+        solver: &mut Solver,
+        target: Vec2,
+        ignore_platforms: bool,
+        main_limb_to_collider: bool,
+        glide: bool,
     ) {
         if !target.is_valid() {
             tracing::warn!("ragdoll: refused to place at a non-finite position");
@@ -543,16 +640,16 @@ impl Ragdoll {
             let p = pose(solver, l.body);
             let mut wanted = p.position + mv;
             if len(wanted - target) > 0.01 {
-                let mut fraction = 1.0f32;
-                solver.ray_cast_filtered(target, wanted, mask, |_, _, _, f| {
-                    fraction = fraction.min(f);
-                    f
-                });
+                let fraction = super::anim::clear_fraction(solver, target, wanted, mask);
                 if fraction < 1.0 {
                     wanted = target + mul(wanted - target, 0.9 * fraction);
                 }
             }
             set_pose(solver, l.body, &mut l.prev, wanted, p.angle);
+            if glide {
+                l.glide.start(p, l.prev);
+                continue;
+            }
             if let Some(j) = l.pull_joint {
                 if let Some(anchor) = solver.joint_anchor_b(j) {
                     warn_err("pull target", solver.set_mouse_target(j, anchor));
@@ -867,6 +964,7 @@ impl Ragdoll {
     /// Captures the previous transform of every enabled body (§11).
     pub fn capture_previous(&mut self, solver: &Solver) {
         for l in &mut self.limbs {
+            l.glide.tick();
             if enabled(solver, l.body) {
                 l.prev = pose(solver, l.body);
             }

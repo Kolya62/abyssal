@@ -20,25 +20,13 @@ use abyssal_physics::{BodyType, NoListener, Vec2};
 use super::Character;
 use super::anim::{
     AnimState, Animator, angle_of, constant_torque, enable_pull, glue_limbs, inverse_lerp, lerp,
-    lerp_v, mass, move_limb, near, place_limb, placement_mask, pull_target, rotate,
+    lerp_v, mass, move_limb, near, place_limb, placement_mask, pull_target, reachable, rotate,
     set_pull_target, shortest, smooth, smooth_v, step_event, torque, wrap_pi, wrap_two_pi,
 };
 use super::humanoid::{refresh_heights, step_lift};
 use super::math::{dot, len, mul, normalize};
 use super::ragdoll::{Ragdoll, apply_capped_force, enabled, pose, set_pose, velocity, warn_err};
 use super::update::{Cx, sign};
-
-/// Health hook: the damage of each foot (§16.9); 0 while healthy.
-const FOOT_DAMAGE: [f32; 2] = [0.0, 0.0];
-
-/// The leg penalty with its double-add quirk (§16.9).
-pub(crate) fn leg_penalty(foot_damage: &[f32]) -> f32 {
-    let mut sum = 0.0f32;
-    for &d in foot_damage {
-        sum += (sum + lerp(0.0, 0.5, d)).clamp(0.0, 1.0);
-    }
-    sum.clamp(0.0, 1.0)
-}
 
 /// `rotateNoWrap` (§16.1): shift by whole turns to within 2π of the
 /// reference angle, then rotate without wrapping.
@@ -63,7 +51,8 @@ fn rotate_no_wrap(
 }
 
 /// One fish controller update (§16.2).
-pub(crate) fn update(cx: &mut Cx<'_>, ch: &mut Character, rd: &mut Ragdoll) {
+/// `holding`: it drags or eats somebody, which the caller does next.
+pub(crate) fn update(cx: &mut Cx<'_>, ch: &mut Character, rd: &mut Ragdoll, holding: bool) {
     if !ch.enabled || ch.removed {
         return;
     }
@@ -83,15 +72,16 @@ pub(crate) fn update(cx: &mut Cx<'_>, ch: &mut Character, rd: &mut Ragdoll) {
     if anim.disabled.len() != rd.limbs.len() {
         anim.clear_disabled(rd.limbs.len());
     }
-    run(cx, ch, rd, &mut anim);
+    run(cx, ch, rd, &mut anim, holding);
     rd.anim = anim;
 }
 
-fn run(cx: &mut Cx<'_>, ch: &mut Character, rd: &mut Ragdoll, anim: &mut Animator) {
+fn run(cx: &mut Cx<'_>, ch: &mut Character, rd: &mut Ragdoll, anim: &mut Animator, holding: bool) {
     let dt = cx.dt;
     refresh_heights(anim, false, rd);
     // 3.
     constant_torque(cx.solver, ch, rd, anim);
+    super::blink::animate(cx.solver, rd, dt);
     // 4. No ropes yet.
     rd.levitating = !anim.state.climbing();
     // 5. Cannot move.
@@ -157,7 +147,12 @@ fn run(cx: &mut Cx<'_>, ch: &mut Character, rd: &mut Ragdoll, anim: &mut Animato
             }
         }
     }
-    // 13–14: dragging, eating and the test pose are hooks.
+    // 13. While it holds somebody it does not turn.
+    if holding {
+        anim.aiming = false;
+        anim.clear_disabled(rd.limbs.len());
+        return;
+    }
     // 15. Simple physics.
     if rd.simple_physics {
         glue_limbs(cx.solver, rd);
@@ -361,6 +356,9 @@ fn swim(cx: &mut Cx<'_>, rd: &mut Ragdoll, anim: &mut Animator) {
         }
     } else {
         mu = if dir > 0.0 { -FRAC_PI_2 } else { FRAC_PI_2 };
+        if anim.ai_reverse {
+            mu = wrap_two_pi(mu - PI);
+        }
         let collider_target = match rd.limbs[main].limb_type {
             LimbType::Head if !common.head_angle.is_nan() => Some(common.head_angle * dir),
             LimbType::Torso if !common.torso_angle.is_nan() => Some(common.torso_angle * dir),
@@ -502,7 +500,7 @@ fn walk(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, anim: &mut Animator) 
     let tmx = rd.target_movement.x;
     let lift = step_lift(g, anim.walk_pos, dir, tmx);
     // 7. Limp.
-    let p = leg_penalty(&FOOT_DAMAGE);
+    let p = anim.penalties.legs;
     let limp = if p > 0.0 {
         anim.walk_pos.cos().abs() * p * tmx.abs().min(0.3) * dir
     } else {
@@ -532,18 +530,19 @@ fn walk(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, anim: &mut Animator) 
     }
     // 9. Head.
     if let Some(hd) = rd.limb_of_type(LimbType::Head) {
-        if !common.head_angle.is_nan() && hd != main {
+        let turned = !common.head_angle.is_nan() && hd != main;
+        if turned {
             let target = mu + common.head_angle * dir;
-            rotate(
-                cx.solver,
+            rotate_no_wrap(
+                cx,
                 rd.limbs[hd].body,
                 target,
+                main_pose.angle,
                 common.head_torque,
-                true,
             );
         }
         let hp = pose(cx.solver, rd.limbs[hd].body).position;
-        let backwards = sign(hp.x - main_pose.position.x) != dir;
+        let backwards = turned && sign(hp.x - main_pose.position.x) != dir;
         let h = g.head_position * js;
         if !h.is_nan() && fg.head_move_force > 0.0 && !backwards {
             let x = if hd == main { bottom.x + limp } else { hp.x };
@@ -556,7 +555,8 @@ fn walk(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, anim: &mut Animator) 
     if !fg.tail_angle.is_nan() {
         for i in tail_limbs(rd, false) {
             let target = mu + fg.tail_angle * dir;
-            rotate(cx.solver, rd.limbs[i].body, target, fg.tail_torque, true);
+            let k = fg.tail_torque;
+            rotate_no_wrap(cx, rd.limbs[i].body, target, main_pose.angle, k);
         }
     }
     // 11. Cycle from the main limb's velocity.
@@ -620,7 +620,8 @@ fn walk(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, anim: &mut Animator) 
                 };
                 let body = l.body;
                 if let Some(&(_, a)) = fg.foot_angles.iter().find(|(id, _)| *id as usize == i) {
-                    rotate(cx.solver, body, mu + a * dir, common.foot_torque, true);
+                    let target = mu + a * dir;
+                    rotate_no_wrap(cx, body, target, main_pose.angle, common.foot_torque);
                 }
                 if event {
                     step_event(cx, ch, i, false);
@@ -707,7 +708,11 @@ fn flip_state(cx: &mut Cx<'_>, rd: &mut Ragdoll, anim: &mut Animator) {
     let backwards = anim.moving_backwards(false, rd);
     if anim.flip_timer > delay && anim.flip_cooldown <= 0.0 && ((fast && horizontal) || backwards) {
         // Mirror on land, or with swim params that mirror.
-        flip_fish(cx, rd, swim, !swim || mirror);
+        let lerp = anim.params(anim.swim_type(rd)).is_none_or(
+            |p| !matches!(&p.detail, AnimationDetail::FishSwim(_, f) if !f.mirror_lerp),
+        );
+        let mirror = !swim || mirror;
+        flip_fish(cx, rd, swim, mirror, lerp);
         anim.flip_timer = 0.0;
         anim.flip_cooldown = cooldown;
     }
@@ -720,13 +725,15 @@ fn horizontal_sheet(orientation: f32) -> bool {
 }
 
 /// The flip itself and the mirror (§16.6).
-fn flip_fish(cx: &mut Cx<'_>, rd: &mut Ragdoll, swim: bool, mirror: bool) {
+/// `glide`: the drawn body follows softly.
+fn flip_fish(cx: &mut Cx<'_>, rd: &mut Ragdoll, swim: bool, mirror: bool, glide: bool) {
     rd.flip(cx.solver);
     let horizontal = horizontal_sheet(rd.params.spritesheet_orientation);
     let dir = rd.dir;
     if horizontal && swim {
         for l in &mut rd.limbs {
-            if l.severed || !l.mirrors {
+            // Legs mirror, but turn only with their own `flip`.
+            if l.severed || !l.flips {
                 continue;
             }
             let p = pose(cx.solver, l.body);
@@ -742,8 +749,7 @@ fn flip_fish(cx: &mut Cx<'_>, rd: &mut Ragdoll, swim: bool, mirror: bool) {
     if !mirror {
         return;
     }
-    // Mirror about the centre of mass. `mirrorlerp` only smooths the drawn
-    // bodies; both paths place the bodies the same way here.
+    // Mirror about the centre of mass.
     let centre = rd.center_of_mass(cx.solver);
     let mask = placement_mask(true);
     for i in 0..rd.limbs.len() {
@@ -762,7 +768,15 @@ fn flip_fish(cx: &mut Cx<'_>, rd: &mut Ragdoll, swim: bool, mirror: bool) {
             p.angle
         };
         let position = Vec2::new(2.0 * centre.x - p.position.x, p.position.y);
-        place_limb(cx.solver, &mut rd.limbs[i], centre, position, angle, mask);
+        let l = &mut rd.limbs[i];
+        if glide {
+            let target = reachable(cx.solver, centre, position, mask);
+            set_pose(cx.solver, l.body, &mut l.prev, target, angle);
+            l.glide.start(p, l.prev);
+        } else {
+            place_limb(cx.solver, l, centre, position, angle, mask);
+        }
+        l.glide.factor = Some(0.8);
     }
 }
 
@@ -835,14 +849,6 @@ fn death_wiggle(cx: &mut Cx<'_>, rd: &Ragdoll, anim: &mut Animator) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn leg_penalty_adds_the_running_sum_twice() {
-        assert_eq!(leg_penalty(&[0.0, 0.0]), 0.0);
-        // 0.2 → 0.1; then 0.1 + clamp(0.1 + 0.1) = 0.3.
-        assert!((leg_penalty(&[0.2, 0.2]) - 0.3).abs() < 1e-6);
-        assert_eq!(leg_penalty(&[1.0, 1.0]), 1.0);
-    }
 
     #[test]
     fn horizontal_sheets_use_255_not_225() {

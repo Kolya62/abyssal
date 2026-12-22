@@ -5,7 +5,9 @@
 //! §6): one world frame drawn offscreen by fresh renderers with different
 //! [`TextureOptions`], compared pixel by pixel.
 
-use super::{TextureOptions, WorldFrame, WorldRenderer};
+use std::time::{Duration, Instant};
+
+use super::{ImageQuality, TextureOptions, WorldFrame, WorldRenderer};
 use crate::{CaptureError, GpuContext};
 
 /// Draws `frame` into a new offscreen target of `format` and `size` with a
@@ -31,6 +33,58 @@ pub fn render_offscreen_sequence(
     frames: &[&WorldFrame],
     size: (u32, u32),
 ) -> Result<Vec<Vec<u8>>, CaptureError> {
+    render_offscreen_as(gpu, format, options, ImageQuality::default(), frames, size)
+}
+
+/// As [`render_offscreen_sequence`] with an image quality.
+pub fn render_offscreen_as(
+    gpu: &GpuContext,
+    format: wgpu::TextureFormat,
+    options: TextureOptions,
+    quality: ImageQuality,
+    frames: &[&WorldFrame],
+    size: (u32, u32),
+) -> Result<Vec<Vec<u8>>, CaptureError> {
+    let mut images = Vec::with_capacity(frames.len());
+    render_each(gpu, format, options, quality, frames, size, |image| {
+        images.push(image);
+    })?;
+    Ok(images)
+}
+
+/// Draws one frame again and again: `warm` times until its textures are
+/// loaded, then `measured` times. Returns the last picture and the time of
+/// every measured frame, read-back (so the GPU's work) included.
+pub fn time_offscreen(
+    gpu: &GpuContext,
+    format: wgpu::TextureFormat,
+    options: TextureOptions,
+    quality: ImageQuality,
+    frame: &WorldFrame,
+    size: (u32, u32),
+    (warm, measured): (usize, usize),
+) -> Result<(Vec<u8>, Vec<Duration>), CaptureError> {
+    let frames = vec![frame; warm + measured];
+    let mut last = Vec::new();
+    let mut times = Vec::with_capacity(frames.len());
+    let mut started = Instant::now();
+    render_each(gpu, format, options, quality, &frames, size, |image| {
+        times.push(started.elapsed());
+        last = image;
+        started = Instant::now();
+    })?;
+    Ok((last, times.split_off(warm.min(times.len()))))
+}
+
+fn render_each(
+    gpu: &GpuContext,
+    format: wgpu::TextureFormat,
+    options: TextureOptions,
+    quality: ImageQuality,
+    frames: &[&WorldFrame],
+    size: (u32, u32),
+    mut done: impl FnMut(Vec<u8>),
+) -> Result<(), CaptureError> {
     let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("render check"),
         size: wgpu::Extent3d {
@@ -47,7 +101,7 @@ pub fn render_offscreen_sequence(
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let mut renderer = WorldRenderer::with_textures(gpu, format, options);
-    let mut images = Vec::with_capacity(frames.len());
+    renderer.set_quality(quality);
     for frame in frames {
         let mut encoder = gpu
             .device
@@ -56,9 +110,9 @@ pub fn render_offscreen_sequence(
             });
         renderer.render(gpu, &mut encoder, frame, &view, size);
         gpu.queue.submit([encoder.finish()]);
-        images.push(crate::read_rgba(gpu, &target)?);
+        done(crate::read_rgba(gpu, &target)?);
     }
-    Ok(images)
+    Ok(())
 }
 
 /// How two images of the same size differ.

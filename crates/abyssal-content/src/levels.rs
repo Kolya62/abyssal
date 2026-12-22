@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use abyssal_xml::{Element, color, values};
 
 use crate::prefabs::sprite::{Resolve, SpriteDef, TextureContext, parse_sprite};
+use crate::round_sound::{RoundSound, parse_round_sound};
 
 /// Default `AmbientLightColor` (`world-rendering.md` §3.5).
 pub const DEFAULT_AMBIENT: [u8; 4] = [27, 30, 36, 255];
@@ -26,9 +27,9 @@ pub const DEFAULT_BACKGROUND: [u8; 4] = [20, 40, 50, 255];
 pub const DEFAULT_BACKGROUND_TEXTURE: [u8; 4] = [20, 40, 50, 255];
 /// Default `WaterParticleColor`.
 pub const DEFAULT_WATER_PARTICLE_COLOR: [u8; 4] = [255, 255, 255, 255];
-/// Default `WaterParticleVelocity` (UNVERIFIED, `world-rendering.md` §3.5:
-/// the value every vanilla entry that writes it uses, except the
-/// hydrothermal and end-zone ones).
+/// Smallest `WaterParticleScale` (`level-rendering.md` §2.1).
+const MIN_WATER_PARTICLE_SCALE: f32 = 0.01;
+/// Default `WaterParticleVelocity`.
 pub const DEFAULT_WATER_PARTICLE_VELOCITY: [f32; 2] = [0.0, 10.0];
 
 /// One level generation entry.
@@ -60,6 +61,23 @@ pub struct LevelParams {
     pub wall: Option<SpriteDef>,
     /// `<WallEdge>` sprite (level wall edge texture).
     pub wall_edge: Option<SpriteDef>,
+    /// `<DestructibleWall>` sprite (ice chunks and spires,
+    /// `level-rendering.md` §7.4).
+    pub destructible_wall: Option<SpriteDef>,
+    /// `<DestructibleWallEdge>` sprite.
+    pub destructible_wall_edge: Option<SpriteDef>,
+    /// `<WallDestroyed>` sprite (the damage overlay).
+    pub wall_destroyed: Option<SpriteDef>,
+    /// `FlashInterval` (min, max seconds; no flashes unless max > 0,
+    /// `level-rendering.md` §10).
+    pub flash_interval: [f32; 2],
+    /// `FlashColor`.
+    pub flash_color: [u8; 4],
+    /// `<FlashSound>`.
+    pub flash_sound: Option<RoundSound>,
+    /// `PlayNoiseLoopInOutpostLevel`: the biome's noise loop also plays at
+    /// an outpost (`world-audio.md` §14.2).
+    pub noise_loop_in_outpost: bool,
 }
 
 /// The wall sprites of one cave parameter set (`level-generation.md`
@@ -128,6 +146,14 @@ impl LevelParams {
         let water_particles = sprite("WaterParticles");
         let wall = sprite("Wall");
         let wall_edge = sprite("WallEdge");
+        let destructible_wall = sprite("DestructibleWall");
+        let destructible_wall_edge = sprite("DestructibleWallEdge");
+        let wall_destroyed = sprite("WallDestroyed");
+        let flash_sound = el
+            .children
+            .iter()
+            .find(|c| c.is("flashsound"))
+            .and_then(|c| parse_round_sound(c, ctx.resolve, errors));
         Self {
             biomes,
             ambient: colour("ambientlightcolor", DEFAULT_AMBIENT),
@@ -137,7 +163,8 @@ impl LevelParams {
             water_particle_scale: el
                 .attr("waterparticlescale")
                 .and_then(|v| values::parse_f32(v.trim()).ok())
-                .unwrap_or(1.0),
+                .unwrap_or(1.0)
+                .max(MIN_WATER_PARTICLE_SCALE),
             water_particle_velocity: el
                 .attr("waterparticlevelocity")
                 .map(|v| values::parse_vec2(v).unwrap_or([0.0; 2]))
@@ -147,6 +174,18 @@ impl LevelParams {
             water_particles,
             wall,
             wall_edge,
+            destructible_wall,
+            destructible_wall_edge,
+            wall_destroyed,
+            flash_interval: el
+                .attr("flashinterval")
+                .and_then(|v| values::parse_vec2(v).ok())
+                .unwrap_or([0.0; 2]),
+            flash_color: colour("flashcolor", [0; 4]),
+            flash_sound,
+            noise_loop_in_outpost: el
+                .attr("playnoiseloopinoutpostlevel")
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
             identifier,
         }
     }

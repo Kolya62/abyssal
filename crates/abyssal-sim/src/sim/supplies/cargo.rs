@@ -8,15 +8,17 @@
 //! as docs/specs/initial-supplies.md §5.3.
 
 use abyssal_core::random::range_i32;
-use bevy_ecs::prelude::{Entity, World};
+use bevy_ecs::prelude::{Entity, Resource, World};
 
-use super::placement::{create, item_loaded, item_world_position, make_loose};
+use super::placement::{create, item_loaded, make_loose};
 use super::start_items::{CargoPoints, SpawnPoint, cargo_crate, cargo_position};
 use super::{SupplyLibrary, gid};
 use crate::EntityId;
+use crate::sim::characters::Ragdoll;
 use crate::sim::interaction::ItemInteract;
-use crate::sim::inventory::{Inventories, PutOptions, with_world_inventories};
-use crate::sim::{EntityOrder, GameId, Simulation, SubIndex, Unsynced};
+use crate::sim::inventory::{Inventories, Owner, PutOptions, with_world_inventories};
+use crate::sim::water::HullState;
+use crate::sim::{EntityIndex, EntityOrder, GameId, Simulation, Unsynced};
 
 /// What a cargo delivery did.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -25,6 +27,8 @@ pub struct CargoDelivery {
     pub room: Option<EntityId>,
     /// Created items and crates in creation order.
     pub created: Vec<EntityId>,
+    /// The bought items: index of their line, item.
+    pub bought: Vec<(usize, EntityId)>,
     /// Some line was delivered with a quantity > 0 (the notification,
     /// §5.6 step 4).
     pub notify: bool,
@@ -100,31 +104,64 @@ fn cargo_rooms(world: &World, sub: usize) -> Vec<Entity> {
     out
 }
 
-/// Step 5: reusable crates in the cargo rooms.
-fn reusable_crates(world: &World, sub: usize, rooms: &[Entity]) -> Vec<EntityId> {
+/// Step 5: reusable crates in the cargo rooms, those on shelves included:
+/// an item is in the room its outermost container is in.
+fn reusable_crates(world: &World, subs: &[usize], rooms: &[Entity]) -> Vec<EntityId> {
     let tag = |e: Entity, t: &str| crate::sim::ai::items::has_tag(world, e, t);
-    let store = world.resource::<Inventories>();
+    let index = world.resource::<EntityIndex>();
     world
         .resource::<EntityOrder>()
         .items
         .iter()
         .copied()
-        .filter(|&e| world.get::<SubIndex>(e).map(|s| s.0) == Some(sub))
         .filter(|&e| tag(e, "crate") && !tag(e, "cargomission"))
         .filter(|&e| {
             !world
                 .get::<ItemInteract>(e)
-                .is_some_and(|i| i.non_interactable || i.hidden)
+                .is_some_and(|i| i.non_interactable || i.non_player_team_interactable || i.hidden)
         })
         .filter_map(|e| {
             let id = world.get::<GameId>(e)?.0;
-            if store.parent(id).is_some() {
-                return None;
-            }
-            let h = crate::sim::effects::target::hull_at(world, item_world_position(world, e))?;
-            rooms.contains(&h).then_some(id)
+            let root = index.get(outermost(world, id))?;
+            let hull = if world.get::<Ragdoll>(root).is_some() {
+                world.get::<Ragdoll>(root)?.hull?
+            } else {
+                crate::sim::effects::target::item_hull(world, root)?
+            };
+            let sub = world.get::<HullState>(hull)?.sub;
+            (subs.contains(&sub) && rooms.contains(&hull)).then_some(id)
         })
         .collect()
+}
+
+/// The container or character that holds `item`, at the end of the chain;
+/// `item` itself when it is in no inventory.
+fn outermost(world: &World, item: EntityId) -> EntityId {
+    let store = world.resource::<Inventories>();
+    let mut current = item;
+    for _ in 0..64 {
+        match store.parent(current).and_then(|p| store.get(p)) {
+            Some(inv) => match inv.owner {
+                Owner::Item { item, .. } => current = item,
+                Owner::Character(c) => return c,
+            },
+            None => break,
+        }
+    }
+    current
+}
+
+/// The submarine and those of its type docked to it.
+fn delivery_subs(world: &World, sub: usize) -> Vec<usize> {
+    let connected = world
+        .get_resource::<crate::sim::docking::DockedSubs>()
+        .map_or_else(|| vec![sub], |d| d.connected(sub));
+    let Some(subs) = world.get_resource::<super::SupplySubs>() else {
+        return connected;
+    };
+    let kind = |s: usize| subs.0.get(s).map(|x| x.sub_type);
+    let same = connected.into_iter().filter(|&s| kind(s) == kind(sub));
+    same.collect()
 }
 
 /// Delivers purchased lines (prefab identifier, quantity) to `sub`
@@ -149,13 +186,14 @@ pub(super) fn deliver(world: &mut World, sub: usize, lines: &[(String, i32)]) ->
     };
     out.room = world.get::<GameId>(room).map(|g| g.0);
     out.notify = lines.iter().any(|(_, q)| *q > 0);
-    let mut rooms = cargo_rooms(world, sub);
+    let subs = delivery_subs(world, sub);
+    let mut rooms: Vec<Entity> = subs.iter().flat_map(|&s| cargo_rooms(world, s)).collect();
     if !rooms.contains(&room) {
         rooms.push(room);
     }
-    let mut crates = reusable_crates(world, sub, &rooms);
+    let mut crates = reusable_crates(world, &subs, &rooms);
     let spawn = SpawnPoint::Hull(room, point);
-    for (identifier, quantity) in lines {
+    for (line, (identifier, quantity)) in lines.iter().enumerate() {
         let Some(prefab) = world.resource::<SupplyLibrary>().find(identifier) else {
             let m = format!("cargo: unknown item \"{identifier}\"");
             tracing::warn!("{m}");
@@ -171,6 +209,7 @@ pub(super) fn deliver(world: &mut World, sub: usize, lines: &[(String, i32)]) ->
             };
             let Some(id) = gid(world, e) else { continue };
             out.created.push(id);
+            out.bought.push((line, id));
             item_loaded(world, id);
             let target = cargo_crate(world, id, sub, spawn, &mut crates, &mut out.created);
             let put = target.is_some_and(|inv| {
@@ -182,15 +221,46 @@ pub(super) fn deliver(world: &mut World, sub: usize, lines: &[(String, i32)]) ->
             if !put {
                 make_loose(world, id);
             }
+            // The crate, or the thing itself without one.
+            let shown = target
+                .filter(|_| put)
+                .and_then(|inv| world.resource::<Inventories>().get(inv)?.owner_item())
+                .unwrap_or(id);
+            let mut marks = world.get_resource_or_insert_with(CargoMarks::default);
+            if !marks.0.contains(&shown) {
+                marks.0.push(shown);
+            }
         }
     }
     out
 }
 
+/// Delivered goods that show an icon until somebody takes them (`npc-
+/// interactions.md` §6.6).
+#[derive(Resource, Debug, Default)]
+struct CargoMarks(Vec<EntityId>);
+
+/// Somebody has taken an item: it needs no icon any more.
+pub(crate) fn taken(world: &mut World, item: EntityId) {
+    if let Some(mut m) = world.get_resource_mut::<CargoMarks>()
+        && m.0.contains(&item)
+    {
+        m.0.retain(|&i| i != item);
+    }
+}
+
 impl Simulation {
+    /// Delivered goods (their crates) nobody has picked up yet.
+    pub fn waiting_cargo(&self) -> &[EntityId] {
+        self.world()
+            .get_resource::<CargoMarks>()
+            .map_or(&[], |m| m.0.as_slice())
+    }
+
     /// Delivers store purchases to a submarine's cargo room
-    /// (`store.md` §5.6). The `Cargo` interaction icon and the ID card
-    /// initialisation of buyers are hooks.
+    /// (`store.md` §5.6). Bought ID
+    /// cards become their buyers' with
+    /// [`Simulation::initialize_bought_card`].
     pub fn deliver_cargo(&mut self, sub: usize, lines: &[(String, i32)]) -> CargoDelivery {
         deliver(self.world_mut(), sub, lines)
     }

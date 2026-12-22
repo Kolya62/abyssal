@@ -14,6 +14,9 @@ use abyssal_xml::{Element, color, values};
 
 use super::ragdoll::{LimbParams, LimbType, RagdollParams};
 use super::read::XmlEnum;
+use crate::prefabs::decorative::parse_decorative;
+use crate::prefabs::{DecorativeSprite, TextureContext};
+use crate::status_effects::{Comparison, LogicOp, conditional::parse_conditional};
 
 fn f32_attr(el: &Element, name: &str, default: f32) -> f32 {
     el.attr(name)
@@ -154,8 +157,18 @@ pub enum DeformKind {
     },
     /// Bends with the limb's joints.
     JointBend,
-    /// Reacts to triggerers (stays zero on limbs, §6.8).
-    Positional,
+    /// Reacts to triggerers (stays zero on limbs, §6.8;
+    /// `level-objects.md` §6.3).
+    Positional {
+        /// `falloff`: how much less the far points move (0–1).
+        falloff: f32,
+        /// `maxdeformation` (1 = the sprite's size).
+        max: f32,
+        /// `reactionspeed`.
+        reaction: f32,
+        /// `recoverspeed`.
+        recover: f32,
+    },
 }
 
 /// One `<spritedeformation>`.
@@ -188,7 +201,7 @@ pub struct DeformParams {
 
 impl DeformParams {
     /// Reads a deformation; `None` (with an error) for unknown types.
-    fn read(el: &Element, errors: &mut Vec<String>) -> Option<Self> {
+    pub(crate) fn read(el: &Element, errors: &mut Vec<String>) -> Option<Self> {
         let type_name = el
             .attr("type")
             .or_else(|| el.attr("typename"))
@@ -221,7 +234,12 @@ impl DeformParams {
                 change_speed: f32_attr(el, "changespeed", 0.0),
             },
             "bendjoint" | "jointbend" => DeformKind::JointBend,
-            "reacttotriggerers" => DeformKind::Positional,
+            "reacttotriggerers" => DeformKind::Positional {
+                falloff: f32_attr(el, "falloff", 0.0),
+                max: f32_attr(el, "maxdeformation", 1.0),
+                reaction: f32_attr(el, "reactionspeed", 10.0),
+                recover: f32_attr(el, "recoverspeed", 0.05),
+            },
             other => {
                 errors.push(format!("unknown sprite deformation type \"{other}\""));
                 return None;
@@ -272,8 +290,7 @@ pub struct DeformableSprite {
     pub deformations: Vec<DeformParams>,
 }
 
-/// A `<conditionalsprite>` (§4.1). Its conditions are evaluated by the
-/// client once conditionals exist; until then it counts as inactive.
+/// A `<conditionalsprite>` (§4.1).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConditionalSprite {
     /// `exclusive`.
@@ -282,6 +299,130 @@ pub struct ConditionalSprite {
     pub sprite: Option<LimbSprite>,
     /// The deformable sprite child.
     pub deformable: Option<DeformableSprite>,
+    /// `<conditional>` children: when it shows.
+    pub conditionals: Vec<Comparison>,
+    /// How they combine (`comparison`).
+    pub logic: LogicOp,
+    /// `target="character"`: they are checked on the character instead of
+    /// the limb.
+    pub on_character: bool,
+}
+
+/// A `<decorativesprite>` of a limb (§5.8).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LimbDecoration {
+    /// Texture, source rectangle, origin and colours.
+    pub look: LimbSprite,
+    /// Animation and conditions; its own texture is not resolved.
+    pub motion: DecorativeSprite,
+}
+
+/// The light texture used when an element names none.
+const DEFAULT_LIGHT_TEXTURE: &str = "Content/Lights/pointlight_bright.png";
+
+/// A `<lightsource>` of a limb (§7).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LimbLight {
+    /// Range in world units.
+    pub range: f32,
+    /// Colour; a random limb colour replaces its RGB.
+    pub color: [u8; 4],
+    /// `castshadows`.
+    pub cast_shadows: bool,
+    /// Flicker amount and speed.
+    pub flicker: [f32; 2],
+    /// Pulse frequency (Hz) and amount.
+    pub pulse: [f32; 2],
+    /// Blink frequency (Hz).
+    pub blink: f32,
+    /// Offset of the glow sprite's pivot in texels, turned by `rotation`.
+    pub offset: [f32; 2],
+    /// Fixed extra rotation (radians).
+    pub rotation: f32,
+    /// The glow sprite.
+    pub sprite: Option<LimbSprite>,
+    /// The glow sprite bent like the limb; its mesh cells in x and y.
+    pub deformable: Option<(LimbSprite, [usize; 2])>,
+    /// The glow sprites' own alpha instead of the colour's.
+    pub sprite_alpha: Option<f32>,
+    /// Light texture (content path) and origin instead of the default.
+    pub texture: Option<(String, [f32; 2])>,
+    /// Lit only while these hold, combined by `logic`.
+    pub conditionals: Vec<Comparison>,
+    /// How the conditionals combine (`comparison`).
+    pub logic: LogicOp,
+    /// The conditionals look at the character (`target="character"`)
+    /// instead of the limb.
+    pub on_character: bool,
+}
+
+impl LimbLight {
+    fn read(el: &Element, errors: &mut Vec<String>) -> Self {
+        let path = |c: &Element| c.attr("texture").unwrap_or("").trim().to_owned();
+        let mut out = Self {
+            range: f32_attr(el, "range", 100.0).clamp(0.0, 4096.0),
+            color: color_attr(el, "color", [255; 4]),
+            cast_shadows: bool_attr(el, "castshadows", true),
+            flicker: [
+                f32_attr(el, "flicker", 0.0).clamp(0.0, 1.0),
+                f32_attr(el, "flickerspeed", 1.0),
+            ],
+            pulse: [
+                f32_attr(el, "pulsefrequency", 0.0).clamp(0.0, 60.0),
+                f32_attr(el, "pulseamount", 0.0).clamp(0.0, 1.0),
+            ],
+            blink: f32_attr(el, "blinkfrequency", 0.0).clamp(0.0, 60.0),
+            offset: vec2_attr(el, "offset").unwrap_or([0.0; 2]),
+            rotation: f32_attr(el, "rotation", 0.0).to_radians(),
+            sprite: None,
+            deformable: None,
+            sprite_alpha: None,
+            texture: None,
+            conditionals: Vec::new(),
+            logic: LogicOp::parse(el.attr("comparison").unwrap_or(""), LogicOp::And),
+            on_character: el
+                .attr("target")
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case("character")),
+        };
+        for c in &el.children {
+            let alpha = Some(f32_attr(c, "alpha", -1.0)).filter(|a| *a >= 0.0);
+            match c.name.to_ascii_lowercase().as_str() {
+                "sprite" | "lightsprite" => {
+                    out.sprite = Some(LimbSprite::read(c, path(c), 1.0));
+                    out.sprite_alpha = alpha.or(out.sprite_alpha);
+                }
+                "deformablesprite" => {
+                    let cells = vec2_attr(c, "subdivisions")
+                        .or_else(|| vec2_attr(c, "resolution"))
+                        .unwrap_or([1.0; 2])
+                        .map(|n| (n as usize).max(1));
+                    out.deformable = Some((LimbSprite::read(c, path(c), 1.0), cells));
+                    out.sprite_alpha = alpha.or(out.sprite_alpha);
+                }
+                "lighttexture" => {
+                    let texture = Some(path(c)).filter(|p| !p.is_empty());
+                    out.texture = Some((
+                        texture.unwrap_or_else(|| DEFAULT_LIGHT_TEXTURE.to_owned()),
+                        vec2_attr(c, "origin").unwrap_or([0.5; 2]),
+                    ));
+                }
+                "conditional" => out.conditionals.extend(parse_conditional(c, errors)),
+                _ => {}
+            }
+        }
+        out
+    }
+}
+
+/// The light textures the limbs of `ragdoll` name (content paths).
+pub fn light_textures(ragdoll: &RagdollParams) -> impl Iterator<Item = String> + '_ {
+    ragdoll
+        .limbs
+        .iter()
+        .flat_map(|l| l.element.children.iter())
+        .filter(|c| c.is("lightsource"))
+        .filter_map(|c| LimbLight::read(c, &mut Vec::new()).texture)
+        .map(|(path, _)| path)
 }
 
 /// Everything about a limb's looks (§4.1, §5).
@@ -297,14 +438,16 @@ pub struct LimbAppearance {
     pub damaged: Option<LimbSprite>,
     /// `<conditionalsprite>` elements in document order.
     pub conditionals: Vec<ConditionalSprite>,
+    /// `<decorativesprite>` elements in document order (§5.8).
+    pub decorations: Vec<LimbDecoration>,
     /// `<randomcolor colors>` choices.
     pub random_colors: Vec<[u8; 4]>,
     /// `<tintmask texture>`.
     pub tint_mask: Option<String>,
     /// `<huskmask texture>`.
     pub husk_mask: Option<String>,
-    /// Number of `<lightsource>` children (limb lights are a hook, §7).
-    pub lights: usize,
+    /// `<lightsource>` elements in document order (§7).
+    pub lights: Vec<LimbLight>,
     /// `mirrorhorizontally`.
     pub mirror_horizontally: bool,
     /// `mirrorvertically`.
@@ -414,8 +557,17 @@ impl LimbAppearance {
                         exclusive: bool_attr(c, "exclusive", false),
                         sprite: None,
                         deformable: None,
+                        conditionals: Vec::new(),
+                        logic: LogicOp::parse(c.attr("comparison").unwrap_or(""), LogicOp::And),
+                        on_character: c
+                            .attr("target")
+                            .is_some_and(|t| t.trim().eq_ignore_ascii_case("character")),
                     };
                     for s in &c.children {
+                        if s.is("conditional") {
+                            cond.conditionals.extend(parse_conditional(s, errors));
+                            continue;
+                        }
                         let Some(texture) = child_texture(s) else {
                             if s.is("sprite") || s.is("deformablesprite") {
                                 errors.push(format!(
@@ -433,6 +585,17 @@ impl LimbAppearance {
                     }
                     out.conditionals.push(cond);
                 }
+                "decorativesprite" => {
+                    let texture = own(c).unwrap_or_else(|| fallback_texture.to_owned());
+                    let unresolved = TextureContext {
+                        folder: "",
+                        resolve: &|_: &str| None,
+                    };
+                    out.decorations.push(LimbDecoration {
+                        look: LimbSprite::read(c, texture, scale),
+                        motion: parse_decorative(c, unresolved),
+                    });
+                }
                 "randomcolor" => {
                     out.random_colors = c
                         .attr("colors")
@@ -445,7 +608,7 @@ impl LimbAppearance {
                 }
                 "tintmask" => out.tint_mask = own(c),
                 "huskmask" => out.husk_mask = own(c),
-                "lightsource" => out.lights += 1,
+                "lightsource" => out.lights.push(LimbLight::read(c, errors)),
                 _ => {}
             }
         }
@@ -890,6 +1053,55 @@ mod tests {
         <randomcolor colors="255,0,0,255;0,255,0,255"/>
       </limb>
     </Ragdoll>"#;
+
+    #[test]
+    fn limb_lights() {
+        const XML: &str = r#"<Ragdoll texture="a.png">
+          <limb id="0" type="Torso">
+            <sprite sourcerect="0,0,8,8"/>
+            <lightsource range="150" color="255,0,0,100" castshadows="false" flicker="0.5"
+                flickerspeed="2" rotation="180" offset="3,4" target="Character" comparison="Or">
+              <lightsprite texture="glow.png" sourcerect="1,2,3,4" alpha="0.6"/>
+              <lighttexture texture="cone.png" origin="0,0.5"/>
+              <conditional HealthPercentage="gt 30"/>
+            </lightsource>
+            <lightsource color="255,255,255,0" range="0">
+              <deformablesprite texture="b.png" subdivisions="4,2"/>
+              <lighttexture/>
+            </lightsource>
+          </limb>
+        </Ragdoll>"#;
+        let mut errors = Vec::new();
+        let rd = RagdollParams::read(&Document::parse(XML).unwrap().root, &mut errors);
+        let ch = Document::parse("<Character/>").unwrap().root;
+        let app = RagdollAppearance::read(&ch, &rd, None);
+        assert!(app.errors.is_empty(), "{:?}", app.errors);
+        let [a, b] = app.limbs[0].lights.as_slice() else {
+            panic!("two lights");
+        };
+        assert_eq!(
+            (a.range, a.color, a.cast_shadows),
+            (150.0, [255, 0, 0, 100], false)
+        );
+        assert_eq!((a.flicker, a.offset), ([0.5, 2.0], [3.0, 4.0]));
+        assert!((a.rotation - std::f32::consts::PI).abs() < 1e-6);
+        let glow = a.sprite.as_ref().unwrap();
+        assert_eq!(
+            (glow.texture.as_str(), glow.source),
+            ("glow.png", [1.0, 2.0, 3.0, 4.0])
+        );
+        assert_eq!(a.sprite_alpha, Some(0.6));
+        assert_eq!(a.texture, Some(("cone.png".to_owned(), [0.0, 0.5])));
+        assert_eq!(
+            (a.conditionals.len(), a.logic, a.on_character),
+            (1, LogicOp::Or, true)
+        );
+        assert_eq!(b.deformable.as_ref().map(|d| d.1), Some([4, 2]));
+        assert_eq!(b.sprite_alpha, None);
+        // A light texture without a file is the default one.
+        assert_eq!(b.texture.as_ref().unwrap().0, DEFAULT_LIGHT_TEXTURE);
+        assert_eq!(light_textures(&rd).count(), 2);
+    }
 
     #[test]
     fn limb_sprites_and_deformations() {

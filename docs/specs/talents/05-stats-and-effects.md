@@ -131,7 +131,7 @@ saved values (`includeSaved` off) — other types see saved values through the g
 | `DeconstructorSpeedMultiplier` | % | `fabricators.md` |
 | `IncreaseFabricationQuality` | flat, **saved id** (item tags and identifier) | fabricator quality (`fabricators.md`) |
 | `FabricationSpeed` | %, saved per item tag | `fabricators.md` |
-| `GeneticMaterialRefineBonus`, `GeneticMaterialTaintedProbabilityReductionOnCombine` | flat / % | genetic material (not specified yet) |
+| `GeneticMaterialRefineBonus`, `GeneticMaterialTaintedProbabilityReductionOnCombine` | flat / % | `genetics.md` §3 |
 | `SkillGainSpeed`, `ExtraLevelGain`, `HelmSkillGainSpeed`, `WeaponsSkillGainSpeed`, `MedicalSkillGainSpeed`, `ElectricalSkillGainSpeed`, `MechanicalSkillGainSpeed` | % / flat | `character-info.md` §4.6 |
 | `ExperienceGainMultiplier` | % | `01` §3.1 |
 | `MissionExperienceGainMultiplier`, `MissionMoneyGainMultiplier` | % (summed over the crew) | `missions.md` §3.3, §6.6 |

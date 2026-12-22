@@ -7,9 +7,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/CampaignEndScreen.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal/src/play/ending.rs"
 source = "reference"
-notes = "No video: slideshow and credits only (docs/specs/round-flow.md; docs/specs/video-playback.md §10, Ending.webm is unused). No video. (spec: docs/specs/video-playback.md §10) (spec: docs/specs/round-flow.md §15)"
+notes = "No video: slideshow and credits only (docs/specs/round-flow.md; docs/specs/video-playback.md §10, Ending.webm is unused). No video. (spec: docs/specs/video-playback.md §10) (spec: docs/specs/round-flow.md §15) Screen parts in crates/abyssal-ui/src/screens/campaign_end.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/CampaignSetupUI/CampaignSetupUI.cs"
@@ -33,7 +34,8 @@ notes = "New Game pages, sub list, preview, crew page (portraits, randomise butt
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/CampaignUI.cs"
 status = "studying"
 source = "reference"
-notes = "Overlay tabs, map tab location panel and mission list, balance element. (spec: docs/specs/campaign-ui/README.md S1–S2, 01-campaign-map.md §7) Campaign interface container, Store tab, balance element. (spec: docs/specs/store.md §9.2–§9.3; other tabs in their specs) Container, tabs and tab selection hooks. (spec: docs/specs/npc-interactions.md §4.3, §5.1)"
+rust = "crates/abyssal-ui/src/screens/campaign_map/"
+notes = "Overlay tabs, map tab location panel and mission list, balance element. (spec: docs/specs/campaign-ui/README.md S1–S2, 01-campaign-map.md §7) Campaign interface container, Store tab, balance element. (spec: docs/specs/store.md §9.2–§9.3; other tabs in their specs) Container, tabs and tab selection hooks. (spec: docs/specs/npc-interactions.md §4.3, §5.1) Abyssal 2026-12-22: the map tab (frames, location panel, mission list, Start button) is implemented; the other tabs are not, except the store."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/CharacterEditor/CharacterEditorScreen.cs"
@@ -54,9 +56,9 @@ status = "todo"
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/CreditsPlayer.cs"
 status = "implemented"
-rust = "crates/abyssal-ui/src/screens/main_menu.rs"
+rust = "crates/abyssal-ui/src/screens/credits.rs"
 source = "reference"
-notes = "Credits.xml loaded with the XML layout loader, scrolling and looping. (spec: docs/specs/main-menu.md)"
+notes = "Credits.xml loaded with the XML layout loader, scrolling and looping. (spec: docs/specs/main-menu.md) Shared by the main menu and the campaign end. (spec: docs/specs/round-flow.md §15)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/EditorImage.cs"
@@ -137,7 +139,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/SlideshowPlayer.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal/src/view/cinematics.rs"
+source = "reference"
+notes = "Slides of the campaign start and end; data in abyssal-content/src/slideshows.rs. (spec: docs/specs/round-flow.md §6.3) The end slideshow: crates/abyssal/src/play/ending.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/SpriteEditorScreen.cs"

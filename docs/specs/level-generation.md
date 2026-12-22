@@ -1866,6 +1866,10 @@ positions of interest, start/end; the start/end outposts; the main sub placed pe
 `abyssal_sim::PhysicsScene::add_level_body` (`abyssal-sim/src/level_bodies.rs`) in
 `Level::bodies` order; runtime walls are `level::runtime::LevelWalls`.
 
+§16.2, §17 (corrected 2026-12-22): every edge of an extra wall is solid and belongs to its cell, as
+the original's wall constructor sets it. Before, floating ice and cave chunks had no edge strips
+and gave no sonar echo. §24.2 hits and fragments reach the client as `LevelWallEvent`s.
+
 Implemented: §2.1 level data (connection, location and `CreateRandom` constructors, crush
 depth; the campaign map uses the same constructor fields and parameter choice; the XML form is
 read and written by `map::save`, `map::LevelData::to_generation_data` resolves it per item 4),
@@ -1894,22 +1898,18 @@ order interleaved with the generated submarines' bodies as the original creates 
 parameter `Height`, `BottomPos`, the campaign's initial depth; real-world depth §25), and the
 §24 runtime walls as the simulation's level-stage hook (`RuntimeWalls`, its own copy of the
 level whose cell translations follow the bodies). The client draws the §19 meshes
-(`abyssal-render/src/level/`, `abyssal/src/view/level.rs`): per batch the solid fill, then the
-inner textured wall, then the edges; then all extra wall triangles, then their edges; textures
-repeat; colours are straight alpha. That order and the blending are Abyssal's choice (needed:
-a level-rendering spec from `LevelRenderer.cs`, which would also cover level objects, the
-background particles and the level's light occluders). Destructible walls use the level's
-`Wall`/`WallEdge` as §19.3 says, although the biome files also define `DestructibleWall` and
-`DestructibleWallEdge` sprites (check in the level-rendering spec).
+(`abyssal-render/src/level/`, `abyssal/src/view/level.rs`): their order,
+textures and blending are those of `level-rendering.md` §7 (status there, §20). Destructible
+walls' mesh vertices are white, the others have the parameter set's `WallColor`.
 
-Not yet: wrecks and the beacon station (§23 step 3, `level-ruins-wrecks.md` §3–§5, §7: the
-resets are made, nothing is placed, so `TopAndBottom` is only right when no beacon is
-wanted), level resources (§23 step 6: the reset is made, no items, so `GenerateItems` is only
-right without resources), outpost power-up, background creatures, map-loaded init, the
-object grid and depth jitter of `level-objects.md` §4.8, nest objects §4.9, crush depths
-(`level-ruins-wrecks.md` §2.2), the component part of the ruin flip in mirrored levels
-(`submarine-format.md` §7.2: only entity rects are mirrored), teams of outposts (§16.4) and the
-location type's `hideentitysubcategories` (item prefabs have no subcategory yet).
+Since 2026-12-22 stage 20 places wrecks and the beacon station (`level-ruins-wrecks.md` §17) and
+stage 22 the level resources (`level-resources.md`, status). Compared over all 36 vanilla
+parameter sets (two seeds each) with the version before, the check values up to `Outposts` and
+`PlaceLevelObjects` are the same; `TopAndBottom` differs exactly where a beacon station is wanted
+(level data, or `ForceBeaconStation` in `endlocationbasic`), `GenerateItems` and `Finish`
+everywhere. No value has been compared with the original game yet.
+
+Not yet: background creatures, map-loaded init, teams of outposts (§16.4).
 
 Tests: unit tests in the module (§29.1 items for parameters, choice, level data, §4, §6.1,
 §6.2, §7, path nodes, jagged line, random chunk, gift wrap, CCW order, segment / line /

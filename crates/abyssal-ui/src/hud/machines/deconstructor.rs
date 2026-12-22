@@ -173,6 +173,8 @@ impl DeconstructorUi {
                 StyleRef::Named("GUITextBlock"),
             );
             ui.set_text_options(i, None, true, None);
+            // Long texts shrink instead of leaving their place.
+            ui.set_auto_scale(i, false, true);
             i
         });
         // Output preview (§9.3).
@@ -210,6 +212,13 @@ impl DeconstructorUi {
     /// Controls that take presses.
     pub fn controls(&self) -> Vec<NodeId> {
         vec![self.button]
+    }
+
+    /// The blocks whose texts change (layout tests).
+    #[cfg(test)]
+    pub(crate) fn texts(&self) -> Vec<(&'static str, NodeId)> {
+        let info = self.info.map(|i| ("info", i));
+        [("button", self.button)].into_iter().chain(info).collect()
     }
 
     /// The input and output holders.
@@ -250,7 +259,7 @@ impl DeconstructorUi {
         for e in &m.preview {
             let f = ui.frame(Some(content), Layout::abs(h, h), StyleRef::None);
             ui.set_fixed_size(f, true);
-            ui.set_tooltip(f, Some(e.tooltip.clone()));
+            ui.set_rich_tooltip(f, Some(e.tooltip.clone()));
             let icon = ui.custom(
                 Some(f),
                 rel(1.0, 1.0)
@@ -324,6 +333,7 @@ impl DeconstructorUi {
     /// Progress overlay (§9.2) and preview icons.
     pub fn draw_overlay(
         &mut self,
+        ui: &Ui,
         list: &mut UiDrawList,
         m: &DeconstructorModel,
         slots: &dyn Fn(InvKey) -> Vec<Rect>,
@@ -332,9 +342,7 @@ impl DeconstructorUi {
             && m.active
         {
             let rects = slots(inv);
-            let green = crate::color::xna_color("Green")
-                .unwrap_or(Color::WHITE)
-                .mul_alpha(0.5);
+            let green = named(ui, "Green", Color::rgba(154, 213, 163, 255)).mul_alpha(0.5);
             let targets: Vec<Rect> = if m.simultaneous {
                 rects
                     .iter()

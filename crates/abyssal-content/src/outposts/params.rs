@@ -230,7 +230,7 @@ impl OutpostGenerationParams {
                 .to_owned(),
             numeric_id: 0,
             is_ruin,
-            is_mission_ready: b(el, "ismissionready", false),
+            is_mission_ready: b(el, "ismissionready", true),
             allowed_location_types: ids(el, "allowedlocationtypes"),
             allowed_game_modes: ids(el, "allowedgamemodes"),
             level_type,
@@ -382,6 +382,7 @@ mod tests {
         .unwrap();
         let mut errors = Vec::new();
         let p = OutpostGenerationParams::parse(&doc.root, false, &mut errors);
+        assert!(p.is_mission_ready, "ruins suit missions unless they say no");
         assert_eq!(errors.len(), 3, "{errors:?}");
         assert_eq!(p.name, "p");
         assert_eq!(p.level_type, None);

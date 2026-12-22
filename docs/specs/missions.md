@@ -737,8 +737,7 @@ Each faction prefab may list `AutomaticMission` elements:
 | `DisallowBetweenOtherFactionOutposts` | false | connection missions: both ends must be owned by the faction |
 
 **Distance** = breadth-first steps over connections from a start location (`campaign-map`
-map distance): 0 for the start itself; a connection matching a connection criterion counts
-at the distance of the location it is reached from.
+map distance): 0 for the start itself.
 
 **Valid for a location L** (level type must be `Outpost`): within the faction-outpost
 distance of L (if limited); distance from the current location to L ≤ max distance from
@@ -748,8 +747,11 @@ current location.
 `DisallowBetweenOtherFactionOutposts`, both ends owned by the faction; if the faction
 distance is limited, at least one end within it; if max distance from current is 0, C
 must be the campaign's current connection (while a connection level is being entered:
-the selected connection); the distance from the current location to C
-(reaching C through either end) ≤ max distance from current.
+the selected connection). Quirk: the original also asks for the distance from the current
+location to C, but its search accepts the current location itself, so that distance is
+always 0 and the test never rejects a connection. A connection mission with a max distance
+from current above 0 therefore appears anywhere between discovered places (corrected
+2026-12-22 from the reference).
 
 **Creating one** for level data with seed S (both entry points use the same generator
 seeding, one fresh `MTRandom(SH(S + decimal(total passed levels)))` per attempt —
@@ -1111,6 +1113,9 @@ Values of `failurecondition` / `wincondition`:
 | `SubmarineIncapacitated` | the reference submarine is incapacitated (below) |
 | `SubmarineNotIncapacitated` | it is not |
 | `OutpostDestroyed` | the start outpost is destroyed (below) |
+
+Combat missions (multiplayer) read `wincondition` with values of their own (`LastManStanding`,
+`KillCount`, `ControlSubmarine`), not these.
 
 **Dead or captured**: no character, removed, not in any submarine, handcuffed (hands
 locked) inside the main submarine, or incapacitated.
@@ -1481,6 +1486,10 @@ state > 0. Disallows bots exploring outside an outpost while state < 1.
   each kind: skip if at its max; while the container has free slots and probably accepts
   the kind's prefab (`inventory.md`): free slots −1, plan (kind, container), stop at the
   kind's max.
+  Quirk: the plan is made again when the mission starts, after the earlier missions have put
+  their crates on the shelves; those crates then count twice (occupied slots and planned
+  crates), so a later cargo mission can start with fewer crates than the map promised (derived
+  2026-12-22 from the reference).
 - Nothing planned → one crate of the first kind, no container.
 - Reward = Σ crate `reward` over the plan. If all crates have the same reward: per-crate
   reward = total / count (integer), times the campaign reward multiplier rounded; else
@@ -1723,6 +1732,11 @@ submarine := main sub if none. Authority:
 2. State: from 0: a non-terrorist dead or removed → 1; then (overriding in the same frame)
    terrorists exist and all are dead → 2. From 2: a non-terrorist dead → 1. 1 is final.
 
+**Escorted** characters (step 6) are treated specially by the AI: the crew's fight-intruders
+objective arrests them instead of killing them, an attack by the player's team counts as one
+from their own team (`ai-human.md` §6.4), a hostile faction does not make them hostile, and they
+report no problems. Two hostile escortees are friends (`ai-human.md` §6.1 step 4).
+
 **Survived** = alive and in a hull of the main sub or of a submarine docked to it.
 **Completion**: the main sub at the end exit, every non-terrorist survived and the VIP (if
 any) survived. **End** (authority): items in an escortee's inventory that it did not spawn
@@ -1957,6 +1971,13 @@ unscanned target in the scanner's submarine within the radius becomes scanned.
 lower it). **Completion**: state ≥ targets. **End**: every scanner item still present is
 removed; reset; failed := not completed. **Sonar**: unscanned target positions (none when all
 scanned). HUD icon targets: unscanned waypoints. **Display**: never.
+
+**The scanner** (`Barotrauma/BarotraumaShared/SharedSource/Items/Components/Scanner.cs`): while it
+hangs on a wall and is in no inventory it counts up to `scanduration` (s); taken off, it starts again
+at 0. Its status effects read the time as `scantimer`. When the time is full, everything unscanned
+within `scanradius` (px) counts as scanned. The progress bar (`progressbar.scanning`) shows with
+`alwaysdisplayprogressbar`, or once an unscanned place is in reach. The sound range of its AI target
+grows while it runs.
 
 ### 7.11 Eliminate targets (alien ruin clear, thalamus)
 
@@ -2578,3 +2599,83 @@ of that type for this reputation's identifier); c < 0 → the same with
 The value at round start is captured for every faction when the campaign game mode starts
 a round (before missions start, §6.2); the round summary keeps its own copy
 (`tab-menu.md` §7.1).
+
+---
+
+## Implementation status (Abyssal, 2026-12-22)
+
+Missions are offered, selected, **played, rewarded and summarised**: every class except combat
+(§7.15, multiplayer only), which starts as `Runtime::Later`, does nothing, is neither completed
+nor failed by itself and stays available.
+
+- §2 prefabs: `crates/abyssal-content/src/missions/` (`prefab.rs` every attribute and shared
+  child as data, the element kept for the class-specific children; `texts.rs` §2.5; `mod.rs`
+  files, overrides, variants, numeric ids).
+  Not done: the consistency check after loading (§2.1, log only), refusing packages with
+  mission errors (reported), the class text variables of mineral and combat missions.
+- §3, §4 `crates/abyssal-world/src/map/missions.rs`: instances, removal, world steps, unlock by
+  identifier, tag and prefab, replacing and blocking, place choice and weights, beacon level data
+  (§7.4, without the forced beacon), path continuation (§3.9). A mission that fails or completes
+  on the map (time limit, §3.6; destination, §3.8) leaves an `Outcome`; the campaign layer runs
+  its steps right after the world steps or the event that caused it. `map/automatic.rs`: §4.6.
+  Not done: the news-crawl notification on unlock (§4.2 "Add").
+- §5.1 selection: `map/selection.rs` (map screen). §5.2 `map/round_list.rs`: the whole list with
+  every extra, beacons and faction attacks included. Extras of a class that cannot be played would
+  be picked (same draws) but left out of the round.
+- §6 `crates/abyssal-world/src/missions/`: `mod.rs` (start after the crew and before the event
+  manager, update, state changes, trigger events, messages §9.3, end, sonar markers), `result.rs`
+  (location type change, experience, money, reputation, data rewards, actions, the summary of
+  §9.4), `texts.rs` (variables, reward and reputation lines), `positions.rs` (Appendix A).
+  Missions end before the summary is built and also on save and quit.
+  §6.8 done: `allowoutpostnpcs`, `forceallowstealing`, `disallowleavinglocation` (end-round
+  button), `blocklocationtypechanges`, `requirecave`, `requireruin`, `unhideentitysubcategories`
+  (items), `OverrideMusic`, sonar markers, name colours, `disallowsaving` (pause menu).
+  `forceoutpostgenerationparameters`, wreck and beacon flags (§6.1, `level_requests`), target HUD
+  icons and the progress bar (`abyssal-ui/src/hud/character/mission_bars.rs`), `Characters` of
+  §6.3 (`people.rs`), §6.5 result conditions for encounters. The reason of a destroyed outpost
+  (§9.4) is not kept: only servers record it, so single player never shows it.
+  Not done: `forcedestructibleoutposts`.
+  Talents change experience, money and reputation (`crates/abyssal-world/src/campaign/talents.rs`).
+- Simulation side: `crates/abyssal-sim/src/sim/missions.rs` (cargo containers and items,
+  creatures held for their wave and enabled by distance, mission humans, team changes).
+- What a class knows of the round: `place.rs` (`Place`). Items of missions in the open level have
+  a body that hangs still until somebody takes them (`Simulation::spawn_level_item`).
+- §7.1 `salvage.rs`: every vanilla prefab, in caves, the abyss, ruins, wrecks and outposts, with
+  containers and their contents, existing items found by tag, interaction, `Characters`.
+- §7.4 `beacon.rs`, §7.5 `nest.rs` (its level objects are added after the level), §7.6
+  `mineral.rs`, §7.7 `outpost.rs`, §7.11 `eliminate.rs`.
+- §7.9 `encounter.rs`: `load` puts the submarine into the round before the level, the class places,
+  crews and runs it; the commander is `ship-command.md`. `ShouldSubmarineStartHidden` with
+  `UnhideSubmarineEncounterAction`, the crew's faction, `ignoreFactionHostility` and the
+  reputation for helping the crew: 2026-12-22. The original reads the faction of a *submarine*
+  only for turrets that shoot at outposts, so the vessel carries none. **Nobody boards yet** (`ship-command.md` §10).
+- §7.10 `scan.rs`, `abyssal-sim/src/sim/scanner.rs`.
+- §7.14 `end.rs`: phases, volleys, the boss's second collider, everything dying after 5 s and the
+  campaign going on after 20 s. The client part (camera, shake, rotation, flashes, collapse,
+  sound, lights of the lids out) is `crates/abyssal/src/view/end_scene.rs`; the reset of the
+  campaign `crates/abyssal-world/src/campaign/ending.rs` (`round-flow.md` §15). The sleeping boss keeps its lids shut:
+  `Simulation::keep_eyes_shut` (`animation.md` §3.8.1), called by `EndScenes::eyes`.
+- §7.2: the server's failure conditions are not evaluated. Creatures are not saved in submarines.
+- §7.3: a pending submarine switch does not exist yet (no submarine sales).
+- §7.8: mental states are not modelled; hostile escortees do not look for weapons beyond the
+  ones the mission gives them. Escape from handcuffs: `ai-objectives.md` §16.
+- §8 save: `missions::instantiate_loaded` and `write`; records of missing prefabs, unknown
+  attributes and children are kept in place, unchanged records are written back byte for byte.
+  Records of older versions without `worldstepssinceunlocked` (seen in a 1.13.4.0 save) get it
+  as −1, appended last, as 1.15.40.0 would write the value.
+- §9.2 start-of-round lines are not shown (`round-flow.md` §6.1). §9.4: the round summary
+  (`abyssal-ui/src/screens/round_summary.rs`; the marks appear one after the other). §9.5: the Mission tab (`view/tab_campaign.rs`) lists the round's missions with the
+  messages shown so far and their display state.
+- §10 sounds: message boxes are silent; reputation and money messages use the UI message sound;
+  terrorists speak through `chat.md`; the end mission's sound comes with that class.
+
+Tests: `cargo test -p abyssal-content --lib missions`, `cargo test -p abyssal-world --lib
+mission`, `--lib round_list`, `cargo test -p abyssal-world --test mission_rounds` (every playable
+class from selection to the reward, the summary and the save; nests, minerals, pirates; synced
+draws) and `--test event_requests`; install (`#[ignore]`): `abyssal-content --test missions_install`,
+`abyssal-world --test missions_install` (New Game: a manager's mission; cargo, monster and
+escort missions played to the reward, a failed escort, prisoners, terrorists), `--test
+mission_classes_install` (vanilla missions of §7.1, §7.4–§7.7, §7.10, §7.11 and §7.14, each won and
+lost or left), `--test missions_pirates_install` (§7.9), `abyssal --bin
+abyssal notice_tests`, `abyssal-world --test map_install
+saved_missions_are_written_back_unchanged` (needs `ABYSSAL_SAVE_DIR`).

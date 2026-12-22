@@ -274,6 +274,16 @@ impl ChatBox {
         (-(l.frame.w as f32) * (1.0 - smooth_step(self.amount))) as i32
     }
 
+    /// Where the toggle button is now: it slides with the box.
+    pub fn toggle_rect(&self, l: &ChatLayout) -> Rect {
+        Rect::new(
+            l.toggle.x + self.slide(l),
+            l.toggle.y,
+            l.toggle.w,
+            l.toggle.h,
+        )
+    }
+
     /// Toggles the box (toggle button, `ChatBox` key, §7.2).
     pub fn toggle(&mut self) {
         self.open = !self.open;
@@ -503,7 +513,7 @@ impl ChatBox {
         if self.amount > 0.0 && frame.contains(input.mouse) {
             *mouse_on = true;
         }
-        let toggle = Rect::new(l.toggle.x + slide, l.toggle.y, l.toggle.w, l.toggle.h);
+        let toggle = self.toggle_rect(l);
         if toggle.contains(input.mouse) {
             *mouse_on = true;
             if input.primary_clicked {

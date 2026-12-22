@@ -195,6 +195,9 @@ to the screen; the pointer is scaled by sin(spread + round spread) × that dista
 crosshair sprite size, clamped to [0.1, 10]; dimmed to 20 % while reloading; drawn only
 when the weapon is in a hand and the camera is not focused elsewhere.
 
+**Charge particles** (`<ParticleEmitterCharge>`): while the weapon winds up or down, every update emits
+them at the barrel with angle 0, size × clamp(charge ÷ `MaxChargeTime`, 0.1, 1) and the emitter's own colour.
+
 ### 3.7 Worked examples
 
 - **Revolver** (spread 0.1°, unskilled 6°, requires weapons 40): skill 40 → degree 0.5 →
@@ -386,7 +389,8 @@ Its secondary use returns false.
   and the hold pose.
 - **Throwing**: angle := wrap₋π..π(angle − 15·dt), hold at the aim position; when the
   angle < 0, **release**:
-  1. direction := unit(cursor − picker) in world space (straight up if undefined);
+  1. direction := unit(cursor − the picker's position, i.e. its collider's centre, not the aim
+     source) in world space (straight up if undefined);
      **[server]** log; current thrower := the picker; OnImpact and OnBroken effects get
      the thrower as user; ignored bodies := the thrower's bodies; note the hand the item
      was in.
@@ -603,6 +607,12 @@ original; vanilla always uses the default 2 m). Damage
 modifiers apply to weapon hits (`character-health.md` §5.5.1): armour, penetration
 (attack + launcher, 0 without a target limb), deflection of physical projectiles, and
 severance of the hit limb (`prosthetics.md` §2.1).
+
+Parity audit package S1 (2026-12-22): one hit per character, wall and item in a swing (the filters' hit lists are
+written back after every step), fighting bots pass their team mates (§4.5 step 4), `IgnoreMeleeWeapons`;
+a round search triggers nothing on the magazine (§3.5); throws start from the collider's centre, thrown
+items change spaces, feel the water and explode where they are; charge particles (`view/weapons.rs`).
+Tests: `tests/weapons_parity.rs`.
 
 Not yet (hooks): talents, stats and item quality (their terms are 0), recoil impulse on
 the held weapon (held items have no body), crosshair spread circle and charge particles

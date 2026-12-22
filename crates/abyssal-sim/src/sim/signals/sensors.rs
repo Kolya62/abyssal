@@ -15,10 +15,12 @@ use bevy_ecs::prelude::{Entity, World};
 use super::Signal;
 use super::logic::{BuildCx, DT, Logic, Out, Outs, fresh};
 use crate::sim::characters::{self, Ragdoll, SIM_TO_DISPLAY};
+use crate::sim::effects::target::{item_hull, item_local_position};
+use crate::sim::effects::triggers::item_in_water;
 use crate::sim::fire::HullFires;
 use crate::sim::power::math::{nclamp, parse_serialized_f32};
-use crate::sim::water::{GapState, HullState, SubFrames};
-use crate::sim::{EntityIndex, EntityOrder};
+use crate::sim::water::{GapState, HullState};
+use crate::sim::{EntityIndex, EntityOrder, LocalRect};
 
 // Matches original behaviour: sensor constants of §21–§24.
 const WATER_SWITCH_DELAY: f32 = 1.0;
@@ -82,6 +84,15 @@ impl HullInfo {
         self.water / self.volume * 100.0
     }
 
+    /// The percentage a detector reports: 0 for less than one pixel.
+    fn shown_percentage(&self) -> i32 {
+        if self.water / self.width <= 1.0 {
+            0
+        } else {
+            nclamp(self.water_percentage().ceil(), 0.0, 100.0) as i32
+        }
+    }
+
     fn oxygen_percentage(&self) -> f32 {
         if self.volume <= 0.0 {
             100.0
@@ -94,8 +105,12 @@ impl HullInfo {
 /// World facts a sensor's update reads, gathered by [`gather`].
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Env {
-    /// The sensor's hull (`None` = outside any hull).
+    /// The hull the sensor is in now (`None` = outside any hull).
     pub hull: Option<HullInfo>,
+    /// Water detector: the item's centre is in water, or it is outside.
+    pub submerged: bool,
+    /// Water detector: the bottom of the item's rect (sub-local Y).
+    pub bottom: f32,
     /// Smoke detector: a fire is in range (only when it checks this tick).
     pub fire: Option<bool>,
     /// Motion sensor: motion detected (only when it checks this tick).
@@ -105,10 +120,6 @@ pub struct Env {
 /// Water detector (§22).
 #[derive(Debug, Clone, PartialEq)]
 pub struct WaterDetector {
-    /// Hull at load (items in submarines do not move).
-    pub hull: Option<Entity>,
-    /// Bottom of the item's rect (sub-local Y).
-    pub rect_bottom: f32,
     /// `Output`.
     pub output: String,
     /// `FalseOutput`.
@@ -120,11 +131,8 @@ pub struct WaterDetector {
 }
 
 impl WaterDetector {
-    pub(crate) fn new(cx: &BuildCx<'_>) -> Self {
-        let r = cx.entity.rect;
+    pub(crate) fn new() -> Self {
         Self {
-            hull: cx.hull,
-            rect_bottom: (r.y - r.h) as f32,
             output: "1".into(),
             false_output: "0".into(),
             in_water: false,
@@ -144,11 +152,11 @@ impl WaterDetector {
         if self.switch_delay > 0.0 {
             self.switch_delay -= dt;
         } else {
-            // Outside any hull the item is in the sea (Abyssal assumption
-            // for "counts as in water", item spec).
-            let wet = env
-                .hull
-                .is_none_or(|h| h.water_percentage() > 0.0 && h.surface > self.rect_bottom);
+            // A film of less than one pixel wets nothing but what it covers.
+            let wet = env.submerged
+                || env
+                    .hull
+                    .is_some_and(|h| h.shown_percentage() > 0 && h.surface > env.bottom);
             if wet != self.in_water {
                 self.in_water = wet;
                 self.switch_delay = WATER_SWITCH_DELAY;
@@ -163,26 +171,14 @@ impl WaterDetector {
             outs.push(fresh("signal_out", text.clone(), None));
         }
         if let Some(h) = env.hull {
-            let percent = if h.water / h.width <= 1.0 {
-                0
-            } else {
-                nclamp(h.water_percentage().ceil(), 0.0, 100.0) as i32
-            };
-            outs.push(fresh("water_%", percent.to_string(), None));
+            outs.push(fresh("water_%", h.shown_percentage().to_string(), None));
         }
         let high = env.hull.is_none_or(|h| h.lethal > HIGH_PRESSURE);
         outs.push(fresh("high_pressure", if high { "1" } else { "0" }, None));
     }
 }
 
-/// Oxygen detector (§23).
-#[derive(Debug, Clone, PartialEq)]
-pub struct OxygenDetector {
-    /// Hull at load.
-    pub hull: Option<Entity>,
-}
-
-/// §23: nothing outside a hull.
+/// Oxygen detector (§23): nothing outside a hull.
 pub(crate) fn oxygen_update(env: &Env, outs: &mut Outs) {
     let Some(h) = env.hull else {
         return;
@@ -199,10 +195,6 @@ pub(crate) fn oxygen_update(env: &Env, outs: &mut Outs) {
 /// Smoke detector (§24).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SmokeDetector {
-    /// Hull at load.
-    pub hull: Option<Entity>,
-    /// Item centre (sub-local).
-    pub position: [f32; 2],
     /// `Output`.
     pub output: String,
     /// `FalseOutput`.
@@ -214,10 +206,8 @@ pub struct SmokeDetector {
 }
 
 impl SmokeDetector {
-    pub(crate) fn new(cx: &BuildCx<'_>) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            hull: cx.hull,
-            position: cx.entity.rect.center(),
             output: "1".into(),
             false_output: "0".into(),
             timer: 0.0,
@@ -257,15 +247,8 @@ impl SmokeDetector {
 /// Motion sensor (§21).
 #[derive(Debug, Clone, PartialEq)]
 pub struct MotionSensor {
-    /// Submarine index.
-    pub sub: usize,
-    /// Item centre (sub-local).
-    pub position: [f32; 2],
     /// Item flipped horizontally (mirrors the offset).
     pub flipped_x: bool,
-    /// The item is outside every hull (level walls and other submarines
-    /// are only searched then).
-    pub outside_hull: bool,
     /// `Target` flags.
     pub target: u32,
     /// `TargetCharacters` (species, groups or tags).
@@ -295,10 +278,7 @@ pub struct MotionSensor {
 impl MotionSensor {
     pub(crate) fn new(cx: &BuildCx<'_>) -> Self {
         Self {
-            sub: cx.sub,
-            position: cx.entity.rect.center(),
             flipped_x: cx.item.flipped[0],
-            outside_hull: cx.hull.is_none(),
             target: target::ANY,
             target_characters: Vec::new(),
             ignore_dead: false,
@@ -436,26 +416,34 @@ fn split_target_characters(value: &str) -> Vec<String> {
 }
 
 /// Gathers the world facts the update of `kind` needs.
-pub(crate) fn gather(world: &World, _entity: Entity, kind: &Logic) -> Env {
-    let hull_info = |hull: Option<Entity>| {
-        hull.and_then(|h| world.get::<HullState>(h))
+pub(crate) fn gather(world: &World, entity: Entity, kind: &Logic) -> Env {
+    // Where the item is now: it may have been moved, or put up elsewhere.
+    let hull_info = || {
+        item_hull(world, entity)
+            .and_then(|h| world.get::<HullState>(h))
             .map(HullInfo::of)
     };
     match kind {
-        Logic::Water(w) => Env {
-            hull: hull_info(w.hull),
-            ..Env::default()
-        },
-        Logic::Oxygen(o) => Env {
-            hull: hull_info(o.hull),
+        Logic::Water(_) => {
+            let height = world.get::<LocalRect>(entity).map_or(0, |r| r.0.h);
+            let y = item_local_position(world, entity).map_or(0.0, |p| p[1]);
+            Env {
+                hull: hull_info(),
+                submerged: item_in_water(world, entity),
+                bottom: y - height as f32 / 2.0,
+                ..Env::default()
+            }
+        }
+        Logic::Oxygen => Env {
+            hull: hull_info(),
             ..Env::default()
         },
         Logic::Smoke(s) => Env {
-            fire: s.checks_now().then(|| fire_in_range(world, s)),
+            fire: s.checks_now().then(|| fire_in_range(world, entity)),
             ..Env::default()
         },
         Logic::Motion(m) => Env {
-            motion: m.checks_now().then(|| motion_detected(world, m)),
+            motion: m.checks_now().then(|| motion_detected(world, entity, m)),
             ..Env::default()
         },
         _ => Env::default(),
@@ -465,14 +453,12 @@ pub(crate) fn gather(world: &World, _entity: Entity, kind: &Logic) -> Env {
 /// §24: a fire in the item's hull or the hulls connected to it through open
 /// gaps (search depth 10) whose range box, widened to max(2 × damage range,
 /// 500), contains the item; never while the item is in water.
-fn fire_in_range(world: &World, s: &SmokeDetector) -> bool {
-    let Some(hull) = s.hull else {
+fn fire_in_range(world: &World, item: Entity) -> bool {
+    let (Some(hull), Some(position)) = (item_hull(world, item), item_local_position(world, item))
+    else {
         return false;
     };
-    let Some(h) = world.get::<HullState>(hull) else {
-        return false;
-    };
-    if s.position[1] < h.surface {
+    if item_in_water(world, item) {
         return false;
     }
     let mut set = vec![hull];
@@ -485,7 +471,7 @@ fn fire_in_range(world: &World, s: &SmokeDetector) -> bool {
         };
         fires.real.iter().any(|f| {
             let margin = (2.0 * f.damage_range()).max(SMOKE_MIN_RANGE);
-            f.in_range_box(s.position, margin, h.top())
+            f.in_range_box(position, margin, h.top())
         })
     })
 }
@@ -528,6 +514,28 @@ pub struct DetectRect {
 }
 
 impl DetectRect {
+    /// Overlaps another rectangle (corner and size, y up).
+    fn meets(&self, x: i32, y: i32, w: i32, h: i32) -> bool {
+        x < self.x + self.w && self.x < x + w && y < self.y + self.h && self.y < y + h
+    }
+
+    /// A line crosses one of its sides.
+    fn crossed_by(&self, a: [f32; 2], b: [f32; 2]) -> bool {
+        let (l, r) = (self.x as f32, (self.x + self.w) as f32);
+        let (lo, hi) = (self.y as f32, (self.y + self.h) as f32);
+        let side = |p: [f32; 2], q: [f32; 2], x: [f32; 2]| {
+            (q[0] - p[0]) * (x[1] - p[1]) - (q[1] - p[1]) * (x[0] - p[0])
+        };
+        [
+            ([l, lo], [r, lo]),
+            ([l, hi], [r, hi]),
+            ([l, lo], [l, hi]),
+            ([r, lo], [r, hi]),
+        ]
+        .into_iter()
+        .any(|(c, d)| side(a, b, c) * side(a, b, d) <= 0.0 && side(c, d, a) * side(c, d, b) <= 0.0)
+    }
+
     /// The rectangle around `centre` with half sizes `range`.
     pub fn around(centre: [f32; 2], range: [f32; 2]) -> Self {
         Self {
@@ -575,14 +583,9 @@ pub fn max_extent(width: f32, height: f32, radius: f32) -> f32 {
 }
 
 /// §21 step 3: the detection tests in order, stopping at the first hit.
-fn motion_detected(world: &World, m: &MotionSensor) -> bool {
-    let origin = world
-        .resource::<SubFrames>()
-        .world
-        .get(m.sub)
-        .copied()
-        .unwrap_or([0.0; 2]);
-    let item_position = [origin[0] + m.position[0], origin[1] + m.position[1]];
+fn motion_detected(world: &World, item: Entity, m: &MotionSensor) -> bool {
+    // Where the item is now: a sensor can fly (flak bolts) or be carried.
+    let item_position = crate::sim::weapons::item_world_position(world, item);
     let offset_x = if m.flipped_x {
         -m.offset[0]
     } else {
@@ -590,42 +593,177 @@ fn motion_detected(world: &World, m: &MotionSensor) -> bool {
     };
     let centre = [item_position[0] + offset_x, item_position[1] + m.offset[1]];
     let rect = DetectRect::around(centre, m.range);
-    own_motion(m)
-        || level_walls_hit(world, m, item_position, &rect)
-        || other_submarines_hit(world, m, &rect)
+    own_motion(world, item, m)
+        || something_solid(world, item, m, item_position, &rect)
         || characters_hit(world, m, centre, &rect)
 }
 
-/// §21 step 3.1. Items in submarines have no physics body of their own
-/// here, so there is no own motion to detect.
-fn own_motion(_m: &MotionSensor) -> bool {
-    false
-}
-
-/// §21 step 3.3: level cells within one grid cell of the cell holding the
-/// item's world position (not the detection centre). Hook: there is no
-/// level yet, and "a level is loaded" is one of the preconditions.
-fn level_walls_hit(
-    _world: &World,
+/// §21 steps 3.3–3.4: a sensor on the outside of a submarine notices level
+/// walls while the submarine moves, and submarines it moves against.
+fn something_solid(
+    world: &World,
+    item: Entity,
     m: &MotionSensor,
-    _item_position: [f32; 2],
-    _rect: &DetectRect,
+    at: [f32; 2],
+    rect: &DetectRect,
 ) -> bool {
-    let wants = m.target & (target::WALL | target::SUBMARINE | target::OUTPOST) != 0;
-    if !m.outside_hull || !wants {
+    if m.target & (target::WALL | target::SUBMARINE | target::OUTPOST) == 0
+        || item_hull(world, item).is_some()
+    {
         return false;
     }
-    false
+    let (Some(sub), Some(physics)) = (
+        world.get::<crate::sim::SubIndex>(item).map(|s| s.0),
+        world.get_resource::<crate::sim::Physics>(),
+    ) else {
+        return false;
+    };
+    let own = physics.0.submarine_velocity(sub);
+    let runtime = world
+        .get_resource::<crate::sim::level::LevelState>()
+        .and_then(|l| l.runtime.as_ref());
+    if (own.x.abs() > m.min_velocity || own.y.abs() > m.min_velocity)
+        && let Some(runtime) = runtime
+    {
+        let near = runtime.cells_near(at, 1);
+        let touched = near.cells.iter().any(|c| {
+            let edges = &near.edges[c.edges.clone()];
+            surrounds(edges, at) || edges.iter().any(|e| rect.crossed_by(e[0], e[1]))
+        });
+        if touched {
+            return true;
+        }
+    }
+    let kind = |s: usize| {
+        crate::sim::events::world::submarine_type(world, s)
+            .map_or_else(String::new, str::to_lowercase)
+    };
+    let walls = &world.resource::<EntityOrder>().structures;
+    (0..physics.0.submarine_count()).any(|s| {
+        if s == sub {
+            return false;
+        }
+        if m.target & target::WALL == 0 {
+            let kind = kind(s);
+            let outpost = kind == "outpost" || kind == "outpostmodule";
+            let vessel = kind == "player" || kind == "aicontrolled";
+            if (outpost && m.target & target::OUTPOST == 0)
+                || (vessel && m.target & target::SUBMARINE == 0)
+            {
+                return false;
+            }
+        }
+        let v = own - physics.0.submarine_velocity(s);
+        if v.x.abs() < m.min_velocity && v.y.abs() < m.min_velocity {
+            return false;
+        }
+        let o = crate::sim::weapons::sub_origin(world, s);
+        walls.iter().any(|&w| {
+            world
+                .get::<crate::sim::WallState>(w)
+                .filter(|x| x.sub == s)
+                .and_then(|_| world.get::<LocalRect>(w))
+                // Matches original behaviour: the wall counts one height
+                // above its place.
+                .is_some_and(|r| {
+                    let x = (r.0.x as f32 + o[0]) as i32;
+                    let y = (r.0.y as f32 + o[1]) as i32;
+                    rect.meets(x, y, r.0.w, r.0.h)
+                })
+        })
+    })
 }
 
-/// §21 step 3.4. Hook: submarine velocities and per-structure rectangles
-/// for this test are not modelled yet.
-fn other_submarines_hit(_world: &World, m: &MotionSensor, _rect: &DetectRect) -> bool {
-    if !m.outside_hull {
+/// A point lies inside a closed outline.
+fn surrounds(edges: &[[[f32; 2]; 2]], p: [f32; 2]) -> bool {
+    let mut inside = false;
+    for [a, b] in edges {
+        if (a[1] > p[1]) != (b[1] > p[1])
+            && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]
+        {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+/// §21 step 3.1: the item's own body moves.
+fn own_motion(world: &World, item: Entity, m: &MotionSensor) -> bool {
+    if !m.detect_own_motion {
         return false;
     }
-    false
+    let Some(physics) = world.get_resource::<crate::sim::Physics>() else {
+        return false;
+    };
+    let body = world
+        .get::<crate::sim::weapons::Weapon>(item)
+        .and_then(|w| w.body.map(|b| b.handle))
+        .or_else(|| physics.0.body(world.get::<crate::sim::GameId>(item)?.0));
+    body.and_then(|b| physics.0.solver().body(b))
+        .is_some_and(|b| {
+            let v = b.linear_velocity();
+            b.is_enabled() && (v.x.abs() > m.min_velocity || v.y.abs() > m.min_velocity)
+        })
 }
+
+/// §21 step 3.5: the sensor reacts to characters of this kind.
+fn triggers_on(world: &World, m: &MotionSensor, e: Entity, species: &str, alive: bool) -> bool {
+    if !alive && m.ignore_dead {
+        return false;
+    }
+    let needed = if crate::sim::talents::is_pet(world, e) {
+        target::PET
+    } else if species.eq_ignore_ascii_case("human") {
+        target::HUMAN
+    } else {
+        target::MONSTER
+    };
+    m.target & needed != 0
+        && (m.target_characters.is_empty()
+            || m.target_characters
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case(species)))
+}
+
+/// A motion sensor wired straight to the door would react to the character
+/// (`ai-pathfinding.md` §4.8).
+pub(crate) fn door_sensor_triggers(world: &World, door: Entity, character: Entity) -> bool {
+    let Some(ch) = world.get::<characters::Character>(character) else {
+        return false;
+    };
+    let sensor = || {
+        let net = world.get_resource::<crate::sim::power::PowerNet>()?;
+        let item = net.item_index(world.get::<crate::sim::GameId>(door)?.0)?;
+        for (i, _) in net
+            .connections()
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.item == item)
+        {
+            for (_, other) in net.far_ends(crate::sim::power::ConnId(i as u32)) {
+                let found = net
+                    .items()
+                    .get(other)
+                    .and_then(|o| world.get::<super::logic::LogicParts>(o.entity))
+                    .and_then(|l| {
+                        l.0.iter().find_map(|s| match &s.kind {
+                            Logic::Motion(m) => Some(m),
+                            _ => None,
+                        })
+                    });
+                if found.is_some() {
+                    return found;
+                }
+            }
+        }
+        None
+    };
+    sensor().is_some_and(|m| triggers_on(world, m, character, &ch.species, ch.alive))
+}
+
+/// Room for the difference between a character's position and its collider
+/// (px).
+const NEARLY: f32 = 200.0;
 
 /// §21 step 3.5: characters with a moving limb touching the detection
 /// rectangle. Pets, groups, tags and the "spawned less than 1 s ago" rule
@@ -636,42 +774,46 @@ fn characters_hit(world: &World, m: &MotionSensor, centre: [f32; 2], rect: &Dete
     if m.target & (target::HUMAN | target::MONSTER | target::PET) == 0 {
         return false;
     }
-    if world.resource::<EntityOrder>().characters.is_empty() {
-        return false;
-    }
     let window = [
         (2.0 * m.range[0]).max(MOTION_MIN_SEARCH),
         (2.0 * m.range[1]).max(MOTION_MIN_SEARCH),
     ];
+    // Ruins are full of sensors far from everybody: measuring limbs is
+    // only worth it when somebody is around.
+    let somebody = world
+        .resource::<EntityOrder>()
+        .characters
+        .iter()
+        .filter_map(|&e| Some((e, world.get::<characters::Character>(e)?)))
+        .filter(|(e, c)| triggers_on(world, m, *e, &c.species, c.alive))
+        .any(|(e, _)| {
+            crate::sim::ai::conduct::position(world, e)
+                .is_none_or(|p| (0..2).all(|k| (p[k] - centre[k]).abs() <= window[k] + NEARLY))
+        });
+    if !somebody {
+        return false;
+    }
     let index = world.resource::<EntityIndex>();
+    let now = characters::game_time(world);
     let physics = &world.resource::<crate::sim::Physics>().0;
     let min_v2 = m.min_velocity * m.min_velocity;
     for c in characters::snapshot(world) {
-        if !c.alive && m.ignore_dead {
+        let entity = index.get(c.id);
+        if !entity.is_some_and(|e| triggers_on(world, m, e, &c.species, c.alive)) {
             continue;
         }
-        let human = c.species.eq_ignore_ascii_case("human");
-        let needed = if human {
-            target::HUMAN
-        } else {
-            target::MONSTER
-        };
-        if m.target & needed == 0 {
-            continue;
-        }
-        if !m.target_characters.is_empty()
-            && !m
-                .target_characters
-                .iter()
-                .any(|t| t.eq_ignore_ascii_case(&c.species))
-        {
+        // Somebody who has just appeared does not count yet.
+        let fresh = entity
+            .and_then(|e| world.get::<Ragdoll>(e))
+            .is_some_and(|rd| rd.anim.created_at > now - 1.0);
+        if fresh {
             continue;
         }
         let p = c.collider.position;
         if (p[0] - centre[0]).abs() > window[0] || (p[1] - centre[1]).abs() > window[1] {
             continue;
         }
-        let ragdoll = index.get(c.id).and_then(|e| world.get::<Ragdoll>(e));
+        let ragdoll = entity.and_then(|e| world.get::<Ragdoll>(e));
         for limb in &c.limbs {
             if limb.severed {
                 continue;
@@ -699,6 +841,22 @@ fn characters_hit(world: &World, m: &MotionSensor, centre: [f32; 2], rect: &Dete
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sensor_finds_rock_and_walls_in_its_field() {
+        let field = DetectRect::around([0.0, 0.0], [100.0, 50.0]);
+        // An edge that passes through both sides, one inside, one beside it.
+        assert!(field.crossed_by([-500.0, 0.0], [500.0, 10.0]));
+        assert!(!field.crossed_by([-10.0, 0.0], [10.0, 0.0]));
+        assert!(!field.crossed_by([-500.0, 80.0], [500.0, 80.0]));
+        assert!(field.meets(90, 40, 50, 50) && !field.meets(100, 0, 50, 50));
+        let rock = [
+            [[-10.0, -10.0], [10.0, -10.0]],
+            [[10.0, -10.0], [0.0, 10.0]],
+            [[0.0, 10.0], [-10.0, -10.0]],
+        ];
+        assert!(surrounds(&rock, [0.0, 0.0]) && !surrounds(&rock, [9.0, 9.0]));
+    }
 
     #[test]
     fn target_parse() {

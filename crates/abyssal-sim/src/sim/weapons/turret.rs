@@ -17,14 +17,16 @@
 
 use std::f32::consts::{PI, TAU};
 
-use abyssal_content::prefabs::weapons::TurretParams;
+use abyssal_content::prefabs::weapons::{TurretParams, mirrored_barrel};
 use abyssal_content::status_effects::ActionType;
+use abyssal_content::talents::stats::StatType;
 use abyssal_core::random::range_f32;
 use abyssal_physics::Vec2;
 use bevy_ecs::prelude::{Entity, World};
 
 use super::projectile::Launch;
 use super::{DT, Weapon, gid, to_space};
+use crate::EntityId;
 use crate::physics::category;
 use crate::sim::effects::{ApplyArgs, apply_component_effects};
 use crate::sim::inventory::{Inventories, PutOptions, with_world_inventories};
@@ -58,6 +60,8 @@ pub struct TurretState {
     pub reload: f32,
     /// The last applied reload (s).
     pub last_reload: f32,
+    /// Prefab of the ammunition the last shot took (§8 step 1).
+    pub last_ammo: Option<usize>,
     /// Shots of the current burst.
     pub burst: i32,
     /// Charge (s).
@@ -82,8 +86,6 @@ pub struct TurretState {
     pub user_timer: f32,
     /// A use is running (re-entrancy guard, §7).
     pub launching: bool,
-    /// Linked loaders miss required items (§7.2 step 3).
-    pub missing_required: bool,
     /// The instance's parameters when its saved `<Turret>` element sets any
     /// (every attribute naming a property wins, §2.1); `None` = the
     /// prefab's.
@@ -91,6 +93,11 @@ pub struct TurretState {
     /// The barrel poses of this tick's shots, for moving their `Fired`
     /// events to the end-of-tick pose ([`anchor_shots`]).
     pub(crate) shots: Vec<ShotAnchor>,
+    /// It finds its targets and fires by itself (§12).
+    pub auto_operate: bool,
+    /// `OffsetOnSelectedMultiplier` of its item (upgrades): gunners see and
+    /// shoot this much farther.
+    pub sight: f32,
 }
 
 /// The barrel pose a shot left from (§13, Abyssal timing note).
@@ -115,6 +122,7 @@ impl TurretState {
             omega: 0.0,
             reload: 0.0,
             last_reload: 0.0,
+            last_ammo: None,
             burst: 0,
             charge: 0.0,
             trying: false,
@@ -127,9 +135,10 @@ impl TurretState {
             active_timer: 0.0,
             user_timer: 0.0,
             launching: false,
-            missing_required: true,
             instance: None,
             shots: Vec::new(),
+            auto_operate: p.auto_operate,
+            sight: 1.0,
         }
     }
 
@@ -253,6 +262,14 @@ pub(crate) fn map_loaded(
             else {
                 continue;
             };
+            let sight = item
+                .upgraded_properties
+                .iter()
+                .find(|(n, _)| n == "offsetonselectedmultiplier")
+                .and_then(|(_, v)| v.trim().parse().ok());
+            if let Some(x) = sight {
+                with_turret(world, entity, |t| t.sight = x);
+            }
             let Some(saved) = item.components.get(k).and_then(Option::as_ref) else {
                 continue;
             };
@@ -269,10 +286,16 @@ pub(crate) fn map_loaded(
                 .get::<Weapon>(entity)
                 .and_then(|w| w.defs.defs.turret.as_ref().map(|t| t.child_lights.clone()))
                 .unwrap_or_default();
-            let instance = TurretParams {
+            let mut instance = TurretParams {
                 child_lights,
                 ..abyssal_content::prefabs::weapons::parse_turret(&merged, k)
             };
+            if item.flipped[0] {
+                let width = e.rect.w as f32 / e.scale;
+                let (barrel, fixed) = mirrored(&instance, width);
+                instance.barrel_pos = barrel;
+                instance.fixed_firing_pos = fixed;
+            }
             let limits = saved
                 .attr("rotationlimits")
                 .and_then(|v| abyssal_xml::values::parse_vec2(v).ok());
@@ -282,10 +305,22 @@ pub(crate) fn map_loaded(
                 if let Some(l) = limits {
                     t.set_limits(l);
                 }
+                t.auto_operate = instance.auto_operate;
                 t.instance = Some(Box::new(instance));
             }
         }
     }
+}
+
+/// The barrel pivot and the fixed firing position of a turret that was
+/// loaded mirrored (§3.5), `width` = its width without its scale (px).
+fn mirrored(p: &TurretParams, width: f32) -> ([f32; 2], Option<[f32; 2]>) {
+    let barrel = mirrored_barrel(p.barrel_pos, p.rotation_limits, width);
+    // Matches original behaviour: from the barrel's x, not its own.
+    (
+        barrel,
+        p.fixed_firing_pos.map(|f| [width - barrel[0], f[1]]),
+    )
 }
 
 /// The prefab element with the saved element's attributes put over it
@@ -308,7 +343,7 @@ fn with_instance_values(
     out
 }
 
-fn params(world: &World, e: Entity) -> Option<TurretParams> {
+pub(super) fn params(world: &World, e: Entity) -> Option<TurretParams> {
     let w = world.get::<Weapon>(e)?;
     match w.turret.as_ref().and_then(|t| t.instance.as_deref()) {
         Some(p) => Some(p.clone()),
@@ -316,7 +351,7 @@ fn params(world: &World, e: Entity) -> Option<TurretParams> {
     }
 }
 
-fn with_turret<R>(
+pub(super) fn with_turret<R>(
     world: &mut World,
     e: Entity,
     f: impl FnOnce(&mut TurretState) -> R,
@@ -332,6 +367,11 @@ fn set_user(st: &mut TurretState, user: Option<Entity>) {
         st.active_timer = 1.0;
         st.user_timer = 10.0;
     }
+}
+
+/// A bot at the periscope is the turret's user.
+pub(crate) fn take_seat(world: &mut World, e: Entity, user: Entity) {
+    with_turret(world, e, |st| set_user(st, Some(user)));
 }
 
 /// `TickSet::Items`: users, reload, charge, rotation, `position_out`.
@@ -363,6 +403,7 @@ pub(crate) fn update(world: &mut World, e: Entity) {
     } else {
         0.0
     };
+    let faster = 1.0 + user_stat(world, user, StatType::TurretChargeSpeed);
     let mut winding_up = false;
     let mut rotated = false;
     with_turret(world, e, |st| {
@@ -392,7 +433,7 @@ pub(crate) fn update(world: &mut World, e: Entity) {
             };
         } else {
             if st.trying {
-                st.charge += DT;
+                st.charge += DT * faster;
             } else {
                 st.charge -= DT;
             }
@@ -447,6 +488,18 @@ pub(crate) fn update(world: &mut World, e: Entity) {
             ..ApplyArgs::new(DT)
         };
         apply_component_effects(world, e, p.component, ActionType::OnSecondaryUse, &args);
+    }
+    let auto = world
+        .get::<Weapon>(e)
+        .and_then(|w| w.turret.as_ref())
+        .is_some_and(|t| t.auto_operate && !t.actively_used());
+    if auto && has_power(world, e, &p) {
+        let rules = super::auto_turret::AutoRules {
+            ignore_power: false,
+            friendly: "",
+            ignore_team: false,
+        };
+        super::auto_turret::operate(world, e, &rules);
     }
     // Forget projectiles that are no longer active.
     let active: Vec<Entity> = world
@@ -526,6 +579,19 @@ pub(crate) fn signal(
                 }
             }
         }
+        name @ ("set_auto_operate" | "toggle_auto_operate") => {
+            if !p.allow_auto_operate_with_wiring {
+                return;
+            }
+            let on = s.value != "0";
+            with_turret(world, e, |st| {
+                if name == "set_auto_operate" {
+                    st.auto_operate = on;
+                } else if on {
+                    st.auto_operate = !st.auto_operate;
+                }
+            });
+        }
         // Child lights (§11): `toggle_light` non-"0" toggles each,
         // `set_light` sets them on iff the value is not "0".
         name @ ("toggle_light" | "set_light") => {
@@ -557,9 +623,14 @@ fn active_ammo(
     world: &World,
     e: Entity,
 ) -> Option<abyssal_content::prefabs::weapons::TurretAmmoDef> {
+    let item = active_ammo_item(world, e)?;
+    world.get::<Weapon>(item)?.defs.defs.turret_ammo
+}
+
+/// The item that is the active ammunition (§9.2).
+fn active_ammo_item(world: &World, e: Entity) -> Option<Entity> {
     let store = world.get_resource::<Inventories>()?;
     let id = gid(world, e)?;
-    let ammo_of = |x: Entity| world.get::<Weapon>(x).and_then(|w| w.defs.defs.turret_ammo);
     let is_proj = |x: Entity| {
         world
             .get::<Weapon>(x)
@@ -583,7 +654,7 @@ fn active_ammo(
                 continue;
             };
             if is_proj(x) || holds_proj(x) {
-                return ammo_of(x);
+                return Some(x);
             }
         }
     }
@@ -606,7 +677,7 @@ fn active_ammo(
                     || holds_proj(x)
                     || world.get::<ItemCondition>(x).is_some_and(|c| c.value > 0.0)
                 {
-                    return ammo_of(x);
+                    return Some(x);
                 }
             }
         }
@@ -614,7 +685,7 @@ fn active_ammo(
     None
 }
 
-fn links(world: &World, e: Entity) -> Vec<Entity> {
+pub(super) fn links(world: &World, e: Entity) -> Vec<Entity> {
     world
         .get::<crate::sim::interaction::ItemInteract>(e)
         .map(|ii| ii.links.clone())
@@ -695,7 +766,7 @@ fn search_container(world: &World, container: Entity) -> Search {
 }
 
 /// §9.1: the turret itself, then the loaders from the current index.
-fn find_loaded(world: &World, e: Entity) -> Vec<Entity> {
+pub(super) fn find_loaded(world: &World, e: Entity) -> Vec<Entity> {
     if let Search::Found(v) = search_container(world, e) {
         return v;
     }
@@ -720,11 +791,19 @@ fn find_loaded(world: &World, e: Entity) -> Vec<Entity> {
 
 /// Energy one shot costs (§10.1).
 fn shot_energy(world: &World, e: Entity, p: &TurretParams) -> f32 {
-    p.power_consumption * active_ammo(world, e).map_or(1.0, |a| a.power_consumption_multiplier)
+    let cost =
+        p.power_consumption * active_ammo(world, e).map_or(1.0, |a| a.power_consumption_multiplier);
+    let user = world.get::<Weapon>(e).and_then(|w| w.turret.as_ref()?.user);
+    cost / (1.0 + user_stat(world, user, StatType::TurretPowerCostReduction))
+}
+
+/// A stat of who operates a turret.
+fn user_stat(world: &World, user: Option<Entity>, stat: StatType) -> f32 {
+    user.map_or(0.0, |u| crate::sim::info::stat_value(world, u, stat.key()))
 }
 
 /// The turret's powered device index.
-fn device(world: &World, e: Entity, k: usize) -> Option<usize> {
+pub(super) fn device(world: &World, e: Entity, k: usize) -> Option<usize> {
     let id = gid(world, e)?;
     let net = world.get_resource::<PowerNet>()?;
     let item = net.item_index(id)?;
@@ -737,13 +816,58 @@ fn device(world: &World, e: Entity, k: usize) -> Option<usize> {
 
 /// §10.1: the instantaneous power of the directly wired batteries covers
 /// one shot.
-fn has_power(world: &mut World, e: Entity, p: &TurretParams) -> bool {
+pub(super) fn has_power(world: &mut World, e: Entity, p: &TurretParams) -> bool {
     let need = shot_energy(world, e, p);
     let Some(d) = device(world, e, p.component) else {
         return need <= 0.0;
     };
     let available = world.resource_mut::<PowerNet>().direct_battery_power(d);
     available >= need
+}
+
+/// What the commander of a crew asks about a turret (`ship-command.md` §3,
+/// §5).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Gun {
+    /// Rotation limits (rad, clockwise).
+    pub limits: [f32; 2],
+    /// It cannot turn, or fires from a fixed place.
+    pub fixed: bool,
+    /// Where a shot starts (world px).
+    pub muzzle: [f32; 2],
+    /// Where it goes (unit vector, world).
+    pub direction: [f32; 2],
+    /// `AIRange` (px).
+    pub range: f32,
+    /// Its batteries can fire a shot.
+    pub powered: bool,
+    /// Ammunition is loaded.
+    pub loaded: bool,
+    /// Somebody operates it.
+    pub operated: bool,
+}
+
+/// The state of turret `e`.
+pub(crate) fn gun(world: &mut World, e: Entity) -> Option<Gun> {
+    let p = params(world, e)?;
+    let powered = has_power(world, e, &p);
+    let (limits, operated) = world
+        .get::<Weapon>(e)?
+        .turret
+        .as_ref()
+        .map(|t| (t.limits, t.user.is_some()))?;
+    let pose = firing_pose(world, e, &p)?;
+    let (sin, cos) = (-pose.rotation).sin_cos();
+    Some(Gun {
+        limits,
+        fixed: p.fixed_firing_pos.is_some() || (limits[1] - limits[0]).abs() < 1e-4,
+        muzzle: pose.position,
+        direction: [cos, sin],
+        range: p.ai_range,
+        powered,
+        loaded: !find_loaded(world, e).is_empty(),
+        operated,
+    })
 }
 
 /// The turret HUD's battery status (`turret-hud.md` §4.2).
@@ -896,6 +1020,8 @@ fn launch_checked(
     }
     // §7.2.
     let mut launched_any: Option<Entity> = None;
+    // Every loader asked so far lacks the items it requires.
+    let mut missing = true;
     for _ in 0..p.projectile_count.max(0) {
         let mut loader_broken = false;
         let mut found = find_loaded(world, e);
@@ -917,34 +1043,19 @@ fn launch_checked(
                     loader_broken = true;
                     continue;
                 }
-                let has_container = gid(world, l).is_some_and(|id| {
-                    world
-                        .get_resource::<Inventories>()
-                        .is_some_and(|s| !s.owned_by(id).is_empty())
-                });
-                if has_container {
-                    let k = world
-                        .get::<crate::sim::interaction::ItemInteract>(l)
-                        .and_then(|ii| {
-                            ii.components.iter().position(|c| {
-                                matches!(c.role, abyssal_content::prefabs::interaction::ComponentRole::ItemContainer(_))
-                            })
-                        })
-                        .unwrap_or(0);
-                    let ok = super::item_use::has_contained(world, l, k);
-                    with_turret(world, e, |s| s.missing_required = !ok);
-                }
-                super::item_use::use_without_character(world, l, None, 1.0, None);
+                use_loader(world, l, &mut missing);
                 found = find_loaded(world, e);
                 if !found.is_empty() {
                     break;
                 }
             }
+            // The turret's own container reacts too: turrets without a
+            // loader refill themselves this way.
+            use_loader(world, e, &mut missing);
+            if found.is_empty() {
+                found = find_loaded(world, e);
+            }
         }
-        let missing = world
-            .get::<Weapon>(e)
-            .and_then(|w| w.turret.as_ref().map(|t| t.missing_required))
-            .unwrap_or(false);
         if (found.is_empty() && !p.launch_without_projectile)
             || (missing && !p.launch_without_required_items_in_loaders)
         {
@@ -985,6 +1096,37 @@ fn launch_checked(
     }
     let _ = launched_any;
     true
+}
+
+/// The item has a container of its own.
+pub(super) fn containers(world: &World, e: Entity) -> bool {
+    gid(world, e).is_some_and(|id| {
+        world
+            .get_resource::<Inventories>()
+            .is_some_and(|s| !s.owned_by(id).is_empty())
+    })
+}
+
+/// §7.2 step 3 for one loader (or the turret itself): notes whether it has
+/// the items it requires, then uses it without a user. Links without a
+/// container are no loaders.
+fn use_loader(world: &mut World, l: Entity, missing: &mut bool) {
+    use abyssal_content::prefabs::interaction::ComponentRole;
+    if !containers(world, l) {
+        return;
+    }
+    if *missing {
+        let k = world
+            .get::<crate::sim::interaction::ItemInteract>(l)
+            .and_then(|ii| {
+                ii.components
+                    .iter()
+                    .position(|c| matches!(c.role, ComponentRole::ItemContainer(_)))
+            })
+            .unwrap_or(0);
+        *missing = !super::item_use::has_contained(world, l, k);
+    }
+    super::item_use::use_without_character(world, l, None, 1.0, None);
 }
 
 /// Reports a refused launch attempt to the client (`turret-hud.md` §8.1,
@@ -1044,8 +1186,9 @@ fn shift_items(world: &mut World, container: Entity) {
 /// (§3.2), in world px.
 fn barrel_frame(world: &World, e: Entity, p: &TurretParams) -> Option<([f32; 2], [f32; 2], f32)> {
     let rect = world.get::<LocalRect>(e)?.0;
-    let sub = world.get::<SubIndex>(e).map_or(0, |s| s.0);
-    let o = super::sub_origin(world, sub);
+    let o = world
+        .get::<SubIndex>(e)
+        .map_or([0.0; 2], |s| super::sub_origin(world, s.0));
     let id = gid(world, e)?;
     let (scale, rotation) = world
         .get_resource::<crate::sim::inventory::Placements>()
@@ -1130,33 +1273,17 @@ impl ShotAnchor {
     }
 }
 
-/// §8: one shot.
-fn launch_one(
-    world: &mut World,
-    e: Entity,
-    p: &TurretParams,
-    user: Option<Entity>,
-    projectile: Option<Entity>,
-) {
-    // 2. Reload.
-    let ammo = active_ammo(world, e).unwrap_or_default();
-    let reload = with_turret(world, e, |st| {
-        let mut r = p.reload * ammo.reload_multiplier;
-        if p.shots_per_burst > 1 {
-            st.burst += 1;
-            if st.burst >= p.shots_per_burst {
-                r += p.delay_between_bursts;
-                st.burst = 0;
-            }
-        }
-        st.reload = r;
-        st.last_reload = r;
-        if p.alternating_firing_offset && projectile.is_some() {
-            st.flip = !st.flip;
-        }
-        r
-    })
-    .unwrap_or(p.reload);
+/// Where a turret's shots leave it (§3.2, §3.3).
+pub(super) struct FiringPose {
+    /// Firing position (world px).
+    pub(super) position: [f32; 2],
+    /// Firing rotation (rad, clockwise).
+    rotation: f32,
+    /// Barrel pivot (world px).
+    pivot: [f32; 2],
+}
+
+pub(super) fn firing_pose(world: &World, e: Entity, p: &TurretParams) -> Option<FiringPose> {
     let (rotation, flip) = world
         .get::<Weapon>(e)
         .and_then(|w| w.turret.as_ref().map(|t| (t.rotation, t.flip)))
@@ -1177,9 +1304,7 @@ fn launch_one(
         }
         None => rotation,
     };
-    let Some((tl, tb, scale)) = barrel_frame(world, e, p) else {
-        return;
-    };
+    let (tl, tb, scale) = barrel_frame(world, e, p)?;
     let firing = match p.fixed_firing_pos {
         Some(f) => {
             let fp = TurretParams {
@@ -1200,6 +1325,165 @@ fn launch_one(
             [tl[0] + tb[0] + r[0], tl[1] - tb[1] + r[1]]
         }
     };
+    Some(FiringPose {
+        position: firing,
+        rotation: firing_rotation,
+        pivot: [tl[0] + tb[0], tl[1] - tb[1]],
+    })
+}
+
+/// A weapon that is winding up or down, for its charge particles
+/// (`turrets.md` §13, `handheld-weapons.md` §3.6).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChargeView {
+    /// The weapon.
+    pub item: EntityId,
+    /// Its prefab.
+    pub prefab: usize,
+    /// The weapon component.
+    pub component: usize,
+    /// Charge ÷ the charge a shot needs, 0–1.
+    pub ratio: f32,
+    /// The muzzle (world px): of a turret without its barrel's charge
+    /// movement.
+    pub muzzle: [f32; 2],
+    /// Emission angle (rad, counter-clockwise); 0 for handheld weapons.
+    pub angle: f32,
+    /// Barrel pivot of a turret (world px).
+    pub pivot: Option<[f32; 2]>,
+}
+
+/// A turret's charge ÷ the charge its next shot needs (§6).
+fn charge_ratio(world: &World, e: Entity) -> Option<f32> {
+    let charge = world.get::<Weapon>(e)?.turret.as_ref()?.charge;
+    let most = params(world, e)?.max_charge_time
+        * active_ammo(world, e).map_or(1.0, |a| a.max_charge_time_multiplier);
+    Some(if most > 0.0 {
+        (charge / most).clamp(0.0, 1.0)
+    } else {
+        0.0
+    })
+}
+
+fn charge_view(world: &World, e: Entity) -> Option<ChargeView> {
+    let w = world.get::<Weapon>(e)?;
+    let item = gid(world, e)?;
+    if let Some(st) = &w.turret {
+        // A turret glows only while it winds up.
+        if st.charging != Charging::WindingUp {
+            return None;
+        }
+        let p = params(world, e)?;
+        let pose = firing_pose(world, e, &p)?;
+        return Some(ChargeView {
+            item,
+            prefab: w.prefab,
+            component: p.component,
+            ratio: charge_ratio(world, e)?,
+            muzzle: pose.position,
+            angle: -pose.rotation,
+            pivot: Some(pose.pivot),
+        });
+    }
+    let (st, def) = (w.ranged.as_ref()?, w.defs.defs.ranged.as_ref()?);
+    if st.charging == Charging::Inactive || def.max_charge_time <= 0.0 {
+        return None;
+    }
+    let pose = super::hold::pose(world, w.hold.holder?, e)?;
+    let muzzle = pose.point(def.barrel_pos, super::item_scale(world, e));
+    Some(ChargeView {
+        item,
+        prefab: w.prefab,
+        component: def.component,
+        ratio: st.charge / def.max_charge_time,
+        muzzle: super::to_world(world, pose.space, muzzle),
+        angle: 0.0,
+        pivot: None,
+    })
+}
+
+impl crate::sim::Simulation {
+    /// Every weapon that is charging after the last tick.
+    pub fn charging_weapons(&self) -> Vec<ChargeView> {
+        let world = self.world();
+        world
+            .resource::<crate::sim::EntityOrder>()
+            .items
+            .iter()
+            .filter_map(|&e| charge_view(world, e))
+            .collect()
+    }
+
+    /// A turret's charge ÷ the charge its next shot needs, 0–1.
+    pub fn turret_charge_ratio(&self, turret: EntityId) -> f32 {
+        super::entity_of(self.world(), turret)
+            .and_then(|e| charge_ratio(self.world(), e))
+            .unwrap_or(0.0)
+    }
+
+    /// The prefabs of a turret's ammunition: what the next shot takes, and
+    /// what the last one took (`turrets.md` §9.2; ammunition recolours the
+    /// turret's particles).
+    pub fn turret_ammo(&self, turret: EntityId) -> [Option<usize>; 2] {
+        let world = self.world();
+        let Some(e) = super::entity_of(world, turret) else {
+            return [None; 2];
+        };
+        let prefab = |x: Entity| world.get::<crate::sim::ItemRef>(x).map(|r| r.prefab);
+        [
+            active_ammo_item(world, e).and_then(prefab),
+            world
+                .get::<Weapon>(e)
+                .and_then(|w| w.turret.as_ref()?.last_ammo),
+        ]
+    }
+}
+
+/// §8: one shot.
+fn launch_one(
+    world: &mut World,
+    e: Entity,
+    p: &TurretParams,
+    user: Option<Entity>,
+    projectile: Option<Entity>,
+) {
+    // 2. Reload.
+    let ammo = active_ammo(world, e).unwrap_or_default();
+    let ammo_prefab = active_ammo_item(world, e)
+        .and_then(|x| world.get::<crate::sim::ItemRef>(x))
+        .map(|r| r.prefab);
+    let faster = 1.0 + user_stat(world, user, StatType::TurretAttackSpeed);
+    let reload = with_turret(world, e, |st| {
+        let mut r = p.reload * ammo.reload_multiplier;
+        if p.shots_per_burst > 1 {
+            st.burst += 1;
+            if st.burst >= p.shots_per_burst {
+                r += p.delay_between_bursts;
+                st.burst = 0;
+            }
+        }
+        r /= faster;
+        st.reload = r;
+        st.last_reload = r;
+        st.last_ammo = ammo_prefab;
+        if p.alternating_firing_offset && projectile.is_some() {
+            st.flip = !st.flip;
+        }
+        r
+    })
+    .unwrap_or(p.reload);
+    let Some(FiringPose {
+        position: firing,
+        rotation: firing_rotation,
+        pivot,
+    }) = firing_pose(world, e, p)
+    else {
+        return;
+    };
+    let rotation = world
+        .get::<Weapon>(e)
+        .and_then(|w| w.turret.as_ref())
+        .map_or(0.0, |t| t.rotation);
     if let Some(proj) = projectile {
         // 4.3 Spread (unsynced).
         let spread = {
@@ -1279,7 +1563,7 @@ fn launch_one(
     let _ = reload;
     if let (Some(id), Some(prefab)) = (gid(world, e), world.get::<Weapon>(e).map(|w| w.prefab)) {
         let anchor = ShotAnchor {
-            pivot: [tl[0] + tb[0], tl[1] - tb[1]],
+            pivot,
             rotation: p.fixed_firing_pos.is_none().then_some(rotation),
         };
         with_turret(world, e, |st| st.shots.push(anchor));
@@ -1329,6 +1613,7 @@ mod tests {
             ai_range: 3500.0,
             max_angle_offset: 10.0,
             auto_operate: false,
+            auto: Default::default(),
             allow_auto_operate_with_wiring: false,
             power_consumption: 1000.0,
             recoil_distance: 50.0,
@@ -1337,6 +1622,19 @@ mod tests {
             retraction_duration_multiplier: 1.0,
             child_lights: Vec::new(),
         }
+    }
+
+    /// §3.5: a turret loaded mirrored has its barrel on the other side,
+    /// unless it turns all the way round.
+    #[test]
+    fn a_mirrored_turret_moves_its_barrel() {
+        let mut t = coilgun();
+        t.barrel_pos = [30.0, 50.0];
+        t.fixed_firing_pos = Some([10.0, 5.0]);
+        t.rotation_limits = [180.0, 360.0];
+        assert_eq!(mirrored(&t, 200.0), ([170.0, 50.0], Some([30.0, 5.0])));
+        t.rotation_limits = [0.0, 360.0];
+        assert_eq!(mirrored(&t, 200.0).0, [30.0, 50.0]);
     }
 
     #[test]

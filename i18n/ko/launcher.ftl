@@ -139,8 +139,6 @@ content-summary = 패키지 { $packages }개, 거부 { $refused }개
 # review
 status-checking = 확인하는 중…
 # review
-about-title = Abyssal 정보
-# review
 gfx-resolution-auto = 자동 (모니터: { $size })
 # review
 lang-auto = 시스템 언어 ({ $name })

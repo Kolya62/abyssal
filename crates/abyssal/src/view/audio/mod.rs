@@ -15,6 +15,7 @@ pub mod bank;
 pub mod characters;
 pub mod health;
 pub mod items;
+pub mod level_objects;
 pub mod muffle;
 pub mod out;
 pub mod repair;
@@ -35,6 +36,8 @@ use abyssal_content::round_sound::{
 };
 use abyssal_sim::sim::ai::enemy::{EnemyEvent, EnemyState};
 use abyssal_sim::sim::characters::health::HealthEvent;
+use abyssal_sim::sim::item_contacts::ItemContact;
+use abyssal_sim::sim::pets::Pet;
 use abyssal_sim::sim::{CharacterEvent, CharacterSnapshot, MachineEvent};
 use abyssal_sim::{EntityId, Simulation};
 
@@ -50,16 +53,12 @@ use out::{EngineOut, Output, Play, Voices};
 
 /// Default range of damage sounds (§2.3).
 // Matches original behaviour: damage sounds default to range 2000, gain 1.
-const DAMAGE_RANGE: f32 = 2000.0;
+pub(super) const DAMAGE_RANGE: f32 = 2000.0;
 /// Range of splash sounds and body impact damage sounds (§13, §8.5).
 // Matches original behaviour: 800.
 const SPLASH_RANGE: f32 = 800.0;
 /// Display px per metre.
 const PX_PER_M: f32 = 100.0;
-/// Limb speed (m/s) above which crossing the surface splashes (§8.5,
-/// `ragdoll.md` §7.3).
-// Matches original behaviour: |v.y| > 5 m/s.
-const SPLASH_SPEED: f32 = 5.0;
 
 /// The controlled character, for the `onlyinsamesub` rule.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -248,6 +247,12 @@ pub struct TickInputs<'a> {
     /// The interaction events of the tick
     /// (`Simulation::take_interaction_events`).
     pub interaction_events: &'a [abyssal_sim::sim::interaction::InteractionEvent],
+    /// Doors that just refused to open.
+    pub failed_doors: &'a [EntityId],
+    /// The wall events of the tick (`Simulation::drain_wall_events`).
+    pub wall_events: &'a [abyssal_sim::sim::WallEvent],
+    /// Steps, impacts, severing, health and what items ran into.
+    pub bodies: super::body_particles::BodyEvents<'a>,
 }
 
 /// The world sounds of the submarine view.
@@ -273,11 +278,13 @@ pub struct WorldAudio {
     /// Rope snap and reel sounds (`ropes.md` §12).
     ropes: ropes::RopeAudio,
     time: f64,
-    flooded: bool,
     /// The connection panel's rewiring loop (`wiring.md` §5.10).
     rewire: Option<VoiceId>,
     /// Item repair loops (`repair.md` §9).
     repair: repair::RepairLoops,
+    /// Level objects and level flashes.
+    level: level_objects::LevelObjectVoices,
+    impacts: characters::ImpactTimes,
 }
 
 impl WorldAudio {
@@ -377,9 +384,10 @@ impl WorldAudio {
             weapons: weapons::WeaponAudio::new(Box::new(|_| None)),
             ropes: ropes::RopeAudio::default(),
             time: 0.0,
-            flooded: false,
             rewire: None,
             repair: repair::RepairLoops::default(),
+            level: level_objects::LevelObjectVoices::default(),
+            impacts: characters::ImpactTimes::default(),
         }
     }
 
@@ -458,8 +466,7 @@ impl WorldAudio {
     }
 
     /// One simulation tick's sounds (§15 step 2a and the client parts of
-    /// 2b), right after `Simulation::tick`. Drains the simulation's
-    /// character, health and wall event outboxes.
+    /// 2b), right after `Simulation::tick`.
     pub fn tick(
         &mut self,
         sim: &mut Simulation,
@@ -468,11 +475,10 @@ impl WorldAudio {
     ) {
         let dt = abyssal_sim::sim::STEP as f32;
         self.time += f64::from(dt);
-        let character_events = sim.take_character_events();
-        let health_events = sim.take_health_events();
+        let (character_events, health_events) = (inputs.bodies.characters, inputs.bodies.health);
         let enemy_events = sim.take_enemy_events();
         let rope_events = sim.take_rope_events();
-        let _ = sim.drain_wall_events();
+
         let level_sounds = sim.drain_level_sounds();
         let sim: &Simulation = sim;
         let flow = abyssal_sim::sim::water::flow_view(sim.world());
@@ -488,8 +494,7 @@ impl WorldAudio {
                 .limbs
                 .iter()
                 .any(|l| l.limb_type == LimbType::Head && l.in_water),
-            // No status effects set it yet: always recovered (§4.5).
-            low_pass: 1.0,
+            low_pass: sim.hearing(c.id),
         });
         let cx = Cx {
             listener: self.listener,
@@ -624,6 +629,65 @@ impl WorldAudio {
                 }
             }
         }
+        // Breaches and struck walls (`wall-damage.md` §6.7 step 4, §4.2
+        // step 4).
+        for e in inputs.wall_events {
+            use abyssal_sim::sim::WallEvent;
+            match e {
+                WallEvent::Breach(b) => {
+                    play_tag(
+                        "ricochet", b.position, None, None, None, &cx, sounds, &mut out, decoder,
+                        rng,
+                    );
+                }
+                WallEvent::Thud {
+                    structure,
+                    impact,
+                    position,
+                } => {
+                    let tags = weapons::structure_tags(sim, inputs.prefabs, *structure);
+                    play_damage(
+                        "StructureBlunt",
+                        *impact,
+                        *position,
+                        DAMAGE_RANGE,
+                        Some(&tags),
+                        &cx,
+                        sounds,
+                        &mut out,
+                        decoder,
+                        rng,
+                    );
+                }
+                WallEvent::AttackSound {
+                    structure,
+                    prefab,
+                    kind,
+                    damage,
+                    position,
+                } => {
+                    let tags = weapons::structure_tags(sim, inputs.prefabs, *structure);
+                    let own = inputs
+                        .prefabs
+                        .structures
+                        .get(*prefab)
+                        .map_or("", |p| p.damage_sound.as_str());
+                    play_damage(
+                        if own.is_empty() { kind } else { own },
+                        *damage,
+                        *position,
+                        DAMAGE_RANGE,
+                        Some(&tags),
+                        &cx,
+                        sounds,
+                        &mut out,
+                        decoder,
+                        rng,
+                    );
+                }
+                _ => {}
+            }
+        }
         // Heartbeat and drowning (`character-health.md` §9.3).
         let own = controlled.and_then(|c| {
             let h = c.health.as_ref().filter(|h| h.alive)?;
@@ -647,18 +711,18 @@ impl WorldAudio {
                 );
             }
         }
-        // Music rule 7 (§14.1): the controlled character's submarine more
-        // than a quarter flooded.
-        self.flooded = controlled.and_then(|c| c.submarine).is_some_and(|sub| {
-            let (water, volume) = flow
-                .hulls
-                .iter()
-                .filter(|h| h.sub == sub)
-                .fold((0.0_f32, 0.0_f32), |(w, v), h| {
-                    (w + h.water, v + (h.rect.w * h.rect.h) as f32)
-                });
-            volume > 0.0 && water / volume > 0.25
-        });
+        // An explosion that hurt the head makes the ears ring (§7).
+        for e in inputs.weapon_events {
+            if let abyssal_sim::sim::weapons::WeaponEvent::Tinnitus { character, volume } = e
+                && own.as_ref().is_some_and(|(h, _)| h.id == *character)
+            {
+                let at = self.listener.position;
+                let gain = Some(*volume);
+                play_tag(
+                    "tinnitus", at, gain, None, None, &cx, sounds, &mut out, decoder, rng,
+                );
+            }
+        }
         let gaps: Vec<FlowGap> = flow
             .gaps
             .iter()
@@ -671,7 +735,14 @@ impl WorldAudio {
                 linked_rooms: linked_rooms(&flow, &g.links),
             })
             .collect();
-        let targets = ambience::flow_targets(&gaps, self.listener.position, sounds.flow().len());
+        let mut targets =
+            ambience::flow_targets(&gaps, self.listener.position, sounds.flow().len());
+        // A flood only the player hears (`afflictions.md` §7.3 item 1).
+        if sim.imagines_flood()
+            && let Some(quietest) = targets.first_mut()
+        {
+            *quietest = quietest.map(|v| v.max(1.0));
+        }
         self.flow.step(&targets, &cx, sounds, &mut out, decoder);
         let fires: Vec<FireRect> = sim
             .fires()
@@ -731,6 +802,20 @@ impl WorldAudio {
                 _ => None,
             })
             .collect();
+        // Doors that were just moved with a crowbar.
+        let forced: Vec<EntityId> = inputs
+            .interaction_events
+            .iter()
+            .filter_map(|e| match e {
+                abyssal_sim::sim::interaction::InteractionEvent::DoorToggled {
+                    item,
+                    forced: true,
+                    ..
+                } => sim.world().get::<abyssal_sim::sim::GameId>(*item),
+                _ => None,
+            })
+            .map(|g| g.0)
+            .collect();
         // `prosthetics.md` §8: the install sound of a fitted prosthesis.
         let fitted: Vec<(EntityId, usize)> = sim
             .prosthetic_events()
@@ -786,9 +871,12 @@ impl WorldAudio {
                 if let Some((component, open)) = door_change
                     && component == k
                 {
-                    // doors.md §5: OnOpen / OnClose when the door has
-                    // them, else OnUse.
-                    let kind = if open && c.defs.group(ActionType::OnOpen).is_some() {
+                    // doors.md §5: the crowbar's sound when it was forced,
+                    // else OnOpen / OnClose when the door has them, else
+                    // OnUse.
+                    let kind = if forced.contains(&id) {
+                        ActionType::OnPicked
+                    } else if open && c.defs.group(ActionType::OnOpen).is_some() {
                         ActionType::OnOpen
                     } else if !open && c.defs.group(ActionType::OnClose).is_some() {
                         ActionType::OnClose
@@ -796,6 +884,12 @@ impl WorldAudio {
                         c.used = true;
                         ActionType::OnUse
                     };
+                    c.play(kind, None, &env, &cx, &mut out, decoder, rng);
+                }
+                if inputs.failed_doors.contains(&id)
+                    && item.door.is_some_and(|(component, _)| component == k)
+                {
+                    let kind = ActionType::OnFailure;
                     c.play(kind, None, &env, &cx, &mut out, decoder, rng);
                 }
                 if let Some(&(_, _, success)) =
@@ -886,6 +980,10 @@ impl WorldAudio {
                     Some(EnemyState::PlayDead | EnemyState::Freeze | EnemyState::Hiding) | None => {
                         None
                     }
+                    // An unhappy or hungry pet (`pets.md` §9).
+                    Some(_) if sim.pet(c.id).is_some_and(Pet::complains) => {
+                        Some(CharacterSoundState::Unhappy)
+                    }
                     Some(_) => Some(CharacterSoundState::Idle),
                 };
                 if let Some(wanted) = wanted {
@@ -904,37 +1002,8 @@ impl WorldAudio {
                     );
                 }
             }
-            // Splashes: a limb entering the water downwards fast in the
-            // same hull (§8.5).
-            let hull = c.hull.and_then(|h| hull_index.get(&h).copied());
-            for l in &c.limbs {
-                let was = state
-                    .steps
-                    .in_water
-                    .insert(l.index, l.in_water)
-                    .unwrap_or(l.in_water);
-                let vy = (l.body.position[1] - l.body.prev_position[1]) / dt / PX_PER_M;
-                if l.in_water
-                    && !was
-                    && hull == state.steps.hull
-                    && vy < -SPLASH_SPEED
-                    && state.steps.splash_due(self.time)
-                {
-                    let strength = vy.abs() + rng.f32() * -5.0;
-                    play_splash(
-                        l.body.position,
-                        strength,
-                        &cx,
-                        sounds,
-                        &mut out,
-                        decoder,
-                        rng,
-                    );
-                }
-            }
-            state.steps.hull = hull;
         }
-        for e in &character_events {
+        for e in character_events {
             match e {
                 CharacterEvent::Step {
                     character,
@@ -967,6 +1036,21 @@ impl WorldAudio {
                         &cx,
                         &mut out,
                         &mut sx,
+                    );
+                }
+                // `doors.md` §9: a limb hit by a closing door.
+                CharacterEvent::PushedByDoor { point, .. } => {
+                    play_damage(
+                        "LimbBlunt",
+                        1.0,
+                        *point,
+                        SPLASH_RANGE,
+                        None,
+                        &cx,
+                        &self.sounds,
+                        &mut out,
+                        &mut self.decoder,
+                        &mut self.rng,
                     );
                 }
                 CharacterEvent::ImpactDamage {
@@ -1048,9 +1132,71 @@ impl WorldAudio {
                     );
                 }
                 CharacterEvent::Severed { .. } => {}
+                // A limb that falls into the water (§8.5).
+                CharacterEvent::Splash {
+                    character,
+                    at,
+                    velocity,
+                    ..
+                } => {
+                    let due = velocity[1] < 0.0
+                        && self
+                            .characters
+                            .get_mut(character)
+                            .is_some_and(|s| s.steps.splash_due(self.time));
+                    if due {
+                        let strength = velocity[1].abs() + self.rng.f32() * -5.0;
+                        play_splash(
+                            *at,
+                            strength,
+                            &cx,
+                            &self.sounds,
+                            &mut out,
+                            &mut self.decoder,
+                            &mut self.rng,
+                        );
+                    }
+                }
             }
         }
-        for e in &health_events {
+        for c in inputs.bodies.items {
+            match c {
+                ItemContact::Impact { item, .. } => {
+                    if !self.impacts.due(*item, self.time) {
+                        continue;
+                    }
+                    let tag = weapons::item_prefab(sim, *item)
+                        .and_then(|p| inputs.prefabs.items.get(p)?.sounds.impact_tag.as_deref());
+                    if let (Some(tag), Some(a)) = (tag, sim.item_audio(*item)) {
+                        play_tag(
+                            tag,
+                            a.position,
+                            None,
+                            None,
+                            None,
+                            &cx,
+                            &self.sounds,
+                            &mut out,
+                            &mut self.decoder,
+                            &mut self.rng,
+                        );
+                    }
+                }
+                ItemContact::Splash { at, velocity, .. } => {
+                    let strength = velocity[1].abs() - 5.0 - 5.0 * self.rng.f32();
+                    play_splash(
+                        *at,
+                        strength,
+                        &cx,
+                        &self.sounds,
+                        &mut out,
+                        &mut self.decoder,
+                        &mut self.rng,
+                    );
+                }
+            }
+        }
+        for e in health_events {
             match e {
                 HealthEvent::Died { character, .. } => {
                     let Some(c) = snapshots.iter().find(|c| c.id == *character) else {
@@ -1100,10 +1246,25 @@ impl WorldAudio {
         // Attack sounds (min gap 3 s) and damage sounds (min gap 2 s) of
         // §8.3.
         for e in &enemy_events {
+            let mut factor = 1.0;
             let (character, wanted, gap) = match *e {
                 EnemyEvent::AttackSound { character } => {
                     (character, CharacterSoundState::Attack, 3.0)
                 }
+                EnemyEvent::PetSound {
+                    character,
+                    happy,
+                    interval,
+                } => {
+                    factor = interval;
+                    let state = if happy {
+                        CharacterSoundState::Happy
+                    } else {
+                        CharacterSoundState::Unhappy
+                    };
+                    (character, state, 0.0)
+                }
+                EnemyEvent::IdleSound { character } => (character, CharacterSoundState::Idle, 0.0),
                 EnemyEvent::Damaged {
                     character,
                     damage,
@@ -1132,7 +1293,7 @@ impl WorldAudio {
             if let Some(state) = self.characters.get_mut(&character) {
                 state.voice.play(
                     wanted,
-                    1.0,
+                    factor,
                     gap,
                     &sounds_of,
                     c.info.as_ref().map(|i| i.head_tags.as_slice()),
@@ -1283,6 +1444,35 @@ impl WorldAudio {
         );
     }
 
+    /// A random entry of a sound tag without a place, at full volume
+    /// (`world-audio.md` §2.1 form A), e.g. the end of the last level.
+    pub fn play_tag_everywhere(&mut self, tag: &str, engine: Option<&AudioEngine>) {
+        let graph = HullGraph::default();
+        let cx = Cx {
+            listener: self.listener,
+            graph: &graph,
+            hearing: None,
+            controlled: None,
+            dt: abyssal_sim::sim::STEP as f32,
+        };
+        let mut out = EngineOut {
+            engine,
+            voices: &mut self.voices,
+        };
+        play_tag(
+            tag,
+            self.listener.position,
+            Some(1.0),
+            None,
+            None,
+            &cx,
+            &self.sounds,
+            &mut out,
+            &mut self.decoder,
+            &mut self.rng,
+        );
+    }
+
     /// The rewiring loop (`wiring.md` §5.10): tag `rewire` at `at`, started
     /// again whenever it ends; faded out when `at` is `None`.
     pub fn rewire_loop(&mut self, at: Option<[f32; 2]>, engine: Option<&AudioEngine>) {
@@ -1368,6 +1558,32 @@ impl WorldAudio {
         self.repair.update(fixing, &mut out, &mut start);
     }
 
+    /// The level's sounds (`level-objects.md` §6.2, `level-rendering.md`
+    /// §10): the running sounds of the visible level objects, and `flash`,
+    /// the sound of a flash that began this tick.
+    pub fn level_sounds(
+        &mut self,
+        objects: &[crate::view::level_objects::ObjectSound<'_>],
+        flash: Option<&RoundSound>,
+        engine: Option<&AudioEngine>,
+    ) {
+        let mut out = EngineOut {
+            engine,
+            voices: &mut self.voices,
+        };
+        if let Some(s) = flash {
+            self.level.flash(&s.path);
+        }
+        self.level.update_flash(&mut out, &mut self.decoder);
+        self.level.update(
+            objects,
+            &self.listener,
+            &mut out,
+            &mut self.decoder,
+            &mut self.rng,
+        );
+    }
+
     /// A one-shot item sound at a world position (`world-audio.md` §5.5
     /// form A), e.g. the reactor's temperature boost sounds.
     pub fn play_at(
@@ -1398,14 +1614,6 @@ impl WorldAudio {
             &mut self.decoder,
             &mut self.rng,
         );
-    }
-
-    /// The in-game music type (§14.1) as far as the view has inputs: no
-    /// missions, ruins, wrecks, outposts, levels or enemy AI exist, so
-    /// `flooded` when the controlled character's submarine is more than a
-    /// quarter flooded, else `default`.
-    pub fn music_type(&self) -> &'static str {
-        if self.flooded { "flooded" } else { "default" }
     }
 }
 
@@ -1469,7 +1677,7 @@ fn step_sound(
         let Some(prefab) = inputs.prefabs.items.get(w.prefab) else {
             continue;
         };
-        for sprite in prefab.wearables.iter().flat_map(|d| &d.sprites) {
+        for sprite in prefab.worn_parts(w.slots).flat_map(|d| &d.sprites) {
             if sprite.limb == Some(snapshot.limb_type)
                 && let Some(tag) = &sprite.sound
             {

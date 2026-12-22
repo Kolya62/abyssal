@@ -532,8 +532,9 @@ Runs when §5 step 7 says so (open jumped by > 0.25, not room-to-room, effect al
    whole effect (no explosion, no projectiles, no client effects).
 2. Explosion at the gap's world position (explosion spec): range = camera-shake range =
    `500 × open`, force 5, no damage, no structure or item damage, affliction lacerations
-   strength 5 (internal damage 5 if lacerations is not defined) × damage multiplier
-   `strength`, stun `clamp(strength, 0.5, 1)`, camera shake 25, only inside, no distance
+   strength 5 (internal damage 5 if lacerations is not defined; the original also sets
+   a damage multiplier `strength`, but exploding resets it to 1, so the strength only
+   decides whether the blast happens and how long it stuns), stun `clamp(strength, 0.5, 1)`, camera shake 25, only inside, no distance
    falloff, cover is considered except **this wall** (ignored cover), plays damage
    sounds, no particles, an attacker controlled by enemy AI is ignored as a target, the
    attacker is credited. Because structure damage is 0, the explosion does not damage
@@ -1173,13 +1174,18 @@ Done:
   depth, 60 s grace, test mode, §14.7 impact), unit tests `depth_damage_ratio`,
   `level_impact_threshold_and_factor`; install test `humpback_deep_in_a_level_loses_wall_health`.
 
-Not done (other specs or later work): client particles/sounds/impact sounds (§12), talents
-after a submarine attack (§4.2 step 5), the explosion itself and wall damage projectiles
-(§6.7 steps 2–4: only requested), outside colliders of gaps (no level yet), network
+Added 2026-12-22 (parity audit W1–W9): the breach's explosion, fragment and sound (§6.7
+steps 2–4, `walls.rs` `breach`), particles and sounds of struck walls and the thud of heavy
+bodies (§12; `WallEvent`, `view/wall_effects.rs`, `view/audio/mod.rs`), rays through holed
+sections (§7.3, `interaction/reach.rs`), the mechanical skill for mending. Tests:
+`tests/submarine_parity.rs`. The dust cloud of §12 is not drawn: the original creates it at
+the wall's position inside the submarine's own space, far from where it is seen.
+
+Not done (other specs or later work): talents
+after a submarine attack (§4.2 step 5), network
 read/write (§11), saving (§10.2; `OrderedToBeIgnored` is not parsed yet), upgrades,
 the outpost indestructibility rule (multiplayer only), structure removal (§6.5 last
-sentence), runtime flips/resizes (§13 item 9), readers of §7.3 (cover, ray casts,
-character entry; the queries exist), `NoAITarget` (assumed false).
+sentence), runtime flips/resizes (§13 item 9), `NoAITarget` (assumed false).
 
 Durability bar (§12, 2026-12-21): this system needs **no** change — it must not request a
 bar on damage. The welder/cutter bar is the repair tool's (`repair-tool.md` §9.1); the

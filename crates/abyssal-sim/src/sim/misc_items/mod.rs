@@ -8,13 +8,14 @@
 //!
 //! Rules: `docs/specs/misc-item-components.md` (§1.3 child components,
 //! §2 discharger, §3 trigger, §4 weak points, §5 propulsion, §6 label,
-//! §10 order within the tick).
+//! §10 order within the tick, §13 things that keep appearing).
 //!
 //! Every item with one of these components gets a [`MiscParts`] list; the
 //! item loop (`sim/items.rs`) runs each part at its component's place and
 //! delivers signals to it. What the client shows (arcs, particles, the
 //! label text) and the would-be network events go out as [`MiscEvent`]s.
 
+pub mod area_spawner;
 pub mod discharger;
 pub mod inherit;
 pub mod label;
@@ -50,6 +51,8 @@ pub enum MiscKind {
     Label(label::Label),
     /// `InheritConditionFromLinkedWall` (§4.4).
     Inherit(inherit::Inherit),
+    /// `EntitySpawnerComponent` (§13).
+    Spawner(Box<area_spawner::AreaSpawner>),
 }
 
 /// One component of an item.
@@ -292,6 +295,9 @@ pub(crate) fn build_slot(
         "propulsion" => MiscKind::Propulsion(propulsion::Propulsion::load(prefab, saved)),
         "itemlabel" => MiscKind::Label(label::Label::load(prefab, saved)),
         "inheritconditionfromlinkedwall" => MiscKind::Inherit(inherit::Inherit::default()),
+        "entityspawnercomponent" => {
+            MiscKind::Spawner(Box::new(area_spawner::AreaSpawner::load(prefab, saved)))
+        }
         _ => return None,
     };
     let inherits = bool_attr(prefab, saved, "inheritparentisactive", true);
@@ -340,6 +346,7 @@ impl MiscSlot {
             MiscKind::Discharger(d) => d.active,
             MiscKind::Trigger(t) => t.active,
             MiscKind::Propulsion(p) => p.active,
+            MiscKind::Spawner(_) => true,
             MiscKind::Label(_) | MiscKind::Inherit(_) => false,
         }
     }
@@ -364,7 +371,7 @@ pub(crate) fn set_active(world: &mut World, e: Entity, k: usize, on: bool) {
             MiscKind::Discharger(d) => d.set_active(on),
             MiscKind::Trigger(t) => t.set_active(on),
             MiscKind::Propulsion(p) => p.active = on,
-            MiscKind::Label(_) | MiscKind::Inherit(_) => {}
+            MiscKind::Label(_) | MiscKind::Inherit(_) | MiscKind::Spawner(_) => {}
         }
     }
     if changed {
@@ -446,6 +453,11 @@ pub(crate) fn update(world: &mut World, e: Entity, power: Option<usize>, index: 
                 propulsion::update(world, e, index);
             }
         }
+        MiscKind::Spawner(_) => {
+            if !broken || when_broken {
+                area_spawner::update(world, e, power, index);
+            }
+        }
         MiscKind::Label(_) => label::update(world, e, index),
         MiscKind::Inherit(_) => {}
     }
@@ -460,6 +472,7 @@ pub(crate) fn signal(world: &mut World, e: Entity, index: usize, name: &str, sig
         MiscKind::Discharger(_) => discharger::signal(world, e, name, &signal.value),
         MiscKind::Trigger(_) => trigger::signal(world, e, index, name, &signal.value),
         MiscKind::Label(_) => label::signal(world, e, index, name, &signal.value),
+        MiscKind::Spawner(_) => area_spawner::signal(world, e, index, name, &signal.value),
         MiscKind::Propulsion(_) | MiscKind::Inherit(_) => {}
     }
 }

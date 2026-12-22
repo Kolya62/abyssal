@@ -355,7 +355,8 @@ difficulty here = the forced difficulty if the level has one, else the level dat
 
 **Round seed** = `SH(level seed)`, then XOR `IdentifierToInt(e)` for every identifier `e` of
 the level's **event history** (§8.1) in list order. Without a level: 0. The manager's
-generator = `MTRandom(round seed)`. Every event instance created by the manager (and by
+generator = `MTRandom(round seed)` (it seeds with the absolute value, `random.md` §2.1; the
+round seed itself keeps its sign). Every event instance created by the manager (and by
 `TriggerEventAction`, missions, outposts) receives the round seed as its seed.
 
 ### 4.3 Choosing the root sets
@@ -598,7 +599,9 @@ When an event of a set with `ResetTime` > 0 finishes: the set is appended to pen
 its events are created again (§4.5, drawing from the manager's generator at that moment), and
 every new event that is not yet initialised is initialised with the set. When the set starts
 again (§5.2), the new events become active (the finished ones stay in the active list) and
-get the reset behaviour attached again. Monster events also use the reset time themselves
+get the reset behaviour attached again. The recreation runs through the child sets too, but only
+the set's **own** new events are initialised: the new events of its child sets come without
+creatures (§10.7; quirk, derived). Monster events also use the reset time themselves
 (§10.6). Vanilla: 15 sets use `ResetTime`.
 
 ### 5.7 Active events
@@ -651,8 +654,9 @@ only the music intensity.
    value).
 4. Hull integrity = clamp(1 − holes / 10, 0, 1).
 5. Fire = clamp(fire / 1000, (fire > 0 ? 0.2 : 0), 1). **Quirk**: the fire accumulator is
-   not cleared between computations; the previous result (≤ 1) is carried into the next sum
-   (negligible, but reproduce it).
+   not cleared between computations; the previous result (≤ 1) is carried into the next sum.
+   So after the first fire of a round the value never falls below 0.2 again: the target
+   stays at least 0.1 higher until the next round.
 6. Flooding < 0.1 → 0; otherwise × 1.5. (Same carry-over quirk when there is no dry hull:
    the previous, already scaled value is scaled again.)
 7. Target = ((1 − h) + (1 − integrity) + flooding) / 3 + fire × 0.5 + e, clamped to [0, 1].
@@ -1035,7 +1039,9 @@ are dead: the original re-enables and moves the corpses; derived quirk, reproduc
 ### 10.7 Queued (uninitialised) monster events
 
 A monster event activated without initialisation has an empty monster list: it chooses a
-position and, when its conditions are met, "spawns" nothing and finishes.
+position and, when its conditions are met, "spawns" nothing. **Correction 2026-12-22**: it never
+finishes, because "spawn ready" is only set by the placement of the last creature. The same holds
+for an initialised event whose count came out as 0.
 
 ### 10.8 Afterwards: despawning
 
@@ -1060,7 +1066,8 @@ update), legacy `itemname` (error asking for the identifier, then looked up by n
 
 - Initialise: draw `Value()` on the **synced** stream (authority only); < 0.5 → position types
   main path | side path, else cave | ruin. Spawn position = the level's random item position
-  for those types with minimum distance from the sub 500, maximum 10000, offset 30 and the
+  for those types (`missions.md` Appendix A.2) with spread 500, minimum distance from the subs
+  10000, wall offset 30 and the
   event's spawn filter (`level-generation.md`; same routine as level resources). Spawn
   pending.
 - Update: on the first update spawn the item at the position, kinematic body; put it into the
@@ -1456,7 +1463,7 @@ Apply to `ledger/events.toml` (status → `studying`, note "spec: docs/specs/eve
   events.md §9.7)"
 - `DLC/Home & Harbor/SharedSource/Events/*.cs` (if tracked) — "(spec: event-actions.md §12)"
 
-## 21. Implementation status (Abyssal, 2026-12-21)
+## 21. Implementation status (Abyssal, 2026-12-22)
 
 Code: content in `crates/abyssal-content/src/events/` (`mod.rs` registries and loading,
 `prefab.rs`, `set.rs`, `actions.rs`); runtime in `crates/abyssal-sim/src/sim/events/`
@@ -1490,20 +1497,35 @@ sets with the adjusted commonness, event counts and finished counts, the slot-or
 map), §4.7 step 2 (the outpost parameters' `triggerevents`) and §5.1 steps 5–9 with §5.2–§5.5
 (pending sets, threshold and cooldown). Campaign rounds call it in outpost levels only
 (`crates/abyssal-world/src/round/mod.rs` `events_round_start`, before the outpost NPCs), so the
-mission events of `outpostevents` run with their outpost NPC speakers. Simplifications: intensity
-is 0, the crew is never away, the distance travelled is 0, sets without `allowatstart` never
-start, no reset time, no per-ruin/cave/wreck filters, no unlock-path event (§4.7 step 1), no
-non-repeatable registration, `ExtraEventManagerDifficulty` 0, no destination requirements.
+mission events of `outpostevents` run with their outpost NPC speakers. Intensity (§6) is
+`sim/music.rs`.
 
-Not yet (need the level, campaign or multiplayer):
-- §4 in location connections (monster events), §5.6 reset time, §6 intensity, §7 progress and
-  crew-away, §8 history, §13 saves, §14 network.
-- §10 monster, artifact and malfunction events: instances are created but do nothing.
-- §9.1 destination requirements (no campaign map), §9.6 location variables (empty).
+Levels (2026-12-22): campaign rounds run the manager in every level. `events/level.rs` holds what it
+knows of the level (positions of interest, areas of ruins, caves and wrecks, the ends) and answers
+§7 (distance travelled along the submarines' path, crew away); `round_start.rs` creates events per
+area, resets and recreates them (§5.6), registers non-repeatable ones and starts the unlock-path
+event (§4.7 step 1) and the queued ones. `events/monster.rs` is §10.1–§10.7, `events/things.rs` the
+artifact and malfunction events (§10.9, §10.10). `sim/creatures.rs` is the presence of characters:
+held by an event, switched off beyond their disable distance (`game-loop.md` §4.1), corpses that
+disappear with their belongings in a container (§10.8). The history (§8) is written into the level
+data at the round's end (`campaign/event_history.rs`).
+
+Destination requirements (§9.1, 2026-12-22): `RoundEventInput::ways` carries the connections of
+the current location; `EventManager::new_instance` refuses a scripted event that none of them
+suits (logged as information; a mission that triggers such an event goes on without it).
+
+Simplifications: `ExtraEventManagerDifficulty` 0; the husk replacement is not the original's; the
+appearance seeds of creatures are not the original's; window glass blocks the line of sight of the
+spawn check.
+
+Not yet:
+- §9.6 location variables (empty), §14 network.
 - §12 event log UI and persistence (entries are kept by the manager and sent to the client).
 
 Tests: `cargo test -p abyssal-content --lib events`, `cargo test -p abyssal-sim --lib events`,
-`cargo test -p abyssal-sim --test events`; install: `cargo test -p abyssal-content --test
+`cargo test -p abyssal-sim --test events`, `--test level_events`; install: `cargo test --release -p
+abyssal-world --test level_events_install -- --ignored --nocapture --test-threads 1` (what every
+biome chooses, a journey, the cost of a tick) and `cargo test -p abyssal-content --test
 events_install -- --ignored --nocapture` (every vanilla/DLC prefab loads; unsupported actions
 per prefab) and `cargo test --release -p abyssal-sim --test events_install -- --ignored
 --nocapture` (the 148 tutorial events: unsupported actions and unreadable properties per
@@ -1512,10 +1534,8 @@ Headless runs: `abyssal run-event --event <id> --sub <sub> [--sub <sub>…] [--t
 [--auto]`; in the window: `abyssal play --sub <sub> --event <id>` (what the event shows is
 logged with `RUST_LOG=abyssal_sim=info` until the HUD draws it).
 
-The four `level-creatures.md` corrections (§3 slot order, §4.5 child-set filters, §10.3 ruin
-line of sight, §10.4 last-creature stall) apply to set selection and monster events, which are
-not implemented yet; the slot-ordered map for the selected events exists
-(`sim/events/selected.rs`, tested) for the set-selection code.
+The four `level-creatures.md` corrections (§3 slot order, §4.5 child-set filters, §10.3 ruin line of
+sight, §10.4 last-creature stall) are followed.
 
 Spec findings: the outpost NPC table key of §9.4.2 is not stated (Abyssal keys registered
 NPCs by human prefab identifier); `TagAction` `humanprefabidentifier` uses the same table.

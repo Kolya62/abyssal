@@ -118,6 +118,8 @@ pub struct DockingPort {
     pub waypoints_done: bool,
     /// `WasDocked`.
     pub was_docked: bool,
+    /// The item is hidden (in game or by its layer).
+    pub hidden: bool,
 }
 
 impl DockingPort {
@@ -276,6 +278,7 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
                 links_initialised: false,
                 waypoints_done: false,
                 was_docked: def.was_docked,
+                hidden: e.hidden_in_game || e.disabled,
             });
             list.push((e.id, entity, k));
         }
@@ -618,6 +621,7 @@ pub(crate) fn dock(world: &mut World, p: Entity, q: Entity) {
         x.partner = Some(p);
         x.docked = true;
     }
+    shake_at_contact(world, sp, sq);
     let dir = direction(world, p, Some(q));
     if let Some(mut x) = world.get_mut::<DockingPort>(p) {
         x.dir = dir;
@@ -628,6 +632,21 @@ pub(crate) fn dock(world: &mut World, p: Entity, q: Entity) {
     create_joint(world, p, false);
     if let Some(mut x) = world.get_mut::<DockingPort>(p) {
         x.was_docked = true;
+    }
+}
+
+/// The meeting of two submarines shakes the camera of those aboard either
+/// by the difference of their speeds (m/s).
+fn shake_at_contact(world: &mut World, a: usize, b: usize) {
+    let speed = {
+        let physics = &world.resource::<Physics>().0;
+        let d = physics.submarine_velocity(a) - physics.submarine_velocity(b);
+        d.length()
+    };
+    if speed > 0.0
+        && let Some(mut shakes) = world.get_resource_mut::<super::sub_level::LevelCameraShakes>()
+    {
+        shakes.0.extend([(a, speed), (b, speed)]);
     }
 }
 
@@ -668,6 +687,20 @@ fn anchor_difference(world: &World, p: Entity) -> Option<[f32; 2]> {
     let j = world.get::<DockingPort>(p)?.joint?;
     let (a, b) = world.resource::<Physics>().0.joint_anchors(j.handle())?;
     Some([b[0] - a[0], b[1] - a[1]])
+}
+
+/// The submarine is a player's and docked to nothing but players'
+/// submarines (`camera.md` §11: only such a one tilts the view when hit).
+pub(crate) fn tilts_when_hit(world: &World, sub: usize) -> bool {
+    use super::supplies::SubType;
+    let types = world.get_resource::<SubTypes>();
+    let is_player = |s: usize| {
+        types
+            .and_then(|t| t.0.get(s))
+            .is_none_or(|t| SubType::parse(t) == SubType::Player)
+    };
+    let docked = world.get_resource::<DockedSubs>();
+    is_player(sub) && docked.is_none_or(|d| d.docked_to(sub).into_iter().all(is_player))
 }
 
 fn is_outpost(world: &World, sub: usize) -> bool {
@@ -740,10 +773,18 @@ pub(crate) fn lock(world: &mut World, p: Entity, apply_effects: bool, move_subs:
     if !has_hulls(world, p) && !has_hulls(world, q) {
         create_hulls(world, p, q);
     }
+    link_doors(world, p, q, true);
     if entered {
         send(world, p, "on_dock", "1");
         send(world, q, "on_dock", "1");
     }
+}
+
+/// The path through the two doors (`ai-pathfinding.md` §2.8).
+fn link_doors(world: &mut World, p: Entity, q: Entity, link: bool) {
+    let door = |e: Entity| world.get::<DockingPort>(e).and_then(|x| x.door);
+    let (a, b) = (door(p), door(q));
+    super::ai::docking::link_doors(world, a, b, link);
 }
 
 /// §7.1: the port's own wire links the two power connections.
@@ -813,6 +854,16 @@ pub(crate) fn undock(world: &mut World, p: Entity, apply_effects: bool) {
         docked.remove(sq, sp);
     }
     sync_connected(world);
+    link_doors(world, p, q, false);
+    if let (Some(sp), Some(sq)) = (sub_of(world, p), sub_of(world, q)) {
+        super::ai::docking::clear(world, sp, sq);
+        // What bots left on the other side comes along.
+        match super::events::actions::main_sub(world) {
+            Some(m) if m == sp => super::relocation::bring_back(world, Some(sq)),
+            Some(m) if m == sq => super::relocation::bring_back(world, Some(sp)),
+            _ => 0,
+        };
+    }
     // Step 5: editor links cleared (partner port, docking hulls and gap).
     if let Some(mut links) = world.get_resource_mut::<ItemLinks>() {
         if let Some(l) = links.0.get_mut(&p) {
@@ -900,6 +951,7 @@ fn remove_hull(world: &mut World, h: Entity) {
     if let Some(mut rects) = world.get_resource_mut::<super::effects::target::HullRects>() {
         rects.0.retain(|r| r.entity != h);
     }
+    super::ai::docking::hull_removed(world, h);
     if world.get_entity(h).is_ok() {
         world.despawn(h);
     }
@@ -947,6 +999,7 @@ fn spawn_hull(world: &mut World, sub: usize, rect: Rect, wet: bool) -> Entity {
         room_name: String::new(),
         ambient_light: [0; 4],
         ballast_flora: None,
+        paint: String::new(),
     };
     let mut spawned = world.spawn((
         HullState::from_record(&record, &rect, sub),
@@ -1038,6 +1091,17 @@ fn create_hulls(world: &mut World, p: Entity, q: Entity) {
     ];
     for i in 0..2 {
         let h = spawn_hull(world, geometry.subs[i], local_rects[i], horizontal);
+        if let Some(mut hull) = world.get_mut::<HullState>(h) {
+            hull.avoid_staying = true;
+        }
+        if let Some(mut names) = world.get_resource_mut::<super::minimap::MiniMapLibrary>() {
+            let name = if horizontal {
+                "entityname.dockingport"
+            } else {
+                "entityname.dockinghatch"
+            };
+            names.room_names.insert(h, name.to_owned());
+        }
         created.hulls.push(h);
     }
     // Edge bodies along the hulls (top/bottom, or left/right).
@@ -1310,12 +1374,15 @@ pub(crate) fn update(world: &mut World, p: Entity) {
             send(world, p, "state_out", if locked { "1" } else { "0" });
         }
     }
-    // Step 6: obstructed waypoints (AI hook): only the flag.
-    if let Some(mut x) = world.get_mut::<DockingPort>(p)
-        && !x.waypoints_done
-        && x.state >= rules::STATE_WAYPOINTS
-    {
-        x.waypoints_done = true;
+    // Step 6: waypoints the docked subs obstruct.
+    let due = world.get_mut::<DockingPort>(p).is_some_and(|mut x| {
+        let due = !x.waypoints_done && x.state >= rules::STATE_WAYPOINTS;
+        x.waypoints_done |= due;
+        due
+    });
+    if due && let Some(sub) = sub_of(world, p) {
+        let others = world.resource::<DockedSubs>().connected(sub);
+        super::ai::docking::obstruct(world, sub, &others);
     }
 }
 
@@ -1411,45 +1478,273 @@ pub struct DockingAssist {
     pub docked: bool,
     /// In docking mode, the target is within the source's tolerance.
     pub ready: bool,
+    /// In docking mode, the target port's submarine.
+    pub target_sub: Option<usize>,
+    /// In docking mode, the source and the target port.
+    pub ports: Option<(Entity, Entity)>,
 }
 
-/// Ports reachable from a connection, following wires forward through
-/// other items' outputs (not backwards), each item once.
+/// The two ports of docking mode for the sonar's indicator
+/// (`machine-interfaces.md` §7.7).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DockingApproach {
+    /// World centre of the source port (px).
+    pub source: [f32; 2],
+    /// World centre of the target port (px).
+    pub target: [f32; 2],
+    /// The target port's distance tolerance (px).
+    pub tolerance: [f32; 2],
+    /// `DockingAssistThreshold` (px).
+    pub threshold: f32,
+}
+
+/// A docking port on a sonar display (`machine-interfaces.md` §7.7).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SonarPort {
+    /// World centre (px).
+    pub position: [f32; 2],
+    /// Item size (px).
+    pub size: [f32; 2],
+    /// `IsHorizontal`: docks sideways, so its hatch stands upright.
+    pub horizontal: bool,
+}
+
+/// What a submarine is to the sonar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SonarSubKind {
+    Wreck,
+    Outpost,
+    Beacon,
+    /// Shows no marker (ruins, subs that came with a wreck or beacon).
+    Unmarked,
+    Marked,
+}
+
+/// A submarine as the sonar's port and marker rules see it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SonarSub {
+    kind: SonarSubKind,
+    team: abyssal_content::jobs::Team,
+    respawn_shuttle: bool,
+    above_level: bool,
+}
+
+/// Whether the sonar of submarine `own` shows a docking port of `sub`
+/// (§7.7): `same` = the port is in the sonar's own submarine, `inner` = it
+/// is docked to another part of the same outpost.
+fn port_shown(own: &SonarSub, sub: &SonarSub, same: bool, inner: bool) -> bool {
+    use SonarSubKind::{Beacon, Marked, Outpost, Wreck};
+    let station = matches!(sub.kind, Outpost | Beacon);
+    if sub.above_level || sub.kind == Wreck || !(sub.kind == Marked || same || station) {
+        return false;
+    }
+    let neutral = station || own.respawn_shuttle || sub.respawn_shuttle;
+    let friendly = sub.team == own.team || sub.team == abyssal_content::jobs::Team::FriendlyNpc;
+    (neutral || friendly) && !inner
+}
+
+fn sonar_sub(world: &World, sub: usize) -> SonarSub {
+    let types = world.get_resource::<SubTypes>();
+    let access = world.get_resource::<super::info::SubAccess>();
+    let info = access.and_then(|a| a.0.get(sub));
+    let is = |s: usize, name: &str| {
+        types
+            .and_then(|t| t.0.get(s))
+            .is_some_and(|t| t.eq_ignore_ascii_case(name))
+    };
+    let kind = if is(sub, "wreck") {
+        SonarSubKind::Wreck
+    } else if is(sub, "outpost") || is(sub, "outpostmodule") {
+        SonarSubKind::Outpost
+    } else if is(sub, "beaconstation") {
+        SonarSubKind::Beacon
+    } else if is(sub, "ruin")
+        || info
+            .and_then(|i| i.parent)
+            .is_some_and(|p| is(p, "wreck") || is(p, "beaconstation"))
+    {
+        SonarSubKind::Unmarked
+    } else {
+        SonarSubKind::Marked
+    };
+    SonarSub {
+        kind,
+        team: info.map_or(abyssal_content::jobs::Team::None, |i| i.team),
+        respawn_shuttle: info.is_some_and(|i| i.respawn_shuttle),
+        above_level: world
+            .get_resource::<super::level::LevelState>()
+            .is_some_and(|l| l.info.above(sub_world(world, sub)[1])),
+    }
+}
+
+/// The docking ports a sonar of submarine `own` shows, in port order.
+fn sonar_ports(world: &World, own: usize) -> Vec<SonarPort> {
+    let Some(ports) = world.get_resource::<DockingPorts>() else {
+        return Vec::new();
+    };
+    let me = sonar_sub(world, own);
+    ports
+        .0
+        .iter()
+        .filter_map(|&p| {
+            let port = world.get::<DockingPort>(p).filter(|p| !p.hidden)?;
+            let s = sub_of(world, p)?;
+            let sub = sonar_sub(world, s);
+            let inner = port.docked
+                && sub.kind == SonarSubKind::Outpost
+                && port
+                    .partner
+                    .and_then(|q| sub_of(world, q))
+                    .is_some_and(|o| sonar_sub(world, o).kind == SonarSubKind::Outpost);
+            let r = world.get::<LocalRect>(p)?.0;
+            port_shown(&me, &sub, s == own, inner).then(|| SonarPort {
+                position: world_center(world, p),
+                size: [r.w as f32, r.h as f32],
+                horizontal: port.def.horizontal,
+            })
+        })
+        .collect()
+}
+
+/// The submarines a sonar of submarine `own` marks (§7.8): shown on sonars,
+/// not connected to it, inside the level and not of the opposing team.
+fn sonar_marked_subs(world: &World, own: Option<usize>, connected: &[usize]) -> Vec<usize> {
+    use abyssal_content::jobs::Team;
+    // Neither the sonar's submarine nor who looks at it may be an enemy's.
+    let viewer = world
+        .get_resource::<super::crew::CrewState>()
+        .and_then(|c| world.resource::<EntityIndex>().get(c.controlled?))
+        .map(|e| super::info::team_of(world, e));
+    let mine = own.map(|s| sonar_sub(world, s).team);
+    let count = world.get_resource::<SubTypes>().map_or(0, |t| t.0.len());
+    (0..count)
+        .filter(|s| !connected.contains(s))
+        .filter(|&s| {
+            let sub = sonar_sub(world, s);
+            let opposing = [viewer, mine].into_iter().flatten().any(|team| {
+                matches!(
+                    (team, sub.team),
+                    (Team::Team1, Team::Team2) | (Team::Team2, Team::Team1)
+                )
+            });
+            sub.kind == SonarSubKind::Marked && !sub.above_level && !opposing
+        })
+        .collect()
+}
+
+/// The docking ports a nav terminal's AI pilot undocks with
+/// (`engine-steering.md` §11): linked ports, then the ports reachable from
+/// `toggle_docking` whose sub is not an outpost.
+pub(crate) fn docking_sources(world: &World, terminal: Entity) -> Vec<Entity> {
+    let is_port = |e: &Entity| world.get::<DockingPort>(*e).is_some();
+    let mut out: Vec<Entity> = world
+        .get_resource::<ItemLinks>()
+        .map(|l| l.of(terminal).iter().copied().filter(is_port).collect())
+        .unwrap_or_default();
+    let item = world
+        .get::<GameId>(terminal)
+        .and_then(|g| world.resource::<PowerNet>().item_index(g.0));
+    if let Some(item) = item {
+        let types = world.get_resource::<SubTypes>();
+        let outpost = |e: Entity| {
+            sub_of(world, e).is_none_or(|s| {
+                types
+                    .and_then(|t| t.0.get(s))
+                    .is_some_and(|t| t.eq_ignore_ascii_case("outpost"))
+            })
+        };
+        out.extend(
+            reachable_ports(world, item, "toggle_docking")
+                .into_iter()
+                .filter(|&p| !outpost(p)),
+        );
+    }
+    out
+}
+
+/// Input and output of an item that belong together when a signal's way is
+/// searched (`engine-steering.md` §11).
+const PAIRS: [(&str, &str); 8] = [
+    ("power_in", "power_out"),
+    ("signal_in1", "signal_out1"),
+    ("signal_in2", "signal_out2"),
+    ("signal_in3", "signal_out3"),
+    ("signal_in4", "signal_out4"),
+    ("signal_in", "signal_out"),
+    ("signal_in1", "signal_out"),
+    ("signal_in2", "signal_out"),
+];
+
+/// Ports reachable from a connection: along the wires, into and out of
+/// circuit boxes, between wifi components in range, and through items from
+/// an input to the output that belongs to it, never backwards.
 fn reachable_ports(world: &World, item: usize, connection: &str) -> Vec<Entity> {
+    use super::power::ConnId;
+    use super::wiring::circuit_box::{BoxLink, BoxLinks, Feed};
     let net = world.resource::<PowerNet>();
+    let boxes = world.get_resource::<BoxLinks>();
     let Some(start) = net.item_connection_named(item, connection) else {
         return Vec::new();
     };
     let mut out = Vec::new();
-    let mut seen = vec![item];
-    let mut queue: Vec<super::power::ConnId> = vec![start];
+    let mut seen: HashSet<ConnId> = HashSet::new();
+    let mut queue = vec![start];
     while let Some(c) = queue.pop() {
-        for (_, owner) in net.far_ends(c) {
-            if seen.contains(&owner) {
-                continue;
+        if !seen.insert(c) {
+            continue;
+        }
+        let links = boxes.and_then(|b| b.links.get(&c)).into_iter().flatten();
+        let inside = links.map(|l| match *l {
+            BoxLink::Send { outer, .. } => outer,
+            BoxLink::Pin { input } => input,
+        });
+        let next: Vec<ConnId> = net
+            .far_ends(c)
+            .into_iter()
+            .map(|(far, _)| far)
+            .chain(inside)
+            .collect();
+        for n in next {
+            let owner = net.connection_owner(n).and_then(|o| net.items().get(o));
+            if let Some(port) = owner.map(|o| o.entity)
+                && world.get::<DockingPort>(port).is_some()
+                && !out.contains(&port)
+            {
+                out.push(port);
             }
-            seen.push(owner);
-            let Some(pi) = net.items().get(owner) else {
-                continue;
-            };
-            if world.get::<DockingPort>(pi.entity).is_some() {
-                out.push(pi.entity);
-                continue;
-            }
-            // Forward through the item's outputs.
-            for k in 0..64usize {
-                let Some(cid) = net.connection_id(pi.id, k) else {
-                    break;
+            // An input of a circuit box: on from what it feeds inside.
+            let feeds = boxes.and_then(|b| b.feeds.get(&n)).into_iter().flatten();
+            let mut reached: Vec<ConnId> = feeds
+                .map(|f| match *f {
+                    Feed::Send { outer, .. } => outer,
+                    Feed::Deliver { conn, .. } => conn,
+                })
+                .collect();
+            reached.push(n);
+            for &r in &reached {
+                let Some(at) = net.connections().get(r.0 as usize) else {
+                    continue;
                 };
-                if net
-                    .connections()
-                    .get(cid.0 as usize)
-                    .is_some_and(|x| x.is_output && !x.is_power)
-                {
-                    queue.push(cid);
+                // Out of a wifi component's input: the outputs of the others.
+                for other in signals::wifi::partners(world, at.item) {
+                    let ends = net.items().get(other).map(|i| i.connections.as_slice());
+                    queue.extend(ends.into_iter().flatten().copied().filter(|x| {
+                        net.connections()
+                            .get(x.0 as usize)
+                            .is_some_and(|x| x.is_output != at.is_output)
+                    }));
                 }
             }
+            queue.extend(reached);
         }
+        let Some(from) = net.connections().get(c.0 as usize) else {
+            continue;
+        };
+        let paired = PAIRS
+            .iter()
+            .filter(|(input, _)| *input == from.name)
+            .filter_map(|(_, output)| net.item_connection_named(from.item, output));
+        queue.extend(paired);
     }
     out
 }
@@ -1512,6 +1807,8 @@ pub fn assist(world: &World, terminal: Entity, threshold: f32) -> DockingAssist 
     }
     if let Some((_, s, t)) = best {
         out.mode = true;
+        out.target_sub = sub_of(world, t);
+        out.ports = Some((s, t));
         let sp = world_center(world, s);
         let tp = world_center(world, t);
         let tol = world
@@ -1735,6 +2032,63 @@ impl super::Simulation {
         assist(self.world(), e, threshold)
     }
 
+    /// The submarine whose free port is nearest to a free one the terminal
+    /// controls, within `range` px (`hints.md` §3).
+    pub fn port_ahead(&self, terminal: EntityId, range: f32) -> Option<usize> {
+        let e = self.world().resource::<EntityIndex>().get(terminal)?;
+        self.world().get::<super::SteeringState>(e)?;
+        assist(self.world(), e, range).target_sub
+    }
+
+    /// The submarine an item belongs to.
+    pub fn submarine_of_item(&self, item: EntityId) -> Option<usize> {
+        let e = self.world().resource::<EntityIndex>().get(item)?;
+        sub_of(self.world(), e)
+    }
+
+    /// The submarines docked at the ports a nav terminal controls
+    /// (`machine-interfaces.md` §6.5).
+    pub fn docked_at_terminal(&self, terminal: EntityId) -> Vec<usize> {
+        let world = self.world();
+        let Some(item) = world.resource::<PowerNet>().item_index(terminal) else {
+            return Vec::new();
+        };
+        reachable_ports(world, item, "toggle_docking")
+            .into_iter()
+            .filter_map(|p| world.get::<DockingPort>(p))
+            .filter(|p| p.docked)
+            .filter_map(|p| sub_of(world, p.partner?))
+            .collect()
+    }
+
+    /// The two ports of a nav terminal in docking mode
+    /// (`machine-interfaces.md` §7.7).
+    pub fn docking_approach(&self, terminal: EntityId) -> Option<DockingApproach> {
+        let (s, t) = self.docking_assist(terminal).ports?;
+        let world = self.world();
+        let e = world.resource::<EntityIndex>().get(terminal)?;
+        Some(DockingApproach {
+            source: world_center(world, s),
+            target: world_center(world, t),
+            tolerance: world.get::<DockingPort>(t)?.def.tolerance,
+            threshold: world
+                .get::<super::SteeringState>(e)
+                .map_or(1000.0, |s| s.docking_assist_threshold),
+        })
+    }
+
+    /// The docking ports a sonar in submarine `sub` shows
+    /// (`machine-interfaces.md` §7.7).
+    pub fn sonar_ports(&self, sub: usize) -> Vec<SonarPort> {
+        sonar_ports(self.world(), sub)
+    }
+
+    /// The other submarines a sonar in submarine `sub` marks
+    /// (`machine-interfaces.md` §7.8).
+    pub fn sonar_marked_subs(&self, own: Option<usize>, group: &[usize]) -> Vec<usize> {
+        sonar_marked_subs(self.world(), own, group)
+    }
+
     /// The nav terminal's docking button (`engine-steering.md` §14): `1` on
     /// `toggle_docking` with the pressing character as sender. Returns
     /// false when the item has no such output.
@@ -1766,5 +2120,49 @@ impl super::Simulation {
             .get_resource::<DockingMessages>()
             .map(|m| m.0.clone())
             .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod sonar_tests {
+    use super::*;
+    use abyssal_content::jobs::Team;
+
+    /// `machine-interfaces.md` §7.7: which ports a Team 1 sub's sonar shows.
+    #[test]
+    fn shown_docking_ports() {
+        use SonarSubKind::{Beacon, Marked, Outpost, Unmarked, Wreck};
+        let sub = |kind, team| SonarSub {
+            kind,
+            team,
+            respawn_shuttle: false,
+            above_level: false,
+        };
+        let own = sub(Marked, Team::Team1);
+        let shown = |s: SonarSub| port_shown(&own, &s, false, false);
+        assert!(port_shown(&own, &own, true, false), "the own sub");
+        assert!(shown(sub(Marked, Team::Team1)));
+        assert!(shown(sub(Marked, Team::FriendlyNpc)));
+        assert!(!shown(sub(Marked, Team::Team2)), "opposing team");
+        // Stations of any team, but never wrecks or ruins.
+        assert!(shown(sub(Outpost, Team::None)));
+        assert!(shown(sub(Beacon, Team::None)));
+        assert!(!shown(sub(Wreck, Team::Team1)));
+        assert!(!shown(sub(Unmarked, Team::Team1)));
+        // An own sub without a marker still shows its ports.
+        let odd = sub(Unmarked, Team::Team1);
+        assert!(port_shown(&odd, &odd, true, false));
+        let shuttle = SonarSub {
+            respawn_shuttle: true,
+            ..sub(Marked, Team::Team2)
+        };
+        assert!(shown(shuttle));
+        let above = SonarSub {
+            above_level: true,
+            ..sub(Outpost, Team::None)
+        };
+        assert!(!shown(above));
+        // A port between two parts of an outpost.
+        assert!(!port_shown(&own, &sub(Outpost, Team::None), false, true));
     }
 }

@@ -75,7 +75,9 @@ fn run(hud: &mut EventHud, ui: &mut Ui, t: f32) -> EventOutput {
 /// The close button of the shown box on screen.
 fn close_button(hud: &EventHud, ui: &mut Ui) -> [f32; 2] {
     let b = hud.shown_box().expect("shown");
-    let layout = tutorial_layout(b, 1920, 1.0, &mut |t, w| wrap_rich(ui, "Font", t, w));
+    let layout = tutorial_layout(b, (1920, 1080), 1.0, &mut |t, w| {
+        wrap_rich(ui, "Font", t, w)
+    });
     let rest = message_box::rest_y(INVENTORY_TOP, layout.size[1], 1.0);
     let frame = message_box::frame_rect(&b.slide, layout.size, [1920.0, 1080.0], rest);
     let c = layout.close.expect("close button");
@@ -133,7 +135,7 @@ fn tutorial_layout_sizes() {
         size: [w, 40],
         origin: [0, 0],
     };
-    let l = tutorial_layout(&b, 1920, 1.0, &mut wrap);
+    let l = tutorial_layout(&b, (1920, 1080), 1.0, &mut wrap);
     assert_eq!(l.size, [600, 90], "text height + 50");
     let icon = l.icon.expect("icon");
     let body = l.body.as_ref().expect("body");
@@ -144,7 +146,7 @@ fn tutorial_layout_sizes() {
     assert_eq!(close.h, (85.0f32 * 0.5) as i32);
     b.close_button = false;
     b.icon_style.clear();
-    let l = tutorial_layout(&b, 1920, 1.0, &mut wrap);
+    let l = tutorial_layout(&b, (1920, 1080), 1.0, &mut wrap);
     assert!(l.icon.is_none() && l.close.is_none());
     // A lone 85 % child is stretched to the whole group.
     assert_eq!(l.body.expect("body").size[0], 588);
@@ -446,4 +448,89 @@ fn the_objective_list_follows_the_engine() {
         list.clickable_at(inside).is_none(),
         "completed rows take no click"
     );
+}
+
+fn notice(text: &str) -> TutorialBox {
+    TutorialBox::notification(text, None, "UnlockPathIcon")
+}
+
+#[test]
+fn notifications_wait_for_the_dialog_and_close_by_themselves() {
+    let mut ui = ui();
+    let mut hud = EventHud::default();
+    hud.conversation(row(1, &["ok"], &[0]), None, 0, false, false, false);
+    hud.notify(notice("one"));
+    hud.notify(notice("two"));
+    run(&mut hud, &mut ui, 1.0);
+    assert_eq!(hud.notices[0].slide.open, 0.0, "behind the dialog");
+    let at = option_at(&mut hud, &mut ui, 0);
+    hud.update(
+        &mut ui,
+        &input(0.0, at, true, false, &no_held, &no_condition),
+    );
+    run(&mut hud, &mut ui, 1.1);
+    assert!(hud.dialogs.is_empty());
+    assert!(hud.notices[0].slide.fully_open());
+    assert_eq!(hud.notices[1].slide.open, 0.0, "one at a time");
+    // A dialog that opens now waits behind the older notification, but the
+    // controls are locked (`npc-interactions.md` §8.4).
+    hud.conversation(row(2, &["ok"], &[0]), None, 0, false, false, false);
+    assert!(run(&mut hud, &mut ui, 14.0).responses.is_empty());
+    assert_eq!(hud.dialogs[0].slide.open, 0.0);
+    assert_eq!(hud.notices.len(), 2);
+    run(&mut hud, &mut ui, 1.6);
+    assert_eq!(hud.notices.len(), 1, "gone after 15 s");
+    assert_eq!(hud.notices[0].body, "two");
+    // The mouse on the box stops its clock; the close button closes it.
+    run(&mut hud, &mut ui, 0.6);
+    let layout = tutorial_layout(&hud.notices[0], (1920, 1080), 1.0, &mut |t, w| {
+        wrap_rich(&mut ui, "Font", t, w)
+    });
+    assert_eq!(layout.size, [576, 162], "30 % × 15 %");
+    let rest = message_box::rest_y(INVENTORY_TOP, layout.size[1], 1.0);
+    let frame = message_box::frame_rect(&hud.notices[0].slide, layout.size, [1920.0, 1080.0], rest);
+    let inside = [(frame.x + 5) as f32, (frame.y + 5) as f32];
+    for _ in 0..400 {
+        let o = hud.update(
+            &mut ui,
+            &input(0.05, inside, false, false, &no_held, &no_condition),
+        );
+        assert!(o.mouse_on_ui);
+    }
+    assert!(!hud.notices[0].slide.closing);
+    let c = layout.close.expect("close");
+    let at = [
+        (frame.x + c.x + c.w / 2) as f32,
+        (frame.y + c.y + c.h / 2) as f32,
+    ];
+    let o = hud.update(
+        &mut ui,
+        &input(0.0, at, true, false, &no_held, &no_condition),
+    );
+    assert_eq!(o.sounds, [UiSound::Select]);
+    assert!(hud.notices[0].slide.closing);
+}
+
+#[test]
+fn notification_texts_stay_inside_their_box() {
+    // Text heights of 1–7 lines at the smallest box: the parts never leave
+    // the frame.
+    for screen in [(1920, 1080), (1280, 720)] {
+        for lines in 1..8 {
+            let mut b = notice("text");
+            b.in_game.as_mut().expect("in game").icon = None;
+            let l = tutorial_layout(&b, screen, screen.1 as f32 / 1080.0, &mut |t, w| RichText {
+                wrapped: t.into(),
+                plain: t.into(),
+                ranges: Vec::new(),
+                size: [w, 20 * lines],
+                origin: [0, 0],
+            });
+            let body = l.body.expect("body");
+            assert!(body.origin[1] >= 0 && body.origin[1] + body.size[1] <= l.size[1]);
+            let (icon, close) = (l.icon.expect("icon"), l.close.expect("close"));
+            assert!(icon.x >= 0 && icon.right() <= body.origin[0]);
+            assert!(body.origin[0] + body.size[0] <= close.x && close.right() <= l.size[0]);
+        }
+    }
 }

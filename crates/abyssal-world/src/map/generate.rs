@@ -16,6 +16,7 @@ use abyssal_core::voronoi::{Bounds, Point, Voronoi};
 
 use super::MapError;
 use super::content::{AreaSetting, BiomeGate, FactionSpec, MapContent, id_eq};
+use super::drawing::{CrackLine, crack_line};
 use super::level_data::{self, ConnectionLevelInput, lerp, reseed};
 use super::model::{CampaignMap, Connection, LevelData, Location, Radiation};
 use super::names::{MapTexts, display_name, random_name};
@@ -92,6 +93,8 @@ pub struct Generated {
     pub map: CampaignMap,
     /// The synced stream after generation.
     pub synced: MtRandom,
+    /// The connections' crack lines (client mode; empty otherwise).
+    pub crack_lines: Vec<CrackLine>,
 }
 
 /// A connection while the graph is built.
@@ -170,7 +173,19 @@ pub fn generate(
         end_location_setup(&mut map, content, texts, &mut synced, unsynced)?;
     }
     start_campaign(&mut map, content, texts, opts, &mut synced, unsynced)?;
-    Ok(Generated { map, synced })
+    // §6.1 step 11.
+    let crack_lines = match opts.mode {
+        GenerationMode::Client => crack_lines(&map, content, &mut synced),
+        _ => Vec::new(),
+    };
+    // The picks were made on their streams (§3.8); unlocking draws from the
+    // unsynced one only.
+    super::missions::settle(&mut map, content, unsynced);
+    Ok(Generated {
+        map,
+        synced,
+        crack_lines,
+    })
 }
 
 /// §4.1–§4.23 step 6: the graph, types, names, factions and level data.
@@ -1652,13 +1667,19 @@ pub fn before_end_location(map: &CampaignMap, content: &MapContent) -> Option<us
     best
 }
 
-/// Crack-line draws for every connection (§4.15, client builds).
-pub fn crack_lines(map: &CampaignMap, content: &MapContent, synced: &mut MtRandom) {
-    for c in &map.connections {
-        let [a, b] = c.locations;
-        let length = dist(map.locations[a].position, map.locations[b].position);
-        crack_line_draws(synced, length, &content.params);
-    }
+/// The crack line of every connection (§4.15, client builds).
+pub fn crack_lines(
+    map: &CampaignMap,
+    content: &MapContent,
+    synced: &mut MtRandom,
+) -> Vec<CrackLine> {
+    map.connections
+        .iter()
+        .map(|c| {
+            let [a, b] = c.locations.map(|l| map.locations[l].position);
+            crack_line(synced, a, b, &content.params)
+        })
+        .collect()
 }
 
 /// The campaign start after generation (§6.1).
@@ -1799,10 +1820,6 @@ fn start_campaign(
         .any(|l| l.is_type("outpost") && content.params.zone(l.position[0]) == 1);
     if !zone1_outpost {
         tracing::error!("map: no outpost in the first zone");
-    }
-    // Step 11.
-    if opts.mode == GenerationMode::Client {
-        crack_lines(map, content, synced);
     }
     Ok(())
 }

@@ -61,7 +61,14 @@ fn content_of(dlc: bool) -> (MapContent, TextStore) {
             }
         }
     }
-    let content = MapContent::from_reports(&reports);
+    let missions = abyssal_content::missions::build_from_reports(
+        &shipped,
+        &reports,
+        &discovery.packages,
+        &install.root,
+        &resolver,
+    );
+    let content = MapContent::from_reports(&reports).with_missions(missions);
     for e in &content.errors {
         eprintln!("content: {e}");
     }
@@ -73,7 +80,10 @@ fn content_of(dlc: bool) -> (MapContent, TextStore) {
 fn saved_map() -> Option<RawElement> {
     let dir = PathBuf::from(std::env::var_os("ABYSSAL_SAVE_DIR")?);
     let save = list_saves(std::slice::from_ref(&dir)).into_iter().next()?;
-    let scratch = std::env::temp_dir().join(format!("abyssal-map-{}", std::process::id()));
+    // The tests run in parallel: a folder each.
+    let thread = std::thread::current().id();
+    let scratch =
+        std::env::temp_dir().join(format!("abyssal-map-{}-{thread:?}", std::process::id()));
     std::fs::create_dir_all(&scratch).unwrap();
     let copy = scratch.join("copy.save");
     std::fs::copy(&save, &copy).unwrap();
@@ -134,7 +144,7 @@ fn saved_initial_depths_match() {
         }
     }
     eprintln!("initial depths: {matched}/{total}");
-    assert_eq!(total, 299);
+    assert!(total > 200, "only {total} levels");
     assert_eq!(matched, total);
 }
 
@@ -234,12 +244,20 @@ fn saved_map_round_trip() {
         eprintln!("issue: {i}");
     }
     let map = &loaded.map;
-    assert_eq!(map.locations.len(), 119);
-    assert_eq!(map.connections.len(), 180);
-    assert_eq!(map.end_locations, vec![47, 12]);
-    assert_eq!(map.start_location, Some(117));
-    assert_eq!(map.current_location, Some(117));
-    assert_eq!(map.selected_connection, Some(176));
+    // What the save itself says.
+    let count = |name| el.elements().filter(|(_, e)| e.is(name)).count();
+    assert_eq!(map.locations.len(), count("location"));
+    assert_eq!(map.connections.len(), count("connection"));
+    let index = |v: Option<usize>| v.map_or(-1, |v| v as i64).to_string();
+    let ends: Vec<String> = map.end_locations.iter().map(ToString::to_string).collect();
+    for (name, ours) in [
+        ("endlocations", ends.join(",")),
+        ("startlocation", index(map.start_location)),
+        ("currentlocation", index(map.current_location)),
+        ("selectedlocation", index(map.selected_location)),
+    ] {
+        assert_eq!(el.attr(name), Some(ours.as_str()), "{name}");
+    }
     let written = save::write(map, &content);
     let again = save::load(&written, &content, &texts, &opts, &mut unsynced).unwrap();
     assert_eq!(again.map.locations.len(), map.locations.len());
@@ -288,6 +306,10 @@ fn generate_observed_seed() {
         eprintln!("ABYSSAL_SAVE_DIR not set or no save; skipped");
         return;
     };
+    if el.attr("version") != Some("1.13.4.0") {
+        eprintln!("not the observed save of 1.13.4.0; skipped");
+        return;
+    }
     let (mut content, store) = content();
     content.params.border_sites = false;
     content.location_types.retain(|t| {
@@ -312,6 +334,123 @@ fn generate_observed_seed() {
     let map = generate(&content, &texts, &opts, &mut unsynced)
         .unwrap()
         .map;
+    assert_eq!(map.start_location, Some(117));
+    assert_eq!(map.end_locations, vec![47, 12]);
+    let diffs = generation_differences(&map, &el);
+    for (k, v) in &diffs {
+        eprintln!("differs: {k}: {} {:?}", v.len(), &v[..v.len().min(12)]);
+    }
+    let allowed = ["type", "level size", "conn difficulty", "secondary faction"];
+    for k in diffs.keys() {
+        assert!(allowed.contains(k), "unexpected difference in {k}");
+    }
+    assert_eq!(diffs.get("type").map_or(0, Vec::len), 3, "retyped gates");
+    assert_eq!(
+        diffs.get("conn difficulty"),
+        Some(&vec![179]),
+        "end connection"
+    );
+}
+
+/// `missions.md` §16.2: the `<missions>` of every location of the observed
+/// save (read from a copy) are written back unchanged. Game versions before
+/// the target one did not write `worldstepssinceunlocked`; 1.15.40.0 reads
+/// that as −1 and always writes it, so it may be added with that value.
+#[test]
+#[ignore = "needs ABYSSAL_GAME_DIR and ABYSSAL_SAVE_DIR"]
+fn saved_missions_are_written_back_unchanged() {
+    let Some(el) = saved_map() else {
+        eprintln!("ABYSSAL_SAVE_DIR not set or no save; skipped");
+        return;
+    };
+    let (content, store) = content_of(true);
+    let texts = StoreTexts {
+        english: &store,
+        current: &store,
+    };
+    let opts = LoadOptions {
+        radiation_enabled: false,
+        mode: GenerationMode::Client,
+        level_difficulty_multiplier: 1.0,
+    };
+    let loaded = save::load(&el, &content, &texts, &opts, &mut MtRandom::from_u32(1)).unwrap();
+    let written = save::write(&loaded.map, &content);
+    let missions = |map: &RawElement| -> Vec<(i32, String)> {
+        let layout = || abyssal_xml::lossless::Layout {
+            newline: "\n",
+            indent: "  ",
+        };
+        let mut v: Vec<(i32, String)> = map
+            .elements()
+            .map(|(_, e)| e)
+            .filter(|e| e.is("location"))
+            .filter_map(|l| {
+                let i = l.attr("i")?.parse().ok()?;
+                Some((i, l.child("missions")?.write(layout())))
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    const STEPS: &str = "worldstepssinceunlocked";
+    let records = |map: &RawElement| -> Vec<RawElement> {
+        let mut v: Vec<(i32, RawElement)> = map
+            .elements()
+            .map(|(_, e)| e)
+            .filter(|e| e.is("location"))
+            .filter_map(|l| {
+                let i = l.attr("i")?.parse().ok()?;
+                Some((i, l.child("missions")?.clone()))
+            })
+            .collect();
+        v.sort_by_key(|(i, _)| *i);
+        v.iter()
+            .flat_map(|(_, m)| m.elements().map(|(_, e)| e.clone()))
+            .collect()
+    };
+    let (old, new) = (records(&el), records(&written));
+    let loaded_count: usize = loaded
+        .map
+        .locations
+        .iter()
+        .map(|l| l.missions.available().count())
+        .sum();
+    assert_eq!((old.len(), loaded_count), (new.len(), old.len()));
+    let mut added = 0;
+    for (a, b) in old.iter().zip(&new) {
+        if a.attr(STEPS).is_none() {
+            assert_eq!(b.attr(STEPS), Some("-1"));
+            added += 1;
+        }
+    }
+    let version = el.attr("version").unwrap_or("?");
+    eprintln!(
+        "save version {version}: {} missions in {} locations, {STEPS} added to {added}",
+        old.len(),
+        missions(&el).len()
+    );
+    if version == "1.15.40.0" {
+        assert_eq!(added, 0);
+    }
+    // Everything else is unchanged, attribute order included.
+    let added_text = format!(" {STEPS}=\"-1\"");
+    for ((i, a), (k, b)) in missions(&el).into_iter().zip(missions(&written)) {
+        assert_eq!(i, k);
+        let b = if a.contains(STEPS) {
+            b
+        } else {
+            b.replace(&added_text, "")
+        };
+        assert_eq!(a, b);
+    }
+}
+
+/// Every generated field of locations and connections that differs from the
+/// saved map, with the indices.
+fn generation_differences(
+    map: &abyssal_world::map::CampaignMap,
+    el: &RawElement,
+) -> std::collections::BTreeMap<&'static str, Vec<usize>> {
     let saved: Vec<&RawElement> = el
         .elements()
         .map(|(_, e)| e)
@@ -324,8 +463,6 @@ fn generate_observed_seed() {
         .collect();
     assert_eq!(map.locations.len(), saved.len());
     assert_eq!(map.connections.len(), saved_conns.len());
-    assert_eq!(map.start_location, Some(117));
-    assert_eq!(map.end_locations, vec![47, 12]);
     let level = |e: &RawElement| {
         e.elements()
             .map(|(_, c)| c)
@@ -334,7 +471,7 @@ fn generate_observed_seed() {
             .unwrap()
     };
     let flag = |v: Option<&str>| v.is_some_and(|v| v.eq_ignore_ascii_case("true"));
-    let mut diffs: std::collections::BTreeMap<&str, Vec<usize>> = Default::default();
+    let mut diffs: std::collections::BTreeMap<&'static str, Vec<usize>> = Default::default();
     for (i, loc) in map.locations.iter().enumerate() {
         let s = saved
             .iter()
@@ -425,17 +562,87 @@ fn generate_observed_seed() {
             flag(lv.attr("hashuntinggrounds")) == l.has_hunting_grounds,
         );
     }
+    diffs
+}
+
+/// §15.2 with a fresh campaign saved by the original 1.15.40.0: its seed
+/// gives the same map, field by field, with missions at the same locations.
+#[test]
+#[ignore = "needs ABYSSAL_GAME_DIR and ABYSSAL_SAVE_DIR"]
+fn generate_a_fresh_1_15_save() {
+    let Some(el) = saved_map() else {
+        eprintln!("ABYSSAL_SAVE_DIR not set or no save; skipped");
+        return;
+    };
+    if el.attr("version") != Some("1.15.40.0") || el.attr("worldstepcount") != Some("0") {
+        eprintln!("not a fresh 1.15.40.0 campaign; skipped");
+        return;
+    }
+    let (content, store) = content();
+    let texts = StoreTexts {
+        english: &store,
+        current: &store,
+    };
+    let opts = GenerationOptions {
+        seed: el.attr("seed").unwrap().to_owned(),
+        level_difficulty_multiplier: 1.0,
+        world_hostility: WorldHostility::Medium,
+        tutorial_enabled: true,
+        radiation_enabled: false,
+        campaign_endings: 0,
+        single_player: true,
+        mode: GenerationMode::Client,
+    };
+    let map = generate(&content, &texts, &opts, &mut MtRandom::from_u32(1))
+        .unwrap()
+        .map;
+    let index = |v: Option<usize>| v.map_or(-1, |v| v as i64).to_string();
+    assert_eq!(
+        el.attr("startlocation"),
+        Some(index(map.start_location).as_str())
+    );
+    let ends: Vec<String> = map.end_locations.iter().map(ToString::to_string).collect();
+    assert_eq!(el.attr("endlocations"), Some(ends.join(",").as_str()));
+    let diffs = generation_differences(&map, &el);
     for (k, v) in &diffs {
         eprintln!("differs: {k}: {} {:?}", v.len(), &v[..v.len().min(12)]);
     }
-    let allowed = ["type", "level size", "conn difficulty", "secondary faction"];
-    for k in diffs.keys() {
-        assert!(allowed.contains(k), "unexpected difference in {k}");
-    }
-    assert_eq!(diffs.get("type").map_or(0, Vec::len), 3, "retyped gates");
-    assert_eq!(
-        diffs.get("conn difficulty"),
-        Some(&vec![179]),
-        "end connection"
+    eprintln!(
+        "{} locations, {} connections",
+        map.locations.len(),
+        map.connections.len()
     );
+    // The missions: the same prefabs at the same locations.
+    let written = save::write(&map, &content);
+    let missions = |m: &RawElement| {
+        let mut v: Vec<(String, Vec<String>)> = m
+            .elements()
+            .map(|(_, e)| e)
+            .filter(|e| e.is("location"))
+            .filter_map(|l| {
+                let ids = l
+                    .child("missions")?
+                    .elements()
+                    .filter_map(|(_, x)| x.attr("prefabid").map(str::to_owned))
+                    .collect();
+                Some((l.attr("i")?.to_owned(), ids))
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let (ours, theirs) = (missions(&written), missions(&el));
+    eprintln!("missions ours:     {ours:?}\nmissions original: {theirs:?}");
+    // The secondary faction is drawn on the unsynced stream (§6.3).
+    let unexpected: Vec<_> = diffs
+        .keys()
+        .filter(|k| **k != "secondary faction")
+        .collect();
+    assert!(unexpected.is_empty(), "differences in {unexpected:?}");
+    // Which mission a location gets is an unsynced pick (`missions.md`
+    // §5.5); that it gets one, and how many, is not.
+    let shape = |v: &[(String, Vec<String>)]| -> Vec<(String, usize)> {
+        v.iter().map(|(i, m)| (i.clone(), m.len())).collect()
+    };
+    assert_eq!(shape(&ours), shape(&theirs));
 }

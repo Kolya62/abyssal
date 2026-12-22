@@ -9,6 +9,8 @@ pub mod campaign;
 pub mod flow;
 pub mod level;
 pub mod map;
+pub mod missions;
 pub mod round;
+pub mod services;
 pub mod session;
 pub mod store;

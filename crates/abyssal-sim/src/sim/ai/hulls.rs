@@ -134,6 +134,121 @@ pub fn visible(world: &World, hull: Option<Entity>, pos: [f32; 2]) -> Vec<Entity
     out
 }
 
+/// Hulls that count as airlocks (`ai-human.md` §14.4).
+#[derive(bevy_ecs::prelude::Resource, Debug, Default)]
+pub struct Airlocks(pub std::collections::HashSet<Entity>);
+
+/// Finds the airlocks: hulls named so, and (quirk) every hull when an item
+/// tagged `airlock` lies **outside** of it.
+pub(crate) fn find_airlocks(world: &mut World) {
+    let hulls = world.resource::<EntityOrder>().hulls.clone();
+    let tagged: Vec<Option<Entity>> = world
+        .resource::<EntityOrder>()
+        .items
+        .iter()
+        .filter(|&&i| super::items::has_tag(world, i, "airlock"))
+        .map(|&i| super::objectives::item_hull(world, i))
+        .collect();
+    let named = |h: Entity| {
+        world
+            .get_resource::<super::HullNames>()
+            .and_then(|n| n.0.get(&h))
+            .is_some_and(|n| n.to_lowercase().contains("airlock"))
+    };
+    let found = hulls
+        .into_iter()
+        .filter(|&h| named(h) || tagged.iter().any(|t| *t != Some(h)))
+        .collect();
+    world.insert_resource(Airlocks(found));
+}
+
+/// The hull is an airlock.
+pub fn is_airlock(world: &World, hull: Entity) -> bool {
+    world
+        .get_resource::<Airlocks>()
+        .is_some_and(|a| a.0.contains(&hull))
+}
+
+/// The hull has a door to the outside that is open or that `character` may
+/// open (`ai-human.md` §14.4).
+pub fn leads_outside(world: &World, hull: Entity, character: Entity) -> bool {
+    let gaps = match world.get::<HullState>(hull) {
+        Some(h) => h.gaps.clone(),
+        None => return false,
+    };
+    let to_sea = |g: Entity| {
+        world
+            .get::<GapState>(g)
+            .is_some_and(|s| !s.is_room_to_room())
+    };
+    let gaps: Vec<Entity> = gaps.into_iter().filter(|&g| to_sea(g)).collect();
+    if gaps.is_empty() {
+        return false;
+    }
+    world
+        .resource::<EntityOrder>()
+        .items
+        .iter()
+        .filter(|&&i| {
+            world
+                .get::<crate::sim::DoorState>(i)
+                .and_then(|d| d.gap)
+                .is_some_and(|g| gaps.contains(&g))
+        })
+        .any(|&d| {
+            super::nav::door_traversable(world, d)
+                || super::nav::door_has_access(world, character, d)
+        })
+}
+
+/// How far sound and news travel from one place to another through the
+/// rooms (px): through the gaps' centres, every closed door on the way
+/// counting `closed` times (`fire.md` §9.4). `None` = no way at all.
+pub fn distance_through(
+    world: &World,
+    from: (Entity, [f32; 2]),
+    to: (Entity, [f32; 2]),
+    closed: f32,
+) -> Option<f32> {
+    let gap = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    // Dijkstra over gaps; few enough for a plain list.
+    let mut open = vec![(0.0f32, from.0, from.1)];
+    let mut seen: Vec<Entity> = Vec::new();
+    let mut best: Option<f32> = None;
+    while let Some(k) = (0..open.len()).min_by(|&a, &b| open[a].0.total_cmp(&open[b].0)) {
+        let (d, hull, at) = open.swap_remove(k);
+        if best.is_some_and(|b| d >= b) {
+            break;
+        }
+        if hull == to.0 {
+            let whole = d + gap(at, to.1);
+            best = Some(best.map_or(whole, |b| b.min(whole)));
+        }
+        if seen.contains(&hull) {
+            continue;
+        }
+        seen.push(hull);
+        let Some(state) = world.get::<HullState>(hull) else {
+            continue;
+        };
+        for &g in &state.gaps {
+            let (Some(gs), Some(p)) = (
+                world.get::<GapState>(g),
+                super::objectives::gap_world(world, g),
+            ) else {
+                continue;
+            };
+            let factor = if gs.open <= 0.0 { closed } else { 1.0 };
+            for &next in gs.links.iter().filter(|&&l| l != hull) {
+                if world.get::<HullState>(next).is_some() {
+                    open.push((d + gap(at, p) * factor, next, p));
+                }
+            }
+        }
+    }
+    best
+}
+
 /// Friendly teams (`ai-human.md` §6.1 step 5): the same team; the player
 /// teams and friendly NPCs are friendly to each other; team `None` (bandits,
 /// monsters) treats friendly NPCs as friendly.
@@ -147,12 +262,70 @@ pub fn teams_friendly(a: Team, b: Team) -> bool {
     }
 }
 
-/// Friendliness of `a` toward `b` (§6.1). Steps without data yet (the
-/// targeting-disabled timer, husk disguise, prisoners/escortees, pets)
-/// are skipped.
+/// Same species or group, or made a friend of the other's group.
+pub fn same_kind(world: &World, a: Entity, b: Entity) -> bool {
+    let species = |e: Entity| world.get::<Character>(e).map(|c| c.species.as_str());
+    let (Some(sa), Some(sb)) = (species(a), species(b)) else {
+        return false;
+    };
+    if sa.eq_ignore_ascii_case(sb) {
+        return true;
+    }
+    let same = |x: &str, y: &str| !x.is_empty() && x.eq_ignore_ascii_case(y);
+    let group = |s: &str| crate::sim::effects::species_group(world, s);
+    let (ga, gb) = (group(sa), group(sb));
+    let friend = |e: Entity| {
+        world
+            .get::<crate::sim::spawner::FriendOfGroup>(e)
+            .map_or("", |f| f.0.as_str())
+    };
+    same(&ga, &gb) || same(&ga, friend(b)) || same(friend(a), friend(b))
+}
+
+/// `e` is a husk species.
+fn is_husk(world: &World, e: Entity) -> bool {
+    world
+        .get::<super::enemy::Creature>(e)
+        .is_some_and(|c| c.husk)
+}
+
+/// Husks take `e` for one of them (the affliction type of the husk cult's
+/// gear).
+fn disguised_as_husk(world: &World, e: Entity) -> bool {
+    use crate::sim::characters::health::{AfflictionRegistry, Healths};
+    let Some(id) = world.get::<Character>(e).map(|c| c.id) else {
+        return false;
+    };
+    let (Some(h), Some(reg)) = (
+        world.get_resource::<Healths>().and_then(|h| h.0.get(&id)),
+        world.get_resource::<AfflictionRegistry>(),
+    ) else {
+        return false;
+    };
+    h.afflictions()
+        .any(|(a, _)| a.strength > 0.0 && reg.0.prefabs[a.prefab].is_type("disguiseashusk"))
+}
+
+/// Friendliness of `a` toward `b` (§6.1): of a human by all its rules, of
+/// a creature by team and kind only. Steps without data yet (the
+/// targeting-disabled timer, prisoners) are skipped.
 pub fn friendly(world: &World, a: Entity, b: Entity) -> bool {
     // 1.
     if a == b {
+        return true;
+    }
+    if world.get::<super::enemy::Creature>(a).is_some() {
+        let teams = [a, b].map(|e| team_of(world, e));
+        return teams_friendly(teams[0], teams[1]) && same_kind(world, a, b);
+    }
+    // 3.
+    if is_husk(world, b) {
+        return disguised_as_husk(world, a);
+    }
+    // 4. Hostile escortees.
+    if super::conduct::is_hostile_escortee(world, a)
+        && super::conduct::is_hostile_escortee(world, b)
+    {
         return true;
     }
     let ta = team_of(world, a);
@@ -162,10 +335,12 @@ pub fn friendly(world: &World, a: Entity, b: Entity) -> bool {
     if !same_team && !teams_friendly(ta, tb) {
         return false;
     }
+    // 6. Bandits have no friends among pets of others.
+    if crate::sim::talents::is_pet(world, b) {
+        return same_team || ta != Team::None;
+    }
     // 7.
-    let sa = world.get::<Character>(a).map(|c| c.species.clone());
-    let sb = world.get::<Character>(b).map(|c| c.species.clone());
-    if sa != sb {
+    if !same_kind(world, a, b) {
         return false;
     }
     // 8.
@@ -209,6 +384,14 @@ pub fn enemies_in(world: &World, me: Entity, hull: Entity) -> Vec<Entity> {
             }) && !friendly(world, me, c)
         })
         .collect()
+}
+
+/// [`enemies_in`] without the handcuffed ones: these are no threat (§4.2,
+/// §14.5).
+pub fn threats_in(world: &World, me: Entity, hull: Entity) -> Vec<Entity> {
+    let mut list = enemies_in(world, me, hull);
+    list.retain(|&c| !super::objectives::combat::handcuffed(world, c));
+    list
 }
 
 /// The flags of a safety evaluation (§4.2).
@@ -311,7 +494,7 @@ pub fn safety(
                 let mut hulls = vec![h];
                 hulls.extend(hs.linked.iter().copied());
                 for hh in hulls {
-                    count += enemies_in(world, me, hh).len() as f32;
+                    count += threats_in(world, me, hh).len() as f32;
                 }
             }
             Some(list) => {
@@ -321,13 +504,83 @@ pub fn safety(
                     } else {
                         0.25
                     };
-                    count += w * enemies_in(world, me, v).len() as f32;
+                    count += w * threats_in(world, me, v).len() as f32;
                 }
             }
         }
         1.0 - (0.9 * count).clamp(0.0, 1.0)
     };
+    // 6. Gas and the like.
+    if world
+        .get_resource::<DangerousRooms>()
+        .is_some_and(|d| d.rooms.contains(&h))
+    {
+        return 0.0;
+    }
     (100.0 * fo * fw * ff * fe).clamp(0.0, 100.0)
+}
+
+/// Rooms with a dangerous item in them (§4.2 step 6).
+#[derive(bevy_ecs::prelude::Resource, Debug, Default)]
+pub struct DangerousRooms {
+    /// By item prefab: `isdangerous`.
+    prefabs: Vec<bool>,
+    rooms: Vec<Entity>,
+}
+
+impl DangerousRooms {
+    /// Which item prefabs are dangerous.
+    pub(crate) fn new(prefabs: &abyssal_content::prefabs::MapPrefabs) -> Self {
+        let dangerous = |p: &abyssal_content::prefabs::ItemPrefab| {
+            p.attributes.iter().any(|(k, v)| {
+                k.eq_ignore_ascii_case("isdangerous") && v.trim().eq_ignore_ascii_case("true")
+            })
+        };
+        Self {
+            prefabs: prefabs.items.iter().map(dangerous).collect(),
+            rooms: Vec::new(),
+        }
+    }
+}
+
+/// Finds the dangerous items, once per tick before the crew decides: by
+/// prefab, unless an effect has written the item's own flag.
+pub(crate) fn find_dangerous_rooms(world: &mut World) {
+    use crate::sim::effects::{PropBags, Target, Value};
+    let Some(d) = world.get_resource::<DangerousRooms>() else {
+        return;
+    };
+    let mut items: Vec<Entity> = Vec::new();
+    if let Some(order) = world.get_resource::<EntityOrder>() {
+        let by_prefab = |e: &Entity| {
+            world
+                .get::<crate::sim::ItemRef>(*e)
+                .is_some_and(|r| d.prefabs.get(r.prefab).copied().unwrap_or(false))
+        };
+        items.extend(order.items.iter().copied().filter(by_prefab));
+    }
+    if let Some(bags) = world.get_resource::<PropBags>() {
+        for ((t, name), v) in &bags.0 {
+            if name != "isdangerous" {
+                continue;
+            }
+            if let (Target::Item(e), Value::Bool(on)) = (*t, v) {
+                items.retain(|i| *i != e);
+                if *on && world.get_entity(e).is_ok() {
+                    items.push(e);
+                }
+            }
+        }
+    }
+    let mut rooms: Vec<Entity> = items
+        .into_iter()
+        .filter_map(|e| super::objectives::item_hull(world, e))
+        .collect();
+    rooms.sort_unstable();
+    rooms.dedup();
+    if let Some(mut d) = world.get_resource_mut::<DangerousRooms>() {
+        d.rooms = rooms;
+    }
 }
 
 /// The fire's character damage box (top-left position, size; `fire.md`

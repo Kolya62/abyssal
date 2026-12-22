@@ -54,6 +54,50 @@ pub(super) struct HeldDraw {
     pub worn_depth: Option<f32>,
     /// Where it is drawn this frame (interpolated).
     pub pose: HeldDrawPose,
+    /// Its shining parts, in drawing order.
+    pub glows: Vec<GlowDraw>,
+}
+
+/// The glow sprite of a light on a held item (`light-component.md` §9.4).
+#[derive(Debug, Clone)]
+pub(super) struct GlowDraw {
+    /// Texture id.
+    pub texture: u32,
+    /// Source rect (texels).
+    pub src: [f32; 4],
+    /// Relative origin.
+    pub origin: [f32; 2],
+    /// Scale.
+    pub scale: f32,
+    /// Colour.
+    pub color: [f32; 4],
+}
+
+/// In front of the item it is on.
+const GLOW_STEP: f32 = 0.0001;
+
+impl GlowDraw {
+    /// The sprite on an item in `pose` at `depth`: facing left it is turned
+    /// by half a turn and flipped upside down.
+    fn sprite(&self, pose: &HeldDrawPose, depth: f32) -> CharacterSprite {
+        let left = pose.dir < 0.0;
+        let [_, _, w, h] = self.src;
+        let y = self.origin[1] * h;
+        let turn = if left { std::f32::consts::PI } else { 0.0 };
+        quad(Quad {
+            texture: self.texture,
+            position: pose.position,
+            rotation: turn - pose.angle,
+            src: self.src,
+            origin: [self.origin[0] * w, if left { h - y } else { y }],
+            scale: [self.scale; 2],
+            flip: [false, left],
+            color: self.color,
+            depth: depth - GLOW_STEP,
+            mode: SpriteMode::Plain,
+            mask: None,
+        })
+    }
 }
 
 /// The worn sprites of a character per limb index, and its held items.
@@ -138,17 +182,19 @@ pub(super) fn held_depth(right_hand: bool, arm: f32, worn: &[f32], head: Option<
 }
 
 /// The sprites of a character's held items (§4.4). `worn_depths` holds the
-/// depths of the worn sprites drawn per limb index this frame.
+/// depths of the worn sprites drawn per limb index this frame; `glows`: with
+/// their shining parts.
 pub(super) fn held_sprites(
     v: &Visual,
     worn: &Worn<'_>,
     worn_depths: &[Vec<f32>],
+    glows: bool,
 ) -> Vec<CharacterSprite> {
     use abyssal_content::characters::LimbType;
     let depth_of = |t: LimbType| {
         v.art
             .limb_of_type(t)
-            .and_then(|i| v.layers.depths.get(i).copied().flatten().map(|d| (i, d)))
+            .and_then(|i| v.layers.depth(i).map(|d| (i, d)))
     };
     let head = depth_of(LimbType::Head).map(|(_, d)| d);
     let mut out = Vec::new();
@@ -184,6 +230,9 @@ pub(super) fn held_sprites(
             mode: SpriteMode::Plain,
             mask: None,
         }));
+        if glows {
+            out.extend(h.glows.iter().map(|g| g.sprite(&h.pose, depth)));
+        }
     }
     out
 }
@@ -208,6 +257,39 @@ mod tests {
         assert!((d - (0.100_59 - STEP)).abs() < 1e-9);
         let d = held_depth(false, 0.100_10, &[], Some(0.100_15));
         assert!((d - (0.100_15 + STEP)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_glow_facing_left_is_the_mirror_image() {
+        let glow = GlowDraw {
+            texture: 0,
+            src: [0.0, 0.0, 40.0, 20.0],
+            origin: [0.25, 0.25],
+            scale: 2.0,
+            color: [1.0; 4],
+        };
+        let mut pose = HeldDrawPose {
+            position: [100.0, 50.0],
+            angle: 0.0,
+            dir: 1.0,
+            prev_position: [100.0, 50.0],
+            prev_angle: 0.0,
+        };
+        let s = glow.sprite(&pose, 0.5);
+        assert_eq!((s.sprite.offset, s.sprite.rotation), ([-20.0, -10.0], 0.0));
+        assert_eq!(s.depth, 0.5 - GLOW_STEP);
+        // The corner of the texture's first texel lies on the other side.
+        pose.dir = -1.0;
+        let s = glow.sprite(&pose, 0.5).sprite;
+        assert_eq!(
+            (s.offset, s.rotation),
+            ([-20.0, -30.0], std::f32::consts::PI)
+        );
+        assert_eq!(s.src, [0.0, 20.0, 40.0, -20.0]);
+        // Half a turn takes the lower left corner of the quad, where the
+        // first texel is, to the upper right.
+        let corner = [s.offset[0], s.offset[1] + s.size[1]];
+        assert_eq!([-corner[0], -corner[1]], [20.0, -10.0]);
     }
 
     #[test]

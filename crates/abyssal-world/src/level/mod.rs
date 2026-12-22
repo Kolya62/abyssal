@@ -34,14 +34,22 @@ pub mod objects;
 mod outposts;
 mod queries;
 pub mod rays;
+pub mod resources;
 pub mod round;
 mod ruins;
 pub mod runtime;
 mod sites;
 pub mod sonar;
+mod sub_on_path;
+mod thalamus;
 mod tunnels;
 pub mod walls;
+mod wrecks;
+#[cfg(test)]
+mod wrecks_tests;
 
+#[cfg(test)]
+mod resources_tests;
 #[cfg(test)]
 mod tests;
 
@@ -57,10 +65,13 @@ pub use generate::{GenerationInput, LevelGenError, generate_geometry};
 pub use graph::{Cell, CellId, CellType, Edge, EdgeId, Geometry, Grid, Site, SiteId};
 pub use math::{DVec2, IPoint, Rect, Vec2};
 pub use params::{Biome, CaveGenerationParams, LevelGenContent, LevelGenerationParams, LevelType};
+pub use resources::{ClusterLocation, LevelItem, MissionResources, PathPoint, ResourceCluster};
 pub use rng::{CheckStage, CheckValues, LevelRng};
 pub use round::{
     BuiltLevel, LevelLocation, MainSubPlacement, RoundContent, RoundRequest, build_level,
 };
+pub use thalamus::Thalamus;
+pub use wrecks::{BeaconRequest, WreckRequest};
 
 /// Largest submarine width that widens the main path (§4.1).
 pub const MAX_SUB_WIDTH: i32 = 16_000;
@@ -176,6 +187,9 @@ pub struct PositionOfInterest {
     pub cave: Option<CaveId>,
     /// Linked ruin (index into the ruin list).
     pub ruin: Option<usize>,
+    /// The wreck, beacon station or outpost it is in (index into the
+    /// round's `World::submarines`).
+    pub submarine: Option<usize>,
     /// Still usable.
     pub is_valid: bool,
 }
@@ -240,6 +254,53 @@ pub struct Ruin {
     pub params: String,
     /// The location type the ruin was generated for.
     pub location_type: Option<String>,
+}
+
+/// A wreck in the level (`level-ruins-wrecks.md` §4).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Wreck {
+    /// The wreck submarine (index into the round's `World::submarines`).
+    pub submarine: usize,
+    /// Its file (name without extension).
+    pub file: String,
+    /// The Thalamus that lives in it.
+    pub thalamus: Option<Thalamus>,
+}
+
+/// The level's beacon station (`level-ruins-wrecks.md` §7).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Beacon {
+    /// The station submarine.
+    pub submarine: usize,
+    /// Its file (name without extension).
+    pub file: String,
+    /// Its walls may be damaged.
+    pub allow_damaged_walls: bool,
+    /// Its devices may be damaged.
+    pub allow_damaged_devices: bool,
+    /// Its wires may be disconnected.
+    pub allow_disconnected_wires: bool,
+}
+
+/// What stages 20 and 22 put into the level.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LevelContents {
+    /// Wrecks in placement order (stage 20).
+    pub wrecks: Vec<Wreck>,
+    /// Wrecks that found no place.
+    pub wrecks_without_place: usize,
+    /// The beacon station (stage 20).
+    pub beacon: Option<Beacon>,
+    /// A beacon station was wanted and found no place: the level data has
+    /// none any more (`level-ruins-wrecks.md` §7.1 step 7).
+    pub beacon_failed: bool,
+    /// Items outside every submarine in creation order (stage 22,
+    /// `level-resources.md`).
+    pub items: Vec<LevelItem>,
+    /// Resource points along the tunnels (`level-resources.md` §5.4).
+    pub path_points: Vec<PathPoint>,
+    /// Resource clusters of the abyss (`level-resources.md` §5.3).
+    pub abyss_resources: Vec<ResourceCluster>,
 }
 
 /// An abyss island (§11.1).
@@ -444,6 +505,9 @@ pub struct Level {
     pub bottom_barrier: Option<BodyId>,
     /// Level objects (stage 21, `level-objects.md` §4; not entities).
     pub objects: Vec<objects::LevelObject>,
+    /// What there is to find: wrecks, the beacon station, resources (stages
+    /// 20 and 22).
+    pub contents: LevelContents,
     /// Equality check values.
     pub checks: CheckValues,
     /// Whether the start / end side has an outpost (§4.4, unmirrored

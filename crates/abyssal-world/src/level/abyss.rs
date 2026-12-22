@@ -274,6 +274,7 @@ impl Gen<'_, '_> {
                 position_type: PositionType::Abyss,
                 cave: None,
                 ruin: None,
+                submarine: None,
                 is_valid: true,
             });
         }

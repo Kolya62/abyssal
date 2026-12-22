@@ -187,6 +187,7 @@ abyssal/
 │   ├── abyssal-dotnet/        # hosts the .NET runtime (CoreCLR) for C# and Lua mods
 │   └── abyssal-parity/        # parity comparisons against original dumps
 ├── compat/                    # C# projects (GPL-3.0-or-later, built by xtask)
+├── mods/                      # Rust/WebAssembly mods: examples, template (phase 7)
 │   ├── Barotrauma.Compat/     # API-compatible facade assembly for mods (§7.4)
 │   └── Abyssal.Lua/           # LuaCs-compatible Lua API on MoonSharp (§7.4)
 ├── shaders/                   # GLSL sources → SPIR-V at build time
@@ -462,6 +463,12 @@ instances (one per worker), and world changes go through per-chunk command buffe
 applied in list order, so results never depend on thread timing. Mods never create
 threads; pure jobs run on the worker pool and return in submission order.
 
+**Switched on by the player** (user decision 2026-12-22; the same for Lua and C# mods,
+§7.4): the launcher lists the code mods it finds, with their language, and turns each one
+on or off. A mod is **off by default**, also after it was
+installed together with an enabled content package: the package's XML content loads, its
+code does not run until the player allows it.
+
 ---
 
 ## 8. Simulation (`abyssal-sim`, `abyssal-physics`, `abyssal-ai`, `abyssal-world`)
@@ -517,8 +524,8 @@ network and save compatibility require these to match the original **exactly**:
 
 Home & Harbor ships C# plugin assemblies (`DLC/Home & Harbor/<OS>/net8.0/*.dll`)
 next to its XML content. The XML loads like any package. The plugin behaviour is
-reimplemented natively in Rust (understood from decompilation for
-interoperability, see `AGENTS.md`); running the DLC assemblies through the code
+reimplemented natively in Rust (understood from its public source,
+`DLC/Home & Harbor/` in the reference repo, see `AGENTS.md`); running the DLC assemblies through the code
 mod layer (§7.4) is the fallback while the native version is incomplete. The DLC
 is enabled only if it is present in the install. Its ownership check
 (`checksteamappownership`) is respected, never bypassed.
@@ -734,6 +741,18 @@ one (English if the system language is not supported). The launcher window is
 sized relative to the monitor; the game window defaults to the monitor's size
 (`width`/`height` = 0, like the original's "desktop size").
 
+Look (`theme.rs`): the inside of a submarine compartment. One wall of pale green
+enamel with dark lettering; the selected tab or line is a black engraved plate;
+the only red thing is the key that starts the game, in the same place on every
+tab; the Play tab has a window to dark water with the boat of the project's own
+icon. Sections are a title over a rule and lines of a ledger: no cards, badges,
+gradients, spinners or decorative icons (an icon only marks an error, a warning
+or a good state). Plates and titles use Oswald, everything else Noto Sans, both
+read from the install, with Noto Sans or egui's fonts as the fallback. Tests in
+`theme.rs` hold every text colour to a contrast of 4.5:1, and tests in `ui.rs`
+lay out every tab at three window sizes in English, Russian and German and fail
+when a text leaves its area.
+
 Tabs:
 
 | Tab | Settings / actions |
@@ -805,7 +824,9 @@ behaviour updates its entries.
 - **Linux**: only `.AppImage`, built by `cargo xtask appimage` (release build,
   `linuxdeploy`/`appimagetool`). The Vulkan loader is not bundled: the system
   loader and drivers are used. Built on an old-glibc base image for
-  compatibility.
+  compatibility. `packaging/linux/` holds the desktop entry and the icon theme
+  folders; the windows carry its name (`abyssal`), so desktops find the icon.
+  Icons up to 32 px are a crop of the picture without the gear ring.
 - **Windows**: `cargo xtask dist windows` produces a zip (portable). An
   installer is optional, later.
 - Both bundle the .NET 8 runtime and the compat assemblies (§7.4) for code mods,
@@ -825,9 +846,26 @@ behaviour updates its entries.
 | 3. Submarine view | load any `.sub`, render structures, items, hulls, lighting, LOS, water; free camera; entity ids match the original |
 | 4. Physics + core simulation | Farseer-compatible physics with parity scenes; characters, ragdolls, inventory, items and components, power, signals, water and gas, afflictions — "test sub" mode |
 | 5. Levels, campaign, saves | level generation by seed (parity), missions, events, AI, outposts; original saves load, and saves written by Abyssal load in the original |
+| 5a. Optimization pass | the simulation tick stays inside 16.7 ms in the heaviest rounds; graphics card timed per pass; memory and loading; same results and pixels as before (user decision 2026-12-22: before the DLC) |
+| 5b. Home & Harbor | the DLC's plugin mechanics natively in single player (§8.4): outposts of the player, resources, technologies, dwellers, its items and event actions; its story can be played to the end (user decision 2026-12-22: before multiplayer) |
 | 6. Multiplayer | bit stream + Lidgren transport, Steam auth and P2P, all serializers with byte parity; Abyssal client joins an original server, original client joins an Abyssal server; voice; server listing |
 | 7. Code mods | .NET hosting, `Barotrauma.Compat` facade, hook points for Harmony patches, LuaCs-compatible Lua; top Workshop mods from the `mod-api-usage` ranking work; Abyssal-only Rust mods (WebAssembly components on wasmtime, versioned WIT API `abyssal:mod`, same hook points; ADR 0007, §7.5) with a template crate and an example mod |
-| 8. Editors and extras | sub editor, character editor, Workshop browser/publishing, native DLC behaviour |
+| 8. Editors and extras | sub editor, character editor, Workshop browser/publishing |
 | 9. Release | AppImage and Windows packages, performance passes, update channel |
+
+**Order inside phase 7** (user decision 2026-12-22):
+
+1. Content mods without code: every popular one loads and plays.
+2. One registry of hooks and commands, shared by all languages.
+3. Lua (LuaCs-compatible) on top of it.
+4. Rust mods (WebAssembly, §7.5) on top of it.
+5. C# last, for a chosen list of popular mods, not as a promise of full compatibility.
+   A mod that is not supported is named as such in the launcher.
+
+Every code mod, whatever its language, has a switch in the launcher and is off by default
+(§7.5).
+
+Before step 3, scan the popular Workshop mods with `cargo xtask mod-api-usage`; the scan
+decides the API coverage and the C# list.
 
 Every phase ends with parity tests for what it delivered.

@@ -451,7 +451,7 @@ count in the checks below):
 4. **Side**: the free sides (neither connected nor blocked), in the order Top, Left,
    Bottom, Right, are chosen by weight with the growth weights (x = Top, y = Left,
    z = Bottom, w = Right) (`random.md` §3.5, unsynced). If every free side has weight 0,
-   the weighted choice returns nothing, which reads as **Top** (reproduce; see step 5).
+   the weighted choice returns the first one (see step 5).
 5. If the growth weights are not exactly (1,1,1,1) and the chosen side's weight is nearly
    0 (`NearlyEqual`): failed attempts + 1, skip.
 6. New position = the vine's position + one tile in that direction (Top = +Y). Its
@@ -528,8 +528,7 @@ During growth ticks while health > 0 and the plant can produce (§6.2 step 7):
 6. Product roll and at least one produced item: choose among the produced items by
    weight lerp(probability at min condition, probability at max condition, health / max
    health) (`random.md` §3.5, list order, no sorting). Spawn the chosen one (step 8) and
-   stop — the seed roll is ignored. (All weights zero → the original fails; Abyssal spawns
-   nothing.)
+   stop — the seed roll is ignored. (All weights zero → the first one.)
 7. Otherwise, seed roll → spawn a copy of the seed's own prefab (no status effects).
 8. **Spawning**: an unknown prefab spawns nothing (and consumes nothing). Else P's
    fertilizer −= fertilizer consumed per fruiting (if > 0); analytics hook; the item goes
@@ -1021,9 +1020,8 @@ DLC components (Home & Harbor DLC spec, later; `misc-item-components.md` §7, §
 5. A plant's health event every third growth tick; a server health below 1/255 of max
    kills the plant on clients only (§20.1).
 6. Plants with tile sizes other than 32 are mispositioned on multiplayer clients (§20.1).
-7. All-zero growth weights for the free sides pick Top even when Top is taken (§7.3 step
-   4); with non-default weights a zero-weight Top then fails, a positive-weight occupied
-   Top is caught by the collision test only if a vine already sits there.
+7. All-zero growth weights for the free sides pick the first free side (§7.3 step 4), which
+   then counts as a failed attempt (step 5).
 8. The plant info panel considers only slot 0; the planter panel the first non-empty slot.
 9. The salinity rows of the plant info panel are frozen at build time (§16).
 10. The planter's growth timer only runs while placed and not in an inventory; it is
@@ -1034,7 +1032,7 @@ DLC components (Home & Harbor DLC spec, later; `misc-item-components.md` §7, §
     the plant's **fractional** thresholds (0–1) to decide whether work is needed
     (`RepairTool` operate path) — so bots always consider it done; AI spec, listed here so
     it is not lost.
-14. The original's crashes are not reproduced (§2.2, §2.3, §7.6, §8 step 6, §14.2): Abyssal
+14. The original's crashes are not reproduced (§2.2, §2.3, §7.6, §14.2): Abyssal
     reports the content error and skips the offending part.
 
 ## Abyssal notes
@@ -1112,8 +1110,7 @@ screenshot with the botanist goggles.
 ## Decisions for the user
 
 - **D1. Original crashes in content edge cases** (§2.2 duplicate vine sprite type, missing
-  `<VineSprites>`, §2.3 slot gaps, §7.6 too many flowers, §8 step 6 all-zero product
-  weights, §14.2 unknown variants): recommended — report a content error and skip the part
+  `<VineSprites>`, §2.3 slot gaps, §7.6 too many flowers, §14.2 unknown variants): recommended — report a content error and skip the part
   (AGENTS.md §3: broken content never panics). Multiplayer behaviour is unaffected because
   the original would have crashed.
 - **D2. Flower quantity above the pool** (§7.6): recommended — clamp to the pool size with
@@ -1125,3 +1122,27 @@ recommended. Broken-content cases that crash the original produce a reported con
 skip only the broken part (D1); a flower quantity above the pool is clamped with a warning (D2).
 Bot gardening (§25 item 13: absolute water/fertilizer compared with fractional thresholds) is the
 original's behaviour and is reproduced as is when gardening AI is implemented.
+
+## Implementation status (Abyssal)
+
+Implemented 2026-12-22 for single player:
+
+| part | where |
+|---|---|
+| Prefab data (§2) | `crates/abyssal-content/src/prefabs/gardening.rs` |
+| Planting, uprooting, emptying (§4), planter update (§5), plants (§6–§9, §11), light (§10), signals and properties (§12, §13) | `crates/abyssal-sim/src/sim/gardening/` |
+| Watering and fertilizing (§9.1) | `crates/abyssal-sim/src/sim/repair_tool/pass.rs` |
+| Bots (`ai-objectives.md` §17.8) | `crates/abyssal-sim/src/sim/ai/objectives/gardening.rs` |
+| Uprooting as theft (§4.3) | `crates/abyssal-sim/src/sim/ai/theft.rs`, `crates/abyssal-world/src/campaign/round_state.rs` |
+| Saving and loading (§19) | `gardening/save.rs`, `sim/live_save.rs`, `sim/saved_items.rs`, `crates/abyssal-world/src/campaign/live.rs` |
+| Vines (§14) | `crates/abyssal/src/view/items/plants.rs` |
+| Planter interface (§15) | `crates/abyssal-ui/src/hud/machines/planter.rs`, `crates/abyssal/src/view/machines.rs` |
+| Goggles (§16) | `crates/abyssal-ui/src/hud/character/plant_info.rs`, `crates/abyssal/src/view/plant_info.rs` |
+| Console (§23) | `crates/abyssal/src/view/console.rs` |
+
+Deviations: fruit and seeds are created at once, not through the spawn queue; the property
+`plantlightamount` reads the value of the last growth tick; long texts of the interfaces shrink to
+stay in their places; an effect on health of less than 0.005 a second is not listed by the goggles.
+
+Not done: everything of the network (§20), the sub editor (§21), the entry point of the Home &
+Harbor resource generator (§24).

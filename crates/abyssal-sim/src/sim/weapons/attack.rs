@@ -5,25 +5,24 @@
 //! the status effects of an attack.
 //!
 //! Rules: `docs/specs/attacks-and-explosions.md` §3 (multipliers, per-dt
-//! damage), §5 (applying), §6.1–§6.3 (targets). Not modelled yet (hooks):
-//! armour and damage modifiers (so penetration and deflection have no
-//! effect; `character-health.md` reads no modifiers), talents, the
-//! severance attempt of §6.1 (the spec's limb minimum severance damage and
-//! joint modifiers are not read), karma, attack logs, level walls and level
-//! objects (no levels).
+//! damage), §5 (applying), §6.1–§6.3 (targets). Level walls take their
+//! damage in [`super::projectile`] and [`super::explosion`]. Not modelled
+//! yet (hooks): karma, attack logs.
 
 use abyssal_content::characters::LimbType;
 use abyssal_content::status_effects::{ActionType, TargetFlags};
+use abyssal_core::random::vector;
 use abyssal_physics::{BodyHandle, Vec2, World as Solver};
 use bevy_ecs::prelude::{Entity, World};
 
 use super::{CompiledAttack, Weapon, WeaponLibrary, gid, to_space, to_world};
 use crate::EntityId;
-use crate::sim::characters::health::{AttackAffliction, LimbHit, with_healths};
+use crate::physics::DISPLAY_TO_SIM;
+use crate::sim::characters::health::{AttackAffliction, Blow, LimbHit, LimbSound, deal_with};
 use crate::sim::characters::{Character, Ragdoll};
 use crate::sim::effects::{ApplyArgs, EffectRef, StateKey, Target, apply_effect_list};
 use crate::sim::walls::{WallAttack, WallState};
-use crate::sim::{ItemCondition, ItemRef, Physics};
+use crate::sim::{ItemCondition, ItemRef, Physics, Unsynced};
 
 /// What an attack hit (client events, results).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -61,17 +60,15 @@ pub struct Hit<'a> {
 }
 
 /// What a hit did.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Outcome {
     /// Damage (afflictions' vitality decrease, or condition/section damage).
     pub damage: f32,
     /// A damage modifier applied by the attack deflects projectiles
     /// (`projectiles.md` §8.4 step 10).
     pub deflected: bool,
-    /// Character hits: vitality decrease of the applied damage-type and
-    /// bleeding-type afflictions (the limb damage sound, `world-audio.md`
-    /// §8.5).
-    pub limb_sound: Option<(f32, f32)>,
+    /// Character hits: the limb damage sound (`world-audio.md` §8.5).
+    pub limb_sound: Option<LimbSound>,
 }
 
 /// Per-dt amount (§3.3): the value when the duration is exactly 0, else
@@ -80,19 +77,35 @@ pub fn per_dt(value: f32, duration: f32, dt: f32) -> f32 {
     if duration == 0.0 { value } else { value * dt }
 }
 
-/// Applies an impulse at a point and clamps the resulting speed to `cap`
-/// (`physics.md` §6.6: impulses with a cap clamp the resulting velocity).
+/// Largest angular speed (rad/s) after an impulse at a point.
+// Matches original behaviour: max angular velocity of physics bodies.
+const MAX_ANGULAR_VELOCITY: f32 = 16.0;
+
+/// Applies an impulse at a point so that the resulting speed stays within
+/// `cap` (`physics.md` §6.6): what the cap takes away from the impulse
+/// turns the body less too, and the spin is capped.
 pub fn capped_impulse(solver: &mut Solver, body: BodyHandle, impulse: Vec2, point: Vec2, cap: f32) {
-    let Some(b) = solver.body(body) else {
+    let Some((v, m)) = solver.body(body).map(|b| (b.linear_velocity(), b.mass())) else {
         return;
     };
-    if b.mass() <= 0.0 || !impulse.is_valid() || !point.is_valid() {
+    if m <= 0.0 || !impulse.is_valid() || !point.is_valid() {
         return;
     }
-    if solver.apply_linear_impulse(body, impulse, point).is_err() {
+    let mut to = v + super::scale(impulse, 1.0 / m);
+    let speed = to.length();
+    if speed > cap {
+        to = super::scale(to, cap / speed);
+    }
+    let admitted = super::scale(to - v, m);
+    if solver.apply_linear_impulse(body, admitted, point).is_err() {
         return;
     }
-    clamp_speed(solver, body, cap);
+    if let Some(w) = solver.body(body).map(|b| b.angular_velocity())
+        && w.abs() > MAX_ANGULAR_VELOCITY
+    {
+        let _ =
+            solver.set_angular_velocity(body, w.clamp(-MAX_ANGULAR_VELOCITY, MAX_ANGULAR_VELOCITY));
+    }
 }
 
 /// Clamps a body's linear speed to `cap`.
@@ -234,11 +247,12 @@ pub fn attack_limb(
     at: [f32; 2],
 ) -> Outcome {
     let penetration = hit.attack.def.penetration + hit.penetration;
-    attack_limb_with(world, hit, character, limb, at, penetration)
+    attack_limb_with(world, hit, character, limb, at, penetration, true)
 }
 
 /// [`attack_limb`] with the penetration given (0 without a target limb,
-/// `character-health.md` §5.5 step 1).
+/// `character-health.md` §5.5 step 1); `targeted`: the limb was aimed at
+/// (§5.2), not looked up from the hit position (§5.1).
 fn attack_limb_with(
     world: &mut World,
     hit: &Hit<'_>,
@@ -246,6 +260,7 @@ fn attack_limb_with(
     limb: usize,
     at: [f32; 2],
     penetration: f32,
+    targeted: bool,
 ) -> Outcome {
     let Some(ch) = world.get::<Character>(character).cloned() else {
         return Outcome::default();
@@ -258,13 +273,13 @@ fn attack_limb_with(
     if def.only_humans && !ch.species.eq_ignore_ascii_case("human") {
         return Outcome::default();
     }
-    let Some((space, limb_pos, limb_body, main_body, facing)) =
+    let Some((space, limb_pos, limb_body, main_body)) =
         world.get::<Ragdoll>(character).and_then(|rd| {
             let l = rd.limbs.get(limb)?;
             let physics = world.get_resource::<Physics>()?;
             let p = physics.0.solver().body(l.body)?.position();
             let main = rd.main_limb().map(|m| rd.limbs[m].body);
-            Some((rd.sub, p, l.body, main, rd.dir))
+            Some((rd.sub, p, l.body, main))
         })
     else {
         return Outcome::default();
@@ -272,12 +287,23 @@ fn attack_limb_with(
     let limb_world = to_world(world, space, limb_pos);
     let direction = impulse_direction(world, hit, limb_world, at);
     let attacker_id = hit.attacker.and_then(|a| gid(world, a));
-    // Afflictions (character-health.md §5.5).
-    let list = templates(world, hit.attack, 1.0, None, attacker_id);
+    // The talents and stats of both sides, then the afflictions
+    // (character-health.md §5.5).
+    let data =
+        crate::sim::talents::begin_attack(world, hit.attack, hit.source, hit.attacker, character);
+    let mut list = data.afflictions;
+    list.extend(templates(world, hit.attack, 1.0, None, attacker_id));
+    // Matches original behaviour: a hit without an aimed limb does not
+    // penetrate, whatever the talents add.
+    let penetration = if targeted {
+        penetration + data.penetration
+    } else {
+        penetration
+    };
     let mut damage = 0.0;
-    let mut sound = (0.0f32, 0.0f32);
+    let mut sound = None;
     let stun = def.stun;
-    let multiplier = hit.multiplier;
+    let multiplier = hit.multiplier * data.multiplier;
     let limb_hit = LimbHit {
         penetration,
         point: Some(at),
@@ -285,35 +311,40 @@ fn attack_limb_with(
     };
     let mut deflected = false;
     let mut sever_damage = 0.0f32;
-    with_healths(world, &[character], |hc, _, _, _, _| {
-        let r = hc.health.damage_limb_hit(
-            hc.reg,
-            hc.rng,
-            hc.body,
-            hc.out,
-            limb,
-            &list,
-            stun,
-            multiplier,
-            attacker_id,
-            true,
-            &limb_hit,
-        );
+    let mut admitted = Vec::new();
+    let mut landed = Vec::new();
+    let blow = Blow {
+        limb,
+        templates: &list,
+        multiplier,
+        attacker: attacker_id,
+        recalc: true,
+        hit: limb_hit,
+    };
+    let implode = targeted && data.implode;
+    deal_with(world, character, &blow, stun, |hc, r, was_dead| {
+        if implode {
+            hc.health.implode(hc.reg, hc.rng, hc.body, hc.out);
+        }
+        landed.clone_from(&r.afflictions);
         damage = r.damage;
+        if !was_dead {
+            admitted.clone_from(&r.afflictions);
+        }
         deflected = r.applied_modifiers.iter().any(|m| m.deflect_projectiles);
         if r.damage > 0.0 {
             let lt = hc.body.limbs.get(limb).map(|l| l.limb_type);
-            sever_damage = hc.health.damage_after_resistances(hc.reg, &r, lt);
+            sever_damage = hc.health.damage_after_resistances(hc.reg, r, lt);
         }
-        for &(index, strength) in &r.afflictions {
-            let p = &hc.reg.prefabs[index];
-            if p.is_type("bleeding") {
-                sound.1 += p.nominal_decrease(strength);
-            } else if p.is_type("damage") {
-                sound.0 += p.nominal_decrease(strength);
-            }
-        }
+        sound = hc.health.heard(hc.reg, r);
     });
+    crate::sim::talents::end_attack(world, hit.attacker, character, &landed);
+    if let Some(a) = hit.attacker.filter(|a| *a != character) {
+        crate::sim::info::skills::hostile_damage_gain(world, a, character, &admitted);
+        if damage > 0.0 {
+            crate::sim::ai::objectives::gunnery::fought(world, a, character);
+        }
+    }
     // Impulses (§6.1).
     let magnitude = (def.target_impulse + def.target_force) * hit.dt;
     let attacker_dir = hit
@@ -324,7 +355,17 @@ fn attack_limb_with(
         (def.target_impulse_world[0] + def.target_force_world[0]) * attacker_dir * hit.dt,
         (def.target_impulse_world[1] + def.target_force_world[1]) * hit.dt,
     );
-    let _ = facing;
+    // The push acts at the hit point mirrored through the limb's centre
+    // (`character-health.md` §5.5 step 2): on the hit limb, and in full on
+    // the main limb too.
+    let mut away = [limb_world[0] - at[0], limb_world[1] - at[1]];
+    if magnitude != 0.0
+        && away == [0.0; 2]
+        && let Some(mut rng) = world.get_resource_mut::<Unsynced>()
+    {
+        away = vector(&mut rng.0, 1.0);
+    }
+    let push_point = limb_pos + Vec2::new(away[0] * DISPLAY_TO_SIM, away[1] * DISPLAY_TO_SIM);
     if let Some(mut physics) = world.get_resource_mut::<Physics>() {
         let solver = physics.0.solver_mut();
         if magnitude != 0.0 {
@@ -333,13 +374,11 @@ fn attack_limb_with(
             } else {
                 direction
             };
-            capped_impulse(
-                solver,
-                limb_body,
-                super::scale(d, magnitude),
-                limb_pos,
-                super::MAX_VELOCITY,
-            );
+            let push = super::scale(d, magnitude);
+            capped_impulse(solver, limb_body, push, push_point, super::MAX_IMPACT_SPEED);
+            if let Some(m) = main_body.filter(|m| *m != limb_body) {
+                capped_impulse(solver, m, push, push_point, super::MAX_VELOCITY);
+            }
         }
         if world_impulse.length_squared() > 0.0 {
             capped_impulse(
@@ -377,21 +416,39 @@ fn attack_limb_with(
             },
         );
     }
-    attack_effects(
+    effects_on(
         world,
         hit,
-        Some((character, limb)),
+        &Victim {
+            entity: Some(Target::Character(character)),
+            limb: Some((character, limb)),
+            position: (!targeted).then_some(at),
+        },
         damage,
         at,
         ActionType::OnUse,
     );
+    // Every bite and claw sounds (`world-audio.md` §8.5); weapons report
+    // theirs with their impact.
+    if hit.source.is_none()
+        && hit.attacker.is_some()
+        && let Some(sound) = sound.clone()
+    {
+        super::event(
+            world,
+            super::WeaponEvent::LimbSound {
+                position: limb_world,
+                sound,
+            },
+        );
+    }
     // `OnAttacked` of the victim's AI (`ai-enemy.md` §10) and the damage
     // sound (`world-audio.md` §8.3).
     crate::sim::ai::enemy::report_attack(world, character, hit.attacker, damage);
     Outcome {
         damage,
         deflected,
-        limb_sound: Some(sound),
+        limb_sound: sound,
     }
 }
 
@@ -419,7 +476,7 @@ pub fn attack_character(
             .map(|(i, _)| i)
     });
     match closest {
-        Some(limb) => attack_limb_with(world, hit, character, limb, at, 0.0),
+        Some(limb) => attack_limb_with(world, hit, character, limb, at, 0.0, false),
         None => Outcome::default(),
     }
 }
@@ -455,7 +512,12 @@ pub fn attack_item(world: &mut World, hit: &Hit<'_>, item: Entity, at: [f32; 2])
             &ApplyArgs::new(1.0),
         );
     }
-    attack_effects(world, hit, None, amount, at, ActionType::OnUse);
+    let victim = Victim {
+        entity: Some(Target::Item(item)),
+        limb: None,
+        position: Some(at),
+    };
+    effects_on(world, hit, &victim, amount, at, ActionType::OnUse);
     Outcome {
         damage: amount,
         ..Outcome::default()
@@ -476,20 +538,73 @@ pub fn attack_structure(world: &mut World, hit: &Hit<'_>, wall: Entity, at: [f32
     };
     let attacker = hit.attacker.and_then(|a| gid(world, a));
     let damage = crate::sim::walls::attack(world, wall, at, &attack, attacker);
-    attack_effects(world, hit, None, damage, at, ActionType::OnUse);
+    if damage > 0.0 {
+        let kind = match def.structure_sound_type.as_str() {
+            "" => "StructureBlunt",
+            kind => kind,
+        };
+        crate::sim::walls::attack_sound(world, wall, kind, damage, at);
+        if let Some(a) = hit.attacker {
+            crate::sim::talents::submarine_attacked(world, wall, a);
+        }
+    }
+    let victim = Victim {
+        entity: Some(Target::Structure(wall)),
+        limb: None,
+        position: Some(at),
+    };
+    effects_on(world, hit, &victim, damage, at, ActionType::OnUse);
     Outcome {
         damage,
         ..Outcome::default()
     }
 }
 
-/// The status effects of an attack (§5.1 steps 6–7, §5.2 step 6): the
-/// conditional type (OnSuccess when the hit did damage, else OnFailure) and
-/// the additional type, per declared target.
+/// What an attack's status effects act on.
+struct Victim {
+    /// The entity hit.
+    entity: Option<Target>,
+    /// The limb hit.
+    limb: Option<(Entity, usize)>,
+    /// The position given to the effects; `None`: each one happens at its
+    /// executing entity (hits on a chosen limb, §5.2 step 6).
+    position: Option<[f32; 2]>,
+}
+
+/// The status effects of an attack on a character (§5.1 steps 6–7).
 pub(crate) fn attack_effects(
     world: &mut World,
     hit: &Hit<'_>,
     limb: Option<(Entity, usize)>,
+    damage: f32,
+    at: [f32; 2],
+    additional: ActionType,
+) {
+    let victim = Victim {
+        entity: limb.map(|(c, _)| Target::Character(c)),
+        limb,
+        position: Some(at),
+    };
+    effects_on(world, hit, &victim, damage, at, additional);
+}
+
+/// Remembers the attacking limb of an attack: what its effects spawn takes
+/// its place and direction from it (`status-effects.md` §10.1).
+pub(crate) fn set_source_limb(world: &mut World, attack: &CompiledAttack, limb: Option<Target>) {
+    for i in 0..attack.effects.len() {
+        let key = StateKey::External(attack.key_base + i as u64);
+        crate::sim::effects::with_state(world, key, |s| s.source_limb = limb);
+    }
+}
+
+/// The status effects of an attack (§5.1 steps 6–7, §5.2 step 6): the
+/// conditional type (OnSuccess when the hit did damage, else OnFailure) and
+/// the additional type, per declared target, each group with its executing
+/// entity: the attacker, or the victim.
+fn effects_on(
+    world: &mut World,
+    hit: &Hit<'_>,
+    victim: &Victim,
     damage: f32,
     at: [f32; 2],
     additional: ActionType,
@@ -507,42 +622,65 @@ pub(crate) fn attack_effects(
         if def.action != conditional && def.action != additional {
             continue;
         }
+        let key = StateKey::External(hit.attack.key_base + i as u64);
+        let source_limb = crate::sim::effects::with_state(world, key, |s| {
+            s.user = user;
+            s.source_limb
+        });
+        let eff = EffectRef {
+            def: def.clone(),
+            key,
+        };
         let f = def.targets;
-        let mut targets = Vec::new();
-        if (f.any(TargetFlags::THIS) || f.any(TargetFlags::CHARACTER) || f.any(TargetFlags::PARENT))
-            && let Some(a) = hit.attacker
-        {
-            targets.push(Target::Character(a));
+        // Executing entity, targets, position.
+        let mut groups: Vec<(Entity, Vec<Target>, Option<[f32; 2]>)> = Vec::new();
+        if let Some(a) = hit.attacker {
+            if f.any(TargetFlags::THIS) || f.any(TargetFlags::CHARACTER) {
+                let t = source_limb.unwrap_or(Target::Character(a));
+                groups.push((a, vec![t], victim.position));
+            }
+            if f.any(TargetFlags::PARENT) {
+                groups.push((a, vec![Target::Character(a)], None));
+            }
         }
-        if let Some((ch, l)) = limb {
+        if let Some((ch, l)) = victim.limb {
             if f.any(TargetFlags::LIMB) {
-                targets.push(Target::Limb(ch, l as u16));
+                groups.push((ch, vec![Target::Limb(ch, l as u16)], None));
             }
             if f.any(TargetFlags::ALL_LIMBS)
                 && let Some(rd) = world.get::<Ragdoll>(ch)
             {
-                for k in 0..rd.limbs.len() {
-                    targets.push(Target::Limb(ch, k as u16));
-                }
+                let all = (0..rd.limbs.len()).map(|k| Target::Limb(ch, k as u16));
+                groups.push((ch, all.collect(), None));
+            }
+        }
+        if let Some(t) = victim.entity {
+            if f.nearby() {
+                let mut near = Vec::new();
+                crate::sim::effects::target::nearby(world, def, at, &mut near);
+                groups.push((t.entity(), near, None));
             }
             if f.any(TargetFlags::USE_TARGET) {
-                targets.push(Target::Character(ch));
+                groups.push((t.entity(), vec![t], victim.position));
             }
         }
         if f.any(TargetFlags::CONTAINED)
             && let Some(a) = hit.attacker
         {
-            for item in crate::sim::effects::character_items(world, a) {
-                targets.push(Target::Item(item));
-            }
+            let items = crate::sim::effects::character_items(world, a);
+            groups.push((a, items.into_iter().map(Target::Item).collect(), None));
         }
-        let key = StateKey::External(hit.attack.key_base + i as u64);
-        crate::sim::effects::set_state_user(world, key, user);
-        let eff = EffectRef {
-            def: def.clone(),
-            key,
-        };
-        apply_effect_list(world, &eff, def.action, 1.0, hit.source, targets, Some(at));
+        for (entity, targets, position) in groups {
+            apply_effect_list(
+                world,
+                &eff,
+                def.action,
+                1.0,
+                Some(entity),
+                targets,
+                position,
+            );
+        }
     }
 }
 

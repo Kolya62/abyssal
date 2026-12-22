@@ -7,44 +7,77 @@
 pub mod ai;
 pub mod audio;
 pub mod ballast_flora;
+pub mod beacon;
 pub mod camera;
 pub mod campaign;
 pub mod characters;
 pub mod clock;
 pub mod components;
+pub mod corpses;
+pub mod creatures;
 pub mod crew;
 pub mod debug_view;
 pub mod decals;
+pub mod difficulty;
 pub mod docking;
+mod door_push;
 pub mod doors;
 pub mod effects;
 pub mod equipped;
 pub mod events;
 pub mod fabricators;
 pub mod fire;
+mod gap_barriers;
+pub mod gardening;
+pub mod genetics;
+pub mod hint_facts;
 pub mod hud;
+pub mod hull_paint;
+pub mod husks;
 pub mod info;
 pub mod interaction;
 pub mod inventory;
 pub mod item_bodies;
+pub mod item_contacts;
+pub(crate) mod item_impacts;
 pub mod item_view;
 pub mod items;
+pub mod layers;
 pub mod level;
+pub mod level_items;
+pub mod level_triggers;
 pub mod lights;
+pub mod live_save;
 pub mod machines;
 pub mod medical;
 pub mod minimap;
 pub mod misc_items;
+pub mod missions;
+pub mod music;
 pub mod npcs;
+pub mod occupant;
+pub(crate) mod outpost_rules;
+pub mod pets;
 pub mod power;
+pub mod presentation;
+pub mod psychosis;
+pub(crate) mod relocation;
+pub mod remote;
 pub mod repair;
 pub mod repair_tool;
 pub mod ropes;
+pub mod saved_items;
+pub mod scanner;
 pub mod schedule;
+pub mod ship_command;
 pub mod signals;
 pub mod sonar_view;
+pub mod spawner;
+pub mod sprayer;
 pub mod sub_level;
 pub mod supplies;
+pub mod talents;
+pub mod thalamus;
 pub mod trade;
 pub mod upgrades;
 pub mod walls;
@@ -56,6 +89,9 @@ use abyssal_content::prefabs::MapPrefabs;
 use abyssal_core::random::MtRandom;
 use bevy_ecs::prelude::{IntoScheduleConfigs, ResMut};
 use bevy_ecs::schedule::Schedule;
+
+/// The ECS world the simulation runs in.
+pub use bevy_ecs::world::World as EcsWorld;
 
 pub use characters::{
     BodySnapshot, Character, CharacterEvent, CharacterSnapshot, LimbSnapshot, Ragdoll, SpawnError,
@@ -70,14 +106,15 @@ pub use fire::{
     FakeFire, FireDamageArea, FireReach, FireSnapshot, FireSource, FireStart, Fires, HullFires,
 };
 pub use machines::{
-    EngineSnapshot, EngineState, MachineEvent, OxygenGeneratorSnapshot, OxygenGeneratorState,
-    PumpSnapshot, PumpState, ReactorSnapshot, ReactorState, SonarState, SteeringSnapshot,
-    SteeringState, TransducerState, VentState,
+    Destination, EngineSnapshot, EngineState, MachineEvent, OxygenGeneratorSnapshot,
+    OxygenGeneratorState, PumpSnapshot, PumpState, ReactorSnapshot, ReactorState, SonarState,
+    SteeringSnapshot, SteeringState, TransducerState, VentState,
 };
 pub use power::{PowerNet, PoweredSnapshot};
 pub use schedule::{TickSet, tick_schedule};
 pub use walls::{
-    BreachEffect, DamageFlags, RangedDamage, WallAttack, WallEvent, WallSnapshot, WallState,
+    BreachEffect, DamageFlags, RangedDamage, StruckSection, WallAttack, WallEvent, WallSnapshot,
+    WallState,
 };
 pub use water::{FlowHull, FlowView, GapSnapshot, GapState, HullState, SubFrames};
 
@@ -165,6 +202,13 @@ pub struct DoorSnapshot {
     pub broken: bool,
     /// Hatch (the leaf lies horizontally).
     pub horizontal: bool,
+    /// Weld amount 0…100.
+    pub stuck: f32,
+    /// Condition ÷ max condition.
+    pub condition: f32,
+    /// Condition ÷ the condition below which it needs repairs (doors
+    /// without a `Repairable`: its max condition).
+    pub health: f32,
 }
 
 /// The ECS world and its tick schedule.
@@ -204,6 +248,10 @@ impl Simulation {
                     world.spawn((GameId(e.id), SubIndex(sub_index), LocalRect(e.rect)));
                 if e.disabled {
                     spawned.insert(Disabled);
+                }
+                if !e.layer.is_empty() {
+                    let layer = e.layer.to_lowercase().into_boxed_str();
+                    spawned.insert(layers::EditorLayer(layer));
                 }
                 match &e.kind {
                     EntityKind::Hull(h) => {
@@ -247,7 +295,7 @@ impl Simulation {
                                 max,
                             },
                         ));
-                        if let Some(door) = DoorState::from_record(i, prefabs) {
+                        if let Some(door) = DoorState::from_record(i, e.scale, prefabs) {
                             spawned.insert(door);
                             door_records.push((spawned.id(), e));
                         }
@@ -302,6 +350,7 @@ impl Simulation {
         let statics = characters::CharacterStatics::build(records, prefabs, &frames.hidden);
         characters::insert_resources(&mut world, statics);
         crew::insert_resources(&mut world, prefabs);
+        crew::saved::load_marks(&mut world, records);
         world.insert_resource(frames);
         world.insert_resource(Physics(physics));
         if let Some(l) = level {
@@ -317,16 +366,19 @@ impl Simulation {
         doors::link_doors(&mut world, &door_records);
         machines::build(&mut world, records, prefabs);
         fire::build(&mut world);
+        gardening::build(&mut world, prefabs);
         items::build(&mut world, records, prefabs);
         inventory::build(&mut world, records, prefabs);
         interaction::build(&mut world, records, prefabs);
         repair::build(&mut world, records, prefabs);
         effects::build(&mut world, prefabs);
+        spawner::build(&mut world);
         weapons::build(&mut world, records, prefabs);
         ropes::build(&mut world, prefabs);
         medical::build(&mut world, prefabs);
         repair_tool::build(&mut world, prefabs);
-        fabricators::build(&mut world, records, prefabs);
+        sprayer::build(&mut world, prefabs);
+        let half_made = fabricators::build(&mut world, records, prefabs);
         minimap::build(&mut world, records, prefabs);
         sonar_view::build(&mut world, records, prefabs);
         info::build(&mut world, records, prefabs);
@@ -334,12 +386,18 @@ impl Simulation {
         ai::build(&mut world, records, prefabs);
         wiring::build(&mut world, records, prefabs);
         decals::build(&mut world, records, prefabs);
+        hull_paint::build(&mut world, records);
         upgrades::build(&mut world, records);
         docking::build(&mut world, records, prefabs);
         misc_items::build(&mut world, records, prefabs);
         events::build(&mut world, records, prefabs);
         npcs::build(&mut world);
         ballast_flora::build(&mut world, records, prefabs);
+        level_items::build(&mut world, prefabs);
+        scanner::build(&mut world, prefabs);
+        occupant::build(&mut world, prefabs);
+        talents::build(&mut world, records, prefabs);
+        fabricators::resume(&mut world, half_made);
 
         let mut schedule = tick_schedule();
         water::add_systems(&mut schedule);
@@ -362,7 +420,12 @@ impl Simulation {
         decals::add_systems(&mut schedule);
         misc_items::add_systems(&mut schedule);
         ballast_flora::add_systems(&mut schedule);
-        schedule.add_systems(level::update_level.in_set(TickSet::Level));
+        talents::add_systems(&mut schedule);
+        schedule.add_systems(
+            (level_triggers::update, level::update_level)
+                .chain()
+                .in_set(TickSet::Level),
+        );
         schedule.add_systems(level::update_damage_depth.in_set(TickSet::Hulls));
         schedule.add_systems(water::follow_submarine_bodies.in_set(TickSet::PostPhysics));
         // Rope flags reset after the animation stage (`ropes.md` §8).
@@ -377,11 +440,25 @@ impl Simulation {
 
     /// Runs one tick.
     pub fn tick(&mut self) {
+        item_contacts::begin(&mut self.world);
+        // How tense it is (`events.md` §5.1 step 3).
+        music::update(&mut self.world, STEP as f32);
         // The event manager runs first (`events` module docs).
         events::update(self, STEP as f32);
         // Campaign NPC interactions (`npc-interactions.md` §4.1).
         npcs::update(self);
+        thalamus::update(self);
+        // Who takes part this tick (`game-loop.md` §4.1).
+        creatures::update(self);
+        // Commanders of AI crews give their orders (`ship-command.md` §2).
+        ship_command::update(self);
+        // Small talk (`ai-human.md` §17.2).
+        crew::chatter::update(self);
         self.schedule.run(&mut self.world);
+        scanner::update(&mut self.world);
+        occupant::update(&mut self.world);
+        effects::speak_forced_lines(self);
+        missions::note_interactions(&mut self.world);
     }
 
     /// Feeds real elapsed time and runs the ticks that are due; returns how
@@ -580,6 +657,16 @@ impl Simulation {
         fire::extinguish_fake_fires(&mut self.world, amount_per_second);
     }
 
+    /// Steam that fires have given off since the last call, with the hull
+    /// (`fire.md` §14.2).
+    pub fn take_fire_steam(&mut self) -> Vec<(EntityId, fire::FireSteam)> {
+        let steam = std::mem::take(&mut self.world.resource_mut::<Fires>().steam);
+        steam
+            .into_iter()
+            .filter_map(|s| Some((self.world.get::<GameId>(s.hull)?.0, s)))
+            .collect()
+    }
+
     /// Psychosis strength of the locally controlled character (0 when
     /// there is none); fake psychosis fires go out while it is ≤ 0.
     pub fn set_local_psychosis(&mut self, strength: f32) {
@@ -625,6 +712,16 @@ impl Simulation {
             .and_then(|&e| self.world.get::<HullState>(e))
     }
 
+    /// The doors in item list order, as [`SimSnapshot::doors`].
+    pub fn doors(&self) -> Vec<DoorSnapshot> {
+        self.world
+            .resource::<EntityOrder>()
+            .items
+            .iter()
+            .filter_map(|&e| doors::snapshot(self.world.get_entity(e).ok()?))
+            .collect()
+    }
+
     /// Extracts what the client draws.
     pub fn snapshot(&self) -> SimSnapshot {
         let order = self.world.resource::<EntityOrder>();
@@ -640,7 +737,12 @@ impl Simulation {
                     water: h.water,
                     oxygen: h.oxygen,
                     lethal: h.lethal,
-                    draw_surface: if h.update { h.draw_surface } else { h.bottom() },
+                    // Also a film of water that only the player sees.
+                    draw_surface: if h.update || h.draw_surface > h.bottom() + 1.0 {
+                        h.draw_surface
+                    } else {
+                        h.bottom()
+                    },
                     waves: if h.update {
                         h.heights.clone()
                     } else {
@@ -649,31 +751,16 @@ impl Simulation {
                 })
             })
             .collect();
-        let doors = order
-            .items
-            .iter()
-            .filter_map(|&e| {
-                let r = self.world.get_entity(e).ok()?;
-                let d = r.get::<DoorState>()?;
-                Some(DoorSnapshot {
-                    id: r.get::<GameId>()?.0,
-                    amount: d.amount,
-                    open: d.open,
-                    broken: d.broken,
-                    horizontal: d.horizontal,
-                })
-            })
-            .collect();
         SimSnapshot {
             tick: self.ticks(),
             hulls,
-            doors,
+            doors: self.doors(),
             powered: self.power().snapshot(),
             pumps: machines::pump_snapshots(&self.world),
             oxygen_generators: machines::generator_snapshots(&self.world),
             walls: walls::snapshot(&self.world),
             fires: fire::snapshot(&self.world),
-            characters: characters::snapshot(&self.world),
+            characters: characters::drawn(&self.world),
             gaps: water::flow_view(&self.world).gaps,
             reactors: machines::devices::reactor_snapshots(&self.world),
             engines: machines::devices::engine_snapshots(&self.world),

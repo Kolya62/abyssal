@@ -34,6 +34,7 @@ use abyssal_content::EnablingAttempt;
 
 use super::sound::SoundSystem;
 use super::{Content, UserEvent, mods};
+use crate::view::sub_preview::{PreviewSource, ScreenPreview, SubPreview};
 
 /// What the main thread learned about the system.
 #[derive(Debug, Clone, Default)]
@@ -186,6 +187,8 @@ struct Client {
     host: Option<HostServerPanel>,
     load: Option<LoadGamePanel>,
     new_game: Option<NewGamePanel>,
+    /// The full-screen preview of a submarine of the New Game panel.
+    preview: Option<ScreenPreview>,
     /// Start commands for the round flow, taken by the menu loop.
     requests: Vec<super::flow::MenuRequest>,
     /// Last enabling attempt per package manifest (`workshop-menu.md`
@@ -267,7 +270,12 @@ impl Client {
     fn rebuild(&mut self, size: (u32, u32), tab: Option<Tab>) -> anyhow::Result<()> {
         let (texts, language) = Self::texts_for(&self.settings, &self.content.text_files);
         self.texts = texts;
+        let pointer = self.ui.pointer();
         self.ui = Ui::new(self.resources(language), size)?;
+        if let Some(p) = pointer {
+            // The cursor stays where the mouse rests.
+            self.ui.input(&InputEvent::PointerMoved(p));
+        }
         let panel = self.menu.panel();
         self.menu = Self::build_menu(
             &mut self.ui,
@@ -283,6 +291,7 @@ impl Client {
         self.build_host();
         self.build_load();
         self.build_new_game();
+        self.preview = None;
         let purposes: Vec<Purpose> = self.boxes.drain(..).map(|(_, p)| p).collect();
         self.settings_menu = None;
         let mut actions = Vec::new();
@@ -369,6 +378,7 @@ impl Client {
                     self.show_box(Purpose::Message(header, body));
                 }
                 NewGameAction::Confirm(c) => self.show_box(Purpose::StartConfirm(c)),
+                NewGameAction::Preview(index) => self.open_preview(index),
                 NewGameAction::Start(request) => {
                     // The round flow continues (`campaign-setup.md` §7.2
                     // step 4, `round-flow.md` §2).
@@ -376,6 +386,46 @@ impl Client {
                         .push(super::flow::MenuRequest::NewCampaign(request));
                 }
             }
+        }
+    }
+
+    /// Opens the full-screen preview of a submarine (`campaign-setup.md`
+    /// §4.6).
+    fn open_preview(&mut self, index: usize) {
+        let Some(sub) = self.content.new_game.subs.get(index) else {
+            return;
+        };
+        let source = PreviewSource {
+            prefabs: Arc::clone(&self.content.prefabs),
+            root: Arc::clone(&self.install_root),
+        };
+        let res = self.resources(self.ui.resources().language.clone());
+        let size = self.ui.screen();
+        match SubPreview::open(&source, res, size, &self.texts, &sub.info, sub.vanilla) {
+            Ok(p) => {
+                let mut p = ScreenPreview::new(p, &self.settings.controls);
+                // The mouse may rest: the cursor shows at once.
+                if let Some(at) = self.ui.pointer() {
+                    p.event(&InputEvent::PointerMoved(at));
+                }
+                self.preview = Some(p);
+            }
+            Err(e) => tracing::error!("submarine preview: {e}"),
+        }
+    }
+
+    /// One frame of the open preview.
+    fn update_preview(&mut self, dt: f32) {
+        let Some(p) = &mut self.preview else { return };
+        let (closed, sounds) = p.update(&self.texts, dt);
+        for s in sounds {
+            self.sound.play_ui(s);
+        }
+        if closed {
+            if let Some(at) = p.pointer() {
+                self.ui.input(&InputEvent::PointerMoved(at));
+            }
+            self.preview = None;
         }
     }
 
@@ -834,9 +884,15 @@ impl Client {
                 }
             }
             Purpose::Confirm(c) if button == 0 => {
-                // Abyssal keeps neither ignored hints nor a server filter
-                // yet; never written into the install (AGENTS.md §5).
-                tracing::info!("{c:?}: nothing stored yet");
+                if c == Confirm::ResetHints {
+                    self.settings.gameplay.ignored_hints.clear();
+                    if let Err(e) = self.settings.save(&self.settings_path) {
+                        tracing::warn!("cannot save the settings: {e}");
+                    }
+                } else {
+                    // Abyssal keeps no server filter yet.
+                    tracing::info!("{c:?}: nothing stored yet");
+                }
             }
             Purpose::Confirm(_)
             | Purpose::Info(_)
@@ -908,13 +964,7 @@ impl Client {
             tracing::error!("{e}");
         }
         let (g, o) = (&self.settings.graphics, &old.graphics);
-        if g.width != o.width
-            || g.height != o.height
-            || g.display_mode != o.display_mode
-            || g.display != o.display
-            || g.vsync != o.vsync
-            || g.frame_limit != o.frame_limit
-        {
+        if g.display_changed(o) {
             let _ = self
                 .proxy
                 .send_event(UserEvent::ApplyGraphics(Box::new(g.clone())));
@@ -965,6 +1015,8 @@ pub fn run(
         size: start_size,
         rate_hz,
         sound: start_sound,
+        backdrop: _,
+        summary: _,
         console_log,
         input,
         mut frames,
@@ -1037,7 +1089,10 @@ pub fn run(
         );
         let mut settings = setup.settings;
         let sound = match setup.sound {
-            Some(s) => s,
+            Some(mut s) => {
+                s.set_game_music(None);
+                s
+            }
             None => SoundSystem::start(&mut settings.audio, content.sounds.clone()),
         };
         let client = slot.insert(Client {
@@ -1057,6 +1112,7 @@ pub fn run(
             host: None,
             load: None,
             new_game: None,
+            preview: None,
             requests: Vec::new(),
             attempts: HashMap::new(),
             mods_page: None,
@@ -1069,6 +1125,12 @@ pub fn run(
         client.build_load();
         if let Some(e) = error {
             client.show_box(Purpose::RoundError(e));
+        }
+        // The mouse may rest since the last screen: the cursor shows at
+        // once.
+        if let Some(ev) = input.pointer() {
+            console.event(&ev);
+            client.ui.input(&ev);
         }
         // The menu's textures and fonts, loaded in the background
         // (`play/warm.rs`).
@@ -1091,8 +1153,7 @@ pub fn run(
             loop {
                 match input.try_recv() {
                     Ok(
-                        InputEvent::PointerMoved(_)
-                        | InputEvent::Wheel(_)
+                        InputEvent::Wheel(_)
                         | InputEvent::Text(_)
                         | InputEvent::Button { .. }
                         | InputEvent::Key { .. },
@@ -1112,6 +1173,13 @@ pub fn run(
                         if console.event(&event) {
                             continue;
                         }
+                        if let InputEvent::Focused(focused) = event {
+                            client.sound.set_focused(focused);
+                        }
+                        if let Some(p) = &mut client.preview {
+                            p.event(&event);
+                            continue;
+                        }
                         if let InputEvent::Key {
                             key: abyssal_ui::Key::Escape,
                             pressed: true,
@@ -1119,9 +1187,6 @@ pub fn run(
                         } = &event
                         {
                             client.escape();
-                        }
-                        if let InputEvent::Focused(focused) = event {
-                            client.sound.set_focused(focused);
                         }
                         if let Some(m) = client.settings_menu.as_mut() {
                             m.input(&mut client.ui, &event, &client.texts);
@@ -1196,6 +1261,7 @@ pub fn run(
                 None => Vec::new(),
             };
             client.handle_new_game(new_game_actions);
+            client.update_preview(dt);
             let mods_actions = match client.mods_page.as_mut() {
                 Some(p) => p.update(&mut client.ui, &events, &client.texts),
                 None => Vec::new(),
@@ -1265,11 +1331,19 @@ pub fn run(
             // Custom components: the New Game crew portraits and swatches
             // (`campaign-setup.md` §6.3.1, §6.6).
             let new_game = &client.new_game;
-            client.ui.draw_with(&mut list, &mut |ui, id, list| {
+            let mut part = |ui: &mut Ui, id: abyssal_ui::NodeId, list: &mut UiDrawList| {
                 if let Some(n) = new_game {
                     n.draw_custom(ui, id, list);
                 }
-            });
+            };
+            match &mut client.preview {
+                // It draws the cursor.
+                Some(p) => {
+                    client.ui.draw_layers(&mut list, &mut part);
+                    p.draw(&mut list);
+                }
+                None => client.ui.draw_with(&mut list, &mut part),
+            }
             overlay.draw(&mut list);
             console.draw(&mut list);
             frames.write(super::render::Frame {
@@ -1296,8 +1370,10 @@ pub fn run(
         settings_path: client.settings_path,
         system: client.system,
         rate_hz,
-        // The menu's music stops when the game screen takes over.
-        sound: None,
+        // The menu's music plays on until the game screen's fits better.
+        sound: Some(client.sound),
+        backdrop: None,
+        summary: None,
         console_log,
         input,
         frames,
@@ -1306,3 +1382,10 @@ pub fn run(
     });
     (screens, exit)
 }
+
+#[cfg(test)]
+#[path = "preview_tests.rs"]
+mod preview_tests;
+#[cfg(test)]
+#[path = "settings_tests.rs"]
+mod settings_tests;

@@ -30,10 +30,22 @@ round-start-failed =
 
     Your saves were not changed.
 
-# Notices of outpost NPC services whose window does not exist yet
+# Notice of an outpost NPC whose window does not exist yet (mods only)
 # (npc-interactions.md §4.2).
-npc-service-crew = Hiring crew is not implemented in Abyssal yet.
-npc-service-upgrade = Submarine upgrades are not implemented in Abyssal yet.
-npc-service-submarines = Buying and switching submarines is not implemented in Abyssal yet.
-npc-service-clinic = The medical clinic is not implemented in Abyssal yet.
 npc-service-map = The campaign map is not implemented in Abyssal yet.
+
+# Read-outs on the campaign map. The original shows these English words in every language: do not translate.
+map-flux = JOVIAN FLUX
+map-latitude = LAT
+map-longitude = LON
+
+gfx-anti-aliasing = Anti-aliasing
+gfx-anti-aliasing-tooltip = Smooths the jagged edges of walls, turned objects and shadows. Text and the interface stay sharp. Not part of the original game.
+gfx-anti-aliasing-off = Off
+gfx-anti-aliasing-fxaa = FXAA (fast)
+gfx-anti-aliasing-smaa = SMAA (better)
+gfx-world-resolution = World resolution
+gfx-world-resolution-tooltip = Draws the world larger than the window and scales it down: the cleanest picture, but up to four times the work for the graphics card. Not part of the original game.
+gfx-world-resolution-window = As the window
+gfx-mipmaps = Mipmaps
+gfx-mipmaps-tooltip = Calms flickering of small details when the camera is far away. Takes a third more graphics memory. Not part of the original game.

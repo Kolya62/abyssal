@@ -75,6 +75,7 @@ pub fn grip(world: &World, who: &Who, ladder: Entity, spaces: &Spaces) -> Option
         top: r.top,
         width: r.width,
         height,
+        sub: world.get::<crate::sim::SubIndex>(ladder).map(|s| s.0),
     })
 }
 

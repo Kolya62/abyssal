@@ -11,16 +11,21 @@
 
 pub mod entities;
 pub mod ids;
+pub mod legacy;
 pub mod level_bodies;
 pub mod level_forces;
 pub mod outpost;
 pub mod physics;
 pub mod sim;
 pub mod submarine;
+mod submarine_edit;
 pub mod upgrades;
 
+/// Vectors of the physics world, e.g. what steering works with.
+pub use abyssal_physics::Vec2;
 pub use entities::{EntityKind, MapEntity, Rect};
 pub use ids::{EntityId, EntityIds, IdError, IdRemap};
 pub use physics::{ItemTransform, PhysicsScene, SceneOptions};
 pub use sim::{SimOptions, SimSnapshot, Simulation};
 pub use submarine::{LoadError, Submarine, World};
+pub use submarine_edit::flip_x;

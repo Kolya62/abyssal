@@ -252,10 +252,18 @@ component active and enables projectile collisions; false disables them).
 - **Update** (component active), in order: count the deactivation timer down (below 0 →
   disable projectile collisions); drain the impact queue (§8); unless removal is
   pending, apply **OnActive** effects (use target = the last hit limb's character or the
-  last hit entity; user); if dynamic and the bullet flag is set and speed < 5 m/s, clear
+  last hit entity; user). The last hit is remembered for the life of the component: a new
+  launch does not clear it, so a spear shot again acts on its previous victim until it hits
+  something else (derived from the source; certain). Then: if dynamic and the bullet flag is set and speed < 5 m/s, clear
   the bullet flag; if not stuck and not bullet: become inactive (and disable projectile
   collisions if a deactivation timer was still running); then the stick logic (§10).
 - So a projectile stays "active" while it moves faster than 5 m/s or is stuck.
+- **Position**: an item with a body is where its body is: its status effects, explosions,
+  contents, sensors, hull lookup and reach all use the body's place, in flight and while it is
+  stuck. The item rectangle follows the body in the item update. An item whose centre is outside
+  every hull belongs to no submarine. Below the level's lowest entity depth it is removed.
+- **Child components** (a flak bolt's motion sensor) have the projectile's active state: they
+  sleep until the launch and after the flight.
 
 ### 7.1 Tunnelling without continuous collision
 
@@ -547,7 +555,11 @@ the projectile's angle and tracer points (start, end) for emitters that use them
 - **Unstick**: clear the target, remove the joint (if still in the world); if the bullet
   flag is clear, become inactive (and disable projectile collisions if the deactivation
   timer still runs); snap a rope; remove from the character's attached list.
-- Dropping the item by a character disables projectile collisions and unsticks.
+- Dropping the item by a character disables projectile collisions and unsticks. Putting an item
+  into an inventory drops it from where it was first, so picking up a stuck spear (possible
+  like any other item, where it is seen) unsticks it and snaps its rope.
+- A projectile stuck to a limb follows the limb's character through an opening into the other
+  submarine space. One stuck to a submarine's outer body belongs to no submarine.
   Removing the component unsticks.
 
 ## 11. Thrown items as projectiles
@@ -714,11 +726,24 @@ rest unstuck hands its weapon-owned body over to a free body (same transform and
 so spears and darts can be picked up again; launching removes the free body again. Items
 outside every sub have no free body yet (the scene keeps item bodies per sub).
 
-Not yet (hooks): network events and lag compensation, water drag of flying items, ropes,
-the hit limb's own attack effects (monster limbs), level cells, damage modifiers
-(deflection never happens), friendly fire (no teams), the >100 m refresh of stuck
-projectiles, client hiding. Stuck projectiles cannot be picked up (only resting, unstuck
-ones). Tests: `tests/weapons.rs::landed_dart_can_be_picked_up_again`,
+Parity audit package S1 (2026-12-22): items are where their own body is
+(`weapons::own_body_pose`, used by the effects' positions, containers, reach and focus;
+`item_bodies::follow_flights` moves the rectangle); a shot outside belongs to no submarine; water
+forces on shots and thrown items (`physics.md` §6.6, 0.1 × 0.1 as a bullet, thrown 0.5); level walls stop every shot (§8.1
+step 11) and destructible ones take the level wall damage at the touched point; devices on the outside of
+another submarine stop a shot (§8.2), also hitscan rays; deflected rounds bounce and never stick (§8.4
+step 10); a foreign wall's spear is joined to the submarine's hull (§8.4 step 11, `Stick::entity` none);
+stuck projectiles follow their limb between spaces and can be picked up (`projectile::picked_up`);
+OnActive effects with the last hit as use target (`projectile::active_args`), and the character property `Mass`
+(whole ragdoll) their conditions ask for (spears drag on targets below 30 kg); child components follow the
+active state; `FriendlyFire`, the passenger of a boarding pod; the momentum push acts at the target's centre;
+used-up rounds are hidden until their removal. Tests: `tests/weapons_parity.rs`, install tests
+`vanilla_flak_bursts_next_to_a_monster`, `vanilla_spear_drags_on_its_target`.
+
+Not yet (hooks): network events and lag compensation, the hit limb's own attack effects (monster
+limbs). Direct hits on level objects that take wall damage: hitscan rays stop at the trigger of such an object
+(cave crystals and plants have no other body) and break it; a flying round passes it, because vanilla's triggers
+react to people only (2026-12-22, `a_ray_breaks_a_crystal`). `LaunchRotation` (§4.4): `a_dart_flies_point_first`. Tests: `tests/weapons.rs::landed_dart_can_be_picked_up_again`,
 `dart_leaving_the_hull_moves_to_world_space`, `spawned_loose_item_has_a_body_and_falls`,
 `dropped_item_gets_a_body_at_the_hand`.
 

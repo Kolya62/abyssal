@@ -506,6 +506,10 @@ Not wired yet: wearable and
 decorative sprites, attacks and AI target params (§8.3), triggers (§1 quirk), events
 (§8.2), talents.
 
+Readable since 2026-12-22 (`effects/props.rs`): characters `AIState`, `IsLatched`, `IsBot`, `IsLocalPlayer`, `TeamID`,
+`CurrentSpeed`; items `Quality`, `Indestructible`, `Speed`; controllers `State`; holdables `Attached`; triggers
+`TriggerActive`.
+
 ## Ledger notes (to apply)
 
 Ledger `ledger/statuseffects.toml`:

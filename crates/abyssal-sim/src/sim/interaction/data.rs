@@ -12,9 +12,13 @@ use abyssal_content::prefabs::MapPrefabs;
 use abyssal_content::prefabs::interaction::{ComponentInteraction, ComponentRole, InteractionDef};
 use bevy_ecs::prelude::{Component, Entity, Resource, World};
 
-use crate::EntityKind;
 use crate::sim::EntityIndex;
 use crate::sim::signals::logic::{Logic, LogicParts};
+use crate::{EntityId, EntityKind};
+
+/// Whether a character fits into machines (`iscontainable`).
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Containable(pub bool);
 
 /// Runtime state of one `Controller` component (§9.1 "Runtime").
 #[derive(Debug, Clone, PartialEq)]
@@ -35,6 +39,14 @@ pub struct ControllerUse {
     pub recheck: f32,
     /// The focus target of the last secondary use.
     pub focus_target: Option<Entity>,
+    /// Where a user that sticks to the item came from (world px), and how
+    /// far it is on its way in (0…1; §9.4 step 6).
+    pub way_in: ([f32; 2], f32),
+    /// The user's selection becomes this item at the next update (§9.4
+    /// step 3).
+    pub select_again: bool,
+    /// The item made for the user in the first container (§9.4 step 5).
+    pub spawned: Option<EntityId>,
 }
 
 /// Interaction data of an item (prefab data with the instance's
@@ -103,6 +115,48 @@ impl ItemInteract {
 #[derive(Resource, Debug, Default, Clone)]
 pub struct Ladders(pub Vec<Entity>);
 
+/// The runtime state of an item's controllers, none of them in use.
+fn controllers(
+    components: &[ComponentInteraction],
+    logic: Option<&LogicParts>,
+) -> Vec<ControllerUse> {
+    components
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.role == ComponentRole::Controller)
+        .map(|(k, _)| ControllerUse {
+            component: k,
+            logic: logic.and_then(|p| {
+                p.0.iter()
+                    .position(|s| s.component == k && matches!(s.kind, Logic::Controller(_)))
+            }),
+            user: None,
+            user_in_position: false,
+            target_rotation: 0.0,
+            last_use: None,
+            recheck: 0.0,
+            focus_target: None,
+            way_in: ([0.0; 2], 0.0),
+            select_again: false,
+            spawned: None,
+        })
+        .collect()
+}
+
+/// Makes the controllers of an item created during the round usable, once
+/// its item-loop parts exist.
+pub(crate) fn item_created(world: &mut World, e: Entity) {
+    let Some(list) = world
+        .get::<ItemInteract>(e)
+        .map(|ii| controllers(&ii.components, world.get::<LogicParts>(e)))
+    else {
+        return;
+    };
+    if let Some(mut ii) = world.get_mut::<ItemInteract>(e) {
+        ii.controllers = list;
+    }
+}
+
 /// Builds [`ItemInteract`] for every loaded item and the ladder list.
 pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
     let defs: Vec<Arc<InteractionDef>> = prefabs
@@ -139,26 +193,7 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
             for err in &errors {
                 tracing::warn!("item {}: {err}", e.id.0);
             }
-            let logic = world.get::<LogicParts>(entity);
-            let controllers = components
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| c.role == ComponentRole::Controller)
-                .map(|(k, _)| ControllerUse {
-                    component: k,
-                    logic: logic.and_then(|p| {
-                        p.0.iter().position(|s| {
-                            s.component == k && matches!(s.kind, Logic::Controller(_))
-                        })
-                    }),
-                    user: None,
-                    user_in_position: false,
-                    target_rotation: 0.0,
-                    last_use: None,
-                    recheck: 0.0,
-                    focus_target: None,
-                })
-                .collect();
+            let controllers = controllers(&components, world.get::<LogicParts>(entity));
             // §9.1: a flipped controller item may become non-interactable.
             let flip_rule = def.first_controller().is_some_and(|c| {
                 (c.non_interactable_when_flipped[0] && item.flipped[0])

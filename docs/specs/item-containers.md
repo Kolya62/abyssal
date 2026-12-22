@@ -845,7 +845,8 @@ has a body; the body direction comes from the flip flags; quality is 0 everywher
 Not yet: creating spawned items (no runtime item spawner), status effects themselves,
 moving disabled bodies of contained items (contained items have no body in the physics
 scene; dropping such an item leaves it without a body), hulls and light transforms of
-contained items, §5.3 access and genetic/planter checks, §10.1 writing, §10.3–§10.4,
+contained items, §5.3 access checks (genes and unplaced planters refuse items since
+2026-12-22; `autoinject` equips genes, `genetics.md` §4), §10.1 writing, §10.3–§10.4,
 §11 access and auto-interaction, §12 AI hooks, parity dump. Client attributes §2.2 are
 read (`ContainerUiAttrs`, `ItemInventoryUi`) and used by the inventory interface
 (`inventory-hud.md`).

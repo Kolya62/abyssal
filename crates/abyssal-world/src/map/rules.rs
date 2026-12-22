@@ -163,8 +163,10 @@ pub struct ChangeTypeOptions {
 }
 
 /// Changes a location's type (§3.6). Random factions and initial missions
-/// draw from `unsynced`. Stores are data the store system owns: clearing
-/// drops the records, creating is left to that system (`crate::store`).
+/// draw from `unsynced`; the missions are only picked, the caller unlocks
+/// them with `missions::settle` once the map is consistent. Stores are data
+/// the store system owns: clearing drops the records, creating is left to
+/// that system (`crate::store`).
 pub fn change_type(
     content: &MapContent,
     texts: &dyn MapTexts,

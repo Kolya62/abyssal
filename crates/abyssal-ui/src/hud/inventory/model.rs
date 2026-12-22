@@ -127,6 +127,42 @@ pub struct HudItem {
     pub contents: Vec<(String, usize)>,
     /// Mod package line (name, accent colour) for non-vanilla prefabs.
     pub package: Option<(String, Color)>,
+    /// The item teaches recipes: the crew knows all of them already.
+    pub recipes_known: Option<bool>,
+    /// Skills one should have to use it: name, level and the controlled
+    /// character's own level (§9.3 step 9).
+    pub skill_hints: Vec<(String, f32, i32)>,
+    /// What the crew is told about it (§5.6).
+    pub mark: Option<ItemMark>,
+    /// Of no use in the open health window (§5.2): drawn faint.
+    pub dimmed: bool,
+}
+
+/// An order about an item (§5.6 steps 1–2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemMark {
+    /// Leave it alone.
+    Ignored,
+    /// Take it apart.
+    Deconstruct,
+}
+
+impl ItemMark {
+    /// The tooltip of its icon.
+    pub fn tooltip(self) -> &'static str {
+        match self {
+            Self::Ignored => "tooltip.ignored",
+            Self::Deconstruct => "tooltip.markedfordeconstruction",
+        }
+    }
+
+    /// The order a click on its icon gives.
+    pub fn undo(self) -> &'static str {
+        match self {
+            Self::Ignored => "unignorethis",
+            Self::Deconstruct => "dontdeconstructthis",
+        }
+    }
 }
 
 impl HudItem {
@@ -178,6 +214,25 @@ pub struct HudCharacter {
     pub locked: bool,
     /// Why it is locked: hands cuffed (else both hands lost).
     pub handcuffed: bool,
+    /// The character is dead: its empty health-interface slots are gone
+    /// (§2.10 rule 2).
+    pub dead: bool,
+    /// Types of the prosthetic slots whose natural limb is still there.
+    pub intact_limbs: u32,
+}
+
+/// The "augments and prostheses" panel of the open health window (§2.8,
+/// `character-hud.md` §7.3): where the slots of its owner go.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HealthPanel {
+    /// The character of the window.
+    pub owner: ItemId,
+    /// The panel: slots without a limb are stacked from its top left.
+    pub area: crate::rect::Rect,
+    /// The highlight area of the limb of a slot type.
+    pub limbs: Vec<(u32, crate::rect::Rect)>,
+    /// This frame of the `<MedUIExtra>` animation.
+    pub overlay: Option<Icon>,
 }
 
 impl HudCharacter {
@@ -313,9 +368,14 @@ pub struct HudModel {
     pub other_frames: Vec<crate::rect::Rect>,
     /// A health window is open (hook: Right layout, treatment drops).
     pub health_window_open: bool,
+    /// Its prosthesis panel, when that is on.
+    pub health_panel: Option<HealthPanel>,
     /// The controlled character has a selected item (dragging to the world
     /// is off).
     pub has_selected_item: bool,
+    /// The planter the first dragged item would be planted in
+    /// (`growables.md` §15.3).
+    pub planting: Option<Planting>,
     /// The focused item in the world and its name (drag label, drops).
     pub focused_item: Option<(ItemId, String)>,
     /// The focused character and its name (drag-and-drop give).
@@ -328,6 +388,24 @@ pub struct HudModel {
     pub command_key: String,
     /// Fixed atlas sprites.
     pub atlas: HudAtlas,
+    /// The symbols of items to be ignored and to be deconstructed.
+    pub marks: [Option<(Icon, Color)>; 2],
+}
+
+/// Where a dragged seed can go.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Planting {
+    /// The planter.
+    pub planter: ItemId,
+    /// Its name.
+    pub name: String,
+    /// The seed slot of its interface; `None`: the planter itself is in
+    /// focus.
+    pub slot: Option<crate::rect::Rect>,
+    /// The item is a seed.
+    pub seed: bool,
+    /// It can be planted now.
+    pub fits: bool,
 }
 
 impl HudModel {
@@ -413,6 +491,8 @@ pub struct DropResult {
     pub moved: Vec<ItemId>,
     /// Redirected to the automatic put (wrong own slot).
     pub redirected: bool,
+    /// One of them is now a prosthesis with an install sound of its own.
+    pub installed: bool,
 }
 
 /// The simulation side the interface queries and acts on (`inventory-hud.md`

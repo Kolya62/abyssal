@@ -343,6 +343,18 @@ fn example_d_diving_suit_vs_a_crawler_bite() {
             .find(|m| !m.damage_sound.is_empty())
             .map(|m| m.damage_sound.clone());
         assert_eq!(sound.as_deref(), Some("LimbArmor"));
+        let heard = h.heard(&f.reg, &r).expect("heard");
+        assert_eq!(heard.armour.as_deref(), Some("LimbArmor"));
+        // Without the suit it is a bite like any other.
+        with_modifiers(&mut f.body, human_modifiers());
+        let mut h = f.human();
+        let r = h.damage_limb_hit(
+            &f.reg, &mut f.rng, &f.body, &mut f.out, 1, &templates, 0.0, 1.0, None, true, &hit,
+        );
+        let bare = h.heard(&f.reg, &r).expect("heard");
+        assert_eq!(bare.armour, None);
+        assert!(bare.damage > heard.damage);
+        assert!(h.heard(&f.reg, &super::AttackResult::default()).is_none());
     }
 }
 

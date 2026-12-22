@@ -111,8 +111,10 @@ adjustment (the sonar's own draw rule replaces the generic one). A nav terminal 
         index = active count (count += 1): reuse the slot's record if present; directional
         flag and direction := the sonar's current ones; state := 0; previous radius := 0.
         Then for every AI target of the sonar (§4.1): sector := 30° if directional else
-        360°; sector direction := (direction.x, −direction.y). Then **use the item**
-        (§4.2).
+        360°; sector direction := (direction.x, −direction.y): the original keeps the
+        ping's direction as it is on the display (y down), the AI target's sector in
+        world axes (y up). So a ping sent upwards is heard above. Abyssal keeps both with
+        y up. Then **use the item** (§4.2).
    - Else (no power or no transducers): AI ping check pending := false.
    In passive mode nothing new starts; existing pings keep expanding and expire.
 5. For every active ping (index i, walking with in-place removal):
@@ -281,7 +283,7 @@ Unit tests (hand-written fixtures):
    expire; no power clears the AI pending flag.
 3. AI target sound range per tick for a ping with range 10000, zoom 1 and 2, target
    min 0 / max 8000 (expect max(sr, min(8000, 10000 × state ÷ zoom))).
-4. Directional sector set on ping start: 30° and direction (x, −y).
+4. Directional sector set on ping start: 30°; a ping upwards is heard above, not below.
 5. Item use on ping: OnUse effects fire once per ping; broken item → no use.
 6. Transducer: first send after > 0.5 s, then every tick; frozen timer without power;
    sonar list insertion, strength update, 1 s timeout removal.
@@ -471,9 +473,9 @@ Not implemented: §6 AI report, §7 beacon stations, §8 network and saving.
 
 §13 (2026-12-21): the handheld sonar's interface shows while it is equipped
 (`character-hud.md` §13.8, `view/machines.rs`); a sonar item with a body centres the display
-on the item (MI §7.1); inside a hull the outline shown is that hull's rectangle (drawn as a
-steady outline, not as ping blips — deviation), contacts are hidden; outside hulls every
-sub's outline, the level lines around the item and the contacts are shown. Pings use the
+on the item (MI §7.1); inside a hull each ping shows that hull's four edges and nothing else; outside hulls each ping
+shows the submarines, the level around the item and the contacts. No steady outline
+(2026-12-22). Pings use the
 item and drain the battery through the existing `SonarPing` path; the LED follows
 `light-component.md` §15.8.
 

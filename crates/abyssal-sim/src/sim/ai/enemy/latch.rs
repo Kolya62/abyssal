@@ -1,23 +1,23 @@
 // Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
-//! Latching onto submarine walls and characters.
+//! Latching onto submarine walls, cave walls and characters.
 //!
 //! Rules: docs/specs/ai-enemy.md §15 (targets, per-update rules, attach
 //! geometry, detach checks), §15.7 (effects elsewhere).
 //!
-//! Not implemented: level (cave) walls (no levels: an idle creature never
-//! latches), the freeze option, mirroring joints on a facing change,
-//! `OnLatched` effects and network events.
+//! Not implemented: mirroring joints on a facing change, `OnLatched`
+//! effects (vanilla has none) and network events.
 
 use abyssal_content::characters::LimbType;
 use abyssal_content::characters::ai::AiState;
 use abyssal_physics::{
-    BodyHandle, JointDef, JointHandle, JointKindDef, RevoluteJointDef, Vec2, WeldJointDef,
+    BodyHandle, BodyType, JointDef, JointHandle, JointKindDef, RevoluteJointDef, Vec2, WeldJointDef,
 };
 use bevy_ecs::prelude::{Entity, World};
 
 use super::Enemy;
+use crate::physics::category;
 use crate::sim::Physics;
 use crate::sim::ai::body::{Body, origin};
 use crate::sim::characters::Ragdoll;
@@ -26,6 +26,12 @@ use crate::sim::interaction::reach::Spaces;
 use crate::sim::walls::WallState;
 
 // Matches original behaviour: latch constants of ai-enemy.md §20.
+/// Seconds between two looks for a cave wall (§15.4 step 5).
+const LOOK_INTERVAL: f32 = 5.0;
+/// Weight of the obstacle avoidance on the way to it (looking 1 m ahead).
+const AVOID_ON_THE_WAY: f32 = 0.1;
+/// A frozen creature stops moving after this time (s).
+const FREEZE_AFTER: f32 = 5.0;
 const CHECK_INTERVAL: f32 = 5.0;
 const ATTACH_REACH: f32 = 1.2;
 const BROKEN_JOINT_DISTANCE: f32 = 10.0;
@@ -58,6 +64,10 @@ pub struct Latch {
     pub check_timer: f32,
     /// Seconds latched.
     pub latched_for: f32,
+    /// The target is a cave wall.
+    pub rock: bool,
+    /// Seconds to the next look for a cave wall.
+    pub look_timer: f32,
 }
 
 /// Sets a sub wall as the latch target (§15.3).
@@ -81,6 +91,22 @@ pub fn set_wall_target(
     en.latch.target_body = world.resource::<Physics>().0.submarine_body(sub);
     en.latch.point = Some(point);
     en.latch.normal = normal;
+}
+
+/// What a monster is attached to: `Some(Some(character))`, `Some(None)` for
+/// a wall, `None` when it is free.
+pub fn attached(world: &World, e: Entity) -> Option<Option<Entity>> {
+    let ais = world.get_resource::<super::EnemyAis>()?;
+    let l = &ais.0.get(&e)?.latch;
+    l.attached.then_some(l.character)
+}
+
+/// The monster `e` is attached to the character `who`.
+pub fn latched_to(world: &World, e: Entity, who: Entity) -> bool {
+    world
+        .get_resource::<super::EnemyAis>()
+        .and_then(|a| a.0.get(&e))
+        .is_some_and(|en| en.latch.attached && en.latch.character == Some(who))
 }
 
 /// Sets a character as the latch target after a hit (§15.3).
@@ -107,6 +133,135 @@ fn reset_target(en: &mut Enemy) {
     en.latch.character = None;
     en.latch.target_body = None;
     en.latch.point = None;
+    en.latch.rock = false;
+}
+
+/// The nearest place on the cave walls around the creature (§15.4 step 5):
+/// where the line to a cell's centre enters the cell, with the direction
+/// away from the rock and the rock's body.
+fn nearest_rock(world: &World, at: [f32; 2]) -> Option<([f32; 2], [f32; 2], BodyHandle)> {
+    let level = world.get_resource::<crate::sim::level::LevelState>()?;
+    let near = level.runtime.as_ref()?.cells_near(at, 1);
+    let mut best: Option<([f32; 2], [f32; 2], f32)> = None;
+    for c in &near.cells {
+        let crossed = near.edges[c.edges.clone()]
+            .iter()
+            .find_map(|&[a, b]| Some((crossing(a, b, at, c.center)?, a, b)));
+        let Some((p, a, b)) = crossed else {
+            continue;
+        };
+        let d = super::dist(at, p);
+        if best.is_some_and(|b| b.2 <= d) {
+            continue;
+        }
+        let (ex, ey) = (b[0] - a[0], b[1] - a[1]);
+        let l = ex.hypot(ey).max(f32::EPSILON);
+        let mut n = [-ey / l, ex / l];
+        if n[0] * (p[0] - c.center[0]) + n[1] * (p[1] - c.center[1]) < 0.0 {
+            n = [-n[0], -n[1]];
+        }
+        best = Some((p, n, d));
+    }
+    let (p, n, _) = best?;
+    // The body of the rock behind that place.
+    let solver = world.get_resource::<Physics>()?.0.solver();
+    let m = |k: f32| Vec2::new((p[0] + n[0] * k) * 0.01, (p[1] + n[1] * k) * 0.01);
+    let mut body = None;
+    solver.ray_cast_filtered(
+        m(20.0),
+        m(-20.0),
+        category::LEVEL,
+        |f, _, _, fraction| match solver.fixture(f) {
+            Some(fx) if !fx.is_sensor() => {
+                body = Some(fx.body());
+                fraction
+            }
+            _ => -1.0,
+        },
+    );
+    Some((p, n, body?))
+}
+
+/// Where segment `a`–`b` crosses segment `c`–`d`.
+fn crossing(a: [f32; 2], b: [f32; 2], c: [f32; 2], d: [f32; 2]) -> Option<[f32; 2]> {
+    let (r, s) = ([b[0] - a[0], b[1] - a[1]], [d[0] - c[0], d[1] - c[1]]);
+    let det = r[0] * s[1] - r[1] * s[0];
+    if det == 0.0 {
+        return None;
+    }
+    let q = [c[0] - a[0], c[1] - a[1]];
+    let t = (q[0] * s[1] - q[1] * s[0]) / det;
+    let u = (q[0] * r[1] - q[1] * r[0]) / det;
+    let on = 0.0..=1.0;
+    (on.contains(&t) && on.contains(&u)).then(|| [a[0] + t * r[0], a[1] + t * r[1]])
+}
+
+/// The idle part of the update: a creature of the caves hangs on to a wall.
+fn cling(world: &mut World, e: Entity, body: &Body, en: &mut Enemy, dt: f32, to_walls: bool) {
+    if !(to_walls && body.sub.is_none()) {
+        en.latch.point = None;
+    } else if !en.latch.attached {
+        en.latch.look_timer -= dt;
+        if en.latch.look_timer < 0.0 {
+            en.latch.look_timer = LOOK_INTERVAL;
+            en.latch.point = None;
+            if let Some((p, n, b)) = nearest_rock(world, body.world) {
+                reset_target(en);
+                en.latch.rock = true;
+                en.latch.point = Some(p);
+                en.latch.normal = n;
+                en.latch.target_body = Some(b);
+            }
+        }
+    }
+    let Some(p) = en.latch.point.filter(|_| en.latch.target_body.is_some()) else {
+        if en.latch.attached {
+            detach(world, e, en, None, false);
+        }
+        return;
+    };
+    if en.latch.cooldown > 0.0 {
+        if en.latch.attached {
+            en.steering.reset();
+        }
+        return;
+    }
+    let size = world
+        .get::<Ragdoll>(e)
+        .and_then(|rd| rd.collider().map(|c| c.radius.max(c.width).max(c.height)))
+        .unwrap_or(0.0);
+    if super::dist(body.world, p) * 0.01 < size * ATTACH_REACH {
+        attach(world, e, en);
+        en.steering.reset();
+    } else {
+        if en.latch.attached {
+            detach(world, e, en, None, false);
+        }
+        crate::sim::ai::rays::avoid(world, body, &mut en.steering, 1.0, AVOID_ON_THE_WAY);
+        let host = super::host_m(world, body, body.world);
+        let target = super::host_m(world, body, p);
+        en.steering.seek_simple(host, target, 1.0);
+    }
+}
+
+/// `freezewhenlatched`: on a wall that does not move it hangs still.
+fn freeze(world: &mut World, e: Entity, en: &Enemy) {
+    let Some(rd) = world.get::<Ragdoll>(e).cloned() else {
+        return;
+    };
+    let mut physics = world.resource_mut::<Physics>();
+    let solver = physics.0.solver_mut();
+    let still = en
+        .latch
+        .target_body
+        .and_then(|b| solver.body(b))
+        .is_some_and(|b| b.body_type() == BodyType::Static);
+    if still {
+        for l in &rd.limbs {
+            let _ = solver.set_linear_velocity(l.body, Vec2::ZERO);
+            let _ = solver.set_angular_velocity(l.body, 0.0);
+        }
+    }
 }
 
 fn drop_joints(world: &mut World, en: &mut Enemy) {
@@ -294,6 +449,9 @@ pub fn update(world: &mut World, e: Entity, body: &Body, en: &mut Enemy, dt: f32
     // 2.
     if en.latch.attached {
         en.latch.latched_for += dt;
+        if def.freeze_when_latched && en.latch.latched_for > FREEZE_AFTER {
+            freeze(world, e, en);
+        }
         let broken = {
             let solver = world.resource::<Physics>().0.solver();
             en.latch.joints.iter().any(|&j| {
@@ -327,12 +485,7 @@ pub fn update(world: &mut World, e: Entity, body: &Body, en: &mut Enemy, dt: f32
     }
     // 5.
     match en.state {
-        AiState::Idle => {
-            // No level walls: nothing to latch onto while idle.
-            if en.latch.attached {
-                detach(world, e, en, None, false);
-            }
-        }
+        AiState::Idle => cling(world, e, body, en, dt, def.attach_to_walls),
         AiState::Attack | AiState::Aggressive => {
             let can = !en.through_gap
                 && en.latch.point.is_some()
@@ -388,7 +541,6 @@ pub fn update(world: &mut World, e: Entity, body: &Body, en: &mut Enemy, dt: f32
         }
         en.latch.check_timer = CHECK_INTERVAL;
     }
-    let _ = ATTACH_REACH;
 }
 
 fn attach_limb_local(world: &World, e: Entity, en: &Enemy, sub: usize) -> Option<[f32; 2]> {

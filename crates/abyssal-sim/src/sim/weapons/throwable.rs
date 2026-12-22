@@ -6,9 +6,10 @@
 //!
 //! Rules: `docs/specs/handheld-weapons.md` §5.3 (update), §5.4 (worked
 //! example), §5.5 (the grenade fuse is data: status effects and `<Use/>`).
-//! The thrown item gets this module's own body (see [`super::OwnBody`]);
-//! water drag of the thrown item and the hand's angular velocity are not
-//! modelled (items have no water forces yet).
+//! The thrown item gets this module's own body (see [`super::OwnBody`]); the
+//! water acts on it in [`crate::sim::item_bodies`], blows in
+//! [`crate::sim::item_impacts`]. The hand's angular velocity is not
+//! modelled.
 
 use std::f32::consts::{FRAC_PI_2, PI};
 
@@ -51,6 +52,8 @@ pub struct ThrowState {
     pub thrower: Option<Entity>,
     /// Bodies the flight ignores (the thrower's).
     pub ignored: Vec<BodyHandle>,
+    /// The way the thrower faced at the last throw: the item stays flipped.
+    pub dir: f32,
 }
 
 impl Default for ThrowState {
@@ -61,6 +64,7 @@ impl Default for ThrowState {
             in_flight: false,
             thrower: None,
             ignored: Vec::new(),
+            dir: 1.0,
         }
     }
 }
@@ -93,6 +97,7 @@ pub(crate) fn update(world: &mut World, e: Entity) {
         let Some(b) = w.body else {
             return;
         };
+        super::projectile::update_space(world, e);
         let speed = world
             .get_resource::<Physics>()
             .and_then(|p| {
@@ -201,18 +206,34 @@ pub(crate) fn update(world: &mut World, e: Entity) {
     }
 }
 
+/// The body of the hand that holds an item, the right one first.
+fn holding_hand(world: &World, thrower: Entity, e: Entity) -> Option<BodyHandle> {
+    let (right, left) = super::hold::hand_slots(world, thrower, e);
+    let side = if right {
+        LimbType::RightHand
+    } else if left {
+        LimbType::LeftHand
+    } else {
+        return None;
+    };
+    let rd = world.get::<Ragdoll>(thrower)?;
+    Some(rd.limbs[rd.limb_of_type(side)?].body)
+}
+
 /// The release (§5.3 steps 1–6).
 fn throw(world: &mut World, e: Entity, thrower: Entity, force: f32, component: usize) {
     let Some(pose) = super::hold::pose(world, thrower, e) else {
         return;
     };
-    // 1. Direction from the picker to the cursor (straight up if none).
+    // 1. Direction from the picker's centre to the cursor (straight up if
+    // none).
     let cursor = world
         .get::<Character>(thrower)
         .and_then(|c| c.cursor)
         .map(|c| to_space(world, pose.space, c));
-    let picker_pos = pose.aim_source;
-    let mut direction = cursor.map_or(Vec2::new(0.0, 1.0), |c| c - picker_pos);
+    let centre = crate::sim::effects::target::character_world_position(world, thrower)
+        .map_or(pose.aim_source, |p| to_space(world, pose.space, p));
+    let mut direction = cursor.map_or(Vec2::new(0.0, 1.0), |c| c - centre);
     if direction.length_squared() < 1e-8 || !direction.is_valid() {
         direction = Vec2::new(0.0, 1.0);
     }
@@ -222,6 +243,7 @@ fn throw(world: &mut World, e: Entity, thrower: Entity, force: f32, component: u
     if let Some(tid) = gid(world, thrower) {
         crate::sim::effects::set_item_user(world, e, tid);
     }
+    let hand = holding_hand(world, thrower, e);
     // 2. Drop.
     let thrower_id = gid(world, thrower);
     if let Some(id) = gid(world, e) {
@@ -237,7 +259,11 @@ fn throw(world: &mut World, e: Entity, thrower: Entity, force: f32, component: u
     if let Some(mut physics) = world.get_resource_mut::<Physics>() {
         let s = physics.0.solver_mut();
         let _ = s.set_linear_velocity(body.handle, Vec2::ZERO);
-        let _ = s.set_angular_velocity(body.handle, 0.0);
+        // It keeps the turn of the hand that threw it.
+        let spin = hand
+            .and_then(|h| s.body(h))
+            .map_or(0.0, |b| b.angular_velocity());
+        let _ = s.set_angular_velocity(body.handle, spin);
         let _ = s.set_linear_velocity(body.handle, super::scale(direction, speed));
         super::projectile::set_filter(
             s,
@@ -254,6 +280,7 @@ fn throw(world: &mut World, e: Entity, thrower: Entity, force: f32, component: u
         t.in_flight = true;
         t.thrower = Some(thrower);
         t.ignored = ignored;
+        t.dir = pose.dir;
         t.angle = -FRAC_PI_2;
         t.phase = Phase::None;
     }

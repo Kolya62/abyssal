@@ -5,13 +5,13 @@
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/CharacterInventory.cs"
 status = "implemented"
 source = "reference"
-notes = "Sub editor: commands stored by inventory edits. (spec: docs/specs/sub-editor/02-entity-editing.md §11.6) Sub editor: slot deletion, drop/remove rules, hidden character inventory. (spec: docs/specs/sub-editor/03-properties.md §7.3, §7.5)"
+notes = "Sub editor: commands stored by inventory edits. (spec: docs/specs/sub-editor/02-entity-editing.md §11.6) Sub editor: slot deletion, drop/remove rules, hidden character inventory. (spec: docs/specs/sub-editor/03-properties.md §7.3, §7.5) Abyssal 2026-12-22: health-interface slots in the health window. (spec: docs/specs/prosthetics.md §6)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Door.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Door convex hulls (closed part, window split, merge distance 35). (spec: docs/specs/world-rendering.md §4.7) Prefab/drawing side: Leaf drawing by openness at own sprite depth, broken and welded overlays. (spec: docs/specs/map-entity-prefabs.md §4.8) Single-player/client set state (stop picking, sounds, −30 weld, OnOpen/OnClose dt 1), client prediction with 1 s reset, failure shake, network read; convex hull refresh trigger (5 px / ends). (spec: docs/specs/doors.md §5.1, §5.3, §5.6, §11, §16)"
+notes = "Door convex hulls (closed part, window split, merge distance 35). (spec: docs/specs/world-rendering.md §4.7) Prefab/drawing side: Leaf drawing by openness at own sprite depth, broken and welded overlays. (spec: docs/specs/map-entity-prefabs.md §4.8) Single-player/client set state (stop picking, sounds, −30 weld, OnOpen/OnClose dt 1), client prediction with 1 s reset, failure shake, network read; convex hull refresh trigger (5 px / ends). (spec: docs/specs/doors.md §5.1, §5.3, §5.6, §11, §16) Abyssal 2026-12-22: wreckage and weld seam (view/items/doors.rs), rattle (view/door_shake.rs)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/ElectricalDischarger.cs"
@@ -27,13 +27,17 @@ notes = "Sub editor: editor overlay. (spec: docs/specs/sub-editor/02-entity-edit
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/GeneticMaterial.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal/src/view/inventory.rs"
+source = "reference"
+notes = "Names, descriptions, station button and info texts. (spec: docs/specs/genetics.md) Abyssal (2026-12-22): view/inventory.rs, view/machines.rs; client event read not done."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Growable.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal/src/view/items/plants.rs"
 source = "reference"
-notes = "Vine sprites, four-layer vine drawing and depths, visual growth and decay, client event read. (spec: docs/specs/growables.md §2.2, §14, §20.1)"
+notes = "Vine sprites, four-layer vine drawing and depths, visual growth and decay, client event read. (spec: docs/specs/growables.md §2.2, §14, §20.1) Abyssal (2026-12-22): drawing in view/items/plants.rs, visual growth in sim/gardening/vines.rs; client event read and vine editor not done."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Holdable/Holdable.cs"
@@ -49,11 +53,13 @@ status = "todo"
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Holdable/RangedWeapon.cs"
 status = "studying"
 source = "reference"
-notes = "Crosshair spread circle, charge particles (hooks). (spec: docs/specs/handheld-weapons.md §3.2, §3.6)"
+notes = "Crosshair spread circle, charge particles (hooks). (spec: docs/specs/handheld-weapons.md §3.2, §3.6) Charge sound: view/audio/weapons.rs (2026-12-22)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Holdable/Sprayer.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Aim, spray sizes, painting and cleaning, particles, mark. (spec: docs/specs/decals.md §8.3, docs/specs/character-hud.md §13.4) Abyssal: sim/sprayer.rs, view/repair_tools.rs, view/hud.rs; network events not yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/ItemComponent.cs"
@@ -91,27 +97,27 @@ notes = "Client deattach event read. (spec: docs/specs/level-resources.md §12)"
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/LightComponent.cs"
 status = "implemented"
 source = "reference"
-notes = "Light colour x brightness, light sprite on the item, light transform from body/turret. (spec: docs/specs/world-rendering.md §4.1, §4.4) Prefab/drawing side: Light sprite drawn on the item (alphablend), depth item minus 0.0001. (spec: docs/specs/map-entity-prefabs.md §4.8) Light source state and colour bytes, transform (offset, parent body/turret/item body/item, rotation with facing, sprite effects, rotation latched per tick), light sprite on the item, flips, client prediction reset 1 s. (spec: docs/specs/light-component.md §7-§9, §11) Abyssal (2026-12-21): per-frame lights of per-frame items at the drawn body/held pose with the facing rule and per-tick rotation latch, static lamps take b from the simulation (view/items/lights.rs)."
+notes = "Light colour x brightness, light sprite on the item, light transform from body/turret. (spec: docs/specs/world-rendering.md §4.1, §4.4) Prefab/drawing side: Light sprite drawn on the item (alphablend), depth item minus 0.0001. (spec: docs/specs/map-entity-prefabs.md §4.8) Light source state and colour bytes, transform (offset, parent body/turret/item body/item, rotation with facing, sprite effects, rotation latched per tick), light sprite on the item, flips, client prediction reset 1 s. (spec: docs/specs/light-component.md §7-§9, §11) Abyssal (2026-12-21): per-frame lights of per-frame items at the drawn body/held pose with the facing rule and per-tick rotation latch, static lamps take b from the simulation (view/items/lights.rs). 2026-12-22: turret lights drawn once, at the barrel (view/turrets.rs); glow on the item scales alpha only; colour changes reach static lamps; helmet lights in the client (view/characters/limb_lights.rs)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Machines/Controller.cs"
 status = "implemented"
 source = "reference"
-notes = "Focus-target HUD forwarding, 'no signal' text, crew list / chat auto-hide. (spec: docs/specs/turret-hud.md §1-§2) Abyssal: crew list / chat auto-hide implemented (hud/crew/hiding.rs). Abyssal: focus target exposed (HudConditions::focus_target), turret HUD for T, 'no signal' text. Sub editor: panel additions / extra picker entries. (spec: docs/specs/sub-editor/03-properties.md §3.6, §4.4)"
+notes = "Focus-target HUD forwarding, 'no signal' text, crew list / chat auto-hide. (spec: docs/specs/turret-hud.md §1-§2) Abyssal: crew list / chat auto-hide implemented (hud/crew/hiding.rs). Abyssal: focus target exposed (HudConditions::focus_target), turret HUD for T, 'no signal' text. Sub editor: panel additions / extra picker entries. (spec: docs/specs/sub-editor/03-properties.md §3.6, §4.4) Hover texts for putting in and taking out (2026-12-22)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Machines/Deconstructor.cs"
 status = "implemented"
 rust = "crates/abyssal-ui/src/hud/machines/"
 source = "reference"
-notes = "Deconstructor interface with preview. (spec: docs/specs/fabricators.md §9)"
+notes = "Deconstructor interface with preview. (spec: docs/specs/fabricators.md §9) Texts of the research station (2026-12-22). (spec: docs/specs/genetics.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Machines/Engine.cs"
 status = "implemented"
 rust = "crates/abyssal-ui/src/hud/machines/"
 source = "reference"
-notes = "Engine interface incl. signal lock (machine-interfaces.md §2.9). Covered by unit tests only, not opened in game yet. Sub editor: editor overlay. (spec: docs/specs/sub-editor/02-entity-editing.md §12.7)"
+notes = "Engine interface incl. signal lock (machine-interfaces.md §2.9). Covered by unit tests only, not opened in game yet. Sub editor: editor overlay. (spec: docs/specs/sub-editor/02-entity-editing.md §12.7) Wake particles: view/machine_particles.rs (2026-12-22)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Machines/Fabricator.cs"
@@ -129,16 +135,17 @@ notes = "Abyssal: partial (status-monitor.md): hull status, electrical view, ite
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Machines/OutpostTerminal.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal/src/view/services/shipyard.rs"
 source = "reference"
-notes = "Switch terminal. (spec: docs/specs/campaign-ui/03-upgrades-shipyard.md §8.1)"
+notes = "Switch terminal. (spec: docs/specs/campaign-ui/03-upgrades-shipyard.md §8.1) Abyssal 2026-12-22: opens and closes with the selected item."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Machines/Pump.cs"
 status = "implemented"
 rust = "crates/abyssal-ui/src/hud/machines/"
 source = "reference"
-notes = "Pump particles (pump-in/out emitters), HUD slider/power button rules, client event (flow/10 truncated + active), delayed correction 1 s. (spec: docs/specs/pumps-vents-oxygen.md §3.3, §7.1) Pump interface incl. signal lock and PumpAutoControl lamp (machine-interfaces.md §2.9)."
+notes = "Pump particles (pump-in/out emitters), HUD slider/power button rules, client event (flow/10 truncated + active), delayed correction 1 s. (spec: docs/specs/pumps-vents-oxygen.md §3.3, §7.1) Pump interface incl. signal lock and PumpAutoControl lamp (machine-interfaces.md §2.9). Particles: view/machine_particles.rs (2026-12-22)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Machines/Reactor.cs"
@@ -152,20 +159,21 @@ original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Machines/S
 status = "implemented"
 rust = "crates/abyssal-ui/src/hud/machines/sonar.rs"
 source = "reference"
-notes = "Mineral scanner hook only. (spec: docs/specs/level-resources.md §11) Abyssal: partial: sonar view, pings, blips for characters outside, directional ping, sonar monitor layout (machine-interfaces.md §7-§8); docking ports, markers, passive pings, level hooks not yet. Abyssal: point blips with sonarsize, explosion/EMP blips, keyboard steering nudge (§6.6, §7.6). Abyssal (2026-12-21): level top/bottom lines and wall cell near faces walked by the line routine (sonar-level-content.md §4.2–§4.4; abyssal-world level/sonar.rs, abyssal-ui hud/machines/sonar.rs level_line_blips, Destructible blip colours); disruptions not yet. Handheld sonar display: centre on the item, no own-sub outline (detect sub walls), hull-only pings inside, standalone layout in the equipped frame. (spec: docs/specs/sonar.md §13.4-§13.5) Abyssal 2026-12-21 audit: equipped interface never shown, centre on the sub — to fix."
+notes = "Mineral scanner hook only. (spec: docs/specs/level-resources.md §11) Abyssal: partial: sonar view, pings, blips for characters outside, directional ping, sonar monitor layout (machine-interfaces.md §7-§8); docking ports, markers, passive pings, level hooks not yet. Abyssal: point blips with sonarsize, explosion/EMP blips, keyboard steering nudge (§6.6, §7.6). Abyssal (2026-12-21): level top/bottom lines and wall cell near faces walked by the line routine (sonar-level-content.md §4.2–§4.4; abyssal-world level/sonar.rs, abyssal-ui hud/machines/sonar.rs level_line_blips, Destructible blip colours); disruptions not yet. Handheld sonar display: centre on the item, no own-sub outline (detect sub walls), hull-only pings inside, standalone layout in the equipped frame. (spec: docs/specs/sonar.md §13.4-§13.5) Abyssal 2026-12-21 audit: equipped interface never shown, centre on the sub — to fix. Abyssal (2026-12-22): start/end location markers with path distances (sonar-level-content.md §8.2, §8.8). Abyssal 2026-12-22 (audit SN1-SN10): echoes of submarines and structures, passive pings, disruption, currents, spores, distant creatures, all blip colours, terminal layout of the monitor (hud/machines/sonar_ping.rs, sim/sonar_view.rs)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Machines/Steering.cs"
 status = "implemented"
 rust = "crates/abyssal-ui/src/hud/machines/steering.rs"
 source = "reference"
-notes = "Abyssal: partial: nav terminal steering interface (machine-interfaces.md §6); docking view, markers, level hooks not yet."
+notes = "Abyssal: partial: nav terminal steering interface (machine-interfaces.md §6); docking view, markers, level hooks not yet. Abyssal (2026-12-22): destination boxes, tips, ice-spire warning, nudge buttons, docking-mode position shift (machine-interfaces.md §6.3–§6.6)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Planter.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-ui/src/hud/machines/planter.rs"
 source = "reference"
-notes = "Sub editor: planter editor dialog. (spec: docs/specs/sub-editor/03-properties.md §7.6) Planter panel, seed slot, plant drawing and draw size, client events. (spec: docs/specs/growables.md §14-§15, §20)"
+notes = "Sub editor: planter editor dialog. (spec: docs/specs/sub-editor/03-properties.md §7.6) Planter panel, seed slot, plant drawing and draw size, client events. (spec: docs/specs/growables.md §14-§15, §20) Abyssal (2026-12-22): panel, seed slot, dropping seeds, drawing; client events and planter editor not done."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Power/PowerContainer.cs"
@@ -297,7 +305,7 @@ notes = "Draw inputs: depth from item id mod 100, hanging ends. (spec: docs/spec
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/StatusHUD.cs"
 status = "implemented"
 source = "reference"
-notes = "Plant info panel of the botanist goggles (showplantinfo). (spec: docs/specs/growables.md §16) Status HUD in general: docs/specs/character-hud.md §13.6. Abyssal (2026-12-21): view/status_hud.rs: overlay, health information texts, debug wiring keep-alive; thermal overlay and plant panel not done. Reference read for behaviour (user decision 2026-12-21)."
+notes = "Plant info panel of the botanist goggles (showplantinfo). (spec: docs/specs/growables.md §16) Status HUD in general: docs/specs/character-hud.md §13.6. Abyssal (2026-12-21): view/status_hud.rs: overlay, health information texts, debug wiring keep-alive, thermal overlay; plant panel (2026-12-22) in view/plant_info.rs and hud/character/plant_info.rs. Reference read for behaviour (user decision 2026-12-21)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/SwappableProsthetic.cs"
@@ -314,7 +322,7 @@ original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Turret.cs"
 status = "implemented"
 rust = "crates/abyssal/src/view/items/turret.rs"
 source = "reference"
-notes = "Rail and barrel drawing at rest. (spec: docs/specs/map-entity-prefabs.md §4.8) Barrel/rail/charge/spinning sprites, recoil offset curve, crosshair, launch particles, client event read. (spec: docs/specs/turrets.md §13, §14) Abyssal: barrel/rail/charge sprites, broken barrel sprites, recoil curve, searchlights turned with the barrel, operated-turret crosshair (view/items/turret.rs, view/turrets.rs); spinning barrels, HUD indicators, ammo dimming not yet. Abyssal: HUD tint, charge bar with marker and low-power flash, ammo slots, no-ammo/broken-loader flash with tooltip and PickItemFail, readiness per turret-hud.md §9 (abyssal-ui/hud/inventory/turret.rs, view/turrets.rs); 'no signal' text implemented (turret-hud.md §1). Abyssal (deliberate, client visual): launch particles and sound start at the end-of-tick barrel pose where the barrel is drawn, not one tick behind like the original (turrets.md §13; abyssal-sim weapons/turret.rs anchor_shots). Abyssal deviation (user decision 2026-12-21, client visual): launch particles are attached to the barrel and follow its drawn pose for their lifetime (turrets.md §13, particles.md §6.2 note; view/weapons.rs, view/particles/attach.rs). Sub editor: editor overlay. (spec: docs/specs/sub-editor/02-entity-editing.md §12.7) Sub editor: rotation-limit handles. (spec: docs/specs/sub-editor/03-properties.md §5.1) Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A)"
+notes = "Rail and barrel drawing at rest. (spec: docs/specs/map-entity-prefabs.md §4.8) Barrel/rail/charge/spinning sprites, recoil offset curve, crosshair, launch particles, client event read. (spec: docs/specs/turrets.md §13, §14) Abyssal: barrel/rail/charge sprites, broken barrel sprites, recoil curve, searchlights turned with the barrel, operated-turret crosshair (view/items/turret.rs, view/turrets.rs); spinning barrels, HUD indicators, ammo dimming not yet. Abyssal: HUD tint, charge bar with marker and low-power flash, ammo slots, no-ammo/broken-loader flash with tooltip and PickItemFail, readiness per turret-hud.md §9 (abyssal-ui/hud/inventory/turret.rs, view/turrets.rs); 'no signal' text implemented (turret-hud.md §1). Abyssal (deliberate, client visual): launch particles and sound start at the end-of-tick barrel pose where the barrel is drawn, not one tick behind like the original (turrets.md §13; abyssal-sim weapons/turret.rs anchor_shots). Abyssal deviation (user decision 2026-12-21, client visual): launch particles are attached to the barrel and follow its drawn pose for their lifetime (turrets.md §13, particles.md §6.2 note; view/weapons.rs, view/particles/attach.rs). Sub editor: editor overlay. (spec: docs/specs/sub-editor/02-entity-editing.md §12.7) Sub editor: rotation-limit handles. (spec: docs/specs/sub-editor/03-properties.md §5.1) Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A) Parity audit S1 (2026-12-22): spinning barrels, charge particles and ammunition colours are drawn (the older 'not yet' about spinning barrels is out of date). Charge sound (2026-12-22), test a_charging_turret_whines."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Items/Components/Wearable.cs"
@@ -567,14 +575,14 @@ notes = "Abyssal: prosthesis slot rules implemented (prosthetics.md §5). Abyssa
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/DockingPort.cs"
 status = "implemented"
 source = "reference"
-notes = "Docking hull/gap ids freed; port wires locked and hidden. (spec: docs/specs/submarine-format.md) Electricity: docking wire flags port power connections; dock tag makes the link valid. (spec: docs/specs/power.md §3.1, §3.5) Door discovery (perpendicular, closest in Y) and mirror door body enabled from the remote door (hooks). (spec: docs/specs/doors.md §13) Abyssal: spec docking-port.md §24; code sim/docking/. Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A) Properties AnotherPortInProximity (adjacent search §3) and AtEndExit (docked to the EndOutpost sub) (tutorial-runtime.md §3.3)."
+notes = "Docking hull/gap ids freed; port wires locked and hidden. (spec: docs/specs/submarine-format.md) Electricity: docking wire flags port power connections; dock tag makes the link valid. (spec: docs/specs/power.md §3.1, §3.5) Door discovery (perpendicular, closest in Y) and mirror door body enabled from the remote door (hooks). (spec: docs/specs/doors.md §13) Abyssal: spec docking-port.md §24; code sim/docking/. Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A) Properties AnotherPortInProximity (adjacent search §3) and AtEndExit (docked to the EndOutpost sub) (tutorial-runtime.md §3.3). 2026-12-22: links the waypoints of the two doors and obstructs outdoor links (sim/ai/docking.rs, audit D1). Abyssal 2026-12-22: shake at contact, tunnel rooms named and not to stay in."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Door.cs"
-status = "studying"
+status = "implemented"
 rust = "crates/abyssal-sim/src/physics.rs"
 source = "reference"
-notes = "IsOpen at load, linked gap lookup/creation, broken doors. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Door, welded and broken sprites, horizontal, IsOpen, Stuck. (spec: docs/specs/map-entity-prefabs.md §4.8) Physics side: static door body (Wall, mask Character/Item/ItemBlocking/Projectile), outside fixture on the sub body. (spec: docs/specs/physics.md §3.3, §3.5) Abyssal: interior door body and outside fixture implemented from physics.md §3.3, §3.5, §3.11 (door size UNVERIFIED). Door simulation: open amount f32 integration at Opening/ClosingSpeed (default 3/s, 20 ticks), gap open written every animating tick, body enabled only in non-closing ticks (impassable always), outside fixture mask, push characters (threshold 0.9 SP / 0.1 server, impulse 2 and 1, stun 0.2 s), other-sub reopen, state_out every tick, toggle/set_state with 1 s cooldown per user, weld hysteresis (≥99 / ≤0, −30 on open), jammed, broken: sensor body, gap 1, repaired above 50 %; body size = leaf sprite × scale. (spec: docs/specs/doors.md §3–§10, §15, §17) Abyssal: broken update §7.1-§7.3 implemented; repair-tool damage reaction reported as RepairToolEvent::DoorDamaged. Sub editor: gap created on clone/placement, removed with the door. (spec: docs/specs/sub-editor/02-entity-editing.md §3.8, §10.1, §10.4) Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A) Sub editor: door gap made at placement, removed with the door. (spec: docs/specs/sub-editor/04-hulls-gaps-waypoints.md §5.3)"
+notes = "IsOpen at load, linked gap lookup/creation, broken doors. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Door, welded and broken sprites, horizontal, IsOpen, Stuck. (spec: docs/specs/map-entity-prefabs.md §4.8) Physics side: static door body (Wall, mask Character/Item/ItemBlocking/Projectile), outside fixture on the sub body. (spec: docs/specs/physics.md §3.3, §3.5) Abyssal: interior door body and outside fixture implemented from physics.md §3.3, §3.5, §3.11 (door size UNVERIFIED). Door simulation: open amount f32 integration at Opening/ClosingSpeed (default 3/s, 20 ticks), gap open written every animating tick, body enabled only in non-closing ticks (impassable always), outside fixture mask, push characters (threshold 0.9 SP / 0.1 server, impulse 2 and 1, stun 0.2 s), other-sub reopen, state_out every tick, toggle/set_state with 1 s cooldown per user, weld hysteresis (≥99 / ≤0, −30 on open), jammed, broken: sensor body, gap 1, repaired above 50 %; body size = leaf sprite × scale. (spec: docs/specs/doors.md §3–§10, §15, §17) Abyssal: broken update §7.1-§7.3 implemented; repair-tool damage reaction reported as RepairToolEvent::DoorDamaged. Sub editor: gap created on clone/placement, removed with the door. (spec: docs/specs/sub-editor/02-entity-editing.md §3.8, §10.1, §10.4) Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A) Sub editor: door gap made at placement, removed with the door. (spec: docs/specs/sub-editor/04-hulls-gaps-waypoints.md §5.3) Abyssal 2026-12-22: sim/doors.rs; signals end crowbar work and rattle when refused, properties shouldbeopen, isopen, isjammed, BotsShouldKeepOpen (doors.md §22). What a closed door says; a tool in the hand gives no access (2026-12-22, doors.md §5.3)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/ElectricalDischarger.cs"
@@ -584,26 +592,30 @@ notes = "Abyssal: Use, 34-tick cycle, battery-only check and draw (zero grid loa
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/EntitySpawnerComponent.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
 notes = "Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/GeneticMaterial.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/genetics.rs"
+source = "reference"
+notes = "Combining, refining, taint, effects on the wearer, removal, saving. (spec: docs/specs/genetics.md) Abyssal (2026-12-22): sim/genetics.rs, unit, fixture and install tests."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Growable.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/gardening/"
 source = "reference"
-notes = "Sub editor: component-specific extras when writing. (spec: docs/specs/sub-editor/06-saving.md §5.7.1) Growables: attributes, health, vine growth, products, oxygen, fire, saving/loading, RNG use. (spec: docs/specs/growables.md)"
+notes = "Sub editor: component-specific extras when writing. (spec: docs/specs/sub-editor/06-saving.md §5.7.1) Growables: attributes, health, vine growth, products, oxygen, fire, saving/loading, RNG use. (spec: docs/specs/growables.md) Abyssal (2026-12-22): sim/gardening/, every plant of the install grown in tests/gardening_install.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Holdable/Holdable.cs"
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/weapons/hold/"
 source = "reference"
-notes = "Attached state and attached-by-default at map load. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Attached items lose their body; spritedepthwhendropped offset. (spec: docs/specs/map-entity-prefabs.md §4.4, §5.2) Aim/hold pose selection, swing noise, disabled-by-ranged-weapon rule as used by weapons. (spec: docs/specs/handheld-weapons.md §2) Level resources: attach/deattach, map-loaded re-attach, attach target cell, pick rules; full holdable spec still todo. (spec: docs/specs/level-resources.md §8, §9.3–§9.4) Abyssal: inventory parts implemented (inventory.md §21); the rest not yet. Abyssal: implemented per holdable.md §2-§8, §10-§12 (placement, IK, wall attaching, drop at hand, OnUse sounds, saved attributes); pusher, aim wobble, network and attach-as not yet. Abyssal: secondary use of holdables, characterusable default true (holdable.md §2.1, §7.2); controller allows-aiming rule (§6.9). Abyssal: rope hooks implemented. Sub editor: attach on placement (hook). (spec: docs/specs/sub-editor/02-entity-editing.md §2.4) Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A) Sub editor: component-specific extras when writing. (spec: docs/specs/sub-editor/06-saving.md §5.7.1) Active-state rule (active only while equipped in one of its own slot combinations; OnActive with owner; children inherit), worn-slot placement without interpolation. (spec: docs/specs/holdable.md §4.1, §5.3; light-component.md §4.2) Abyssal 2026-12-21 audit: never set active (OnActive never runs) — to fix."
+notes = "Attached state and attached-by-default at map load. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Attached items lose their body; spritedepthwhendropped offset. (spec: docs/specs/map-entity-prefabs.md §4.4, §5.2) Aim/hold pose selection, swing noise, disabled-by-ranged-weapon rule as used by weapons. (spec: docs/specs/handheld-weapons.md §2) Level resources: attach/deattach, map-loaded re-attach, attach target cell, pick rules; full holdable spec still todo. (spec: docs/specs/level-resources.md §8, §9.3–§9.4) Abyssal: inventory parts implemented (inventory.md §21); the rest not yet. Abyssal: implemented per holdable.md §2-§8, §10-§12 (placement, IK, wall attaching, drop at hand, OnUse sounds, saved attributes); pusher, aim wobble, network and attach-as not yet. Abyssal: secondary use of holdables, characterusable default true (holdable.md §2.1, §7.2); controller allows-aiming rule (§6.9). Abyssal: rope hooks implemented. Sub editor: attach on placement (hook). (spec: docs/specs/sub-editor/02-entity-editing.md §2.4) Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A) Sub editor: component-specific extras when writing. (spec: docs/specs/sub-editor/06-saving.md §5.7.1) Active-state rule (active only while equipped in one of its own slot combinations; OnActive with owner; children inherit), worn-slot placement without interpolation. (spec: docs/specs/holdable.md §4.1, §5.3; light-component.md §4.2) Abyssal 2026-12-21 audit: never set active (OnActive never runs) — to fix. Abyssal 2026-12-22: draw depth of detached attachable items (view/items/mod.rs, holdable.md §8.5, §10)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Holdable/IdCard.cs"
@@ -611,15 +623,16 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Holdable/LevelResource.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/level_items.rs"
 source = "reference"
-notes = "Level resource component: properties, trigger body, update, item loaded, deattach timer setter. (spec: docs/specs/level-resources.md §2.4, §9.1–§9.2, §12) Abyssal (2026-12-21): counted as a component (component indices); behaviour not implemented."
+notes = "Level resource component: properties, trigger body, update, item loaded, deattach timer setter. (spec: docs/specs/level-resources.md §2.4, §9.1–§9.2, §12) Abyssal (2026-12-21): counted as a component (component indices); behaviour not implemented. Detach timer, trigger body, cutting. (spec: docs/specs/level-resources.md §2.4, §9) No network."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Holdable/MeleeWeapon.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Structure hits go through Attack.DoDamage with deltaTime 1. (spec: docs/specs/wall-damage.md §4.5) Melee data, attack override, equip delay, swing start and limb impulses, wind-up/swing timings, contact rules, next-tick impact handling, collision restore. (spec: docs/specs/handheld-weapons.md §4) Abyssal: hold requests (holdable.md §5.6). Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A)"
+notes = "Structure hits go through Attack.DoDamage with deltaTime 1. (spec: docs/specs/wall-damage.md §4.5) Melee data, attack override, equip delay, swing start and limb impulses, wind-up/swing timings, contact rules, next-tick impact handling, collision restore. (spec: docs/specs/handheld-weapons.md §4) Abyssal: hold requests (holdable.md §5.6). Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A) Parity audit S1 (2026-12-22): hit lists kept over the swing, bots pass team mates, IgnoreMeleeWeapons; tests/weapons_parity.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Holdable/Pickable.cs"
@@ -648,13 +661,15 @@ notes = "Extinguishing along the ray at 10 % steps, 100-px box, real and fake fi
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Holdable/Sprayer.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Attributes, liquids and colours. (spec: docs/specs/decals.md §8.3) Abyssal: sim/sprayer.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Holdable/Throwable.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Throw states, angles, release impulse with downward reduction, flight collision mask. (spec: docs/specs/handheld-weapons.md §5) Abyssal: hold requests (holdable.md §5.6)."
+notes = "Throw states, angles, release impulse with downward reduction, flight collision mask. (spec: docs/specs/handheld-weapons.md §5) Abyssal: hold requests (holdable.md §5.6). Parity audit S1 (2026-12-22): direction from the collider centre, water drag 0.5, space changes in flight; tests/weapons_parity.rs. The thrown item keeps the hand's spin (2026-12-22)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/ItemComponent.cs"
@@ -680,33 +695,36 @@ status = "implemented"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/LinkedControllerCharacterComponent.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/occupant.rs"
+source = "reference"
+notes = "The item for somebody in a machine: picture by species, time by limbs, removal, effects. (spec: docs/specs/fabricators.md §4.9)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Machines/Controller.cs"
 status = "implemented"
 source = "reference"
-notes = "Periscope aim: cursor angle from the turret barrel pivot, position_out/trigger_out, deselect signal without sender. (spec: docs/specs/turrets.md §4.1) Signals: signal outputs: toggle switch continuous signal_out/trigger_out, momentary press/use/select, position_out. (spec: docs/specs/signal-components.md §25.4) Abyssal: partly implemented in sim/signals/ (see signal-components.md status). Abyssal: interaction implemented (docs/specs/interaction.md status, sim/interaction). Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A) Sub editor: component-specific extras when writing. (spec: docs/specs/sub-editor/06-saving.md §5.7.1)"
+notes = "Periscope aim: cursor angle from the turret barrel pivot, position_out/trigger_out, deselect signal without sender. (spec: docs/specs/turrets.md §4.1) Signals: signal outputs: toggle switch continuous signal_out/trigger_out, momentary press/use/select, position_out. (spec: docs/specs/signal-components.md §25.4) Abyssal: partly implemented in sim/signals/ (see signal-components.md status). Abyssal: interaction implemented (docs/specs/interaction.md status, sim/interaction). Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A) Sub editor: component-specific extras when writing. (spec: docs/specs/sub-editor/06-saving.md §5.7.1) Abyssal 2026-12-22: putting a dragged character in, the item spawned for the user and its check. (spec: docs/specs/interaction.md §9.2, §9.4) Messages about people in machines (2026-12-22)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Machines/Deconstructor.cs"
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/fabricators/"
 source = "reference"
-notes = "Sequential and simultaneous modes, outputs. Runs once after the item loop. (spec: docs/specs/fabricators.md §4) Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A)"
+notes = "Sequential and simultaneous modes, outputs. Runs once after the item loop. (spec: docs/specs/fabricators.md §4) Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A) Abyssal (2026-12-22): genetic materials in the simultaneous mode. People inside, time in outposts, IsActive in saves (2026-12-22). Abyssal 2026-12-22: combining into the output slot. (spec: docs/specs/fabricators.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Machines/Engine.cs"
 status = "implemented"
 source = "reference"
-notes = "Legacy rule: subs older than 1.15 keep rotation cosmetic. (spec: docs/specs/submarine-format.md) Abyssal: implemented in sim/machines (docs/specs/engine-steering.md status). Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A) Sub editor: component-specific extras when writing. (spec: docs/specs/sub-editor/06-saving.md §5.7.1)"
+notes = "Legacy rule: subs older than 1.15 keep rotation cosmetic. (spec: docs/specs/submarine-format.md) Abyssal: implemented in sim/machines (docs/specs/engine-steering.md status). Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A) Sub editor: component-specific extras when writing. (spec: docs/specs/sub-editor/06-saving.md §5.7.1) Propeller damage: machines/propeller.rs (2026-12-22), test a_running_propeller_cuts."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Machines/Fabricator.cs"
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/fabricators/"
 source = "reference"
-notes = "Signed-hash recipe table, ingredient gathering, greedy check, time formula, power pause, completion with quality and skill gain. Outputs spawn without a physics body; quality max-condition bonus todo. (spec: docs/specs/fabricators.md §3) Abyssal: quality max-condition bonus; runs in component order inside the item loop. Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A) Sub editor: component-specific extras when writing. (spec: docs/specs/sub-editor/06-saving.md §5.7.1)"
+notes = "Signed-hash recipe table, ingredient gathering, greedy check, time formula, power pause, completion with quality and skill gain. Outputs spawn without a physics body; quality max-condition bonus todo. (spec: docs/specs/fabricators.md §3) Abyssal: quality max-condition bonus; runs in component order inside the item loop. Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A) Sub editor: component-specific extras when writing. (spec: docs/specs/sub-editor/06-saving.md §5.7.1) A half-made item goes on after loading (2026-12-22, §3.16)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Machines/InheritConditionFromLinkedWall.cs"
@@ -723,7 +741,10 @@ notes = "Abyssal: implemented (status-monitor.md §3, §9.1). Sub editor: editab
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Machines/OutpostTerminal.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal/src/view/services/shipyard.rs"
+source = "reference"
+notes = "Abyssal 2026-12-22: no state of its own."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Machines/OxygenGenerator.cs"
@@ -741,7 +762,7 @@ notes = "Pump: flow % setter (clamp, round to even), target level over linked hu
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Machines/Reactor.cs"
 status = "implemented"
 source = "reference"
-notes = "Power output side only: output range from turbine output, temperature and tolerance. Temperature/meltdown model later. (spec: docs/specs/power.md §10) Abyssal: power range implemented from saved inputs (power.md §16); optimal ranges and the reactor model not yet. Overheating fire timer and firedelay (default 30) creating a fire at the reactor. (spec: docs/specs/fire.md §3.2; reactor spec later) Abyssal: implemented in sim/machines (docs/specs/reactor.md status). Abyssal: reactor.md §8.2 step 1 ignored subs applied (ExplosionIgnoredSubs). Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A)"
+notes = "Power output side only: output range from turbine output, temperature and tolerance. Temperature/meltdown model later. (spec: docs/specs/power.md §10) Abyssal: power range implemented from saved inputs (power.md §16); optimal ranges and the reactor model not yet. Overheating fire timer and firedelay (default 30) creating a fire at the reactor. (spec: docs/specs/fire.md §3.2; reactor spec later) Abyssal: implemented in sim/machines (docs/specs/reactor.md status). Abyssal: reactor.md §8.2 step 1 ignored subs applied (ExplosionIgnoredSubs). Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A) Abyssal 2026-12-22 (audit P1, P6, P10-P12): temperature warning, AI operation, round-start adjustment, invulnerable reactors, own skill requirement."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Machines/ReactorBase.cs"
@@ -763,7 +784,7 @@ status = "implemented"
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Machines/Steering.cs"
 status = "implemented"
 source = "reference"
-notes = "Abyssal: docking button and docking assist mode implemented. Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A)"
+notes = "Abyssal: docking button and docking assist mode implemented. Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A) Abyssal (2026-12-22): autopilot path following, visibility, avoidance, destinations, tactical/ramming hooks, bot pilot, skill gain in sim/machines/{autopilot,steering,devices}.rs (engine-steering.md §7.4, §9, §12); saving the flags and network not yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Machines/Vent.cs"
@@ -779,9 +800,10 @@ notes = "Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Planter.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/gardening/"
 source = "reference"
-notes = "Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A) Planter state, planting/uprooting/emptying, growth tick, water/fertilizer/salinity, plant light, signals. (spec: docs/specs/growables.md)"
+notes = "Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A) Planter state, planting/uprooting/emptying, growth tick, water/fertilizer/salinity, plant light, signals. (spec: docs/specs/growables.md) Abyssal (2026-12-22): sim/gardening/planter.rs; network not done."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Power/PowerContainer.cs"
@@ -795,7 +817,7 @@ original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Power/Powe
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/power/device.rs"
 source = "reference"
-notes = "Power groups, supply ratio steps, input draw from previous loads, output = modified load x input voltage (grid-order dependent), PowerGroup save elements. (spec: docs/specs/power.md §9) Abyssal: power groups, ratio steps, input draw from previous loads, output from input voltage, PowerGroup loading, signals implemented (power.md §16); network events not yet. Sub editor: component-specific extras when writing. (spec: docs/specs/sub-editor/06-saving.md §5.7.1)"
+notes = "Power groups, supply ratio steps, input draw from previous loads, output = modified load x input voltage (grid-order dependent), PowerGroup save elements. (spec: docs/specs/power.md §9) Abyssal: power groups, ratio steps, input draw from previous loads, output from input voltage, PowerGroup loading, signals implemented (power.md §16); network events not yet. Sub editor: component-specific extras when writing. (spec: docs/specs/sub-editor/06-saving.md §5.7.1) Abyssal 2026-12-22: a broken one ignores ratio signals. PowerGroup children written when a round changed them (sim/live_save.rs)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Power/PowerTransfer.cs"
@@ -813,15 +835,15 @@ notes = "Power solve every tick before items: grid maintenance from changed conn
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Projectile.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Physics side only: launch impulse, bullet flag as game state (CCD off), filters, prismatic stick joint. Flight/hit logic later. (spec: docs/specs/physics.md §3.8) Structure hits go through Attack.DoDamage with deltaTime 1; sub body hit only moves the projectile into the sub. (spec: docs/specs/wall-damage.md §4.5) Projectile data, spread pool index, shoot/launch/use paths, capped physical launch, collision categories, no-CCD flight, contact filter incl. sub hull lookup, next-tick impact handling, speed factors, deflection, sticking joints, hitscan ray casts in all spaces. (spec: docs/specs/projectiles.md §2–§11) Abyssal: sub/world space transfer and pick-up after rest (item_bodies.rs). Abyssal: rope hooks implemented."
+notes = "Physics side only: launch impulse, bullet flag as game state (CCD off), filters, prismatic stick joint. Flight/hit logic later. (spec: docs/specs/physics.md §3.8) Structure hits go through Attack.DoDamage with deltaTime 1; sub body hit only moves the projectile into the sub. (spec: docs/specs/wall-damage.md §4.5) Projectile data, spread pool index, shoot/launch/use paths, capped physical launch, collision categories, no-CCD flight, contact filter incl. sub hull lookup, next-tick impact handling, speed factors, deflection, sticking joints, hitscan ray casts in all spaces. (spec: docs/specs/projectiles.md §2–§11) Abyssal: sub/world space transfer and pick-up after rest (item_bodies.rs). Abyssal: rope hooks implemented. Parity audit S1 (2026-12-22): level walls stop every shot and take damage, foreign outer devices, deflection without sticking, joint to a foreign hull, picking up stuck spears, OnActive with the last hit, positions in flight, water drag, friendly fire; tests/weapons_parity.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Quality.cs"
 status = "implemented"
 source = "reference"
-notes = "Spawned item quality weights (initial-supplies.md §7.6). Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A)"
+notes = "Spawned item quality weights (initial-supplies.md §7.6). Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A) QualityLevel read from saves with its share of the max condition (2026-12-22). Damage, reload, repair and explosion stats of the quality (2026-12-22): weapons/mod.rs quality_modifier."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/RemoteController.cs"
@@ -841,7 +863,9 @@ notes = "Abyssal: spec ropes.md status; sim/ropes/."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Scanner.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: docs/specs/missions.md §7.10)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/SelectiveColliderComponent.cs"
@@ -929,7 +953,7 @@ notes = "Signals: selection clamp, wrap, skip empty. (spec: docs/specs/signal-co
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/CustomInterface.cs"
 status = "studying"
 source = "reference"
-notes = "Signals: elements, Labels/Signals/ElementStates, button and continuous sends, tick box \"True\"/\"False\" text, enable inputs. (spec: docs/specs/signal-components.md §25.3) Abyssal: partly implemented in sim/signals/ (see signal-components.md status). Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A) Sub editor: component-specific extras when writing. (spec: docs/specs/sub-editor/06-saving.md §5.7.1)"
+notes = "Signals: elements, Labels/Signals/ElementStates, button and continuous sends, tick box \"True\"/\"False\" text, enable inputs. (spec: docs/specs/signal-components.md §25.3) Abyssal: partly implemented in sim/signals/ (see signal-components.md status). Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A) Sub editor: component-specific extras when writing. (spec: docs/specs/sub-editor/06-saving.md §5.7.1) Effects of buttons and tick boxes: signals/interface_effects.rs (2026-12-22), install test the_sonar_beacon_can_be_switched_on."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/DelayComponent.cs"
@@ -995,7 +1019,7 @@ notes = "Signals: truncated remainder, modulus nearly 0 → 1. (spec: docs/specs
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/MotionSensor.cs"
 status = "studying"
 source = "reference"
-notes = "Signals: targets, ranges, unsynced initial timer, detection order, step count 1. (spec: docs/specs/signal-components.md §21) Abyssal: partly implemented in sim/signals/ (see signal-components.md status). Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A) Sub editor: component-specific extras when writing. (spec: docs/specs/sub-editor/06-saving.md §5.7.1)"
+notes = "Signals: targets, ranges, unsynced initial timer, detection order, step count 1. (spec: docs/specs/signal-components.md §21) Abyssal: partly implemented in sim/signals/ (see signal-components.md status). Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A) Sub editor: component-specific extras when writing. (spec: docs/specs/sub-editor/06-saving.md §5.7.1) Parity audit S1 (2026-12-22): live position, own motion, sensors without connections, active state of the parent, readable MotionDetected; level walls and other submarines not yet. OnUse, level walls and other submarines (2026-12-22), test a_peel_waits_for_a_foot."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/MultiplexerComponent.cs"
@@ -1086,7 +1110,7 @@ notes = "Signals: degree conversion, tan/asin/acos pass-through quirks, atan2 wi
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/WaterDetector.cs"
 status = "implemented"
 source = "reference"
-notes = "Signals: 1 s state switch delay, water_% pixel rule, high_pressure. (spec: docs/specs/signal-components.md §22) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status). Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A) Property WaterDetected (signal-components.md §22 in-water state)."
+notes = "Signals: 1 s state switch delay, water_% pixel rule, high_pressure. (spec: docs/specs/signal-components.md §22) Abyssal: implemented in crates/abyssal-sim/src/sim/signals/ (signals.md, signal-components.md status). Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A) Property WaterDetected (signal-components.md §22 in-water state). Abyssal 2026-12-22: reads the room it is in now."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Signal/WifiComponent.cs"
@@ -1114,7 +1138,7 @@ notes = "Data, equip activity, 0.5 s visibility refresh. (spec: docs/specs/chara
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/SwappableProsthetic.cs"
 status = "studying"
 source = "reference"
-notes = "Sub editor: component-specific extras when writing. (spec: docs/specs/sub-editor/06-saving.md §5.7.1)"
+notes = "Sub editor: component-specific extras when writing. (spec: docs/specs/sub-editor/06-saving.md §5.7.1) Behaviour not implemented. (spec: docs/specs/prosthetics.md §5.7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/TriggerComponent.cs"
@@ -1126,7 +1150,7 @@ notes = "Abyssal: Body, triggerers from contacts, quirks, forces, fluctuation, s
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/Turret.cs"
 status = "studying"
 source = "reference"
-notes = "Barrel/rail sprites, barrelpos, rotation limits midpoint. (spec: docs/specs/map-entity-prefabs.md §4.8) Turret data, barrel geometry, spring aiming with skill, charging, TryLaunch order, loader search, battery drain, reload/burst, launch hand-off, signals, flips, auto-operate summary, server event. (spec: docs/specs/turrets.md §2–§12, §14) Abyssal: instance <Turret> values merged over the prefab (TurretState::instance), child lights and toggle_light/set_light, refused-launch events for the HUD flashes, HUD battery status (turret::hud_power). Flash triggers in the launch attempt (single player only), failed-attempt counter. (spec: docs/specs/turret-hud.md §8) Abyssal: rope hooks implemented. Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A)"
+notes = "Barrel/rail sprites, barrelpos, rotation limits midpoint. (spec: docs/specs/map-entity-prefabs.md §4.8) Turret data, barrel geometry, spring aiming with skill, charging, TryLaunch order, loader search, battery drain, reload/burst, launch hand-off, signals, flips, auto-operate summary, server event. (spec: docs/specs/turrets.md §2–§12, §14) Abyssal: instance <Turret> values merged over the prefab (TurretState::instance), child lights and toggle_light/set_light, refused-launch events for the HUD flashes, HUD battery status (turret::hud_power). Flash triggers in the launch attempt (single player only), failed-attempt counter. (spec: docs/specs/turret-hud.md §8) Abyssal: rope hooks implemented. Sub editor: editable property catalog. (spec: docs/specs/sub-editor/03-properties.md App. A) Parity audit S1 (2026-12-22): the own ammunition container is used. AutoOperate and mirrored barrels (2026-12-22), tests an_automatic_turret_needs_nobody, a_mirrored_turret_moves_its_barrel."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/Components/TurretAmmo.cs"
@@ -1155,7 +1179,7 @@ original = "Barotrauma/BarotraumaShared/SharedSource/Items/Item.cs"
 status = "studying"
 rust = "crates/abyssal-sim/src/physics.rs"
 source = "reference"
-notes = "Item loading: name/identifier checks, saveable property override, isoverride, child dispatch, condition legacy, scale/rotation/flip rules. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Instance properties from prefab element then sub, rotation/flip rules, scale clamp. (spec: docs/specs/map-entity-prefabs.md §4.4) Game loop: Per-tick item update: active flag (no distance culling), impacts, Always/contained effects, components in updateable-list order, body/water, self-deactivation; condition transitions; synchronous signals and deferral after 10 steps. (spec: docs/specs/game-loop.md §3.3, §3.4, §6.3) Physics side: <Body> creation and collision categories, item water forces, sub transitions of the body, impact callback. (spec: docs/specs/physics.md §2.3, §3.2, §6.2, §6.5) Abyssal: <Body> creation and collision categories implemented from physics.md §2.3, §3.2, §3.11 (density draw random.md §6.3); water forces, sub transitions, impacts not yet. Weld absorbs damage before condition (door). (spec: docs/specs/doors.md §6.1) Water drag ×0.1 for bullet bodies, launched drag coefficient 0.1. (spec: docs/specs/projectiles.md §7) AddDamage for items with ItemDamageMultiplier and OnDamaged threshold. (spec: docs/specs/attacks-and-explosions.md §6.2) Generic Use: aim requirement, broken items, required contained items, OnUse on success. (spec: docs/specs/handheld-weapons.md §1) Constructor rect from a position, truncating move, rect-centre position, rotation setter. (spec: docs/specs/level-resources.md §6.2) Signals: connection name lookup (first name wins, case-sensitive), send by name/connection, step count, duplicate guard (>5 steps, >2 trail hits), chain limit (>10 → deferred coroutine), recipient trail, sender-side connection effects. (spec: docs/specs/signals.md §3.2, §5, §8) Abyssal: signal side implemented (sim/signals/, sim/items.rs unified item loop). Abyssal: inventory parts implemented (inventory.md §21); the rest not yet. Abyssal: status effect parts implemented (sim/effects). Abyssal: interaction parts implemented (interaction.md). Abyssal: condition model implemented (repair.md §1). Abyssal: effect condition writes go through the weld absorption. Abyssal: nested component order and isoverride handling (submarine-format.md §3.3). Abyssal: ApplyTreatment implemented (medical-treatment.md; sim/medical.rs). Abyssal: Unmatched component elements skipped on load, kept and written back in place (Item::unknown_components). Abyssal: Items created at runtime get what loaded items get through one path (items::register_runtime): power net, machine states, item-loop parts in component order, repair state, trigger bodies; removed items leave the power net. Install test runtime_items_install.rs. Sub editor: selectability, hit test, editor colours, selection/trigger rectangles, mirror buttons, rotation/scale setters, flips, clone, move, editor removal. (spec: docs/specs/sub-editor/02-entity-editing.md §3, §6–7, §10.1, §12) Sub editor: editable item properties, Tags setter, reset to prefab. (spec: docs/specs/sub-editor/03-properties.md §4.5, §4.7, App. A) Sub editor: item element writer, `Tags` order, condition attribute removal. (spec: docs/specs/sub-editor/06-saving.md §5.7) Item interaction type and icon style. (spec: docs/specs/npc-interactions.md §6.6) Save element: Abyssal regenerates items as a lossless edit (submarine-format.md §4.9; crates/abyssal-world/src/campaign/capture.rs). Illegitimate/stolen flags: reputation.md §4.3 (world-side origins and theft scan)."
+notes = "Item loading: name/identifier checks, saveable property override, isoverride, child dispatch, condition legacy, scale/rotation/flip rules. (spec: docs/specs/submarine-format.md) Prefab/drawing side: Instance properties from prefab element then sub, rotation/flip rules, scale clamp. (spec: docs/specs/map-entity-prefabs.md §4.4) Game loop: Per-tick item update: active flag (no distance culling), impacts, Always/contained effects, components in updateable-list order, body/water, self-deactivation; condition transitions; synchronous signals and deferral after 10 steps. (spec: docs/specs/game-loop.md §3.3, §3.4, §6.3) Physics side: <Body> creation and collision categories, item water forces, sub transitions of the body, impact callback. (spec: docs/specs/physics.md §2.3, §3.2, §6.2, §6.5) Abyssal: <Body> creation and collision categories implemented from physics.md §2.3, §3.2, §3.11 (density draw random.md §6.3); Weld absorbs damage before condition (door). (spec: docs/specs/doors.md §6.1) Water drag ×0.1 for bullet bodies, launched drag coefficient 0.1. (spec: docs/specs/projectiles.md §7) AddDamage for items with ItemDamageMultiplier and OnDamaged threshold. (spec: docs/specs/attacks-and-explosions.md §6.2) Generic Use: aim requirement, broken items, required contained items, OnUse on success. (spec: docs/specs/handheld-weapons.md §1) Constructor rect from a position, truncating move, rect-centre position, rotation setter. (spec: docs/specs/level-resources.md §6.2) Signals: connection name lookup (first name wins, case-sensitive), send by name/connection, step count, duplicate guard (>5 steps, >2 trail hits), chain limit (>10 → deferred coroutine), recipient trail, sender-side connection effects. (spec: docs/specs/signals.md §3.2, §5, §8) Abyssal: signal side implemented (sim/signals/, sim/items.rs unified item loop). Abyssal: inventory parts implemented (inventory.md §21); the rest not yet. Abyssal: status effect parts implemented (sim/effects). Abyssal: interaction parts implemented (interaction.md). Abyssal: condition model implemented (repair.md §1). Abyssal: effect condition writes go through the weld absorption. Abyssal: nested component order and isoverride handling (submarine-format.md §3.3). Abyssal: ApplyTreatment implemented (medical-treatment.md; sim/medical.rs). Abyssal: Unmatched component elements skipped on load, kept and written back in place (Item::unknown_components). Abyssal: Items created at runtime get what loaded items get through one path (items::register_runtime): power net, machine states, item-loop parts in component order, repair state, trigger bodies; removed items leave the power net. Install test runtime_items_install.rs. Sub editor: selectability, hit test, editor colours, selection/trigger rectangles, mirror buttons, rotation/scale setters, flips, clone, move, editor removal. (spec: docs/specs/sub-editor/02-entity-editing.md §3, §6–7, §10.1, §12) Sub editor: editable item properties, Tags setter, reset to prefab. (spec: docs/specs/sub-editor/03-properties.md §4.5, §4.7, App. A) Sub editor: item element writer, `Tags` order, condition attribute removal. (spec: docs/specs/sub-editor/06-saving.md §5.7) Item interaction type and icon style. (spec: docs/specs/npc-interactions.md §6.6) Save element: Abyssal regenerates items as a lossless edit (submarine-format.md §4.9; crates/abyssal-world/src/campaign/capture.rs). Illegitimate/stolen flags: reputation.md §4.3 (world-side origins and theft scan). Abyssal 2026-12-22: water forces, the current of open gaps, space changes, dropping, impacts with the contents, submarine impacts (sim/item_bodies.rs, sim/item_impacts.rs; tests/loose_items.rs, loose_items_install.rs). (spec: docs/specs/physics.md §6.6, §6.9, repair.md §5.6)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/ItemEventData.cs"
@@ -1178,9 +1202,9 @@ notes = "Find: legacyitem_ identifier, alias fallbacks. (spec: docs/specs/submar
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/ItemStatManager.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Sub editor: `itemstats` element. (spec: docs/specs/sub-editor/06-saving.md §5.7) Item talent stats: stacking keys, highest-wins, adjusted values, saving (lazy creation, empty `<itemstats />`). (spec: docs/specs/talents/05-stats-and-effects.md §5)"
+notes = "Sub editor: `itemstats` element. (spec: docs/specs/sub-editor/06-saving.md §5.7) Item talent stats: stacking keys, highest-wins, adjusted values, saving (lazy creation, empty `<itemstats />`). (spec: docs/specs/talents/05-stats-and-effects.md §5) Abyssal: abyssal-sim/src/sim/talents/item_stats.rs; saved by abyssal-world/src/campaign/capture.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Items/RelatedItem.cs"

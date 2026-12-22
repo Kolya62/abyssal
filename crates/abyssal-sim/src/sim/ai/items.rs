@@ -41,6 +41,28 @@ pub fn identifier(world: &World, e: Entity) -> Option<String> {
     )
 }
 
+/// The item's display name as a text argument of a speech line.
+pub fn name_arg(world: &World, e: Entity) -> String {
+    identifier(world, e).map_or_else(String::new, |i| format!("@entityname.{i}"))
+}
+
+impl crate::sim::Simulation {
+    /// The item's tags (instance tags, else the prefab's).
+    pub fn tags_of_item(&self, id: EntityId) -> Vec<String> {
+        entity_of(self.world(), id).map_or_else(Vec::new, |e| item_tags(self.world(), e))
+    }
+
+    /// The item's quality level (−1 poor … 3 masterwork; 0 normal).
+    pub fn quality_of_item(&self, id: EntityId) -> i32 {
+        entity_of(self.world(), id)
+            .and_then(|e| {
+                self.world()
+                    .get::<crate::sim::fabricators::run::ItemQuality>(e)
+            })
+            .map_or(0, |q| q.0)
+    }
+}
+
 /// The item's tags (instance tags, else the prefab's).
 pub fn item_tags(world: &World, e: Entity) -> Vec<String> {
     if let Some(id) = id_of(world, e)
@@ -60,6 +82,27 @@ pub fn item_tags(world: &World, e: Entity) -> Vec<String> {
                 .map(|d| d.tags.clone())
         })
         .unwrap_or_default()
+}
+
+/// The tags of an item kind.
+pub fn prefab_tags(world: &World, identifier: &str) -> Vec<String> {
+    world
+        .get_resource::<InventoryDefs>()
+        .and_then(|d| {
+            d.0.iter()
+                .find(|d| d.identifier.eq_ignore_ascii_case(identifier))
+        })
+        .map(|d| d.tags.clone())
+        .unwrap_or_default()
+}
+
+/// The item lies inside another item.
+pub fn in_container(world: &World, item: Entity) -> bool {
+    id_of(world, item).is_some_and(|id| {
+        world
+            .get_resource::<Inventories>()
+            .is_some_and(|s| s.container_of(id).is_some())
+    })
 }
 
 /// The item matches a tag or identifier (case-insensitive).
@@ -93,6 +136,30 @@ pub fn ignored_by_ai(world: &World, e: Entity) -> bool {
                 .iter()
                 .any(|t| matches!(t, crate::sim::crew::OrderTarget::Entity(x) if *x == id))
         })
+}
+
+/// The bot may take the item from where it is (`Item.HasAccess`): nobody
+/// told it not to, and the rules of the containers it is in let the bot in.
+pub fn accessible(world: &World, me: Entity, item: Entity) -> bool {
+    use super::objectives::get_item::container_access;
+    let root = root_of(world, item);
+    if ignored_by_ai(world, item) || !container_access(world, me, item, false) {
+        return false;
+    }
+    if root == me {
+        return true;
+    }
+    let direct = id_of(world, item)
+        .and_then(|i| world.get_resource::<Inventories>()?.container_of(i))
+        .and_then(|c| entity_of(world, c));
+    let open = |c: Entity| {
+        !ignored_by_ai(world, c)
+            && container_access(world, me, c, false)
+            && container_access(world, me, c, true)
+    };
+    super::nav::interactable(world, me, root)
+        && direct.is_none_or(open)
+        && (root == item || Some(root) == direct || open(root))
 }
 
 /// Condition percentage (0…100).
@@ -311,6 +378,34 @@ pub fn contain(world: &mut World, character: Entity, container: Entity, item: En
         s.put_auto(f, iid, inv, Some(cid), None, PutOptions::default())
     })
     .unwrap_or(false)
+}
+
+/// The prefab's priority for bots (`ai-objectives.md` §11.2).
+pub fn bot_priority(world: &World, item: Entity) -> f32 {
+    world
+        .get::<ItemRef>(item)
+        .and_then(|r| {
+            let prefabs = world.get_resource::<crate::sim::items::RuntimePrefabs>()?;
+            prefabs.0.get(r.prefab)
+        })
+        .map_or(1.0, |p| p.bot_priority)
+}
+
+/// The usable items of a kind left in the main submarine, when the bot is
+/// aboard it: what the "running low" lines count.
+pub fn left_aboard(world: &World, me: Entity, tag: &str) -> Option<usize> {
+    let main = crate::sim::events::actions::main_sub(world);
+    let sub_of = super::conduct::sub_of;
+    if main.is_none() || sub_of(world, me) != main {
+        return None;
+    }
+    let all = world.get_resource::<crate::sim::EntityOrder>()?;
+    let usable = |i: Entity| {
+        sub_of(world, i) == main
+            && has_tag(world, i, tag)
+            && world.get::<ItemCondition>(i).is_some_and(|c| c.value > 1.0)
+    };
+    Some(all.items.iter().filter(|&&i| usable(i)).count())
 }
 
 /// Items in an item's own inventories.

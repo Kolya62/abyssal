@@ -494,22 +494,26 @@ pub const CATEGORIES: [&str; 15] = [
     "Misc",
 ];
 
-/// The category flags of an item element (bit i = [`CATEGORIES`]\[i\]);
-/// `Misc` when the attribute is absent.
+/// The category flags of an item element (bit i = [`CATEGORIES`]\[i\]).
+/// The list is read as a whole: without the attribute, or when any of its
+/// names is unknown (vanilla "Weapons,Machine"), the item is `Misc`;
+/// `Thalamus` is `Wrecked` (`map-entity-prefabs.md` §1.6).
 pub fn parse_categories(item: &Element) -> u32 {
+    const MISC: u32 = 1 << 14;
     let Some(value) = item.attr("category") else {
-        return 1 << 14;
+        return MISC;
     };
-    let mut flags = 0;
-    for part in value.split(',') {
-        if let Some(i) = CATEGORIES
-            .iter()
-            .position(|c| c.eq_ignore_ascii_case(part.trim()))
-        {
-            flags |= 1 << i;
-        }
+    if value.trim().eq_ignore_ascii_case("thalamus") {
+        return 1 << 11;
     }
-    flags
+    let known = |part: &str| {
+        let mut names = CATEGORIES.iter();
+        names.position(|c| c.eq_ignore_ascii_case(part.trim()))
+    };
+    value
+        .split(',')
+        .try_fold(0, |flags, part| Some(flags | (1 << known(part)?)))
+        .unwrap_or(MISC)
 }
 
 /// The default price of an item element (`<Price baseprice=…>`).
@@ -584,6 +588,11 @@ mod tests {
         assert!(r[0].items[0].condition_ok(100.0));
         assert!(!r[0].items[0].condition_ok(99.0));
         assert_eq!(parse_categories(&d.root), (1 << 6) | (1 << 7));
+        let of = |c: &str| parse_categories(&doc(&format!(r#"<Item category="{c}"/>"#)).root);
+        assert_eq!(of("machine, Weapon"), (1 << 2) | (1 << 4));
+        // One unknown name spoils the list.
+        assert_eq!(of("Weapons,Machine"), 1 << 14);
+        assert_eq!(of("Thalamus"), 1 << 11);
         assert_eq!(parse_default_price(&d.root), Some(120));
     }
 

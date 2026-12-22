@@ -113,8 +113,8 @@ on reload.
 | `levelwallfixamount` | float | 0 | destructible level wall damage removed per second (negative damages) |
 | `firedamage` | float | 0 | damage per second to ballast flora; also lets the ray hit vine tiles |
 | `extinguishamount` | float | 0 | fire width removed per second (§6.5) |
-| `wateramount` | float | 0 | water given to planters per second (hook, §6.6) |
-| `fertilizeramount` | float | 0 | fertilizer given to planters per second (hook, §6.6) |
+| `wateramount` | float | 0 | water given to planters per second (§6.6) |
+| `fertilizeramount` | float | 0 | fertilizer given to planters per second (§6.6) |
 | `barrelpos` | Vector2 px | 0,0 | barrel offset from the item centre, **not** scaled by the item scale |
 | `barrelrotation` | float deg | 0 | extra ray rotation |
 | `repairthroughwalls` | bool | false | multi-hit: do not stop at walls/doors (§6.3) |
@@ -544,7 +544,7 @@ A fire is extinguished once per pass however many samples touch it; fires behind
 point are not reached. The vanilla extinguisher has `hititems = false`, so doors do not stop
 its ray (§17).
 
-### 6.6 Watering and fertilizing (hook)
+### 6.6 Watering and fertilizing
 
 `wateramount > 0` (and not "`usablein` Air while the tool is in water"), `fertilizeramount >
 0`: planters of the tool's submarine that are placed, aligned with the spray point
@@ -1281,6 +1281,8 @@ None.
 
 ## 23. Implementation status (Abyssal)
 
+Level resources and their detach bar (§7.4 step 3, §9.3): `sim/level_items.rs` (2026-12-22).
+
 Code: `crates/abyssal-content/src/prefabs/repair_tool.rs` (data, §2),
 `crates/abyssal-sim/src/sim/repair_tool/` (`mod.rs` use cycle, active timer, events;
 `ray.rs` frame, environment, barrel, obstacle, hull correction, spread, ignored limbs;
@@ -1303,10 +1305,11 @@ Also changed with this spec: the item condition written by status effects goes t
 door's weld absorption (`effects/props.rs`, §17 item 15); doors break and repair
 (`doors.md` §7.1–§7.3: sensor body, gap open 1, closed; enabled again above 50 %).
 
-Hooks (their systems do not exist yet): level walls and level objects (§7.2), level
-resources and the detach bar (§7.4 step 3, §9.3), ballast flora (§7.5), planters (§6.6),
+Level walls and level objects (§7.2) take a tool's damage since 2026-12-22 (`fix.rs`, one wall per hit).
+
+Hooks (their systems do not exist yet):
 turret-mounted tools (barrel, ammo multiplier and colours, §4.7), engine parents (§4.6), AI
-direct use (§4.1 item 2), talent stats (read 0), item quality (level 0), karma, the hint
+direct use (§4.1 item 2), karma, the hint
 "welding door" and the AI door reaction (reported as `RepairToolEvent`s), last damage source
 of hit characters, the requirement message of a missing fuel tank, item highlight (§7.4
 step 4.2), gaps/trigger components/ruin rooms/vine tiles in the custom filters (no such

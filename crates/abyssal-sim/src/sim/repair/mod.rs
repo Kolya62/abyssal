@@ -16,14 +16,14 @@
 //! Design: every item gets a [`Durability`] (prefab health, multipliers,
 //! flags); items with `Repairable` components get an [`ItemRepair`] with
 //! one [`RepairUnit`] per component, run by the item loop at the
-//! component's place ([`update`]). Characters have no skills or talents
-//! yet: [`RepairStats`] is the stand-in (absent = every skill and stat 0,
-//! not a traitor). The user interface, network, AI, skill gain, talents
-//! and client visuals are reported as [`RepairEvent`]s.
+//! component's place ([`update`]). [`RepairStats`] are what the talents of a
+//! character change. The user interface, network, AI and client visuals are
+//! reported as [`RepairEvent`]s.
 
 mod damage;
 mod fix;
 pub mod math;
+mod service;
 mod wear;
 
 use abyssal_content::prefabs::repairable::{ItemDurabilityDef, RepairableDef, parse_repairable};
@@ -171,9 +171,8 @@ impl ItemRepair {
     }
 }
 
-/// A character's repair talent stats. Stand-in until the talent system
-/// exists: characters without it read every stat as 0 and are not
-/// traitors. Skills are the character's effective skill levels
+/// A character's repair stats: read from its talents for every use, plus
+/// what this component adds (tests). Skills are the character's effective skill levels
 /// (`character-info.md` §4.5, [`crate::sim::info::skill_level`]).
 #[derive(Component, Debug, Clone, PartialEq, Default)]
 pub struct RepairStats {
@@ -357,6 +356,9 @@ pub struct RepairSnapshot {
     /// Condition in percent of the default max (`M ÷ m`); above 100 after a
     /// boosted repair. Broken sprites and emitters use it.
     pub percent: f32,
+    /// What it looks like to the player: 0 for a device a psychosis shows
+    /// as broken, else `percent`.
+    pub looks: f32,
     /// Condition ≤ 0.
     pub broken: bool,
     /// Below the first `Repairable`'s repair threshold.
@@ -437,6 +439,40 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
     world.insert_resource(RepairEvents::default());
 }
 
+/// The highest quality level.
+// Matches original behaviour: normal 0 to masterwork 3.
+const MAX_QUALITY: i32 = 3;
+
+/// `QualityLevel` of a saved item: its share of the max condition too
+/// (§1.1); the condition percentage stays.
+fn saved_quality(
+    world: &mut World,
+    entity: Entity,
+    prefab: &ItemPrefab,
+    item: &crate::entities::Item,
+) {
+    let level = prefab
+        .components
+        .iter()
+        .position(|c| c.name.eq_ignore_ascii_case("quality"))
+        .and_then(|k| item.components.get(k)?.as_ref()?.attr("qualitylevel"))
+        .and_then(|v| abyssal_xml::values::parse_i32(v).ok())
+        .map_or(0, |q| q.clamp(0, MAX_QUALITY));
+    if level == 0 {
+        return;
+    }
+    let factor = 1.0 + prefab.quality_condition * level as f32;
+    let mut e = world.entity_mut(entity);
+    e.insert(crate::sim::fabricators::run::ItemQuality(level));
+    if let Some(mut d) = e.get_mut::<Durability>() {
+        d.health_multiplier *= factor;
+    }
+    if let Some(mut c) = e.get_mut::<ItemCondition>() {
+        c.max *= factor;
+        c.value *= factor;
+    }
+}
+
 /// One item's [`Durability`] and [`ItemRepair`] (at load, and for items
 /// created at runtime); returns the number of content errors.
 pub(crate) fn item_state(
@@ -447,6 +483,13 @@ pub(crate) fn item_state(
     item: &crate::entities::Item,
 ) -> usize {
     let mut errors = 0;
+    let [tolerance, damage, probability] = item.impact;
+    let def = ItemDurabilityDef {
+        impact_tolerance: tolerance.map_or(def.impact_tolerance, |t| t.max(0.0)),
+        impact_damage: damage.unwrap_or(def.impact_damage),
+        impact_damage_probability: probability.unwrap_or(def.impact_damage_probability),
+        ..def
+    };
     world.entity_mut(entity).insert(Durability {
         def,
         health_multiplier: item.health_multiplier,
@@ -454,6 +497,7 @@ pub(crate) fn item_state(
         indestructible: def.indestructible,
         invulnerable: item.invulnerable_to_damage,
     });
+    saved_quality(world, entity, prefab, item);
     let mut units = Vec::new();
     for k in 0..prefab.components.len() {
         let saved = item.components.get(k).and_then(Option::as_ref);
@@ -691,6 +735,11 @@ pub fn snapshot(world: &World) -> Vec<RepairSnapshot> {
             let first = r.units.first()?;
             let c = world.get::<ItemCondition>(e)?;
             let percent = percent_of_default_max(world, e).unwrap_or(0.0);
+            let looks = if super::psychosis::looks_broken(world, e) {
+                0.0
+            } else {
+                percent
+            };
             let worker = r.units.iter().find(|u| u.fixer.is_some());
             let fixer = worker
                 .and_then(|u| u.fixer)
@@ -701,6 +750,7 @@ pub fn snapshot(world: &World) -> Vec<RepairSnapshot> {
                 condition: c.value,
                 max_condition: c.max,
                 percent,
+                looks,
                 broken: c.value <= 0.0,
                 needs_repair: first.def.below_threshold(percent),
                 icon: first.def.below_icon_threshold(percent),
@@ -1170,8 +1220,7 @@ impl super::Simulation {
         self.world_mut().get_mut::<ItemRepair>(e)
     }
 
-    /// Sets a character's repair talent stats (stand-in for the talent
-    /// system).
+    /// Adds repair stats to those of a character's talents (tests).
     pub fn set_repair_stats(&mut self, character: EntityId, stats: RepairStats) -> bool {
         let Some(e) = self.world().resource::<EntityIndex>().get(character) else {
             return false;
@@ -1230,14 +1279,10 @@ impl super::Simulation {
     /// deconstructing 10 s, a turret firing from a loader 1 s). Returns
     /// false for items without a `Repairable`.
     pub fn mark_item_in_use(&mut self, item: EntityId, seconds: f64) -> bool {
-        let now = wear::now(self.world());
-        let Some(mut r) = self.item_repair_mut(item) else {
+        let Some(e) = self.world().resource::<EntityIndex>().get(item) else {
             return false;
         };
-        for u in &mut r.units {
-            u.last_active_time = now + seconds;
-        }
-        true
+        mark_in_use(self.world_mut(), e, seconds)
     }
 
     /// Restores an item (respawn shuttle reset, bought repairs, §7.12):
@@ -1250,6 +1295,18 @@ impl super::Simulation {
         damage::restore(self.world_mut(), e);
         true
     }
+}
+
+/// [`Simulation::mark_item_in_use`] of an entity.
+pub(crate) fn mark_in_use(world: &mut World, e: Entity, seconds: f64) -> bool {
+    let now = wear::now(world);
+    let Some(mut r) = world.get_mut::<ItemRepair>(e) else {
+        return false;
+    };
+    for u in &mut r.units {
+        u.last_active_time = now + seconds;
+    }
+    true
 }
 
 /// AI entry point (`ai-objectives.md` §4.2 "start repairing"): starts a

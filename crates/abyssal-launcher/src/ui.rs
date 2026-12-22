@@ -7,154 +7,279 @@ use abyssal_config::default_worker_threads;
 use abyssal_content::PackageOrigin;
 use abyssal_platform::InstallSource;
 use egui::{
-    Align, Color32, CornerRadius, FontFamily, FontId, Frame, Layout, Margin, RichText, Sense,
+    Align, Align2, Color32, FontFamily, FontId, Frame, Layout, Margin, Rect, Response, RichText,
+    Sense, Stroke, StrokeKind, TextWrapMode, WidgetText, pos2, vec2,
 };
 use egui_phosphor::regular as icon;
 
 use crate::app::{LauncherState, Tab, logs_dir};
-use crate::theme::{self, ACCENT, BOLD, CARD, DIM, ERROR, OK, SIDEBAR, WARN};
+use crate::theme::{self, BOLD, DIM, ENGRAVED, ERROR, INK, KEY, KEY_EDGE, LINE, OK, PLATE, WARN};
 
-fn tab_icon(tab: Tab) -> &'static str {
-    match tab {
-        Tab::Play => icon::PLAY,
-        Tab::Install => icon::HARD_DRIVES,
-        Tab::Mods => icon::PUZZLE_PIECE,
-        Tab::Graphics => icon::MONITOR,
-        Tab::Performance => icon::GAUGE,
-        Tab::Audio => icon::SPEAKER_HIGH,
-        Tab::Language => icon::TRANSLATE,
-        Tab::Diagnostics => icon::BUG,
-        Tab::About => icon::INFO,
-    }
-}
+/// Width of the column with the tabs and the start key.
+const NAV_WIDTH: f32 = 232.0;
+/// Space between the wall's edge and what hangs on it.
+const MARGIN: i8 = 32;
 
 fn bold(text: impl Into<String>, size: f32) -> RichText {
     RichText::new(text).font(FontId::new(size, FontFamily::Name(BOLD.into())))
 }
 
-/// A rounded card with a title row.
-fn card<R>(
-    ui: &mut egui::Ui,
-    title_icon: &str,
-    title: &str,
-    add: impl FnOnce(&mut egui::Ui) -> R,
-) -> R {
-    Frame::new()
-        .fill(CARD)
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::same(14))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(title_icon).color(ACCENT).size(18.0));
-                ui.label(bold(title, 16.0));
-            });
-            ui.add_space(4.0);
-            // Plain top-down layout: inside `columns` the parent is justified,
-            // which would stretch wrapped lines letter by letter.
-            ui.with_layout(Layout::top_down(Align::Min), add).inner
-        })
-        .inner
+/// Text on one line, shortened with "…" to `width`.
+fn line(ui: &egui::Ui, text: RichText, width: f32) -> std::sync::Arc<egui::Galley> {
+    WidgetText::from(text).into_galley(
+        ui,
+        Some(TextWrapMode::Truncate),
+        width.max(0.0),
+        egui::TextStyle::Body,
+    )
 }
 
-/// A small coloured badge.
-fn badge(ui: &mut egui::Ui, text: &str, color: Color32) {
-    Frame::new()
-        .fill(color.gamma_multiply(0.22))
-        .corner_radius(CornerRadius::same(4))
-        .inner_margin(Margin::symmetric(6, 1))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).color(color).small());
-        });
+/// A titled part of a page: the title over a rule, then the contents. No
+/// box: everything hangs on the same wall. An empty title leaves the header
+/// out, for a page whose own title already says it.
+fn section<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.scope(|ui| {
+        if !title.is_empty() {
+            ui.add(egui::Label::new(RichText::new(title).font(theme::plate(19.0))).wrap());
+            rule(ui, Stroke::new(1.5, INK));
+            ui.add_space(6.0);
+        }
+        let result = add(ui);
+        ui.add_space(22.0);
+        result
+    })
+    .inner
+}
+
+/// A horizontal line across the page.
+fn rule(ui: &mut egui::Ui, stroke: Stroke) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 2.0), Sense::hover());
+    ui.painter().hline(rect.x_range(), rect.center().y, stroke);
+}
+
+/// A line to choose: the chosen one is an engraved plate screwed to the
+/// wall, the others are only lettered on it.
+fn plate_line(
+    ui: &mut egui::Ui,
+    text: RichText,
+    trailing: Option<&str>,
+    height: f32,
+    selected: bool,
+) -> Response {
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    let name = text.text().to_owned();
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &name));
+    let color = if selected { ENGRAVED } else { INK };
+    let painter = ui.painter();
+    if selected {
+        painter.rect_filled(rect, 2, PLATE);
+        for x in [rect.left() + 9.0, rect.right() - 9.0] {
+            painter.circle_filled(pos2(x, rect.center().y), 2.0, LINE);
+        }
+    } else if response.hovered() {
+        painter.rect_filled(rect, 2, theme::HOVER);
+    }
+    if response.has_focus() {
+        painter.rect_stroke(rect, 2, Stroke::new(2.0, KEY), StrokeKind::Inside);
+    }
+    let inner = rect.shrink2(vec2(20.0, 0.0));
+    let mut width = inner.width();
+    if let Some(trailing) = trailing {
+        let small = line(ui, RichText::new(trailing).small(), width * 0.5);
+        width -= small.size().x + 12.0;
+        let at = Align2::RIGHT_CENTER.anchor_size(inner.right_center(), small.size());
+        ui.painter()
+            .galley(at.min, small, if selected { ENGRAVED } else { DIM });
+    }
+    let galley = line(ui, text, width);
+    let at = Align2::LEFT_CENTER.anchor_size(inner.left_center(), galley.size());
+    ui.painter().galley(at.min, galley, color);
+    response
+}
+
+/// The red key that starts the boat.
+fn start_key(ui: &mut egui::Ui, text: &str, ready: bool) -> Response {
+    /// How far the key stands out of the wall.
+    const TRAVEL: f32 = 5.0;
+    let sense = if ready {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), sense);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ready, text.to_owned()));
+    let mut cap = rect;
+    cap.max.y -= TRAVEL;
+    let color = if ready {
+        if response.is_pointer_button_down_on() {
+            cap = cap.translate(vec2(0.0, TRAVEL - 1.0));
+        }
+        ui.painter().rect_filled(rect, 3, KEY_EDGE);
+        let face = if response.hovered() {
+            KEY.lerp_to_gamma(KEY_EDGE, 0.2)
+        } else {
+            KEY
+        };
+        ui.painter().rect_filled(cap, 3, face);
+        ENGRAVED
+    } else {
+        ui.painter()
+            .rect_stroke(cap, 3, Stroke::new(1.5, DIM), StrokeKind::Inside);
+        DIM
+    };
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            cap.shrink(4.0),
+            2,
+            Stroke::new(2.0, ENGRAVED),
+            StrokeKind::Inside,
+        );
+    }
+    let galley = line(
+        ui,
+        RichText::new(text).font(theme::plate(27.0)),
+        cap.width() - 24.0,
+    );
+    let at = Align2::CENTER_CENTER.anchor_size(cap.center(), galley.size());
+    ui.painter().galley(at.min, galley, color);
+    response
 }
 
 /// Draws one frame of the launcher.
 pub fn draw(ui: &mut egui::Ui, state: &mut LauncherState) {
     state.poll();
-    sidebar(ui, state);
     status_bar(ui, state);
+    navigation(ui, state);
     egui::CentralPanel::default()
-        .frame(
-            Frame::new()
-                .fill(theme::BACKGROUND)
-                .inner_margin(Margin::symmetric(28, 20)),
-        )
+        .frame(Frame::new().fill(theme::ENAMEL))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(tab_icon(state.tab)).size(26.0).color(ACCENT));
-                ui.label(bold(state.l10n.tr(state.tab.message_id()), 26.0));
-            });
-            ui.add_space(10.0);
-            if let Some(error) = &state.broken_settings {
-                ui.colored_label(
-                    ERROR,
-                    format!(
-                        "{} {}",
-                        icon::WARNING,
-                        state.l10n.tr_args("settings-broken", &[("error", error)])
-                    ),
-                );
+            if state.tab == Tab::Play {
+                sea(ui, state);
             }
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| match state.tab {
-                    Tab::Play => play(ui, state),
-                    Tab::Install => install(ui, state),
-                    Tab::Mods => mods(ui, state),
-                    Tab::Graphics => graphics(ui, state),
-                    Tab::Performance => performance(ui, state),
-                    Tab::Audio => audio(ui, state),
-                    Tab::Language => language(ui, state),
-                    Tab::Diagnostics => diagnostics(ui, state),
-                    Tab::About => about(ui, state),
-                });
+            Frame::new()
+                .inner_margin(Margin {
+                    left: MARGIN,
+                    right: MARGIN,
+                    top: 20,
+                    bottom: 0,
+                })
+                .show(ui, |ui| page(ui, state));
         });
     state.save();
 }
 
-fn sidebar(ui: &mut egui::Ui, state: &mut LauncherState) {
+fn page(ui: &mut egui::Ui, state: &mut LauncherState) {
+    if state.tab != Tab::Play {
+        ui.add(egui::Label::new(
+            RichText::new(state.l10n.tr(state.tab.message_id())).heading(),
+        ));
+        ui.add_space(12.0);
+    }
+    if let Some(error) = &state.broken_settings {
+        ui.colored_label(
+            ERROR,
+            format!(
+                "{} {}",
+                icon::WARNING,
+                state.l10n.tr_args("settings-broken", &[("error", error)])
+            ),
+        );
+    }
+    egui::ScrollArea::vertical()
+        .id_salt(state.tab.message_id())
+        .auto_shrink([false, false])
+        .show(ui, |ui| match state.tab {
+            Tab::Play => play(ui, state),
+            Tab::Install => install(ui, state),
+            Tab::Mods => mods(ui, state),
+            Tab::Graphics => graphics(ui, state),
+            Tab::Performance => performance(ui, state),
+            Tab::Audio => audio(ui, state),
+            Tab::Language => language(ui, state),
+            Tab::Diagnostics => diagnostics(ui, state),
+            Tab::About => about(ui, state),
+        });
+}
+
+/// The window to the water, with the boat and the name, across the page.
+fn sea(ui: &mut egui::Ui, state: &mut LauncherState) {
+    let height = (ui.available_height() * 0.48).clamp(150.0, 380.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    ui.painter().rect_filled(rect, 0, theme::SEA);
+    let side = f32::from(MARGIN);
+    let mut text_width = rect.width() - 2.0 * side;
+    if let Some(texture) = state.picture(ui.ctx()) {
+        let picture = Rect::from_min_size(
+            pos2(rect.right() - height - side * 0.5, rect.top()),
+            vec2(height, height),
+        );
+        let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        ui.painter()
+            .image(texture.id(), picture, whole, Color32::WHITE);
+        text_width = picture.left() - rect.left() - side - 8.0;
+    }
+    let tagline = WidgetText::from(state.l10n.tr("app-tagline")).into_galley(
+        ui,
+        Some(TextWrapMode::Wrap),
+        text_width,
+        egui::TextStyle::Body,
+    );
+    let name = line(
+        ui,
+        RichText::new("Abyssal").font(theme::plate((height * 0.27).min(text_width * 0.27))),
+        text_width,
+    );
+    let left = rect.left() + side;
+    let tagline_top = rect.bottom() - 24.0 - tagline.size().y;
+    ui.painter()
+        .galley(pos2(left, tagline_top - name.size().y), name, ENGRAVED);
+    ui.painter()
+        .galley(pos2(left, tagline_top), tagline, ENGRAVED);
+}
+
+/// The tabs and, on every page, the start key.
+fn navigation(ui: &mut egui::Ui, state: &mut LauncherState) {
     egui::Panel::left("tabs")
         .resizable(false)
-        .exact_size(246.0)
+        .exact_size(NAV_WIDTH)
         .frame(
             Frame::new()
-                .fill(SIDEBAR)
-                .inner_margin(Margin::symmetric(12, 18)),
+                .fill(theme::ENAMEL)
+                .inner_margin(Margin::symmetric(14, 18)),
         )
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(icon::WAVES).size(30.0).color(ACCENT));
-                ui.label(bold("Abyssal", 30.0).color(ACCENT));
-            });
-            ui.add(
-                egui::Label::new(
-                    RichText::new(state.l10n.tr("app-tagline"))
-                        .small()
-                        .color(DIM),
-                )
-                .wrap(),
-            );
-            ui.add_space(18.0);
-            for tab in Tab::ALL {
-                let selected = state.tab == tab;
-                let text = format!("{}   {}", tab_icon(tab), state.l10n.tr(tab.message_id()));
-                let (fill, color) = if selected {
-                    (theme::TEAL, Color32::WHITE)
-                } else {
-                    (Color32::TRANSPARENT, Color32::from_gray(205))
-                };
-                let button = egui::Button::new(RichText::new(text).color(color).size(15.0))
-                    .wrap_mode(egui::TextWrapMode::Truncate)
-                    .fill(fill)
-                    .stroke(egui::Stroke::NONE)
-                    .min_size(egui::vec2(ui.available_width(), 36.0));
-                let response = ui
-                    .with_layout(Layout::top_down_justified(Align::LEFT), |ui| ui.add(button))
-                    .inner;
-                if response.clicked() {
-                    state.tab = tab;
+            ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                let ready = state.install.is_ok();
+                let text = state.l10n.tr("play-start");
+                if start_key(ui, &text, ready).clicked() {
+                    state.status = Some(state.l10n.tr("play-starting"));
+                    state.play();
                 }
-            }
+                if !ready {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(state.l10n.tr("play-needs-install"))
+                                .small()
+                                .color(WARN),
+                        )
+                        .wrap(),
+                    );
+                }
+                ui.add_space(8.0);
+                ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        for tab in Tab::ALL {
+                            let text = RichText::new(state.l10n.tr(tab.message_id()))
+                                .font(theme::plate(17.0));
+                            if plate_line(ui, text, None, 34.0, state.tab == tab).clicked() {
+                                state.tab = tab;
+                            }
+                        }
+                    });
+                });
+            });
         });
 }
 
@@ -163,21 +288,22 @@ fn status_bar(ui: &mut egui::Ui, state: &LauncherState) {
         .exact_size(30.0)
         .frame(
             Frame::new()
-                .fill(SIDEBAR)
-                .inner_margin(Margin::symmetric(14, 6)),
+                .fill(theme::ENAMEL)
+                .inner_margin(Margin::symmetric(14, 4)),
         )
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let (symbol, color, text) = match (&state.install, &state.scan) {
-                    (Err(_), _) => (icon::X_CIRCLE, ERROR, state.l10n.tr("install-not-found")),
-                    (Ok(_), None) => (
-                        icon::ARROWS_CLOCKWISE,
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!("Abyssal {}", abyssal_core::ENGINE_VERSION))
+                        .small()
+                        .color(DIM),
+                );
+                let (color, text) = match (&state.status, &state.install, &state.scan) {
+                    (Some(status), ..) => (INK, status.clone()),
+                    (None, Err(_), _) => (ERROR, state.l10n.tr("install-not-found")),
+                    (None, Ok(_), None) => (DIM, state.l10n.tr("status-checking")),
+                    (None, Ok(_), Some(scan)) => (
                         DIM,
-                        state.l10n.tr("status-checking"),
-                    ),
-                    (Ok(_), Some(scan)) => (
-                        icon::CHECK_CIRCLE,
-                        OK,
                         format!(
                             "Barotrauma {}",
                             scan.game_version
@@ -185,17 +311,8 @@ fn status_bar(ui: &mut egui::Ui, state: &LauncherState) {
                         ),
                     ),
                 };
-                ui.label(RichText::new(symbol).color(color));
-                ui.label(RichText::new(text).small().color(DIM));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!("Abyssal {}", abyssal_core::ENGINE_VERSION))
-                            .small()
-                            .color(DIM),
-                    );
-                    if let Some(status) = &state.status {
-                        ui.label(RichText::new(status).small().color(ACCENT));
-                    }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(text).small().color(color)).truncate());
                 });
             });
         });
@@ -219,13 +336,9 @@ fn install_status(ui: &mut egui::Ui, state: &LauncherState) {
                 .and_then(|s| s.game_version)
                 .map_or_else(|| "…".to_owned(), |v| v.to_string());
             let source = source_text(state, install.source);
-            ui.label(format!(
-                "{} {}",
-                RichText::new(icon::CHECK_CIRCLE).text(),
-                t.tr_args(
-                    "install-found",
-                    &[("version", &version), ("source", &source)]
-                )
+            ui.label(t.tr_args(
+                "install-found",
+                &[("version", &version), ("source", &source)],
             ));
             if let Some(v) = state.scan.as_ref().and_then(|s| s.game_version)
                 && !v.is_supported()
@@ -258,122 +371,80 @@ fn install_status(ui: &mut egui::Ui, state: &LauncherState) {
     }
 }
 
-fn play(ui: &mut egui::Ui, state: &mut LauncherState) {
-    // Title art from the game install, in the UI language's variant.
-    if let Some(texture) = state.banner(ui.ctx()) {
-        let size = texture.resolution_vec2();
-        let width = ui.available_width().min(560.0);
-        let height = width * size.y / size.x;
-        ui.vertical_centered(|ui| {
-            ui.add(egui::Image::new((texture.id(), egui::vec2(width, height))));
+/// One line of a ledger: what it is on the left, the value on the right.
+fn entry(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal_top(|ui| {
+        let width = (ui.available_width() * 0.28).min(200.0);
+        ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+            ui.set_width(width);
+            ui.add(egui::Label::new(RichText::new(name).color(DIM)).wrap());
         });
-        ui.add_space(6.0);
-    }
-    ui.vertical_centered(|ui| {
-        let ready = state.install.is_ok();
-        let play = egui::Button::new(
-            bold(
-                format!("{}  {}", icon::PLAY, state.l10n.tr("play-start")),
-                26.0,
-            )
-            .color(Color32::from_rgb(20, 20, 20)),
-        )
-        .fill(ACCENT)
-        .corner_radius(CornerRadius::same(10))
-        .min_size(egui::vec2(280.0, 60.0));
-        if ui.add_enabled(ready, play).clicked() {
-            state.status = Some(state.l10n.tr("play-starting"));
-            state.play();
-        }
-        if !ready {
-            ui.colored_label(WARN, state.l10n.tr("play-needs-install"));
-        }
-        ui.add_enabled(
-            false,
-            egui::Button::new(format!(
-                "{}  {}",
-                icon::HARD_DRIVES,
-                state.l10n.tr("play-server")
-            )),
-        )
-        .on_disabled_hover_text(state.l10n.tr("play-not-ready"));
-        // `enablesplashscreen` (`video-playback.md` decision D3).
-        let intro = state.l10n.tr("play-intro-videos");
-        ui.checkbox(&mut state.settings.diagnostics.enable_splash_screen, intro);
+        ui.vertical(add);
     });
-    ui.add_space(14.0);
+    rule(ui, Stroke::new(1.0, LINE));
+}
 
+fn play(ui: &mut egui::Ui, state: &mut LauncherState) {
     let t = |id: &str| state.l10n.tr(id);
-    let (game_title, content_title, gpu_title, lang_title) = (
-        t("card-game"),
-        t("card-content"),
-        t("card-gpu"),
-        t("card-language"),
-    );
-    ui.columns(2, |cols| {
-        card(&mut cols[0], icon::GAME_CONTROLLER, &game_title, |ui| {
-            install_status(ui, state)
-        });
-        card(
-            &mut cols[1],
-            icon::PACKAGE,
-            &content_title,
-            |ui| match &state.scan {
-                Some(scan) => {
-                    let refused = scan.refused();
-                    ui.label(state.l10n.tr_args(
-                        "content-summary",
-                        &[
-                            ("packages", &scan.packages.len().to_string()),
-                            ("refused", &refused.to_string()),
-                        ],
-                    ));
-                    let dlc = scan.dlc_names();
-                    if !dlc.is_empty() {
-                        ui.label(
-                            RichText::new(
-                                state
-                                    .l10n
-                                    .tr_args("install-dlc", &[("names", &dlc.join(", "))]),
-                            )
-                            .color(DIM),
-                        );
-                    }
+    entry(ui, &t("card-game"), |ui| install_status(ui, state));
+    entry(ui, &t("card-content"), |ui| match &state.scan {
+        Some(scan) => {
+            ui.label(state.l10n.tr_args(
+                "content-summary",
+                &[
+                    ("packages", &scan.packages.len().to_string()),
+                    ("refused", &scan.refused().to_string()),
+                ],
+            ));
+            dlc(ui, state);
+        }
+        None if state.install.is_err() => {
+            ui.label("—");
+        }
+        None => {
+            ui.label(state.l10n.tr("status-checking"));
+        }
+    });
+    entry(ui, &t("card-gpu"), |ui| {
+        match (&state.gpus, &state.settings.graphics.gpu) {
+            (_, Some(name)) => {
+                ui.label(name);
+            }
+            (Some(gpus), None) => match gpus.first() {
+                Some(best) => {
+                    ui.label(format!("{} ({})", best.name, state.l10n.tr("gfx-gpu-auto")));
                 }
                 None => {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(state.l10n.tr("status-checking"));
-                    });
+                    ui.colored_label(ERROR, state.l10n.tr("gfx-no-vulkan"));
                 }
             },
-        );
-    });
-    ui.add_space(6.0);
-    ui.columns(2, |cols| {
-        card(&mut cols[0], icon::GRAPHICS_CARD, &gpu_title, |ui| {
-            let chosen = state.settings.graphics.gpu.clone();
-            match (&state.gpus, chosen) {
-                (_, Some(name)) => {
-                    ui.label(name);
-                }
-                (Some(gpus), None) => match gpus.first() {
-                    Some(best) => {
-                        ui.label(format!("{} ({})", best.name, state.l10n.tr("gfx-gpu-auto")));
-                    }
-                    None => {
-                        ui.colored_label(ERROR, state.l10n.tr("gfx-no-vulkan"));
-                    }
-                },
-                (None, None) => {
-                    ui.spinner();
-                }
+            (None, None) => {
+                ui.label(state.l10n.tr("status-checking"));
             }
-        });
-        card(&mut cols[1], icon::TRANSLATE, &lang_title, |ui| {
-            ui.label(state.l10n.language().native);
-        });
+        }
     });
+    entry(ui, &t("card-language"), |ui| {
+        ui.label(state.l10n.language().native);
+    });
+    ui.add_space(10.0);
+    // `enablesplashscreen` (`video-playback.md` decision D3).
+    let intro = state.l10n.tr("play-intro-videos");
+    ui.checkbox(&mut state.settings.diagnostics.enable_splash_screen, intro);
+    ui.add_space(4.0);
+    ui.add_enabled(false, egui::Button::new(state.l10n.tr("play-server")))
+        .on_disabled_hover_text(state.l10n.tr("play-not-ready"));
+    ui.add_space(12.0);
+}
+
+/// The names of the DLC found, if any.
+fn dlc(ui: &mut egui::Ui, state: &LauncherState) {
+    let names = state.scan.as_ref().map(|s| s.dlc_names());
+    if let Some(names) = names.filter(|n| !n.is_empty()) {
+        let text = state
+            .l10n
+            .tr_args("install-dlc", &[("names", &names.join(", "))]);
+        ui.label(RichText::new(text).color(DIM));
+    }
 }
 
 fn install(ui: &mut egui::Ui, state: &mut LauncherState) {
@@ -397,19 +468,14 @@ fn install(ui: &mut egui::Ui, state: &mut LauncherState) {
         state.l10n.tr("install-auto"),
     );
     let mut action = None;
-    card(ui, icon::FOLDER_OPEN, &title, |ui| {
+    section(ui, &title, |ui| {
         ui.add(egui::Label::new(RichText::new(shown).monospace()).wrap());
-        ui.horizontal(|ui| {
-            if ui
-                .button(format!("{}  {browse}", icon::FOLDER_OPEN))
-                .clicked()
-            {
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(browse).clicked() {
                 action = Some(true);
             }
-            if ui
-                .button(format!("{}  {auto}", icon::MAGNIFYING_GLASS))
-                .clicked()
-            {
+            if ui.button(auto).clicked() {
                 action = Some(false);
             }
         });
@@ -427,39 +493,25 @@ fn install(ui: &mut egui::Ui, state: &mut LauncherState) {
         }
         None => {}
     }
-    ui.add_space(8.0);
     let game_title = state.l10n.tr("card-game");
-    card(ui, icon::GAME_CONTROLLER, &game_title, |ui| {
+    section(ui, &game_title, |ui| {
         install_status(ui, state);
-        if let Some(scan) = &state.scan {
-            let dlc = scan.dlc_names();
-            if !dlc.is_empty() {
-                ui.label(
-                    state
-                        .l10n
-                        .tr_args("install-dlc", &[("names", &dlc.join(", "))]),
-                );
-            }
-        }
+        dlc(ui, state);
     });
 }
 
-fn origin_badge(state: &LauncherState, origin: PackageOrigin) -> (String, Color32) {
-    let (id, color) = match origin {
-        PackageOrigin::Vanilla => ("origin-vanilla", ACCENT),
-        PackageOrigin::Dlc => ("origin-dlc", Color32::from_rgb(170, 140, 230)),
-        PackageOrigin::Local => ("origin-local", Color32::from_rgb(120, 180, 230)),
-        PackageOrigin::Workshop => ("origin-workshop", Color32::from_rgb(110, 200, 200)),
-    };
-    (state.l10n.tr(id), color)
+fn origin_text(state: &LauncherState, origin: PackageOrigin) -> String {
+    state.l10n.tr(match origin {
+        PackageOrigin::Vanilla => "origin-vanilla",
+        PackageOrigin::Dlc => "origin-dlc",
+        PackageOrigin::Local => "origin-local",
+        PackageOrigin::Workshop => "origin-workshop",
+    })
 }
 
 fn mods(ui: &mut egui::Ui, state: &mut LauncherState) {
     let Some(scan) = state.scan.clone() else {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label(state.l10n.tr("mods-loading"));
-        });
+        ui.label(state.l10n.tr("mods-loading"));
         return;
     };
     ui.label(
@@ -482,31 +534,24 @@ fn mods(ui: &mut egui::Ui, state: &mut LauncherState) {
         } else {
             (icon::CHECK_CIRCLE, OK)
         };
-        Frame::new()
-            .fill(CARD)
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::symmetric(12, 8))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let id = ui.make_persistent_id(&package.name);
-                egui::collapsing_header::CollapsingState::load_with_default_open(
-                    ui.ctx(),
-                    id,
-                    false,
-                )
+        ui.scope(|ui| {
+            let id = ui.make_persistent_id(&package.name);
+            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
                 .show_header(ui, |ui| {
                     ui.label(RichText::new(status_icon).color(status_color).size(18.0));
-                    if let Some(position) = package.position {
-                        ui.label(RichText::new(format!("{position}.")).monospace().color(DIM));
-                    }
-                    ui.label(bold(&package.name, 15.0));
-                    let (origin, color) = origin_badge(state, package.origin);
-                    badge(ui, &origin, color);
-                    if package.enabled {
-                        badge(ui, &state.l10n.tr("mods-enabled"), OK);
-                    }
+                    let position = package.position.map(|p| p.to_string());
+                    let position = RichText::new(position.unwrap_or_default()).monospace();
+                    ui.add_sized(vec2(24.0, 20.0), egui::Label::new(position));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(RichText::new(&package.hash).monospace().color(DIM));
+                        if package.enabled {
+                            ui.label(RichText::new(state.l10n.tr("mods-enabled")).small());
+                        }
+                        let origin = origin_text(state, package.origin);
+                        ui.label(RichText::new(origin).small().color(DIM));
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(egui::Label::new(bold(&package.name, 15.0)).truncate());
+                        });
                     });
                 })
                 .body(|ui| {
@@ -529,8 +574,8 @@ fn mods(ui: &mut egui::Ui, state: &mut LauncherState) {
                         }
                     }
                 });
-            });
-        ui.add_space(4.0);
+        });
+        rule(ui, Stroke::new(1.0, LINE));
     }
     for note in &scan.notes {
         ui.colored_label(WARN, format!("{} {note}", icon::WARNING));
@@ -538,27 +583,24 @@ fn mods(ui: &mut egui::Ui, state: &mut LauncherState) {
     for problem in &scan.unreadable {
         ui.colored_label(ERROR, format!("{} {problem}", icon::X_CIRCLE));
     }
-    ui.add_space(8.0);
+    ui.add_space(18.0);
     let title = state.l10n.tr("mods-extra-dirs");
     let (remove_label, add_label) = (state.l10n.tr("mods-remove"), state.l10n.tr("mods-add-dir"));
     let mut remove = None;
     let mut add = false;
-    card(ui, icon::STACK, &title, |ui| {
+    section(ui, &title, |ui| {
         for (i, dir) in state.settings.game.extra_mod_dirs.iter().enumerate() {
-            ui.horizontal(|ui| {
-                ui.monospace(dir.display().to_string());
-                if ui
-                    .small_button(format!("{}  {remove_label}", icon::TRASH))
-                    .clicked()
-                {
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                if ui.small_button(&remove_label).clicked() {
                     remove = Some(i);
                 }
+                ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                    let path = RichText::new(dir.display().to_string()).monospace();
+                    ui.add(egui::Label::new(path).wrap());
+                });
             });
         }
-        if ui
-            .button(format!("{}  {add_label}", icon::FOLDER_PLUS))
-            .clicked()
-        {
+        if ui.button(add_label).clicked() {
             add = true;
         }
     });
@@ -572,12 +614,16 @@ fn mods(ui: &mut egui::Ui, state: &mut LauncherState) {
     }
 }
 
-/// A two-column settings grid inside a card.
+/// A two-column settings grid: what is set on the left, its control right.
 fn settings_grid(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
+    let width = ui.available_width();
+    // Room for the value next to a slider.
+    ui.spacing_mut().slider_width = (width * 0.5 - 130.0).clamp(80.0, 220.0);
     egui::Grid::new(id)
         .num_columns(2)
-        .spacing([28.0, 12.0])
-        .min_col_width(240.0)
+        .spacing([20.0, 12.0])
+        .min_col_width((width * 0.45).min(340.0))
+        .max_col_width((width - 20.0) * 0.5)
         .show(ui, add);
 }
 
@@ -593,6 +639,11 @@ impl GameLabels<'_> {
     fn tip(&self, key: &str) -> Option<String> {
         self.0.game_text(key).filter(|t| !t.trim().is_empty())
     }
+}
+
+/// Width of a list of long names in the control column of a page this wide.
+fn list_width(ui: &egui::Ui) -> f32 {
+    ((ui.available_width() - 20.0) * 0.5 - 16.0).clamp(120.0, 320.0)
 }
 
 /// A grid row label with the game's tooltip, if any.
@@ -636,18 +687,20 @@ fn graphics(ui: &mut egui::Ui, state: &mut LauncherState) {
     let gpu_title = state.l10n.tr("gfx-gpu");
     let auto_gpu = state.l10n.tr("gfx-gpu-auto");
     let no_vulkan = state.l10n.tr("gfx-no-vulkan");
+    let checking = state.l10n.tr("status-checking");
     let gpus = state.gpus.clone();
     let mut gpu = state.settings.graphics.gpu.clone();
-    card(ui, icon::GRAPHICS_CARD, &gpu_title, |ui| match &gpus {
+    section(ui, &gpu_title, |ui| match &gpus {
         None => {
-            ui.spinner();
+            ui.label(&checking);
         }
         Some(list) if list.is_empty() => {
             ui.colored_label(ERROR, format!("{} {no_vulkan}", icon::X_CIRCLE));
         }
         Some(list) => {
             egui::ComboBox::from_id_salt("gpu")
-                .width(420.0)
+                .width(ui.available_width().min(420.0))
+                .truncate()
                 .selected_text(gpu.clone().unwrap_or_else(|| auto_gpu.clone()))
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut gpu, None, &auto_gpu);
@@ -662,7 +715,6 @@ fn graphics(ui: &mut egui::Ui, state: &mut LauncherState) {
         }
     });
     state.settings.graphics.gpu = gpu;
-    ui.add_space(8.0);
     if needs_install(ui, state) {
         return;
     }
@@ -720,6 +772,7 @@ fn graphics(ui: &mut egui::Ui, state: &mut LauncherState) {
         state.l10n.tr("gfx-frames-in-flight"),
         state.l10n.tr("gfx-frame-limit"),
     );
+    let quality = QualityTexts::new(&state.l10n);
     let g = &mut state.settings.graphics;
     let display_index = usize::try_from(g.display)
         .ok()
@@ -733,7 +786,8 @@ fn graphics(ui: &mut egui::Ui, state: &mut LauncherState) {
         &[("size", &format!("{}×{}", desktop.0, desktop.1))],
     );
 
-    card(ui, icon::MONITOR, &titles.0, |ui| {
+    section(ui, &titles.0, |ui| {
+        let list = list_width(ui);
         settings_grid(ui, "graphics", |ui| {
             row_label(ui, &labels[0], tips[0].clone());
             let monitor_name = |i: usize, m: &crate::app::MonitorInfo| {
@@ -747,7 +801,8 @@ fn graphics(ui: &mut egui::Ui, state: &mut LauncherState) {
                 }
             };
             egui::ComboBox::from_id_salt("display")
-                .width(320.0)
+                .width(list)
+                .truncate()
                 .selected_text(
                     monitors
                         .get(display_index)
@@ -767,16 +822,17 @@ fn graphics(ui: &mut egui::Ui, state: &mut LauncherState) {
                 format!("{}×{}", g.width, g.height)
             };
             egui::ComboBox::from_id_salt("resolution")
-                .width(320.0)
+                .width(list)
+                .truncate()
                 .selected_text(current)
                 .show_ui(ui, |ui| {
                     if ui.selectable_label(g.auto_size(), &auto_label).clicked() {
                         (g.width, g.height) = (0, 0);
                     }
-                    let list = monitors
+                    let sizes = monitors
                         .get(display_index)
                         .map_or_else(Vec::new, |m| m.resolutions.clone());
-                    for (w, h) in list {
+                    for (w, h) in sizes {
                         let selected =
                             !g.auto_size() && (g.width, g.height) == (w as i32, h as i32);
                         if ui.selectable_label(selected, format!("{w}×{h}")).clicked() {
@@ -875,8 +931,7 @@ fn graphics(ui: &mut egui::Ui, state: &mut LauncherState) {
             ui.end_row();
         });
     });
-    ui.add_space(8.0);
-    card(ui, icon::TEXT_AA, &titles.1, |ui| {
+    section(ui, &titles.1, |ui| {
         settings_grid(ui, "scales", |ui| {
             for (i, value) in [
                 (11, &mut g.hud_scale),
@@ -889,8 +944,7 @@ fn graphics(ui: &mut egui::Ui, state: &mut LauncherState) {
             }
         });
     });
-    ui.add_space(8.0);
-    card(ui, icon::LIGHTNING, &titles.2, |ui| {
+    section(ui, &titles.2, |ui| {
         settings_grid(ui, "extras", |ui| {
             ui.label(&extras.0);
             ui.add(egui::Slider::new(&mut g.frames_in_flight, 1..=3));
@@ -898,8 +952,57 @@ fn graphics(ui: &mut egui::Ui, state: &mut LauncherState) {
             ui.label(&extras.1);
             ui.add(egui::DragValue::new(&mut g.frame_limit).range(0..=1000));
             ui.end_row();
+            quality.rows(ui, g);
         });
     });
+}
+
+/// The texts of the image quality settings (ADR 0026).
+struct QualityTexts {
+    /// Label and tooltip of anti-aliasing, world resolution and mipmaps.
+    names: [(String, String); 3],
+    kinds: [(abyssal_config::AntiAliasing, String); 3],
+    sizes: [(abyssal_config::WorldResolution, String); 3],
+}
+
+impl QualityTexts {
+    fn new(l10n: &abyssal_l10n::fluent::Localizer) -> Self {
+        let names = ["gfx-anti-aliasing", "gfx-world-resolution", "gfx-mipmaps"]
+            .map(|k| (l10n.tr(k), l10n.tr(&format!("{k}-tooltip"))));
+        let window = l10n.tr("gfx-world-resolution-window");
+        Self {
+            names,
+            kinds: abyssal_config::AntiAliasing::ALL.map(|k| (k, l10n.tr(k.text()))),
+            sizes: abyssal_config::WorldResolution::ALL.map(|r| (r, r.label(&window))),
+        }
+    }
+
+    fn rows(&self, ui: &mut egui::Ui, g: &mut abyssal_config::GraphicsSettings) {
+        fn choice<T: PartialEq + Copy>(
+            ui: &mut egui::Ui,
+            id: &str,
+            (label, tip): &(String, String),
+            value: &mut T,
+            all: &[(T, String)],
+        ) {
+            row_label(ui, label, Some(tip.clone()));
+            let now = all.iter().find(|(v, _)| v == value);
+            egui::ComboBox::from_id_salt(id)
+                .selected_text(now.map_or("", |(_, t)| t.as_str()))
+                .show_ui(ui, |ui| {
+                    for (v, text) in all {
+                        ui.selectable_value(value, *v, text);
+                    }
+                });
+            ui.end_row();
+        }
+        let [smoothing, size, mipmaps] = &self.names;
+        choice(ui, "aa", smoothing, &mut g.anti_aliasing, &self.kinds);
+        choice(ui, "world", size, &mut g.world_resolution, &self.sizes);
+        row_label(ui, &mipmaps.0, Some(mipmaps.1.clone()));
+        ui.checkbox(&mut g.mipmaps, "");
+        ui.end_row();
+    }
 }
 
 fn performance(ui: &mut egui::Ui, state: &mut LauncherState) {
@@ -908,13 +1011,9 @@ fn performance(ui: &mut egui::Ui, state: &mut LauncherState) {
     let auto = state
         .l10n
         .tr_args("perf-threads-auto", &[("count", &auto_count.to_string())]);
-    let (threads_label, async_label, title) = (
-        state.l10n.tr("perf-threads"),
-        state.l10n.tr("perf-async"),
-        state.l10n.tr("tab-performance"),
-    );
+    let (threads_label, async_label) = (state.l10n.tr("perf-threads"), state.l10n.tr("perf-async"));
     let p = &mut state.settings.performance;
-    card(ui, icon::CPU, &title, |ui| {
+    section(ui, "", |ui| {
         settings_grid(ui, "performance", |ui| {
             ui.label(threads_label);
             ui.vertical(|ui| {
@@ -939,7 +1038,12 @@ fn audio(ui: &mut egui::Ui, state: &mut LauncherState) {
         return;
     }
     let l = GameLabels(state);
-    let titles = (l.text("settingstab.audio"), l.text("settingstab.voicechat"));
+    let own = l.text("settingstab.audio");
+    let same = own == state.l10n.tr(Tab::Audio.message_id());
+    let titles = (
+        if same { String::new() } else { own },
+        l.text("settingstab.voicechat"),
+    );
     let text = |k: &str| l.text(k);
     let labels = [
         "MusicVolume",
@@ -981,7 +1085,7 @@ fn audio(ui: &mut egui::Ui, state: &mut LauncherState) {
     });
     let later = state.l10n.tr("audio-devices-later");
     let a = &mut state.settings.audio;
-    card(ui, icon::SPEAKER_HIGH, &titles.0, |ui| {
+    section(ui, &titles.0, |ui| {
         settings_grid(ui, "audio", |ui| {
             for (i, value) in [
                 (0, &mut a.music_volume),
@@ -1005,8 +1109,7 @@ fn audio(ui: &mut egui::Ui, state: &mut LauncherState) {
             ui.end_row();
         });
     });
-    ui.add_space(8.0);
-    card(ui, icon::MICROPHONE, &titles.1, |ui| {
+    section(ui, &titles.1, |ui| {
         settings_grid(ui, "voice", |ui| {
             row_label(ui, &labels[6], None);
             egui::ComboBox::from_id_salt("voice-mode")
@@ -1081,66 +1184,26 @@ fn language(ui: &mut egui::Ui, state: &mut LauncherState) {
     let system = abyssal_l10n::fluent::system_language();
     let current = state.l10n.language().original;
     let mut chosen: Option<Option<&'static str>> = None;
-    // First row: follow the system language.
-    let system_label = state.l10n.tr_args("lang-auto", &[("name", system.native)]);
-    let response = Frame::new()
-        .fill(if follows_system {
-            theme::TEAL.gamma_multiply(0.45)
-        } else {
-            CARD
-        })
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::symmetric(12, 7))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width().min(460.0));
-            ui.horizontal(|ui| {
-                let mark = if follows_system {
-                    icon::CHECK_CIRCLE
-                } else {
-                    icon::DESKTOP
-                };
-                ui.label(RichText::new(mark).color(if follows_system { OK } else { DIM }));
-                ui.label(RichText::new(system_label).size(16.0));
-            });
-        })
-        .response
-        .interact(Sense::click());
-    if response.clicked() {
-        chosen = Some(None);
-    }
-    ui.add_space(6.0);
-    for lang in abyssal_l10n::fluent::languages() {
-        let selected = !follows_system && lang.original == current;
-        let response = Frame::new()
-            .fill(if selected {
-                theme::TEAL.gamma_multiply(0.45)
-            } else {
-                CARD
-            })
-            .corner_radius(CornerRadius::same(6))
-            .inner_margin(Margin::symmetric(12, 7))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width().min(460.0));
-                ui.horizontal(|ui| {
-                    let mark = if selected {
-                        icon::CHECK_CIRCLE
-                    } else {
-                        icon::GLOBE
-                    };
-                    ui.label(RichText::new(mark).color(if selected { OK } else { DIM }));
-                    ui.label(RichText::new(lang.native).size(16.0));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(RichText::new(lang.original).small().color(DIM));
-                    });
-                });
-            })
-            .response
-            .interact(Sense::click());
-        if response.clicked() {
-            chosen = Some(Some(lang.original));
+    ui.scope(|ui| {
+        ui.set_max_width(460.0);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        // First row: follow the system language.
+        let system_label = state.l10n.tr_args("lang-auto", &[("name", system.native)]);
+        let row = |ui: &mut egui::Ui, text: &str, trailing, selected| {
+            plate_line(ui, RichText::new(text).size(16.0), trailing, 32.0, selected).clicked()
+        };
+        if row(ui, &system_label, None, follows_system) {
+            chosen = Some(None);
         }
-        ui.add_space(2.0);
-    }
+        rule(ui, Stroke::new(1.0, LINE));
+        for lang in abyssal_l10n::fluent::languages() {
+            let selected = !follows_system && lang.original == current;
+            if row(ui, lang.native, Some(lang.original), selected) {
+                chosen = Some(Some(lang.original));
+            }
+        }
+    });
+    ui.add_space(12.0);
     if let Some(choice) = chosen {
         state.set_language(choice);
     }
@@ -1148,20 +1211,19 @@ fn language(ui: &mut egui::Ui, state: &mut LauncherState) {
 
 fn diagnostics(ui: &mut egui::Ui, state: &mut LauncherState) {
     let t = |id: &str| state.l10n.tr(id);
-    let (validation, level, open_logs, copy, copied, file, title) = (
+    let (validation, level, open_logs, copy, copied, file) = (
         t("diag-validation"),
         t("diag-log-level"),
         t("diag-open-logs"),
         t("diag-copy-report"),
         t("diag-copied"),
         t("diag-settings-file"),
-        t("tab-diagnostics"),
     );
     let mut status = None;
     let report = state.system_report();
     let settings_path = state.settings_path.display().to_string();
     let d = &mut state.settings.diagnostics;
-    card(ui, icon::BUG, &title, |ui| {
+    section(ui, "", |ui| {
         ui.checkbox(&mut d.vulkan_validation, validation);
         ui.horizontal(|ui| {
             ui.label(level);
@@ -1174,10 +1236,8 @@ fn diagnostics(ui: &mut egui::Ui, state: &mut LauncherState) {
                 });
         });
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            if ui
-                .button(format!("{}  {open_logs}", icon::FOLDER_OPEN))
-                .clicked()
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(open_logs).clicked()
                 && let Some(dir) = logs_dir()
             {
                 let _ = std::fs::create_dir_all(&dir);
@@ -1185,13 +1245,13 @@ fn diagnostics(ui: &mut egui::Ui, state: &mut LauncherState) {
                     status = Some(e.to_string());
                 }
             }
-            if ui.button(format!("{}  {copy}", icon::COPY)).clicked() {
+            if ui.button(copy).clicked() {
                 ui.ctx().copy_text(report.clone());
                 status = Some(copied.clone());
             }
         });
         ui.add_space(6.0);
-        ui.label(RichText::new(format!("{} {file}: {settings_path}", icon::GEAR)).color(DIM));
+        ui.label(RichText::new(format!("{file}: {settings_path}")).color(DIM));
     });
     if status.is_some() {
         state.status = status;
@@ -1200,22 +1260,17 @@ fn diagnostics(ui: &mut egui::Ui, state: &mut LauncherState) {
 
 fn about(ui: &mut egui::Ui, state: &mut LauncherState) {
     let t = &state.l10n;
-    let title = t.tr("about-title");
-    card(ui, icon::WAVES, &title, |ui| {
-        ui.label(bold("Abyssal", 22.0).color(ACCENT));
+    section(ui, "", |ui| {
         ui.label(t.tr_args(
             "about-version",
             &[("version", abyssal_core::ENGINE_VERSION)],
         ));
         ui.add_space(6.0);
-        ui.label(format!("{} {}", icon::SHIELD_CHECK, t.tr("about-licence")));
+        ui.label(t.tr("about-licence"));
         ui.add_space(6.0);
         ui.add(egui::Label::new(RichText::new(t.tr("about-disclaimer")).color(DIM)).wrap());
         ui.add_space(6.0);
-        ui.hyperlink_to(
-            format!("{}  {}", icon::ARROW_SQUARE_OUT, t.tr("about-source")),
-            "https://github.com/Kolya62/abyssal",
-        );
+        ui.hyperlink_to(t.tr("about-source"), "https://github.com/Kolya62/abyssal");
         ui.add_space(6.0);
         // Required credit of the FreeType License (see THIRD_PARTY_NOTICES.md).
         ui.label(
@@ -1224,4 +1279,149 @@ fn about(ui: &mut egui::Ui, state: &mut LauncherState) {
                 .color(DIM),
         );
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scan::{PackageRow, ScanResult};
+
+    fn package(name: &str, origin: PackageOrigin, refused: &[&str]) -> PackageRow {
+        PackageRow {
+            name: name.to_owned(),
+            origin,
+            enabled: true,
+            position: Some(12),
+            hash: "0123ABCD".to_owned(),
+            files: 40,
+            refused: refused.iter().map(|r| (*r).to_owned()).collect(),
+            warnings: Vec::new(),
+        }
+    }
+
+    /// The settings' labels: from the install, or made up.
+    fn game_scan(install: Option<&abyssal_platform::GameInstall>) -> ScanResult {
+        let mut scan = match install {
+            Some(install) => crate::scan::scan(install, &[], None),
+            None => ScanResult {
+                texts: vec![made_up_texts()],
+                ..ScanResult::default()
+            },
+        };
+        scan.packages.push(package(
+            "A mod whose author could not stop adding words to the name of the mod",
+            PackageOrigin::Workshop,
+            &["a reason"],
+        ));
+        scan
+    }
+
+    fn made_up_texts() -> abyssal_l10n::TextFile {
+        let entry = |(key, text): (&str, &str)| abyssal_l10n::TextEntry {
+            key: key.to_owned(),
+            text: text.to_owned(),
+            is_override: false,
+        };
+        abyssal_l10n::TextFile {
+            language: "English".to_owned(),
+            translated_name: "English".to_owned(),
+            no_whitespace: false,
+            entries: [
+                ("Resolution", "Number of points on the screen"),
+                ("unlimited", "Without limit"),
+                (
+                    "DynamicRangeCompression",
+                    "Narrower range of all the sounds together",
+                ),
+                (
+                    "VoiceMode.PushToTalk",
+                    "Speak only while the key is held down",
+                ),
+            ]
+            .map(entry)
+            .to_vec(),
+        }
+    }
+
+    /// Lays a tab out without a window and checks that every text lies inside
+    /// the window and inside the area it is clipped to, from side to side.
+    fn check(
+        language: &str,
+        size: egui::Vec2,
+        scan: Option<&ScanResult>,
+        root: Option<&std::path::Path>,
+        tab: Tab,
+    ) {
+        let mut state = LauncherState::for_tests(language);
+        state.tab = tab;
+        if let Some(scan) = scan {
+            state.show_scan(scan.clone());
+            state.monitors = vec![crate::app::MonitorInfo {
+                name: "A display with a very long name from its maker".to_owned(),
+                size: (3840, 2160),
+                resolutions: vec![(3840, 2160)],
+            }];
+            state.settings.graphics.visible_light_limit = abyssal_config::UNLIMITED_LIGHTS;
+            state.settings.game.extra_mod_dirs =
+                vec!["/home/somebody/a long folder/with another long folder/mods".into()];
+        }
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        theme::install_fonts(&ctx, root);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)),
+            ..egui::RawInput::default()
+        };
+        let mut shapes = Vec::new();
+        // The first frames measure the grids.
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(input.clone(), |ui| draw(ui, &mut state));
+            output.textures_delta.clear();
+            shapes = output.shapes;
+        }
+        let mut texts = 0;
+        for shape in &shapes {
+            if let egui::Shape::Text(text) = &shape.shape
+                && !text.galley.text().trim().is_empty()
+            {
+                texts += 1;
+                let (rect, clip) = (text.visual_bounding_rect(), shape.clip_rect);
+                assert!(
+                    rect.left() >= clip.left() - 1.0
+                        && rect.right() <= clip.right() + 1.0
+                        && rect.left() >= 0.0
+                        && rect.right() <= size.x + 1.0,
+                    "{language} {size:?} {tab:?}: {:?} at {rect:?}, clipped to {clip:?}",
+                    text.galley.text()
+                );
+            }
+        }
+        assert!(texts > Tab::ALL.len(), "{tab:?} shows only {texts} texts");
+    }
+
+    fn check_all(scan: &ScanResult, root: Option<&std::path::Path>) {
+        // The window's usual size on a 1920×1080 and a 1280×720 screen, and
+        // the smallest one it can be dragged to.
+        for size in [vec2(1152.0, 702.0), vec2(900.0, 620.0), vec2(760.0, 520.0)] {
+            for language in ["English", "Russian", "German"] {
+                for tab in Tab::ALL {
+                    for scan in [None, Some(scan)] {
+                        check(language, size, scan, root, tab);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn texts_stay_inside_the_window() {
+        check_all(&game_scan(None), None);
+    }
+
+    #[test]
+    #[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+    fn texts_stay_inside_the_window_with_the_games_fonts() {
+        let install = abyssal_platform::GameInstall::discover(None).expect("install");
+        check_all(&game_scan(Some(&install)), Some(&install.root));
+    }
 }

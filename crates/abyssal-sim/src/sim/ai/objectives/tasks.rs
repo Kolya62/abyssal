@@ -7,8 +7,7 @@
 //! Rules: docs/specs/ai-objectives.md §2.2 (fix leak), §3.2–§3.3
 //! (extinguish fire), §4.1–§4.2 (repair items validity, priorities, act).
 //!
-//! Simplified: the extinguisher's sweep and the welder's crouch box are
-//! not reproduced; "can see the hull" is the visible-hull test; required
+//! Simplified: the extinguisher's sweep is not reproduced; "can see the hull" is the visible-hull test; required
 //! repair items are fetched one requirement at a time with get-item.
 
 use bevy_ecs::prelude::{Entity, World};
@@ -43,8 +42,31 @@ pub fn reach(range: f32, barrel_x: f32, arm_m: f32) -> f32 {
     range + barrel_x + 2.0 * arm_m
 }
 
+/// How much farther (px) a leak may be for a bot that hangs at the lower end
+/// of its way on a ladder.
+///
+/// Deviation (`ai-objectives.md` §2.2): with its feet at the floor the
+/// climber's shoulder is about 192 px above a leak right under the ladder, the
+/// reach is 186, so whether it ever began to weld was left to chance. Once it
+/// welds, a climber counts as in range anyway (§5.8 step 5).
+const LADDER_SLACK: f32 = 10.0;
+
+/// The extra reach of a climber whose way ends where it is (a new way being
+/// planned changes nothing about that).
+pub(super) fn ladder_slack(cx: &Cx<'_>) -> f32 {
+    let path = cx.brain.steering.path.as_ref();
+    if cx.body.climbing && path.is_some_and(|p| p.finished()) {
+        LADDER_SLACK
+    } else {
+        0.0
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Fix leak.
+
+/// With fewer welding fuel tanks aboard the bot says so (§2.2).
+const LOW_ON_FUEL: usize = 4;
 
 /// Fix one leak (§2.2).
 #[derive(Debug, Clone, PartialEq)]
@@ -205,8 +227,14 @@ impl FixLeak {
         };
         let r = reach(range, barrel, cx.body.arm);
         // §2.2 step 5: `toLeak` is measured from the aim source.
-        let d = (p[0] - cx.body.aim[0]).hypot(p[1] - cx.body.aim[1]);
-        if d < r {
+        let to = [p[0] - cx.body.aim[0], p[1] - cx.body.aim[1]];
+        // A leak near the feet is welded crouching.
+        // Matches original behaviour: the box beside and below the hands.
+        if !cx.body.in_water && to[0].abs() < 100.0 && to[1] < 0.0 && to[1] > -150.0 {
+            cx.brain.crouch = true;
+        }
+        let d = to[0].hypot(to[1]);
+        if d < r + ladder_slack(cx) {
             // 6. Operate the tool.
             let gap = self.gap;
             let uid = cx.uid();
@@ -248,6 +276,16 @@ impl FixLeak {
     ) -> bool {
         let uid = Some(child.uid);
         if uid == self.get_tool || uid == self.refuel {
+            if uid == self.refuel {
+                self.refuel = None;
+                match items::left_aboard(cx.world, cx.me(), "weldingfuel") {
+                    Some(0) => cx.say("DialogOutOfWeldingFuel", &[], 0.0, 30.0),
+                    Some(n) if n < LOW_ON_FUEL => {
+                        cx.say("DialogLowOnWeldingFuel", &[], 0.0, 30.0);
+                    }
+                    _ => {}
+                }
+            }
             if !done {
                 if uid == self.get_tool && cx.orders.current_order.as_deref() == Some("fixleaks") {
                     cx.say("dialogcannotfindweldingequipment", &[], 0.0, 10.0);

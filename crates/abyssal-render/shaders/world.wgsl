@@ -12,15 +12,30 @@ struct Camera {
     // Target size ÷ screen size (light map scale).
     scale: f32,
     viewport: vec2<f32>,
-    pad: vec2<f32>,
+    // Clockwise on screen (world-rendering.md §2.1).
+    rotation: f32,
+    pad: f32,
 };
 
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(1) @binding(0) var sprite_texture: texture_2d<f32>;
 @group(1) @binding(1) var sprite_sampler: sampler;
-// Per light this frame: (animation factor a, power brightness b)
-// (light-component.md §8.2, §9.3-§9.4; light sprites follow their light).
-@group(2) @binding(0) var<storage, read> brightness: array<vec2<f32>>;
+// One light this frame (light-component.md §8): animation factor a, power
+// brightness b, and the colour C.
+struct LightNow {
+    factor: vec2<f32>,
+    pad: vec2<f32>,
+    color: vec4<f32>,
+};
+@group(2) @binding(0) var<storage, read> lights: array<LightNow>;
+
+// Colour bytes C x b, truncated (light-component.md §8.1).
+fn powered(l: LightNow) -> vec4<f32> {
+    if (l.factor.y >= 1.0) {
+        return l.color;
+    }
+    return floor(clamp(l.color * l.factor.y, vec4<f32>(0.0), vec4<f32>(1.0)) * 255.0 + 0.001) / 255.0;
+}
 
 // Moving bodies: rest centre, movement, rotation (counter-clockwise, Y up).
 struct Body {
@@ -31,11 +46,13 @@ struct Body {
     // vec3, so the layout is 32 bytes like the Rust side.
     crop: f32,
     crop_axis: f32,
-    pad: f32,
+    // How much darker its sprites are, 0 to 1.
+    shade: f32,
 };
 @group(2) @binding(1) var<storage, read> bodies: array<Body>;
 // Submarine offsets (xy): where each sub is drawn this frame relative to
-// where the scene placed it (world-rendering.md §1.1, placement.rs).
+// where the scene placed it (world-rendering.md §1.1, placement.rs), and how
+// much darker its sprites are (z, 0 to 1).
 @group(2) @binding(2) var<storage, read> subs: array<vec4<f32>>;
 
 // The offset of a sprite's submarine (tag = load index + 1, 0 = none).
@@ -48,6 +65,14 @@ fn sub_offset(tag: f32) -> vec2<f32> {
         return vec2<f32>(0.0, 0.0);
     }
     return subs[i].xy;
+}
+
+// A sprite's colour darkened with its submarine (or loose thing).
+fn sub_shaded(color: vec4<f32>, tag: f32) -> vec4<f32> {
+    if (tag < 0.5 || u32(tag) - 1u >= arrayLength(&subs)) {
+        return color;
+    }
+    return vec4<f32>(color.rgb * (1.0 - subs[u32(tag) - 1u].z), color.a);
 }
 
 struct Instance {
@@ -68,10 +93,17 @@ struct VertexOut {
     @location(1) color: vec4<f32>,
 };
 
+// The camera rotation applied to an offset from the view centre (Y down).
+fn rotate_view(d: vec2<f32>) -> vec2<f32> {
+    let c = cos(camera.rotation);
+    let s = sin(camera.rotation);
+    return vec2<f32>(d.x * c - d.y * s, d.x * s + d.y * c);
+}
+
 // World point (Y up) to clip space.
 fn world_to_clip(p: vec2<f32>) -> vec4<f32> {
     let d = vec2<f32>(p.x - camera.position.x, camera.position.y - p.y) * camera.zoom * camera.scale;
-    let pixel = d + camera.viewport * 0.5;
+    let pixel = rotate_view(d) + camera.viewport * 0.5;
     return vec4<f32>(pixel / camera.viewport * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0);
 }
 
@@ -94,7 +126,12 @@ fn vs_main(@builtin(vertex_index) index: u32, instance: Instance) -> VertexOut {
             skip.y = cut;
         }
     }
-    let local = instance.offset + corner * extent * instance.size;
+    // A mirrored leaf slides the other way: the same texels go, the rest
+    // stays at the far end.
+    let mirrored = instance.src.zw < vec2<f32>(0.0, 0.0);
+    let shift = select(vec2<f32>(0.0, 0.0), skip, mirrored);
+    skip = select(skip, vec2<f32>(0.0, 0.0), mirrored);
+    let local = instance.offset + (shift + corner * extent) * instance.size;
     let c = cos(instance.rotation);
     let s = sin(instance.rotation);
     // Clockwise on screen in Y-down axes.
@@ -114,15 +151,24 @@ fn vs_main(@builtin(vertex_index) index: u32, instance: Instance) -> VertexOut {
     var out: VertexOut;
     out.position = world_to_clip(world);
     out.uv = (instance.src.xy + (skip + corner * extent) * instance.src.zw) / dims;
-    var color = instance.color;
+    var color = sub_shaded(instance.color, instance.sub);
+    if (instance.body > 0.5) {
+        let shade = clamp(bodies[u32(instance.body) - 1u].shade, 0.0, 1.0);
+        color = vec4<f32>(color.rgb * (1.0 - shade), color.a);
+    }
     if (instance.light > 0.5) {
-        // The light sprite drawn on the item: colour x b, not animated
-        // (light-component.md §9.4).
-        color = color * brightness[u32(instance.light) - 1u].y;
+        // The light sprite drawn on the item: only the alpha x b, not
+        // animated (light-component.md §9.4).
+        let now = lights[u32(instance.light) - 1u];
+        let a = select(now.color.a, color.a, color.a >= 0.0);
+        color = vec4<f32>(now.color.rgb, a * now.factor.y);
     } else if (instance.light < -0.5) {
-        // In the light map: colour x b, alpha x a (§9.3).
-        let f = brightness[u32(-instance.light) - 1u];
-        color = vec4<f32>(color.rgb * f.y, color.a * f.x);
+        // In the light map: the light's powered colour, its alpha or the
+        // sprite's own x a (§9.3). A light without power is off.
+        let now = lights[u32(-instance.light) - 1u];
+        let c = powered(now);
+        let a = select(c.a, color.a, color.a >= 0.0);
+        color = vec4<f32>(c.rgb, select(0.0, a * now.factor.x, now.factor.y > 0.0));
     }
     out.color = color;
     return out;
@@ -184,7 +230,7 @@ fn vs_wall(@builtin(vertex_index) index: u32, instance: WallInstance) -> WallOut
     // Drawn with its submarine; sections are looked up where it was built.
     out.position = world_to_clip(world + sub_offset(instance.sub));
     out.uv = (instance.src.xy + corner * instance.src.zw) / dims;
-    out.color = instance.color;
+    out.color = sub_shaded(instance.color, instance.sub);
     out.world = world;
     out.wall = instance.wall;
     return out;

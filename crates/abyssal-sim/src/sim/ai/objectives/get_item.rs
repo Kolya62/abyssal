@@ -13,7 +13,7 @@
 //!
 //! Simplified: the search examines every candidate in one tick (no
 //! per-tick batches and no path-checked candidate list), there is no
-//! spawning, stealing rules, whole stacks or prefab `BotPriority`.
+//! spawning, stealing rules or whole stacks.
 
 use bevy_ecs::prelude::{Entity, World};
 
@@ -30,7 +30,7 @@ const NOT_FOUND_DELAY: f32 = 5.0;
 const MIN_CLOSE_ENOUGH: f32 = 100.0;
 
 /// Item priority functions of the callers.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub enum ItemPriority {
     /// None (1).
     #[default]
@@ -43,12 +43,49 @@ pub enum ItemPriority {
         /// The real-world depth at the bot (m).
         depth: f32,
     },
+    /// A better weapon in a fight (`ai-objectives.md` §10.6 step 4).
+    Weapon {
+        /// The enemy.
+        enemy: Entity,
+        /// The combat mode.
+        mode: super::combat::Mode,
+        /// The weapon it has.
+        than: Option<Entity>,
+        /// Farther ones are out of the question (px).
+        range: f32,
+    },
+    /// Supplies for a machine (`ai-objectives.md` §13): not out of another
+    /// machine of the same kind, rather what is in it already.
+    Fetch {
+        /// The machine's container.
+        container: Entity,
+    },
+    /// Medicines by what they are worth (`ai-objectives.md` §8.3).
+    Medicine(std::sync::Arc<Vec<(String, f32)>>),
+    /// The best weapon lying about (`ai-objectives.md` §14, find weapon).
+    Arms,
 }
 
 impl ItemPriority {
-    fn value(self, world: &World, item: Entity) -> f32 {
+    fn value(&self, cx: &Cx<'_>, item: Entity) -> f32 {
+        let world = &*cx.world;
         match self {
             Self::None => 1.0,
+            Self::Fetch { container } => fetch_value(world, item, *container),
+            Self::Medicine(worth) => items::identifier(world, item)
+                .and_then(|i| worth.iter().find(|(k, _)| k.eq_ignore_ascii_case(&i)))
+                .map_or(0.0, |(_, v)| *v),
+            Self::Arms => crate::sim::ai::arms::Arm::of(world, item)
+                .iter()
+                .filter(|a| !a.is_empty(world))
+                .map(|a| a.def.priority / 100.0)
+                .fold(0.0, f32::max),
+            Self::Weapon {
+                enemy,
+                mode,
+                than,
+                range,
+            } => weapon_value(cx, item, *enemy, *mode, *than, *range),
             Self::Suit {
                 more_protection,
                 depth,
@@ -57,10 +94,10 @@ impl ItemPriority {
                     world,
                     item,
                     crate::sim::ai::gear::GearKind::Suit,
-                    depth,
+                    *depth,
                 ) {
                     1000.0
-                } else if more_protection {
+                } else if *more_protection {
                     0.0
                 } else {
                     1.0
@@ -100,6 +137,23 @@ pub struct GetItem {
     pub allow_stealing: bool,
     /// Put the item into this container once held.
     pub contain_into: Option<Entity>,
+    /// Items in containers of these kinds stay there.
+    pub ignored_containers: Vec<String>,
+    /// The rest of the stack comes too.
+    pub whole_stack: bool,
+    /// This many are needed.
+    pub count: usize,
+    /// Worn when it can be, else anywhere in the inventory.
+    pub wear_if_possible: bool,
+    /// Says when it cannot be had (the current order's own search).
+    pub speak: bool,
+    /// Items the bot already carries do not count.
+    pub new_items_only: bool,
+    /// Gives up this close (px) to this character.
+    pub give_up_near: Option<(Entity, f32)>,
+    /// Nothing found: a new item appears in the inventory (outpost
+    /// dwellers, `ai-objectives.md` §12).
+    pub spawn_if_missing: bool,
     /// The chosen item.
     pub target: Option<Entity>,
     /// Ignored items (abandoned go-tos).
@@ -108,6 +162,8 @@ pub struct GetItem {
     pub done: bool,
     not_found: f32,
     goto: Option<u64>,
+    /// The go-to leads to the container.
+    bringing: bool,
 }
 
 impl GetItem {
@@ -126,11 +182,20 @@ impl GetItem {
             remove_existing: false,
             allow_stealing: false,
             contain_into: None,
+            ignored_containers: Vec::new(),
+            whole_stack: false,
+            count: 1,
+            wear_if_possible: false,
+            speak: false,
+            new_items_only: false,
+            give_up_near: None,
+            spawn_if_missing: false,
             target: None,
             ignored: Vec::new(),
             done: false,
             not_found: NOT_FOUND_DELAY,
             goto: None,
+            bringing: false,
         }
     }
 
@@ -163,6 +228,11 @@ impl GetItem {
             return s == item;
         }
         self.tags.iter().any(|t| items::matches(world, item, t))
+            && !self
+                .tags
+                .iter()
+                .filter_map(|t| t.strip_prefix('!'))
+                .any(|t| items::matches(world, item, t))
             && world
                 .get::<ItemCondition>(item)
                 .is_none_or(|c| c.value >= self.min_condition)
@@ -225,6 +295,10 @@ impl GetItem {
                 .and_then(|s| items::id_of(world, i).and_then(|id| s.container_of(id)))
                 .and_then(|c| items::entity_of(world, c));
             if let Some(c) = direct {
+                if items::identifier(world, c).is_some_and(|i| self.ignored_containers.contains(&i))
+                {
+                    continue;
+                }
                 if items::has_tag(world, c, "donttakeitems")
                     || (!self.allow_stealing
                         && items::has_tag(world, c, "donttakeitemsunlessemergency"))
@@ -247,15 +321,22 @@ impl GetItem {
             let Some(p) = items::world_pos(world, root) else {
                 continue;
             };
-            let mut q = self.item_priority.value(world, i);
+            let mut q = items::bot_priority(world, i) * self.item_priority.value(cx, i);
             if q <= 0.0 {
                 continue;
             }
-            q *= distance_factor(cx.body.world, p, 0.0, 5.0, 10000.0, 1.0);
-            if root != i {
-                // Nested in a container.
-                q *= 1.0;
+            if root != i
+                && let Some(c) = direct.filter(|&c| c != root)
+            {
+                // Inside something that is itself in a container: rather
+                // not out of a tool, unless it is one of the same kind.
+                let same = self.contain_into.is_some_and(|t| {
+                    let kind = items::identifier(world, t);
+                    kind.is_some() && kind == items::identifier(world, c)
+                });
+                q = if same { 0.95 } else { q * 0.1 };
             }
+            q *= distance_factor(cx.body.world, p, 0.0, 5.0, 10000.0, 1.0);
             q *= world
                 .get::<ItemCondition>(i)
                 .map_or(1.0, |c| if c.max > 0.0 { c.value / c.max } else { 0.0 });
@@ -269,11 +350,40 @@ impl GetItem {
         best.map(|(_, i)| i)
     }
 
+    /// A new item of the first kind with one of the wanted tags, in the
+    /// bot's inventory (Abyssal: the original prefers the kind shops have
+    /// most of; for oxygen that is the first one too).
+    fn spawn(&self, cx: &mut Cx<'_>) -> Option<Entity> {
+        let defs = &cx
+            .world
+            .get_resource::<crate::sim::inventory::InventoryDefs>()?
+            .0;
+        let wanted = |d: &abyssal_content::prefabs::inventory::InventoryDef| {
+            self.tags.iter().any(|t| {
+                d.identifier.eq_ignore_ascii_case(t)
+                    || d.tags.iter().any(|x| x.eq_ignore_ascii_case(t))
+            })
+        };
+        let prefab = defs.iter().position(wanted)?;
+        let (sub, at, me) = (cx.body.sub, cx.body.world, cx.me());
+        let item = crate::sim::weapons::spawn::create_item(cx.world, prefab, sub, at)?;
+        if !put_any(cx.world, me, item) {
+            tracing::debug!("a spawned item did not fit into the bot's inventory");
+        }
+        Some(item)
+    }
+
     /// Act (§11.1).
     pub fn act(&mut self, o: &mut Objective, cx: &mut Cx<'_>) {
         let me = cx.me();
         // 1. Inventory first.
-        if self.target.is_none() || self.specific.is_none() {
+        if let Some((who, near)) = self.give_up_near
+            && crate::sim::ai::conduct::distance(cx.world, me, who) < near
+        {
+            o.abandon = true;
+            return;
+        }
+        if !self.new_items_only && (self.target.is_none() || self.specific.is_none()) {
             let own = items::inventory_items(cx.world, me)
                 .into_iter()
                 .find(|&i| self.matches(cx.world, i));
@@ -301,9 +411,17 @@ impl GetItem {
         }
         if self.target.is_none() {
             self.target = self.search(cx);
+            if self.target.is_none() && self.spawn_if_missing {
+                match self.spawn(cx) {
+                    Some(i) => self.finish(o, cx, i),
+                    None => o.abandon = true,
+                }
+                return;
+            }
             if self.target.is_none() {
                 self.not_found -= cx.dt;
                 if self.not_found <= 0.0 {
+                    self.say_missing(cx);
                     o.abandon = true;
                 }
                 return;
@@ -333,14 +451,25 @@ impl GetItem {
         if can_reach(cx.world, me, root) || can_reach(cx.world, me, target) {
             cx.brain.steering.reset();
             items::remember_origin(cx.world, target);
+            let rest = if self.whole_stack && self.contain_into.is_none() {
+                stack_of(cx.world, target)
+            } else {
+                Vec::new()
+            };
             let ok = if self.wear {
                 self.wear_item(cx, target)
             } else if self.equip {
                 items::take_and_equip(cx.world, me, target, false)
             } else {
-                put_any(cx.world, me, target)
+                (self.wear_if_possible && wearable(cx.world, target) && self.wear_item(cx, target))
+                    || put_any(cx.world, me, target)
             };
             if ok {
+                for r in rest {
+                    if !put_any(cx.world, me, r) {
+                        break;
+                    }
+                }
                 self.finish(o, cx, target);
             } else if self.specific.is_some() {
                 o.abandon = true;
@@ -368,7 +497,23 @@ impl GetItem {
         let me = cx.me();
         self.target = Some(item);
         if let Some(c) = self.contain_into {
+            // The container is somewhere else: bring it there first (§13).
+            let root = items::root_of(cx.world, c);
+            if root != me && !can_reach(cx.world, me, root) && !can_reach(cx.world, me, c) {
+                self.bring(o, cx, root);
+                return;
+            }
+            let rest = if self.whole_stack {
+                stack_of(cx.world, item)
+            } else {
+                Vec::new()
+            };
             if contain(cx.world, me, c, item, self.remove_existing) {
+                for r in rest {
+                    if !items::contain(cx.world, me, c, r) {
+                        break;
+                    }
+                }
                 self.done = true;
                 o.completed = true;
             } else {
@@ -388,8 +533,51 @@ impl GetItem {
             o.abandon = true;
             return;
         }
+        if self.wear_if_possible && wearable(cx.world, item) {
+            self.wear_item(cx, item);
+        }
+        if self.count > 1 && self.carried(cx) < self.count {
+            // One more.
+            self.target = None;
+            self.not_found = NOT_FOUND_DELAY;
+            return;
+        }
         self.done = true;
         o.completed = true;
+    }
+
+    /// How many fitting items the bot carries.
+    fn carried(&self, cx: &Cx<'_>) -> usize {
+        items::inventory_items(cx.world, cx.me())
+            .into_iter()
+            .filter(|&i| self.matches(cx.world, i))
+            .count()
+    }
+
+    /// Nothing found: says so when this is the order's own search.
+    fn say_missing(&self, cx: &mut Cx<'_>) {
+        if !self.speak || !cx.on_player_team() || cx.orders.current_order.is_none() {
+            return;
+        }
+        cx.say("dialogcannotfinditem", &[], 0.0, 20.0);
+    }
+
+    /// Walks to the container with the item.
+    fn bring(&mut self, o: &mut Objective, cx: &mut Cx<'_>, to: Entity) {
+        let uid = cx.uid();
+        let allow_gear = self.allow_gear;
+        self.bringing = true;
+        o.try_add(&mut self.goto, || {
+            let ce = GoTo::item_close_enough(cx.world, to, 0.0);
+            let mut g = GoTo::new(GoToTarget::Entity(to), ce);
+            g.end_filter = EndFilter::NearItem(to);
+            g.cannot_reach = Some("DialogCannotReachTarget");
+            g.priority = Some(0.0);
+            if !allow_gear {
+                g.gear = GearRule::Skip;
+            }
+            Some(Objective::new(uid, "goto", Kind::GoTo(Box::new(g))))
+        });
     }
 
     /// Child callbacks: an abandoned go-to ignores the item and restarts
@@ -405,8 +593,9 @@ impl GetItem {
             return false;
         }
         self.goto = None;
+        let bringing = std::mem::take(&mut self.bringing);
         if !done {
-            if self.specific.is_some() {
+            if self.specific.is_some() || bringing {
                 o.abandon = true;
             } else if let Some(t) = self.target.take() {
                 self.ignored.push(t);
@@ -439,6 +628,24 @@ impl GetItem {
         }
         after.contains(&item)
     }
+}
+
+/// The item is worn on the body (a suit, a helmet), not held.
+fn wearable(world: &World, item: Entity) -> bool {
+    use abyssal_content::prefabs::inventory::slot;
+    world
+        .get::<crate::sim::ItemRef>(item)
+        .and_then(|r| {
+            world
+                .get_resource::<crate::sim::inventory::InventoryDefs>()?
+                .0
+                .get(r.prefab)
+        })
+        .is_some_and(|d| {
+            Inventories::equip_slots(d)
+                .iter()
+                .any(|&s| s != slot::ANY && s & (slot::RIGHT_HAND | slot::LEFT_HAND) == 0)
+        })
 }
 
 /// Puts a wearable into its worn slots, moving occupants of those slots to
@@ -516,6 +723,111 @@ pub(crate) fn contain(
     items::contain(world, character, container, item)
 }
 
+/// The other items of an item's stack.
+pub(crate) fn stack_of(world: &World, item: Entity) -> Vec<Entity> {
+    let Some((id, store)) = items::id_of(world, item).zip(world.get_resource::<Inventories>())
+    else {
+        return Vec::new();
+    };
+    let Some(inv) = store.parent(id).and_then(|p| store.get(p)) else {
+        return Vec::new();
+    };
+    inv.slots
+        .iter()
+        .find(|s| s.contains(&id))
+        .into_iter()
+        .flatten()
+        .filter(|i| **i != id)
+        .filter_map(|&i| items::entity_of(world, i))
+        .collect()
+}
+
+/// A new item of the kind `identifier` in the bot's inventory.
+pub(crate) fn spawn_in_inventory(cx: &mut Cx<'_>, identifier: &str) -> Option<Entity> {
+    let prefab = *cx
+        .world
+        .get_resource::<crate::sim::weapons::WeaponLibrary>()?
+        .by_identifier
+        .get(identifier)?;
+    let (sub, at, me) = (cx.body.sub, cx.body.world, cx.me());
+    let item = crate::sim::weapons::spawn::create_item(cx.world, prefab, sub, at)?;
+    put_any(cx.world, me, item);
+    Some(item)
+}
+
+/// Supplies out of a machine of the same kind are worth nothing; those the
+/// container holds already are preferred.
+fn fetch_value(world: &World, item: Entity, container: Entity) -> f32 {
+    let holder = world
+        .get_resource::<Inventories>()
+        .and_then(|s| s.container_of(items::id_of(world, item)?))
+        .and_then(|c| items::entity_of(world, c));
+    if holder.is_some_and(|h| {
+        super::operate::is_turret(world, h) || world.get::<crate::sim::ReactorState>(h).is_some()
+    }) {
+        return 0.0;
+    }
+    let kind = items::identifier(world, item);
+    let same = items::contained(world, container)
+        .into_iter()
+        .any(|i| items::identifier(world, i) == kind);
+    if same { 1.0 } else { 0.5 }
+}
+
+/// How much a weapon lying around is worth in a fight: its own priority,
+/// less toward the enemy and on the enemy's floor.
+fn weapon_value(
+    cx: &Cx<'_>,
+    item: Entity,
+    enemy: Entity,
+    mode: super::combat::Mode,
+    than: Option<Entity>,
+    range: f32,
+) -> f32 {
+    use crate::sim::ai::arms;
+    let world = &*cx.world;
+    if than
+        .is_some_and(|t| t == item || items::identifier(world, t) == items::identifier(world, item))
+    {
+        return 0.0;
+    }
+    let s = arms::Situation {
+        me: cx.me(),
+        enemy,
+        mode,
+        in_water: cx.body.in_water,
+        prefer_melee: false,
+        seek_ammo: true,
+        armed: than.is_some_and(|t| items::in_hands(world, cx.me(), t)),
+    };
+    let mut v = arms::Arm::of(world, item)
+        .first()
+        .map_or(0.0, |a| arms::priority(world, &s, a) / 100.0);
+    let (Some(at), Some(foe)) = (
+        items::world_pos(world, item),
+        items::world_pos(world, enemy),
+    ) else {
+        return 0.0;
+    };
+    let to = [at[0] - cx.body.world[0], at[1] - cx.body.world[1]];
+    let foe = [foe[0] - cx.body.world[0], foe[1] - cx.body.world[1]];
+    let floor = |y: f32| y.abs() > 100.0;
+    if range > 0.0 && range.is_finite() {
+        let dy = if floor(to[1]) { 2.0 * to[1] } else { 0.0 };
+        if to[0].hypot(dy) > range {
+            return 0.0;
+        }
+    }
+    if to[0].signum() == foe[0].signum() {
+        v *= 0.5;
+    }
+    let seen = super::item_hull(world, item).is_none_or(|h| cx.brain.visible.contains(&h));
+    if !seen && floor(to[1]) && floor(foe[1]) && to[1].signum() == foe[1].signum() {
+        v *= 0.75;
+    }
+    v
+}
+
 /// Puts an item anywhere in the character's inventory.
 pub(crate) fn put_any(world: &mut World, character: Entity, item: Entity) -> bool {
     let (Some(cid), Some(iid)) = (items::id_of(world, character), items::id_of(world, item)) else {
@@ -534,7 +846,12 @@ pub(crate) fn put_any(world: &mut World, character: Entity, item: Entity) -> boo
 /// `Picked` rules, an ID card) or, with `required`, `HasRequiredItems`
 /// (the locked-container check of §11.2). Items without a container
 /// component are accessible.
-fn container_access(world: &World, character: Entity, item: Entity, required: bool) -> bool {
+pub(crate) fn container_access(
+    world: &World,
+    character: Entity,
+    item: Entity,
+    required: bool,
+) -> bool {
     use abyssal_content::prefabs::interaction::ComponentRole;
     let Some(ii) = world.get::<crate::sim::interaction::ItemInteract>(item) else {
         return true;

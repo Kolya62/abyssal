@@ -147,6 +147,8 @@ pub struct OutpostNpc {
     pub faction: String,
     /// Idle behaviour.
     pub behavior: IdleBehavior,
+    /// The outpost modules it prefers while idle, lower case.
+    pub preferred_modules: Vec<String>,
     /// The current service type (`None` outside campaigns or after an
     /// event took it, §2.2).
     pub service: InteractionType,
@@ -165,6 +167,13 @@ pub struct OutpostNpc {
     pub speaker: bool,
     /// Identity hash of its info (killed-character records).
     pub identity_hash: i32,
+    /// Aim and weapon search values.
+    pub fight: crate::sim::ai::conduct::FightStats,
+    /// Items it never runs out of (`infinite`), identifiers.
+    pub endless: Vec<String>,
+    /// It lives in the outpost (else a mission brought it along): its death
+    /// is recorded at the location.
+    pub of_outpost: bool,
 }
 
 /// Abyssal switches for the quirks that hurt play (`npc-interactions.md`
@@ -259,6 +268,39 @@ pub struct NpcSpawn {
     pub allow_stealing: bool,
 }
 
+fn fight_stats(prefab: &HumanPrefab) -> crate::sim::ai::conduct::FightStats {
+    crate::sim::ai::conduct::FightStats {
+        aim_speed: prefab.aim_speed.max(0.01),
+        aim_accuracy: prefab.aim_accuracy.clamp(0.0, 1.0),
+        find_weapons_range: prefab.find_weapons_range,
+    }
+}
+
+fn endless_items(prefab: &HumanPrefab) -> Vec<String> {
+    fn walk(list: &[NpcItem], out: &mut Vec<String>) {
+        for i in list {
+            if i.infinite {
+                out.push(i.identifier.clone());
+            }
+            walk(&i.children, out);
+        }
+    }
+    let mut out = Vec::new();
+    for set in &prefab.item_sets {
+        walk(&set.items, &mut out);
+    }
+    out
+}
+
+fn preferred_modules(prefab: &HumanPrefab) -> Vec<String> {
+    prefab
+        .preferred_outpost_module_types
+        .iter()
+        .map(|t| t.trim().to_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
 fn behavior_of(b: NpcBehavior) -> IdleBehavior {
     match b {
         NpcBehavior::Passive => IdleBehavior::Passive,
@@ -343,7 +385,10 @@ pub fn in_hostile_faction(world: &World, e: Entity) -> bool {
     let Some(state) = world.get_resource::<NpcState>() else {
         return false;
     };
-    if !state.campaign || crate::sim::ai::conduct::ceasefire(world, e) {
+    if !state.campaign
+        || crate::sim::ai::conduct::ceasefire(world, e)
+        || crate::sim::ai::conduct::is_escorted(world, e)
+    {
         return false;
     }
     let own = world
@@ -376,10 +421,15 @@ pub fn has_human_ai(world: &World, e: Entity) -> bool {
             .is_some_and(|a| a.0.contains_key(&e))
 }
 
+/// A human who does not care how the crew stands with its faction (crews of
+/// submarine encounters, `missions.md` §7.9).
+#[derive(bevy_ecs::prelude::Component, Debug, Clone, Copy)]
+pub struct IgnoresFactionHostility;
+
 /// "Aggressive due to faction" (`ai-human.md` §6.8): in a hostile faction
-/// and not ignoring faction hostility (no NPC ignores it yet).
+/// and not ignoring faction hostility.
 pub fn aggressive_due_to_faction(world: &World, e: Entity) -> bool {
-    in_hostile_faction(world, e)
+    in_hostile_faction(world, e) && world.get::<IgnoresFactionHostility>(e).is_none()
 }
 
 /// A friendly outpost level (§6.1 step 10): an outpost level of a campaign
@@ -411,6 +461,47 @@ pub fn team1_outpost_level(world: &World) -> bool {
     world
         .get_resource::<NpcState>()
         .is_some_and(|s| s.outpost_level && s.team1_outpost)
+}
+
+/// The loaded level is an outpost of people who are not of the player team.
+pub fn outpost_of_others(world: &World) -> bool {
+    world
+        .get_resource::<NpcState>()
+        .is_some_and(|s| s.outpost_level && !s.team1_outpost)
+}
+
+/// The reputation with the outpost's faction; `None` without a campaign or
+/// faction.
+fn outpost_standing(world: &World) -> Option<&FactionReputation> {
+    let f = outpost_faction(world)?;
+    let state = world.get_resource::<NpcState>()?;
+    state
+        .factions
+        .iter()
+        .find(|r| r.identifier.eq_ignore_ascii_case(f))
+}
+
+/// The faction of a campaign's current location.
+pub fn outpost_faction(world: &World) -> Option<&str> {
+    let state = world.get_resource::<NpcState>().filter(|s| s.campaign)?;
+    state.outpost_faction.as_deref().filter(|f| !f.is_empty())
+}
+
+/// How well the outpost's faction thinks of the crew (0…1).
+pub fn outpost_opinion(world: &World) -> Option<f32> {
+    outpost_standing(world).map(FactionReputation::normalized)
+}
+
+/// The reputation's value.
+pub fn outpost_reputation(world: &World) -> Option<f32> {
+    outpost_standing(world).map(|r| r.value)
+}
+
+/// The character is talking to an outpost NPC.
+pub fn in_conversation(world: &World, e: Entity) -> bool {
+    world
+        .get_resource::<NpcState>()
+        .is_some_and(|s| s.waits.iter().any(|w| w.player == e))
 }
 
 /// "Custom interaction allowed" (§1.2).
@@ -454,7 +545,7 @@ pub fn interaction_available(world: &World, e: Entity) -> bool {
             Kind::Combat(_) | Kind::FindSafety(_) => true,
             Kind::Loop(l) => matches!(
                 l.kind,
-                LoopKind::Extinguish | LoopKind::FightIntruders | LoopKind::FixLeaks { .. }
+                LoopKind::Extinguish | LoopKind::FightIntruders { .. } | LoopKind::FixLeaks { .. }
             ),
             _ => false,
         })
@@ -715,20 +806,8 @@ impl Simulation {
                 }
             }
         }
-        // Step 4: items.
-        let sets: Vec<f32> = prefab.item_sets.iter().map(|s| s.commonness).collect();
-        let pick = {
-            let mut s = self.world_mut().resource_mut::<SyncedRng>();
-            weighted_index(&mut s.0, &sets)
-        };
-        let spawn_point = point.as_ref().map(|(p, _)| p.clone());
-        if let Some(k) = pick {
-            for item in &prefab.item_sets[k].items {
-                for _ in 0..item.amount.max(0) {
-                    self.create_npc_item(id, item, None, spawn_point.as_ref(), allow_stealing);
-                }
-            }
-        }
+        // Steps 4–5: items, AI and campaign interaction.
+        self.give_prefab_items(id, &prefab, point.as_ref().map(|(p, _)| p), allow_stealing);
         // Step 5: AI and campaign interaction.
         let kind = InteractionType::parse(&prefab.campaign_interaction_type);
         let behavior = behavior_of(prefab.behavior);
@@ -746,6 +825,7 @@ impl Simulation {
             store_identifiers: prefab.store_identifiers.clone(),
             faction: prefab.faction.clone(),
             behavior,
+            preferred_modules: preferred_modules(&prefab),
             service,
             merchant: if service == InteractionType::Store {
                 store_key(&prefab)
@@ -760,12 +840,78 @@ impl Simulation {
             stay_pending: kind != InteractionType::None && point.is_some(),
             speaker: false,
             identity_hash: hash,
+            fight: fight_stats(&prefab),
+            endless: endless_items(&prefab),
+            of_outpost: true,
         };
         self.world_mut().entity_mut(e).insert(npc);
         Ok(id)
     }
 
-    fn create_npc_item(
+    /// Gives a human the items of its prefab (`outpost-generation.md` §18.4
+    /// step 4): a weighted item set on the synced stream.
+    pub(crate) fn give_prefab_items(
+        &mut self,
+        id: EntityId,
+        prefab: &HumanPrefab,
+        point: Option<&SpawnPoint>,
+        allow_stealing: bool,
+    ) {
+        let sets: Vec<f32> = prefab.item_sets.iter().map(|s| s.commonness).collect();
+        let pick = {
+            let mut s = self.world_mut().resource_mut::<SyncedRng>();
+            weighted_index(&mut s.0, &sets)
+        };
+        if let Some(k) = pick {
+            for item in &prefab.item_sets[k].items {
+                for _ in 0..item.amount.max(0) {
+                    self.create_npc_item(id, item, None, point, allow_stealing);
+                }
+            }
+        }
+    }
+
+    /// The AI settings of a human prefab for a mission's human
+    /// (`missions.md` §6.3.1): behaviour, and the hull of its point to stay
+    /// in. It offers no campaign service.
+    pub(crate) fn init_prefab_human(
+        &mut self,
+        id: EntityId,
+        prefab: &HumanPrefab,
+        point: Option<&(SpawnPoint, [f32; 2])>,
+    ) {
+        let Some(e) = crate::sim::ai::items::entity_of(self.world(), id) else {
+            return;
+        };
+        let behavior = behavior_of(prefab.behavior);
+        let stay_hull = point
+            .filter(|_| behavior == IdleBehavior::StayInHull)
+            .and_then(|(_, at)| crate::sim::effects::target::hull_at(self.world(), *at));
+        let identity_hash = self
+            .character_info(id)
+            .map_or(0, CharacterInfo::identity_hash);
+        self.world_mut().entity_mut(e).insert(OutpostNpc {
+            prefab: prefab.identifier.clone(),
+            tags: prefab.tags.clone(),
+            store_identifiers: Vec::new(),
+            faction: prefab.faction.clone(),
+            behavior,
+            preferred_modules: preferred_modules(prefab),
+            service: InteractionType::None,
+            merchant: String::new(),
+            health_window_disabled: false,
+            stay_hull,
+            stay: None,
+            stay_pending: false,
+            speaker: false,
+            identity_hash,
+            fight: fight_stats(prefab),
+            endless: endless_items(prefab),
+            of_outpost: false,
+        });
+    }
+
+    pub(crate) fn create_npc_item(
         &mut self,
         character: EntityId,
         item: &NpcItem,
@@ -792,8 +938,7 @@ impl Simulation {
             .get::<crate::sim::characters::Ragdoll>(c)
             .and_then(|r| r.sub);
         let at = position(self.world(), c).unwrap_or([0.0; 2]);
-        let Some(e) = crate::sim::weapons::spawn::create_item(self.world_mut(), prefab, sub, at)
-        else {
+        let Some(e) = crate::sim::supplies::create_synced(self.world_mut(), prefab, sub, at) else {
             return;
         };
         let Some(id) = crate::sim::ai::items::id_of(self.world(), e) else {
@@ -858,6 +1003,21 @@ impl Simulation {
             s.outpost_faction = outpost_faction;
             s.factions = factions;
         }
+    }
+
+    /// Nothing solid stands between two characters or items (level walls do
+    /// not count, `npc-interactions.md` §6.6).
+    pub fn clear_line_between(&self, viewer: EntityId, target: EntityId) -> bool {
+        use super::ai::{conduct, items, rays};
+        let world = self.world();
+        let place = |id: EntityId| {
+            let e = items::entity_of(world, id)?;
+            Some((conduct::position(world, e)?, conduct::sub_of(world, e)))
+        };
+        let (Some(a), Some(b)) = (place(viewer), place(target)) else {
+            return false;
+        };
+        a.1 == b.1 && rays::clear(world, a, b, Some(target))
     }
 
     /// The loaded outpost belongs to the player team (`ai-human.md`
@@ -966,7 +1126,7 @@ impl Simulation {
         let mut q = world.query::<(Entity, &OutpostNpc, &Character)>();
         let mut found: Vec<(Entity, i32)> = q
             .iter(world)
-            .filter(|(_, _, c)| c.removed || !c.alive)
+            .filter(|(_, n, c)| n.of_outpost && (c.removed || !c.alive))
             .map(|(e, n, _)| (e, n.identity_hash))
             .collect();
         found.sort_unstable();

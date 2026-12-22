@@ -1318,6 +1318,9 @@ deterioration hooks, EMP (§11), talents (multipliers are 1), saving and network
 (§3.5 rows 3, 6, 7), the round-ending skip, and the distributor-order parity fixture of
 §15.8.
 
+Added 2026-12-22 (parity audit P9, P13): the fire chance of an overvoltage follows the round's
+event intensity (`PowerNet::intensity`), and a broken distributor ignores `set_supply_ratio`.
+
 Assumptions (Abyssal choices where the spec is silent):
 
 1. Powered components are exactly the element names of §2.2 (`Powered`,

@@ -2068,3 +2068,265 @@ fn leak_under_the_ballast_ladder_is_fixed_and_the_bot_gets_out() {
         sim.ai_debug(mechanic)
     );
 }
+
+/// A bot ordered to steer walks to the nav terminal and sets the ordered
+/// destination (`ai-objectives.md` §5.4, `engine-steering.md` §9.5, §12).
+/// The navigation options need a level that connects two locations.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn ordered_pilot_sets_the_destination() {
+    use abyssal_sim::sim::level::LevelRoute;
+    use abyssal_sim::sim::{Destination, SteeringState};
+    let (mut sim, crew) = humpback(true);
+    let captain = crew[0];
+    let pilot = member(&sim, &crew, "mechanic");
+    let terminal = {
+        let world = sim.world();
+        world
+            .resource::<EntityOrder>()
+            .items
+            .iter()
+            .find(|&&e| world.get::<SteeringState>(e).is_some())
+            .and_then(|&e| world.get::<GameId>(e).map(|g| g.0))
+            .expect("nav terminal")
+    };
+    let prefab = sim.order_prefabs().get("steer").cloned().expect("steer");
+    let mut order = Order::new(prefab);
+    order.option = "navigatetodestination".to_owned();
+    order.giver = Some(captain);
+    order.target = OrderTarget::Entity(terminal);
+    assert!(
+        !sim.set_character_order(pilot, order, true),
+        "no level connects two locations"
+    );
+    sim.set_level_route(LevelRoute {
+        start_exit: [-10_000.0, 0.0],
+        end_exit: [10_000.0, 0.0],
+        connection: true,
+    });
+    for (option, wanted) in [
+        ("navigatetodestination", Destination::LevelEnd),
+        ("navigateback", Destination::LevelStart),
+        ("maintainposition", Destination::Maintain),
+    ] {
+        give(&mut sim, pilot, captain, "steer", option, Some(terminal));
+        let mut reached = None;
+        for t in 0..60 * 60 {
+            sim.tick();
+            let s = sim.steering(terminal).expect("steering");
+            if s.autopilot() && s.destination() == wanted && s.user.is_some() {
+                reached = Some(t);
+                break;
+            }
+        }
+        eprintln!("{option}: after {reached:?} ticks");
+        assert!(reached.is_some(), "{option}");
+        let s = sim.steering(terminal).expect("steering");
+        assert_eq!(s.position.is_some(), wanted == Destination::Maintain);
+    }
+}
+
+/// The time of a tick with a full crew at work and monsters inside and
+/// around the submarine. Prints the numbers; a build with optimisation keeps
+/// far below the 16.7 ms a tick has.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR); run with --release"]
+fn a_full_crew_and_monsters_keep_the_pace() {
+    let (mut sim, crew, chars) = humpback_full(true, 5);
+    let o = offset(&sim);
+    let at = position(&sim, crew[0]);
+    for k in 0..6 {
+        let p = [o[0] + 300.0 * k as f32 - 900.0, o[1] - 1500.0];
+        sim.spawn_character(&chars, "crawler", p).expect("crawler");
+    }
+    for species in ["crawler", "mudraptor"] {
+        sim.spawn_character(&chars, species, at).expect("boarder");
+    }
+    let mut times = Vec::new();
+    for _ in 0..3600 {
+        let t = std::time::Instant::now();
+        sim.tick();
+        times.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    let mean = times.iter().sum::<f64>() / times.len() as f64;
+    times.sort_by(f64::total_cmp);
+    let (p50, p99) = (times[times.len() / 2], times[times.len() * 99 / 100]);
+    let max = times[times.len() - 1];
+    eprintln!("tick: mean {mean:.2} ms, median {p50:.2}, 99 % {p99:.2}, longest {max:.2}");
+    assert!(
+        cfg!(debug_assertions) || mean < 8.0,
+        "{mean:.2} ms per tick"
+    );
+}
+
+/// Adds a bot with a job to the crew, where the captain stands, with the
+/// job's items and the ID card of a spawn point of that job.
+fn recruit(
+    sim: &mut Simulation,
+    crew: &[EntityId],
+    characters: &CharacterPrefabs,
+    name: &str,
+) -> EntityId {
+    let job = sim.crew_content().jobs.get(name).cloned().expect("job");
+    let mut info = sim.create_info(characters, "Human", Some((job, 0)), "Bo");
+    info.team = abyssal_content::jobs::Team::Team1;
+    let at = position(sim, crew[0]);
+    let id = sim.spawn_with_info(characters, info, at).expect("spawns");
+    let point = sim
+        .waypoints()
+        .iter()
+        .find(|p| {
+            p.job
+                .as_deref()
+                .is_some_and(|j| j.eq_ignore_ascii_case(name))
+        })
+        .cloned();
+    sim.initialize_crew_member(id, point.as_ref());
+    assert!(sim.add_to_crew(id));
+    id
+}
+
+/// `ai-objectives.md` §5.5 (audit A3): on Humpback the security officer mans
+/// the coilgun on top and hits a crawler above the submarine, loading the
+/// gun first if need be.
+#[test]
+#[ignore = "needs ABYSSAL_GAME_DIR"]
+fn a_gunner_hits_a_monster() {
+    let (mut sim, crew, characters) = humpback_full(true, 3);
+    let gunner = recruit(&mut sim, &crew, &characters, "securityofficer");
+    let turrets: Vec<(EntityId, [f32; 2])> = items_tagged(&sim, "turret")
+        .into_iter()
+        .filter(|(id, _)| sim.turret_state(*id).is_some())
+        .map(|(id, e)| {
+            (
+                id,
+                abyssal_sim::sim::weapons::item_world_position(sim.world(), e),
+            )
+        })
+        .collect();
+    // The highest one that turns.
+    let (turret, at) = turrets
+        .iter()
+        .filter(|(id, _)| {
+            sim.turret_state(*id)
+                .is_some_and(|t| t.limits[1] - t.limits[0] > 1.0)
+        })
+        .max_by(|a, b| a.1[1].total_cmp(&b.1[1]))
+        .copied()
+        .expect("a turret");
+    for _ in 0..60 {
+        sim.tick();
+    }
+    let prey = sim
+        .spawn_character(&characters, "Crawler", [at[0] + 300.0, at[1] + 1100.0])
+        .expect("crawler");
+    give(
+        &mut sim,
+        gunner,
+        crew[0],
+        "operateweapons",
+        "",
+        Some(turret),
+    );
+    let mut said = Vec::new();
+    let whole = sim.character_health(prey).expect("health").vitality_read();
+    let mut hit = None;
+    let mut shots = 0;
+    for t in 0..60 * 180 {
+        sim.tick();
+        said.extend(sim.take_ai_lines().into_iter().map(|l| l.identifier));
+        shots += sim
+            .take_weapon_events()
+            .iter()
+            .filter(|e| {
+                matches!(e, abyssal_sim::sim::weapons::WeaponEvent::Fired { item, .. }
+                    if *item == turret)
+            })
+            .count();
+        let left = sim
+            .character_health(prey)
+            .map_or(0.0, |h| h.vitality_read());
+        if left < whole - 5.0 {
+            hit = Some(t);
+            break;
+        }
+    }
+    eprintln!("{turret:?} at {at:?}: hit {hit:?} after {shots} shots; {said:?}");
+    assert!(hit.is_some(), "{}", sim.ai_debug(gunner));
+}
+
+/// `ai-objectives.md` §8 (A2): an unconscious engineer is found, treated
+/// with what the medical compartment holds and wakes up.
+#[test]
+#[ignore = "needs ABYSSAL_GAME_DIR"]
+fn a_doctor_brings_a_crew_member_back() {
+    let (mut sim, crew, characters) = humpback_full(true, 4);
+    let doctor = recruit(&mut sim, &crew, &characters, "medicaldoctor");
+    let patient = member(&sim, &crew, "engineer");
+    for _ in 0..120 {
+        sim.tick();
+    }
+    let kind = |s: &Simulation, k: &str| {
+        s.affliction_prefabs()
+            .and_then(|r| r.index(k))
+            .expect("affliction")
+    };
+    let wounds = [
+        ("lacerations", 150.0),
+        ("bleeding", 15.0),
+        ("gunshotwound", 80.0),
+    ];
+    for (k, strength) in wounds {
+        let p = kind(&sim, k);
+        sim.damage_character(
+            patient,
+            abyssal_sim::sim::characters::health::DamageTarget::Limb(0),
+            &[abyssal_sim::sim::characters::health::AttackAffliction::new(
+                p, strength,
+            )],
+            0.0,
+            1.0,
+            None,
+        );
+    }
+    sim.tick();
+    // Nobody has seen it: only an order makes the doctor look everywhere.
+    give(&mut sim, doctor, crew[0], "rescue", "", None);
+    let at_start = sim
+        .character_health(patient)
+        .expect("health")
+        .vitality_read();
+    let mut said = Vec::new();
+    let mut back = None;
+    let mut near = false;
+    for t in 0..60 * 240 {
+        sim.tick();
+        said.extend(sim.take_ai_lines().into_iter().map(|l| l.identifier));
+        let v = sim
+            .character_health(patient)
+            .expect("health")
+            .vitality_read();
+        if t % 600 == 0 {
+            eprintln!(
+                "{t}: vitality {v:.0}, doctor {:?} patient {:?}: {}",
+                position(&sim, doctor),
+                position(&sim, patient),
+                sim.ai_debug(doctor)
+            );
+        }
+        assert!(
+            sim.character_alive(patient),
+            "it died after {t} ticks: {said:?}"
+        );
+        let (d, p) = (position(&sim, doctor), position(&sim, patient));
+        near |= (d[0] - p[0]).hypot(d[1] - p[1]) < 150.0;
+        if v > 60.0 {
+            back = Some(t);
+            break;
+        }
+    }
+    eprintln!("from {at_start:.0}; back after {back:?}; {said:?}");
+    assert!(at_start < 0.0, "it was unconscious: {at_start}");
+    assert!(near, "the doctor was with it");
+    assert!(back.is_some(), "{}", sim.ai_debug(doctor));
+}

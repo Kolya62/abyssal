@@ -128,32 +128,7 @@ impl GenPhysics {
         allow_inside: bool,
         accept: &dyn Fn(u64) -> bool,
     ) -> Option<RayHit> {
-        let solver = self.scene.solver();
-        let custom = |s: &abyssal_physics::World, fx: abyssal_physics::FixtureHandle| -> bool {
-            s.fixture(fx)
-                .and_then(|f| s.body(f.body()))
-                .is_some_and(|b| accept(b.user_data))
-        };
-        let filter = PickFilter {
-            mask: Some(mask),
-            ignore_sensors: true,
-            ignored: &[],
-            custom: &custom,
-            allow_inside,
-        };
-        let (hit, _) = closest(
-            solver,
-            PVec2::new(from.x * 0.01, from.y * 0.01),
-            PVec2::new(to.x * 0.01, to.y * 0.01),
-            &filter,
-        );
-        let hit = hit?;
-        let user_data = solver.body(hit.body).map_or(0, |b| b.user_data);
-        Some(RayHit {
-            point: Vec2::new(hit.point.x * 100.0, hit.point.y * 100.0),
-            user_data,
-            body: hit.body,
-        })
+        pick_in(&self.scene, from, to, mask, allow_inside, accept)
     }
 
     /// True if a ray between two display points hits no Level or Wall
@@ -164,11 +139,115 @@ impl GenPhysics {
     }
 }
 
+/// See [`GenPhysics::pick`], in any scene.
+fn pick_in(
+    scene: &PhysicsScene,
+    from: Vec2,
+    to: Vec2,
+    mask: u32,
+    allow_inside: bool,
+    accept: &dyn Fn(u64) -> bool,
+) -> Option<RayHit> {
+    let solver = scene.solver();
+    let custom = |s: &abyssal_physics::World, fx: abyssal_physics::FixtureHandle| -> bool {
+        s.fixture(fx)
+            .and_then(|f| s.body(f.body()))
+            .is_some_and(|b| accept(b.user_data))
+    };
+    let filter = PickFilter {
+        mask: Some(mask),
+        ignore_sensors: true,
+        ignored: &[],
+        custom: &custom,
+        allow_inside,
+    };
+    let (hit, _) = closest(
+        solver,
+        PVec2::new(from.x * 0.01, from.y * 0.01),
+        PVec2::new(to.x * 0.01, to.y * 0.01),
+        &filter,
+    );
+    let hit = hit?;
+    let user_data = solver.body(hit.body).map_or(0, |b| b.user_data);
+    Some(RayHit {
+        point: Vec2::new(hit.point.x * 100.0, hit.point.y * 100.0),
+        user_data,
+        body: hit.body,
+    })
+}
+
 /// True for the user data of a level cell batch or barrier body.
 pub fn is_level_cell_body(user_data: u64) -> bool {
     user_data & TAG_MASK == LEVEL_CELL_TAG
         || user_data == TOP_BARRIER
         || user_data == BOTTOM_BARRIER
+}
+
+/// Not a level wall that can break (§16.5.2 step 3.3).
+fn lasting(level: &Level, user_data: u64) -> bool {
+    if user_data & TAG_MASK != abyssal_sim::level_bodies::LEVEL_WALL_TAG {
+        return true;
+    }
+    level
+        .extra_walls
+        .get((user_data & !TAG_MASK) as usize)
+        .is_none_or(|w| w.destructible.is_none())
+}
+
+/// The spawn position search's rays while the round runs: against the
+/// level only, or also against submarines and without breakable walls.
+pub fn ray_in_round(
+    sim: &abyssal_sim::Simulation,
+    level: &Level,
+    from: [f32; 2],
+    to: [f32; 2],
+    walls: bool,
+) -> Option<[f32; 2]> {
+    let mask = if walls {
+        category::LEVEL | category::WALL
+    } else {
+        category::LEVEL
+    };
+    pick_in(
+        sim.physics(),
+        Vec2::new(from[0], from[1]),
+        Vec2::new(to[0], to[1]),
+        mask,
+        walls,
+        &|ud| !walls || lasting(level, ud),
+    )
+    .map(|h| [h.point.x, h.point.y])
+}
+
+impl Level {
+    /// The cells as the spawn position search sees them.
+    pub fn spawn_cells(&self) -> Vec<LevelCell> {
+        let geo = &self.geometry;
+        self.grid
+            .all_cells()
+            .filter(|c| geo.cells[*c].cell_type != CellType::Removed)
+            .map(|c| {
+                let t = geo.cells[c].translation;
+                let edges = geo.cells[c]
+                    .edges
+                    .iter()
+                    .map(|e| {
+                        let e = &geo.edges[*e];
+                        ([e.p1.x + t.x, e.p1.y + t.y], [e.p2.x + t.x, e.p2.y + t.y])
+                    })
+                    .collect();
+                (geo.site_pos(c).x as f32 + t.x, edges)
+            })
+            .collect()
+    }
+
+    /// The areas of the ruins (left, bottom, width, height).
+    pub fn ruin_areas(&self) -> Vec<[i32; 4]> {
+        self.ruins
+            .iter()
+            .map(|r| [r.area.x, r.area.y, r.area.w, r.area.h])
+            .collect()
+    }
 }
 
 /// The spawn position search's view of the level (§16.5).
@@ -197,55 +276,22 @@ impl SpawnLevel for SpawnView<'_> {
     }
 
     fn ray_level_wall(&self, from: [f32; 2], to: [f32; 2]) -> Option<[f32; 2]> {
-        let level = self.level;
-        // Destructible level cells are ignored (§16.5.2 step 3.3).
-        let accept = |ud: u64| {
-            if ud & TAG_MASK == abyssal_sim::level_bodies::LEVEL_WALL_TAG {
-                let i = (ud & !TAG_MASK) as usize;
-                return level
-                    .extra_walls
-                    .get(i)
-                    .is_none_or(|w| w.destructible.is_none());
-            }
-            true
-        };
         self.physics
             .pick(
                 Vec2::new(from[0], from[1]),
                 Vec2::new(to[0], to[1]),
                 category::LEVEL | category::WALL,
                 true,
-                &accept,
+                &|ud| lasting(self.level, ud),
             )
             .map(|h| [h.point.x, h.point.y])
     }
 
     fn cells(&self) -> Vec<LevelCell> {
-        let geo = &self.level.geometry;
-        self.level
-            .grid
-            .all_cells()
-            .filter(|c| geo.cells[*c].cell_type != CellType::Removed)
-            .map(|c| {
-                let t = geo.cells[c].translation;
-                let edges = geo.cells[c]
-                    .edges
-                    .iter()
-                    .map(|e| {
-                        let e = &geo.edges[*e];
-                        ([e.p1.x + t.x, e.p1.y + t.y], [e.p2.x + t.x, e.p2.y + t.y])
-                    })
-                    .collect();
-                (geo.site_pos(c).x as f32 + t.x, edges)
-            })
-            .collect()
+        self.level.spawn_cells()
     }
 
     fn ruins(&self) -> Vec<[i32; 4]> {
-        self.level
-            .ruins
-            .iter()
-            .map(|r| [r.area.x, r.area.y, r.area.w, r.area.h])
-            .collect()
+        self.level.ruin_areas()
     }
 }

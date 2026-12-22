@@ -294,6 +294,20 @@ impl Mixer {
         }
     }
 
+    /// Fades out all buffered voices but the UI's (streams are music and
+    /// video).
+    pub fn fade_out_world(&mut self) {
+        let world: Vec<VoiceId> = self
+            .voices
+            .iter()
+            .filter(|v| v.category != Category::Ui && !matches!(v.source, VoiceSource::Stream(_)))
+            .map(|v| v.id)
+            .collect();
+        for id in world {
+            self.fade_out(id);
+        }
+    }
+
     /// Places the listener (`world-audio.md` §3.1).
     pub fn set_listener_position(&mut self, listener: Listener) {
         if listener.position.iter().all(|c| c.is_finite()) && listener.z.is_finite() {
@@ -663,6 +677,17 @@ mod tests {
         m.fade(VoiceId(1), 0.0, 0.1, true);
         m.mix(&mut out);
         assert!(!m.is_playing(VoiceId(1)));
+    }
+
+    /// A world that goes away takes its sounds along, not the UI's.
+    #[test]
+    fn the_world_fades_out_without_the_ui() {
+        let mut m = Mixer::new(1000, 1, 8);
+        play(&mut m, 1, &tone(1000, 1, 10, 0.5), Category::Default, true);
+        play(&mut m, 2, &tone(1000, 1, 10, 0.5), Category::Ui, true);
+        m.fade_out_world();
+        m.mix(&mut vec![0.0; 200]);
+        assert!(!m.is_playing(VoiceId(1)) && m.is_playing(VoiceId(2)));
     }
 
     #[test]

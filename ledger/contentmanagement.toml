@@ -41,7 +41,9 @@ notes = "Generic prefab file: singular root `BallastFloraBehavior`, plural `Ball
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/BeaconStationFile.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-content/src/level_subs.rs"
+notes = "(spec: docs/specs/level-ruins-wrecks.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/CaveGenerationParametersFile.cs"
@@ -70,7 +72,9 @@ notes = "per-file digest rules (spec: docs/specs/content-packages.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/CorpsesFile.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-content/src/level_subs.rs"
+notes = "(spec: docs/specs/level-ruins-wrecks.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/DecalsFile.cs"
@@ -133,7 +137,9 @@ notes = "File structure (biomes, sets, override, clear). (spec: docs/specs/level
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/LevelObjectPrefabsFile.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-content/src/level_objects.rs"
+notes = "(spec: docs/specs/level-objects.md §2.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/LocationTypesFile.cs"
@@ -145,7 +151,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/MissionsFile.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-content/src/missions/mod.rs"
+source = "reference"
+notes = "(spec: missions.md §2.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/NPCConversationsFile.cs"
@@ -240,11 +249,13 @@ notes = "raw-byte digest (spec: docs/specs/content-packages.md) Sub file numeric
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/TalentTreesFile.cs"
-status = "todo"
+status = "implemented"
+notes = "Abyssal: abyssal-content/src/talents.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/TalentsFile.cs"
-status = "todo"
+status = "implemented"
+notes = "Abyssal: abyssal-content/src/talents.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/TextFile.cs"
@@ -270,11 +281,15 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/WreckAIConfigFile.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-content/src/level_subs.rs"
+notes = "(spec: docs/specs/level-ruins-wrecks.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/WreckFile.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-content/src/level_subs.rs"
+notes = "(spec: docs/specs/level-ruins-wrecks.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentPackage/ContentPackage.cs"

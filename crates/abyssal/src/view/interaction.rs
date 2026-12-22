@@ -35,6 +35,7 @@ pub struct InteractionKeys {
     grab: String,
     health: String,
     drop_item: String,
+    attack: String,
 }
 
 impl InteractionKeys {
@@ -51,6 +52,7 @@ impl InteractionKeys {
             grab: b("Grab"),
             health: b("Health"),
             drop_item: b("DropItem"),
+            attack: b("Attack"),
         }
     }
 
@@ -71,6 +73,7 @@ impl InteractionKeys {
             grab: key(&self.grab),
             health: key(&self.health),
             drop_item: key(&self.drop_item),
+            attack: key(&self.attack),
             select_deselect_same: same(&self.select, &self.deselect),
             select_like_shoot: same(&self.select, &self.shoot),
             use_like_shoot: same(&self.use_key, &self.shoot),

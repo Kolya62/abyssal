@@ -65,6 +65,8 @@ searching items "on the player and allowed subs" (`store.md`); which NPC opens w
 - **Crew characters**: the session's crew characters (players and bots).
 - **Affiliated**: the location's faction has a positive player affiliation (faction spec,
   `tab-menu.md` §7).
+- **Allows swapping** (item property, saved): when the file does not say, true, except in a
+  player submarine, where only items tagged `turret` allow it (added 2026-12-22).
 - **Has swappable items** (category c): some item of the main sub (including connected subs)
   is swappable (not hidden, allows swapping, has swappable data), carries one of c's item
   tags, and either its own prefab is available for swapping at the current location (§4.3
@@ -727,6 +729,31 @@ else `itemswillbetransferred` or `itemswontbetransferred` by the flag, a space,
 - While a different sub is pending, upgrades and swaps are refused (S6) and the upgrade NPC
   refuses to open its tab (index S1).
 
+### 8.9 Moving to the new submarine (added 2026-12-22)
+
+Carried out by the save (S6) when another submarine is pending. Without item transfer only the
+current submarine and the owned list change. With it:
+
+1. **What moves**: every item of the main sub and of the player subs docked to it that is
+   interactable for the player, not hidden, has a pickable component, is not attached to a
+   wall, is no wire with a connection, is no door, is not marked `donttransferbetweensubs`,
+   is not (at any depth) inside a circuit box or a planter, and is not carried by a character
+   or held by a non-interactable or hidden container. An item inside another moving item stays
+   inside it; one inside a container that stays leaves it.
+2. The old submarine is written without them and marked `noitems`.
+3. The new submarine is loaded. Receiving hull: that of its first cargo waypoint, else its
+   first dry hull; none → a warning, and the items are lost from both files (Abyssal: the new
+   submarine is left as it was and an error is logged).
+4. Crates (tag `crate`) are placed at cargo positions of that hull (`initial-supplies.md`
+   §5.3) first; they can take the items that follow.
+5. Every other item goes into the first container (item list order) of the new submarine that
+   is interactable, unbroken, not inside anything, has room, and that the item's **primary**
+   preferred containers name, with the condition range of that entry met, `allowtransfershere`
+   not false, and, with `transferonlyonepercontainer`, none of its kind inside. None → a crate
+   as for store deliveries (`store.md` §5.6), reused or new; no crate → loose at the cargo
+   position.
+6. The new submarine is written with them, `noitems` false.
+
 ## 9. Saving
 
 - Pending upgrades: `upgrademanager` (`save-format.md` §5.13); purchased levels: metadata
@@ -819,6 +846,31 @@ talent `ShipyardBuyMultiplier` 0.1: trunc(18000 × 0.9) = 16200.
   the upgrade NPC and look whether a module list is shown at once.
 - **U9** Category and module name order uses the display-name comparison of the language;
   check in Russian that the order follows the Russian names (expected: yes).
+
+## Implementation status (Abyssal, 2026-12-22)
+
+Implemented: §1–§8 with the exceptions below, §8.9, §9, §10.
+
+- Rules: `crates/abyssal-world/src/services/refit/` (`mod.rs` levels, prices, materials, repairs, what
+  happens at a round start; `swaps.rs` exchanges; `document.rs` their marks and the exchange in the
+  submarine's document), `services/shipyard.rs` (offer, price, purchase, switch, crush depth, moving
+  the items), `abyssal-sim/src/sim/supplies/transfer.rs` (stowing them),
+  `sim/repair/service.rs` (paid repairs).
+- Screens: `crates/abyssal-ui/src/screens/upgrade_store/`, `shipyard/`; client:
+  `crates/abyssal/src/view/services/upgrades.rs`, `shipyard.rs`.
+
+- Tests: `cargo test -p abyssal-world --lib services`, `cargo test -p abyssal-ui --lib screens::`;
+  install (`cargo test -p abyssal --bin abyssal services::tests -- --ignored --nocapture`): what was
+  ordered is there after departure and after loading, the crew moves to a new submarine, texts fit in
+  three languages at two sizes, and the mineral scanner (`enablemineralscanner`) is sold for scouts
+  and transports and refused for attack submarines and those without a class.
+
+Abyssal's own choices: names and prices shrink or are cut with "…" instead of overflowing; the
+schematic stands beside the detail list; the submarine's walls and rooms are drawn from its records.
+
+Not done: replacing lost shuttles is always disabled, because Abyssal never leaves a shuttle behind
+(`submarine-format.md` §3.7 `location` is not evaluated); the price stats of talents (read as 0);
+the full-screen submarine preview (§8.4); the accent colours of content packages; plugin hooks.
 
 ## Ledger notes (applied 2026-12-21)
 

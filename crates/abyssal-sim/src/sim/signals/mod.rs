@@ -19,6 +19,7 @@
 
 mod api;
 pub mod generic;
+pub(crate) mod interface_effects;
 pub mod logic;
 pub mod panels;
 pub mod sensors;

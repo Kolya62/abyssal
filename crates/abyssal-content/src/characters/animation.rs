@@ -44,6 +44,14 @@ impl AnimationType {
             .map_or("NotDefined", |(n, _)| n)
     }
 
+    /// A type by name (letter case ignored).
+    pub fn parse_name(name: &str) -> Option<Self> {
+        Self::NAMES
+            .iter()
+            .find(|(n, t)| *t != Self::NotDefined && n.eq_ignore_ascii_case(name.trim()))
+            .map(|(_, t)| *t)
+    }
+
     /// Walk, Run or Crouch.
     pub fn is_grounded(self) -> bool {
         matches!(self, Self::Walk | Self::Run | Self::Crouch)

@@ -33,13 +33,15 @@ use bevy_ecs::prelude::Resource;
 
 use crate::EntityId;
 
-pub use container::{ActiveEffect, ContainedEntry, ContainerState, EffectKind, SlotRule};
+pub use container::{
+    ActiveEffect, ContainedEntry, ContainerState, EffectKind, SlotRule, prefab_fits_slot,
+};
 pub use ecs::{
     CharacterInventorySnapshot, ContainedPose, ContainedPoses, ContainerSnapshot, EcsFacts,
     InventoryDefs, InventoryHooks, InventorySnapshot, Placement, Placements, SlotSnapshot,
     TakeAmount, build, flush_events, refresh_positions, update_container,
 };
-pub(crate) use ecs::{item_loaded_spawns, with_world_inventories};
+pub(crate) use ecs::{create_character_inventory, item_loaded_spawns, with_world_inventories};
 pub use player::{QuickAction, QuickContext, QuickFlags, QuickOutcome, SlotDropOutcome};
 
 /// The inventory snapshot of a world (empty without inventories).
@@ -228,6 +230,16 @@ pub trait Facts {
     }
     /// The character still has an intact limb of this type (§6.3).
     fn has_intact_limb(&self, _character: EntityId, _limb: &str) -> bool {
+        false
+    }
+    /// What talents add to the stacks of a character's inventory for an
+    /// item, or make of the extra size inside an item (`base`, §3.2).
+    fn extra_stack(&self, _owner: Owner, _def: &InventoryDef, base: i32) -> i32 {
+        base
+    }
+    /// Nothing is put into the item by combining (`item-containers.md` §5.3
+    /// step 4): genes, planters that do not stand anywhere.
+    fn refuses_combining(&self, _item: EntityId) -> bool {
         false
     }
     /// The character has character info (§3.2).
@@ -507,13 +519,16 @@ impl Inventories {
         let Some(list) = self.by_owner.remove(&item) else {
             return;
         };
+        self.char_invs.retain(|i| !list.contains(i));
         for inv in list {
             if let Some(i) = self.invs.get_mut(inv.0 as usize) {
                 for s in &mut i.slots {
                     s.clear();
                 }
-                if let Owner::Item { item: owner, .. } = &mut i.owner {
-                    *owner = EntityId::NULL;
+                match &mut i.owner {
+                    Owner::Item { item: owner, .. } | Owner::Character(owner) => {
+                        *owner = EntityId::NULL;
+                    }
                 }
             }
         }
@@ -633,7 +648,7 @@ impl Inventories {
     /// Max stack size of a prefab in an inventory (§3.2).
     pub fn max_stack(&self, f: &dyn Facts, def: &InventoryDef, inv: InvId) -> i32 {
         let i = self.inv(inv);
-        let extra = i.extra_stack_size;
+        let extra = f.extra_stack(i.owner, def, i.extra_stack_size);
         let base = match i.owner {
             Owner::Character(_) if def.max_stack_size_character > 0 => def.max_stack_size_character,
             Owner::Item { item, .. } if f.def(item).is_some_and(InventoryDef::is_carried) => {

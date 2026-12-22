@@ -18,13 +18,17 @@ use abyssal_sim::{EntityId, Simulation};
 use abyssal_ui::hud::character::HudCamera;
 use abyssal_ui::hud::character::paint;
 use abyssal_ui::hud::inventory::HudTexts;
-use abyssal_ui::{Color, Rect, Ui, UiDrawList};
+use abyssal_ui::{Color, DrawCmd, Rect, Ui, UiDrawList};
 
 /// Matches original behaviour: the visibility list is refreshed every
 /// 0.5 s and the debug wiring stays on 0.5 s after the last update
 /// (`character-hud.md` §13.6).
 const UPDATE_INTERVAL: f32 = 0.5;
 const DEBUG_WIRING_KEEP: f32 = 0.5;
+// Matches original behaviour: the thermal overlay's pulse, and how far the
+// spots stray from the limbs (px) (§13.6).
+const HEAT_COLOR: [f32; 2] = [0.5, 0.05];
+const HEAT_STRAY: f32 = 100.0;
 
 /// `<StatusHUD>` data (`character-hud.md` §13.6).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -113,6 +117,12 @@ pub struct StatusHud {
     infos: Vec<(f32, f32, HealthInfo)>,
     /// Debug wiring stays on for this long (s).
     debug_wiring_left: f32,
+    /// Thermal vision: range, colour, whether the dead show.
+    thermal: Vec<(f32, [u8; 4], bool)>,
+    /// Unpaused time (s), for the pulse and the noise.
+    time: f32,
+    /// The glowing spots: world position, size (px) and colour.
+    heat: Vec<([f32; 2], f32, [u8; 4])>,
 }
 
 /// What the text lines are built from.
@@ -158,6 +168,8 @@ impl StatusHud {
         self.debug_wiring_left = (self.debug_wiring_left - dt).max(0.0);
         self.overlays.clear();
         self.infos.clear();
+        self.thermal.clear();
+        self.time = (self.time + dt) % 10_000.0;
         let sim = inputs.sim;
         let Some(c) = inputs.controlled else {
             self.active.clear();
@@ -198,6 +210,19 @@ impl StatusHud {
                 });
             }
         }
+        // Afflictions that see heat (§8.2).
+        for (a, _) in sim.character_health(c).iter().flat_map(|h| h.afflictions()) {
+            if let Some(p) = inputs.afflictions.prefabs.get(a.prefab)
+                && let Some(e) = p.effect_at(a.strength).and_then(|i| p.effects.get(i))
+                && e.screen.thermal_overlay_range > 0.0
+            {
+                self.thermal.push((
+                    e.screen.thermal_overlay_range,
+                    e.screen.thermal_overlay_color,
+                    false,
+                ));
+            }
+        }
         let reference = me.collider.position;
         for a in &mut self.active {
             if a.def.debug_wiring {
@@ -224,6 +249,10 @@ impl StatusHud {
             }
             if a.def.overlay[3] > 0 {
                 self.overlays.push(a.def.overlay);
+            }
+            if a.def.thermal {
+                let view = (a.def.range, a.def.overlay, a.def.show_dead);
+                self.thermal.push(view);
             }
             if !a.def.show_texts {
                 continue;
@@ -257,6 +286,60 @@ impl StatusHud {
         }
     }
 
+    /// Finds the warm limbs around the controlled character this frame:
+    /// `at` gives a character's and a limb's drawn position.
+    pub fn sense_heat(
+        &mut self,
+        sim: &Simulation,
+        me: EntityId,
+        characters: &[CharacterSnapshot],
+        visible: &dyn Fn(&str) -> bool,
+        at: &dyn Fn(&abyssal_sim::sim::characters::BodySnapshot) -> [f32; 2],
+    ) {
+        self.heat.clear();
+        if self.thermal.is_empty() {
+            return;
+        }
+        let Some(eye) = characters.iter().find(|s| s.id == me) else {
+            return;
+        };
+        let eye = at(&eye.collider);
+        let noise = abyssal_core::perlin::noise_map();
+        for s in characters
+            .iter()
+            .filter(|s| s.id != me && !s.simple_physics && visible(&s.species))
+        {
+            let p = at(&s.collider);
+            let far = (p[0] - eye[0]).hypot(p[1] - eye[1]);
+            let Some((_, color, _)) = self
+                .thermal
+                .iter()
+                .find(|(range, _, dead)| far <= *range && (s.alive || *dead))
+            else {
+                continue;
+            };
+            for (limb, size) in sim.heat_spots(s.id) {
+                let Some(l) = s.limbs.iter().find(|l| l.index == limb) else {
+                    continue;
+                };
+                let t = self.time + limb as f32 + f32::from(s.id.0);
+                let n = [
+                    noise.sample(t * 0.01, t * 0.02),
+                    noise.sample(t * 0.01, t * 0.008),
+                ];
+                let p = at(&l.body);
+                self.heat.push((
+                    [
+                        p[0] + (n[0] - 0.5) * HEAT_STRAY,
+                        p[1] - (n[1] - 0.5) * HEAT_STRAY,
+                    ],
+                    size[0].max(size[1]) * (n[0] * 0.5 + 2.0),
+                    *color,
+                ));
+            }
+        }
+    }
+
     /// Drops the characters hidden from `eye` by walls (the line-of-sight
     /// check of the visibility refresh).
     pub fn hide_occluded(&mut self, blocked: &dyn Fn([f32; 2]) -> bool) {
@@ -280,6 +363,7 @@ impl StatusHud {
                 paint::ui_sprite(ui, list, &glow, screen, color);
             }
         }
+        self.draw_heat(ui, list, camera);
         let mouse_world = [
             camera.position[0] + (mouse[0] - camera.screen[0] / 2.0) / camera.zoom,
             camera.position[1] - (mouse[1] - camera.screen[1] / 2.0) / camera.zoom,
@@ -301,6 +385,34 @@ impl StatusHud {
     }
 }
 
+impl StatusHud {
+    /// The warm spots, added to the picture.
+    fn draw_heat(&self, ui: &mut Ui, list: &mut UiDrawList, camera: &HudCamera) {
+        let Some(glow) = ui.resources().styles.sprite("UIThermalGlow").cloned() else {
+            return;
+        };
+        if self.heat.is_empty() {
+            return;
+        }
+        let k = HEAT_COLOR[0] + self.time.sin() * HEAT_COLOR[1];
+        list.cmds.push(DrawCmd::Additive(true));
+        for (p, size, c) in &self.heat {
+            let side = size * camera.zoom;
+            let x = (p[0] - camera.position[0]) * camera.zoom + camera.screen[0] / 2.0;
+            let y = (camera.position[1] - p[1]) * camera.zoom + camera.screen[1] / 2.0;
+            let rect = Rect {
+                x: (x - side / 2.0) as i32,
+                y: (y - side / 2.0) as i32,
+                w: side as i32,
+                h: side as i32,
+            };
+            let [r, g, b, a] = c.map(|v| (f32::from(v) * k) as u8);
+            paint::ui_sprite(ui, list, &glow, rect, Color::rgba(r, g, b, a));
+        }
+        list.cmds.push(DrawCmd::Additive(false));
+    }
+}
+
 /// The lines of one character (`character-hud.md` §13.6 texts).
 fn info_lines(inputs: &Inputs<'_>, s: &CharacterSnapshot, me: EntityId) -> Vec<InfoLine> {
     let [normal, red, green, orange] = inputs.colors;
@@ -309,7 +421,7 @@ fn info_lines(inputs: &Inputs<'_>, s: &CharacterSnapshot, me: EntityId) -> Vec<I
     let name = s
         .info
         .as_ref()
-        .map(|i| i.name.clone())
+        .map(|i| i.shown_name.clone())
         .unwrap_or_else(|| t(&format!("Character.{}", s.species)));
     let mut lines = vec![InfoLine {
         text: name,
@@ -327,9 +439,7 @@ fn info_lines(inputs: &Inputs<'_>, s: &CharacterSnapshot, me: EntityId) -> Vec<I
             let text = cause
                 .affliction
                 .and_then(|a| reg.prefabs.get(a))
-                .map(|p| p.cause_of_death_description.clone())
-                .filter(|d| !d.is_empty())
-                .map(|d| inputs.texts.text(&d).unwrap_or(d))
+                .and_then(|p| p.cause_of_death_text(&|k| inputs.texts.text(k)))
                 .unwrap_or_else(|| {
                     abyssal_ui::hud::machines::frame::label_value(
                         &t("CauseOfDeath"),

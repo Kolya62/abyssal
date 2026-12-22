@@ -80,6 +80,11 @@ impl<K: PartialEq, V> SlotMap<K, V> {
         self.free.clear();
     }
 
+    /// Entries in slot order, to change the values.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&K, &mut V)> {
+        self.slots.iter_mut().flatten().map(|(k, v)| (&*k, v))
+    }
+
     /// Entries in slot order.
     pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
         self.slots.iter().flatten().map(|(k, v)| (k, v))

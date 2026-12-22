@@ -21,6 +21,7 @@
 
 pub mod attach;
 pub mod place;
+pub(crate) mod pusher;
 #[cfg(test)]
 mod tests;
 
@@ -89,6 +90,13 @@ impl HeldPose {
         );
         self.position + rotate(local, self.angle)
     }
+}
+
+/// Where a held item is (world px) and points (rad): what its holder aims
+/// with.
+pub(crate) fn pointing(world: &World, holder: Entity, item: Entity) -> Option<([f32; 2], f32)> {
+    let p = pose(world, holder, item)?;
+    Some((to_world(world, p.space, p.position), p.aim_angle()))
 }
 
 /// Holding state of an item (`holdable.md` §3).
@@ -237,6 +245,7 @@ pub(crate) fn sync_holder(world: &mut World, e: Entity) {
             queue(world, holder, e, req);
         }
     } else {
+        pusher::remove(world, e);
         super::melee::end_hit(world, e);
         // A held melee body goes away with the hand.
         if let Some(b) = world.get::<Weapon>(e).and_then(|w| w.body)
@@ -424,9 +433,11 @@ pub fn aim_source_in(
     let mut h = c.height / 2.0;
     if rd.in_water {
         h += 0.4;
-    }
-    if rd.anim.crouching {
+    } else if rd.anim.crouching {
         h -= 0.15;
+        if rd.target_movement.x.abs() < 1e-4 {
+            h -= rd.anim.crouch_drop();
+        }
     }
     let a = b.angle();
     let up = Vec2::new(-a.sin(), a.cos());
@@ -649,6 +660,23 @@ fn holding_hand_anchor(world: &World, holder: Entity, item: Entity) -> Option<Ve
     Some(pull_point(physics.0.solver(), hand))
 }
 
+/// The first item of the right and the left hand slot.
+pub(crate) fn hand_items(world: &World, holder: Entity) -> [Option<Entity>; 2] {
+    let slots = || {
+        let store = world.get_resource::<Inventories>()?;
+        store.get(store.character_inventory(gid(world, holder)?)?)
+    };
+    let Some(i) = slots() else {
+        return [None; 2];
+    };
+    [slot::RIGHT_HAND, slot::LEFT_HAND].map(|t| {
+        (0..i.slots.len())
+            .find(|&k| i.slot_type(k) == Some(t))
+            .and_then(|k| i.slots[k].first().copied())
+            .and_then(|id| entity_of(world, id))
+    })
+}
+
 /// Is the item the first `RightHand` / `LeftHand` slot's item?
 pub(crate) fn hand_slots(world: &World, holder: Entity, item: Entity) -> (bool, bool) {
     let (Some(store), Some(hid), Some(iid)) = (
@@ -769,7 +797,26 @@ fn place_input(
         item_angle: world.get::<Weapon>(item).map_or(0.0, |w| w.hold.rotation),
         aimable: def.aimable,
         use_hand_rotation: def.use_hand_rotation_for_hold_angle,
+        wobble: aim_wobble(world, holder, rd, [in_right, in_left]),
     })
+}
+
+/// The aim wobble (rad, `holdable.md` §6.6): noise as strong as the damage
+/// of the holding hands and the wobble of what is worn on them.
+fn aim_wobble(world: &World, holder: Entity, rd: &Ragdoll, held: [bool; 2]) -> f32 {
+    let mut t = world
+        .get_resource::<crate::sim::TickCount>()
+        .map_or(0.0, |c| (c.0 as f64 * crate::sim::clock::STEP) as f32);
+    let mut strength = 0.0;
+    for (n, side, shift) in [(0, LimbType::RightHand, 5.0), (1, LimbType::LeftHand, 10.0)] {
+        if held[n] && rd.limb_of_type(side).is_some() {
+            strength += rd.anim.penalties.hand_damage[n]
+                + crate::sim::info::skills::limb_stat(world, holder, side, "aimwobble");
+            // The hands do not shake in step.
+            t += shift;
+        }
+    }
+    place::wobble(strength, t)
 }
 
 /// Moves the item's rect so effects at "This" happen at the item.
@@ -903,6 +950,13 @@ fn place_one(world: &mut World, ch: Entity, item: Entity, req: &HoldRequest) {
     }
     move_rect(world, item, pose);
     follow_swing_body(world, item, pose);
+    // 10. The body of a shield.
+    if def.blocks_players && def.can_push {
+        let able = world
+            .get::<Character>(ch)
+            .is_some_and(|c| c.alive && !c.incapacitated && c.stun_value() <= 0.0);
+        pusher::place(world, item, ch, pose, able);
+    }
     // 11. Hand IK.
     let (arm_k, hand_k) = world
         .get::<Ragdoll>(ch)
@@ -1071,6 +1125,9 @@ pub struct WornItemSnapshot {
     pub prefab: usize,
     /// Type flags of the first non-`Any` slot holding it.
     pub slot: u32,
+    /// Type flags of all the slots holding it: which of its wearables are
+    /// on ([`abyssal_content::prefabs::ItemPrefab::worn_parts`]).
+    pub slots: u32,
 }
 
 /// The held items of a character in held order (right hand first).
@@ -1146,7 +1203,12 @@ pub(crate) fn worn_snapshot(world: &World, character: EntityId) -> Vec<WornItemS
         .filter_map(|(id, slot)| {
             let e = entity_of(world, id)?;
             let prefab = world.get::<crate::sim::ItemRef>(e)?.prefab;
-            Some(WornItemSnapshot { id, prefab, slot })
+            Some(WornItemSnapshot {
+                id,
+                prefab,
+                slot,
+                slots: store.slots_holding(character, id),
+            })
         })
         .collect()
 }

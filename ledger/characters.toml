@@ -27,7 +27,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Characters/AI/Wreck/WreckAI.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal/src/view/end_scene.rs"
+source = "reference"
+notes = "Colour fade of a dead Thalamus. (spec: docs/specs/level-ruins-wrecks.md §5.5) Abyssal 2026-12-22: drawn through Loose::shades and ItemViews::set_shades."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Characters/AICharacter.cs"
@@ -37,7 +40,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaClient/ClientSource/Characters/Animation/Ragdoll.cs"
 status = "studying"
 source = "reference"
-notes = "Client network correction, impact sounds, splash (wave is shared), draw order. (spec: docs/specs/ragdoll.md §5, §7.3, §8.3)"
+notes = "Client network correction, impact sounds, splash (wave is shared), draw order. (spec: docs/specs/ragdoll.md §5, §7.3, §8.3) Depth offset on ladders and in machines (character-rendering.md §4.3, view/characters/places.rs)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Characters/Attack.cs"
@@ -80,15 +83,15 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Characters/Health/AfflictionPsychosis.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Fake fires: max 10, interval lerp(240,30,strength/100), random hull of the sub at mid-height, max size 500; fake floods extinguish fake fires 50/s. (spec: docs/specs/fire.md §11, §6.2) Client hallucinations: sounds, floods, fires, invisible characters, fake broken items. (spec: docs/specs/afflictions.md §7.3)"
+notes = "Fake fires: max 10, interval lerp(240,30,strength/100), random hull of the sub at mid-height, max size 500; fake floods extinguish fake fires 50/s. (spec: docs/specs/fire.md §11, §6.2) Client hallucinations: sounds, floods, fires, invisible characters, fake broken items. (spec: docs/specs/afflictions.md §7.3) Abyssal: sim/psychosis.rs, called by the view for the controlled character."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Characters/Health/CharacterHealth.cs"
 status = "studying"
 source = "reference"
-notes = "Network read, blood particles, oxygen sounds, tints and overlays; health window UI not covered. (spec: docs/specs/character-health.md §8.3, §9.3, §16.3; docs/specs/afflictions.md §6) Abyssal: health screen effects implemented (character-hud.md §8; view/screen_effects.rs, render screen_fx.rs); heartbeat and drowning sounds. Locked HUD: see also turret-hud.md §2. Abyssal: CPR button and treatment entry points (health window drop, recommended treatments)."
+notes = "Network read, blood particles, oxygen sounds, tints and overlays; health window UI not covered. (spec: docs/specs/character-health.md §8.3, §9.3, §16.3; docs/specs/afflictions.md §6) Abyssal: health screen effects implemented (character-hud.md §8; view/screen_effects.rs, render screen_fx.rs); heartbeat and drowning sounds. Locked HUD: see also turret-hud.md §2. Abyssal: CPR button and treatment entry points (health window drop, recommended treatments). Abyssal 2026-12-22: prosthesis tick box and panel. (spec: docs/specs/prosthetics.md §6)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Characters/Health/DamageModifier.cs"
@@ -114,7 +117,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaClient/ClientSource/Characters/Limb.cs"
 status = "studying"
 source = "reference"
-notes = "Wet timer and drips, draw-position refresh; visual. (spec: docs/specs/ragdoll.md §3.3, §11) Character editor hooks: water forces by animation, rebuild/reset, damage-modifier overlay, disabled controls while Ctrl, follow cursor, auto move. (spec: docs/specs/character-editor/01-screen.md §3, 02-ragdoll-editing.md §3.5)"
+notes = "Wet timer and drips, draw-position refresh; visual. (spec: docs/specs/ragdoll.md §3.3, §11) Character editor hooks: water forces by animation, rebuild/reset, damage-modifier overlay, disabled controls while Ctrl, follow cursor, auto move. (spec: docs/specs/character-editor/01-screen.md §3, 02-ragdoll-editing.md §3.5) 2026-12-22: limb lights and their map (spec: docs/specs/character-rendering.md §7; view/characters/limb_lights.rs). 2026-12-22: damage sound type with the armour modifier (LimbSound, view/audio/weapons.rs). (spec: docs/specs/world-audio.md §8.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Characters/Character.cs"
@@ -157,7 +160,7 @@ notes = "Abyssal: §4.1-§4.7 writers (sim/ai/targets.rs: characters, hulls, son
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/EnemyAIController.cs"
 status = "implemented"
 source = "reference"
-notes = "Abyssal: partial (ai-enemy.md): states, perception, targeting, walls/gaps, attacks, latch use, reactions; not done: triggers, pets, patrol, circle, ranged."
+notes = "Abyssal: partial (ai-enemy.md): states, perception, targeting, walls/gaps, attacks, latch use, reactions;  2026-12-22 (audits S2, A8): ranged attacks, leap impulse and landing, avoidance, blocked approach, limp drop, affliction tags, rock, docked subs, outposts. Circling, patrol, shelter poses, held weapons, allowed zone (2026-12-22): tests/enemy_ai.rs, enemy_ai_install.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/HumanAIController.cs"
@@ -174,13 +177,13 @@ status = "todo"
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/IndoorsSteeringManager.cs"
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/ai/"
-notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections). 2026-12-21: indoor wander remembers the ray-hit bodies every 1 s and measures to them every update (ai-pathfinding.md §7.6). 2026-12-22: door check asks access (HasAccess, Picked rules only) with the button filter before pressing; no access → path unreachable (ai-pathfinding.md §7.3)."
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections). 2026-12-21: indoor wander remembers the ray-hit bodies every 1 s and measures to them every update (ai-pathfinding.md §7.6). 2026-12-22: door check asks access (HasAccess, Picked rules only) with the button filter before pressing; no access → path unreachable (ai-pathfinding.md §7.3). 2026-12-22 (audit S2): button side and motion sensors, breakable doors, skip-ahead, leaving stairs, closing rules, next room when wandering."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/LatchOntoAI.cs"
 status = "implemented"
 source = "reference"
-notes = "Abyssal: sub walls and characters; no level walls, events or freeze. Abyssal: drag term of attached characters (physics.md §6.4, ai-enemy.md §15.8)."
+notes = "Abyssal: sub walls and characters; level walls and freeze (2026-12-22), test an_idle_creature_clings_to_the_rock; no events. Abyssal: drag term of attached characters (physics.md §6.4, ai-enemy.md §15.8)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/MentalStateManager.cs"
@@ -188,9 +191,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/NPCConversation.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-content/src/conversations.rs, crates/abyssal-sim/src/sim/crew/chatter.rs"
 source = "reference"
-notes = "Chatter flags `CampaignNPC.<type>`, `OutpostNPC`. (spec: docs/specs/npc-interactions.md §6.5; chatter itself: docs/specs/ai-human.md §17.2)"
+notes = "Random conversations and the welcome of outpost NPCs. Not yet: `InRadiation`, the husk exception. (spec: docs/specs/ai-human.md §17.2, docs/specs/npc-interactions.md §6.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjective.cs"
@@ -200,25 +204,37 @@ notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-path
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveChargeBatteries.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/objectives/loops.rs, crates/abyssal-sim/src/sim/ai/objectives/operate.rs"
+source = "reference"
+notes = "(spec: docs/specs/ai-objectives.md §7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveCheckStolenItems.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/objectives/watch.rs"
+source = "reference"
+notes = "(spec: docs/specs/ai-objectives.md §17.6)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveCleanupItem.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/objectives/stowing.rs"
+source = "reference"
+notes = "(spec: docs/specs/ai-objectives.md §17.3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveCleanupItems.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/objectives/loops.rs, crates/abyssal-sim/src/sim/ai/objectives/stowing.rs"
+source = "reference"
+notes = "(spec: docs/specs/ai-objectives.md §17.3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveCombat.cs"
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/ai/"
-notes = "Abyssal: partially implemented in crates/abyssal-sim/src/sim/ai/ (see the ai specs' status sections). 2026-12-22: Arrest mode (stunner preferred, hold fire + warnings, arrest step with confiscation and handcuffs), abort condition/callback, §10.4 abandonment and outpost cool-down (ai-objectives.md §10)."
+notes = "Abyssal: partially implemented in crates/abyssal-sim/src/sim/ai/ (see the ai specs' status sections). 2026-12-22: Arrest mode (stunner preferred, hold fire + warnings, arrest step with confiscation and handcuffs), abort condition/callback, §10.4 abandonment and outpost cool-down (ai-objectives.md §10). 2026-12-22 (audit A7): weapon priorities, loading, fetching rounds and weapons, accuracy, friendly fire, backing off, retreat to a safe hull (sim/ai/arms.rs, objectives/combat.rs); not done: root-level arrest approach."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveContainItem.cs"
@@ -228,19 +244,31 @@ notes = "Abyssal: partially implemented in crates/abyssal-sim/src/sim/ai/ (see t
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveDeconstructItem.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/objectives/scrapping.rs"
+source = "reference"
+notes = "(spec: docs/specs/ai-objectives.md §17.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveDeconstructItems.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/objectives/loops.rs, crates/abyssal-sim/src/sim/ai/objectives/scrapping.rs"
+source = "reference"
+notes = "(spec: docs/specs/ai-objectives.md §17.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveEscapeHandcuffs.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/objectives/escape.rs"
+source = "reference"
+notes = "Whether the held cuffs are interactable is not tested. (spec: ai-objectives.md §16) Test: bots.rs prisoners_escape_unwatched."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveExploreOutside.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/objectives/trip.rs"
+source = "reference"
+notes = "Missions that forbid trips are not asked. No test yet. (spec: docs/specs/ai-objectives.md §17.7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveExtinguishFire.cs"
@@ -269,17 +297,20 @@ notes = "Abyssal: §12 incl. tank step, suit priority, depth-failure memory, lin
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveFindSafety.cs"
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/ai/"
-notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections). Abyssal: §14.2 gear priorities and 89 floor, §14.3 gear step with retries and lethal gate, best-hull search stepping to none (objectives/safety.rs); friendly-NPC and outside branches, return not yet. 2026-12-21: Abyssal deviation AiTweaks::crew_seeks_safe_hull (on by default): crew bots inside use the best-hull path rules and walk to the safe hull (ai-human.md §14.4)."
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections). Abyssal: §14.2 gear priorities and 89 floor, §14.3 gear step with retries and lethal gate, best-hull search stepping to none (objectives/safety.rs); friendly-NPC and outside branches since 2026-12-22 (audit S2). 2026-12-21: Abyssal deviation AiTweaks::crew_seeks_safe_hull (on by default): crew bots inside use the best-hull path rules and walk to the safe hull (ai-human.md §14.4)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveFindThieves.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/objectives/watch.rs"
+source = "reference"
+notes = "(spec: docs/specs/ai-objectives.md §17.6)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveFixLeak.cs"
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/ai/"
-notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections)."
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections). Deviation: 10 px more reach for a climber at the end of its path (docs/specs/ai-objectives.md §2.2)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveFixLeaks.cs"
@@ -289,27 +320,36 @@ notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-path
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveGardening.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/objectives/gardening.rs"
+source = "reference"
+notes = "Watering, fertilizing and pulling out dead plants; the original neither sows nor harvests. (spec: docs/specs/ai-objectives.md §17.8) Abyssal (2026-12-22): sim/ai/objectives/gardening.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveGardeningSpecificPlant.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/objectives/gardening.rs"
+source = "reference"
+notes = "Watering, fertilizing and pulling out dead plants; the original neither sows nor harvests. (spec: docs/specs/ai-objectives.md §17.8) Abyssal (2026-12-22): sim/ai/objectives/gardening.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveGetItem.cs"
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/ai/"
-notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections). Abyssal: wear (slot occupants re-equipped), condition level, item priority, dangerous pressure, remove-empty/existing; move-item form in objectives/diving.rs. 2026-12-22: item/container access (ID cards, locked containers), donttakeitems on the direct container, illegitimate items skipped for player-team bots (ai-objectives.md §11.1-§11.2)."
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections). Abyssal: wear (slot occupants re-equipped), condition level, item priority, dangerous pressure, remove-empty/existing; move-item form in objectives/diving.rs. 2026-12-22: item/container access (ID cards, locked containers), donttakeitems on the direct container, illegitimate items skipped for player-team bots (ai-objectives.md §11.1-§11.2). 2026-12-22: weapon priority in a fight, whole stack, spawning missing items for NPCs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveGetItems.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/objectives/prepare.rs"
+source = "reference"
+notes = "(spec: docs/specs/ai-objectives.md §14)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveGoTo.cs"
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/ai/"
-notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections). Abyssal: §15.2 step 9 diving gear incl. mimic and retry (goto.rs); scooters and holes not yet. 2026-12-21: 'inside the target hull with a finished path' only for hull targets, dirty flag ignored (ai-human.md §15.2 step 12, §15.3)."
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections). Abyssal: §15.2 step 9 diving gear incl. mimic and retry (goto.rs); scooters, powered suits and holes in objectives/swim.rs (2026-12-22, audit S2), with follow distances and sight. 2026-12-21: 'inside the target hull with a finished path' only for hull targets, dirty flag ignored (ai-human.md §15.2 step 12, §15.3)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveIdle.cs"
@@ -319,15 +359,24 @@ notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-path
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveInspectNoises.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/objectives/watch.rs"
+source = "reference"
+notes = "(spec: docs/specs/ai-objectives.md §15)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveLoadItem.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/objectives/loading.rs"
+source = "reference"
+notes = "Tag conditions of status effects count (2026-12-22). (spec: docs/specs/ai-objectives.md §17.4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveLoadItems.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/objectives/loops.rs, crates/abyssal-sim/src/sim/ai/objectives/loading.rs"
+source = "reference"
+notes = "(spec: docs/specs/ai-objectives.md §17.4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveLoop.cs"
@@ -343,7 +392,10 @@ notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-path
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveMoveItem.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/objectives/carry.rs"
+source = "reference"
+notes = "(spec: docs/specs/ai-objectives.md §13)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveOperateItem.cs"
@@ -353,7 +405,10 @@ notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-path
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectivePrepare.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/objectives/prepare.rs"
+source = "reference"
+notes = "(spec: docs/specs/ai-objectives.md §14)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectivePumpWater.cs"
@@ -375,15 +430,24 @@ notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-path
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveRescue.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/objectives/rescue.rs, crates/abyssal-sim/src/sim/characters/health/treatment.rs"
+source = "reference"
+notes = "(spec: docs/specs/ai-objectives.md §8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveRescueAll.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/ai/objectives/loops.rs, crates/abyssal-sim/src/sim/ai/objectives/rescue.rs"
+source = "reference"
+notes = "(spec: docs/specs/ai-objectives.md §8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveReturn.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-sim/src/sim/ai/objectives/go_back.rs"
+notes = "Return to the own submarine (spec: docs/specs/ai-human.md §16)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Order.cs"
@@ -396,53 +460,73 @@ notes = "Abyssal: order instances, list rules, dismissals, priority (ai-human.md
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/PathFinder.cs"
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/ai/"
-notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections). Abyssal (2026-12-21): level waypoints (sub-less, outpost rings in the outpost's frame), entrance links and obstructed connections join the character path finder's graph (ai/graph.rs); §8.2 obstacle check and level-waypoint node filter not yet."
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections). Abyssal (2026-12-21): level waypoints (sub-less, outpost rings in the outpost's frame), entrance links and obstructed connections join the character path finder's graph (ai/graph.rs); 2026-12-22 (audit S2): docking links and obstruction, cave nodes, open floor gaps, §8.2 filter."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/PetBehavior.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Needs, playing, eating, products, eggs, owner, moods, saving. (spec: docs/specs/pets.md) Abyssal: sim/pets.rs, sim/ai/enemy/eating.rs, abyssal-world campaign/creatures.rs; network messages not yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/ShipCommand/ShipCommandManager.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: docs/specs/ship-command.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/ShipCommand/ShipIssueWorker.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: docs/specs/ship-command.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/ShipCommand/ShipIssueWorkerFixLeaks.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: docs/specs/ship-command.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/ShipCommand/ShipIssueWorkerGlobal.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: docs/specs/ship-command.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/ShipCommand/ShipIssueWorkerItem.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: docs/specs/ship-command.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/ShipCommand/ShipIssueWorkerOperateWeapons.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: docs/specs/ship-command.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/ShipCommand/ShipIssueWorkerPowerUpReactor.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: docs/specs/ship-command.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/ShipCommand/ShipIssueWorkerRepairSystems.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: docs/specs/ship-command.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/ShipCommand/ShipIssueWorkerSteer.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "(spec: docs/specs/ship-command.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/SteeringManager.cs"
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/ai/"
-notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections)."
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections). 2026-12-22 (audit S2): obstacle avoidance (sim/ai/rays.rs), inverted controls."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/SteeringPath.cs"
@@ -454,15 +538,19 @@ notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-path
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/SwarmBehavior.cs"
 status = "implemented"
 source = "reference"
-notes = "Abyssal: implemented (sim/ai/enemy/swarm.rs)."
+notes = "Abyssal: implemented (sim/ai/enemy/swarm.rs). 2026-12-22: units in metres (audit N24)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Wreck/WreckAI.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/thalamus.rs"
+notes = "Creation in crates/abyssal-world/src/level/thalamus.rs, turrets in weapons/auto_turret.rs. (spec: docs/specs/level-ruins-wrecks.md §5) No network; colour fade not drawn."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Wreck/WreckAIConfig.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-content/src/level_subs.rs"
+notes = "(spec: docs/specs/level-ruins-wrecks.md §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AICharacter.cs"
@@ -481,25 +569,25 @@ notes = "Abyssal: speech queue implemented (chat.md)."
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Animation/AnimController.cs"
 status = "implemented"
 source = "reference"
-notes = "Shared state, param selection, moving-fast thresholds, speeds, use/hold item, hand IK, ladders, temporary swaps, constant torque. (spec: docs/specs/animation.md §3–§4, §7.2, §10, §12) Abyssal: implemented in sim/characters/anim.rs (animation.md status). Abyssal: stacked ladders per interaction.md §8.4 (animation.md §10 fixed). Abyssal: HoldItem queue and placement (holdable.md §6, weapons/hold/). Character editor hooks: water forces by animation, rebuild/reset, damage-modifier overlay, disabled controls while Ctrl, follow cursor, auto move. (spec: docs/specs/character-editor/01-screen.md §3, 02-ragdoll-editing.md §3.5)"
+notes = "Shared state, param selection, moving-fast thresholds, speeds, use/hold item, hand IK, ladders, temporary swaps, constant torque. (spec: docs/specs/animation.md §3–§4, §7.2, §10, §12) Abyssal: implemented in sim/characters/anim.rs (animation.md status). Abyssal: stacked ladders per interaction.md §8.4 (animation.md §10 fixed). Abyssal: HoldItem queue and placement (holdable.md §6, weapons/hold/). Character editor hooks: water forces by animation, rebuild/reset, damage-modifier overlay, disabled controls while Ctrl, follow cursor, auto move. (spec: docs/specs/character-editor/01-screen.md §3, 02-ragdoll-editing.md §3.5) 2026-12-22 (audit S2): aiming flag, aim wobble, secondary limb types and submarine velocity on ladders."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Animation/FishAnimController.cs"
 status = "implemented"
 source = "reference"
-notes = "Fish update order, sine swim, walking monsters, flip/mirror state machine, death wiggle, eating. (spec: docs/specs/animation.md §16–§17) Abyssal: implemented in sim/characters/fish.rs except eating and dragging. Character editor: joint reset from params, editor crouch/forced type, test pose. (spec: docs/specs/character-editor/02-ragdoll-editing.md §6, 03-animation-editing.md §1)"
+notes = "Fish update order, sine swim, walking monsters, flip/mirror state machine, death wiggle, eating. (spec: docs/specs/animation.md §16–§17) Abyssal: implemented in sim/characters/fish.rs ; eating and dragging in drag.rs. 2026-12-22 (audit S2): legs that only mirror, gliding mirror, unwrapped angles, no turn while holding. Character editor: joint reset from params, editor crouch/forced type, test pose. (spec: docs/specs/character-editor/02-ragdoll-editing.md §6, 03-animation-editing.md §1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Animation/HumanoidAnimController.cs"
 status = "implemented"
 source = "reference"
-notes = "CPR oxygen, damage and revive chance. (spec: docs/specs/character-health.md §11.3) Humanoid update order, walk cycle, standing, swim, foot IK, falling prone, CPR, dragging, flip. (spec: docs/specs/animation.md §5–§11, §14–§15) Abyssal: implemented in sim/characters/humanoid.rs, ladder.rs; CPR, dragging, item holding not yet. Abyssal: UpdateUseItem (§12.1) implemented in sim/characters/use_item.rs (repair fix animation). Abyssal: drag step and CPR implemented (cpr-and-dragging.md; sim/characters/drag.rs, cpr.rs). Character editor: joint reset from params, editor crouch/forced type, test pose. (spec: docs/specs/character-editor/02-ragdoll-editing.md §6, 03-animation-editing.md §1)"
+notes = "CPR oxygen, damage and revive chance. (spec: docs/specs/character-health.md §11.3) Humanoid update order, walk cycle, standing, swim, foot IK, falling prone, CPR, dragging, flip. (spec: docs/specs/animation.md §5–§11, §14–§15) Abyssal: implemented in sim/characters/humanoid.rs, ladder.rs; CPR, dragging, item holding not yet. Abyssal: UpdateUseItem (§12.1) implemented in sim/characters/use_item.rs (repair fix animation). Abyssal: drag step and CPR implemented (cpr-and-dragging.md; sim/characters/drag.rs, cpr.rs). Character editor: joint reset from params, editor crouch/forced type, test pose. (spec: docs/specs/character-editor/02-ragdoll-editing.md §6, 03-animation-editing.md §1) 2026-12-22 (audit S2): surface through open gaps, aiming in water, own parameter sets during the swim lock, flip of arms and crouched legs, limping steps."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Animation/Ragdoll.cs"
 status = "implemented"
 source = "reference"
-notes = "Physics summary only: frozen collider damping, limb collision handler, Teleport between hidden and world space. Animation later. (spec: docs/specs/physics.md §3.7, §6.2, §6.5) Building (colliders, limbs, joints, rest pose), categories, update order, hull detection and teleports, floor ray, levitation, water surface, flow forces, collisions and impacts, severing, simple physics, frozen, placement. (spec: docs/specs/ragdoll.md §2, §4–§12) Abyssal: implemented in crates/abyssal-sim/src/sim/characters/ (ragdoll.md status); network, latching, knockback, rebuilds not yet. Abyssal: severance attempt implemented (characters/sever.rs, ragdoll.md §9.5). Abyssal: pull joints kept while held (cpr-and-dragging §3, ragdoll §9.2). Character editor hooks: water forces by animation, rebuild/reset, damage-modifier overlay, disabled controls while Ctrl, follow cursor, auto move. (spec: docs/specs/character-editor/01-screen.md §3, 02-ragdoll-editing.md §3.5)"
+notes = "Physics summary only: frozen collider damping, limb collision handler, Teleport between hidden and world space. Animation later. (spec: docs/specs/physics.md §3.7, §6.2, §6.5) Building (colliders, limbs, joints, rest pose), categories, update order, hull detection and teleports, floor ray, levitation, water surface, flow forces, collisions and impacts, severing, simple physics, frozen, placement. (spec: docs/specs/ragdoll.md §2, §4–§12) Abyssal: implemented in crates/abyssal-sim/src/sim/characters/ (ragdoll.md status); network, latching, knockback, rebuilds not yet. Abyssal: severance attempt implemented (characters/sever.rs, ragdoll.md §9.5). Abyssal: pull joints kept while held (cpr-and-dragging §3, ragdoll §9.2). Character editor hooks: water forces by animation, rebuild/reset, damage-modifier overlay, disabled controls while Ctrl, follow cursor, auto move. (spec: docs/specs/character-editor/01-screen.md §3, 02-ragdoll-editing.md §3.5) 2026-12-22 (audit S2): kept pull targets, draw offsets of lerped placements, stairs of dragged bodies, exit rule for all open gaps, corpses wake when grabbed. Abyssal 2026-12-22: outside barrier refresh (sim/gap_barriers.rs, hull-water.md §5.4)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Attack.cs"
@@ -534,7 +622,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/CharacterInfo.cs"
 status = "studying"
 source = "reference"
-notes = "Save element: docs/specs/save-format.md §5.9.1–§5.9.3, §5.9.6. Abyssal: read/write implemented (crates/abyssal-formats/src/save/session/character.rs); runtime info elsewhere. Talents: experience, levels, talent points, refund/reset, saved stats, talent load and migrations. (spec: docs/specs/talents/01-experience.md, 02-trees-and-unlocking.md §9, 05-stats-and-effects.md §2) Abyssal: saved Character record to info and new records (character-info.md §12.1–§12.2) in crates/abyssal-world/src/round/crew.rs; saved inventories restored partially (prefab, condition, slots). Experience, level thresholds and the gain rule (talents/01-experience.md §1–§3.1): abyssal-content/src/jobs/info.rs."
+notes = "Save element: docs/specs/save-format.md §5.9.1–§5.9.3, §5.9.6. Abyssal: read/write implemented (crates/abyssal-formats/src/save/session/character.rs); runtime info elsewhere. Talents: experience, levels, talent points, refund/reset, saved stats, talent load and migrations. (spec: docs/specs/talents/01-experience.md, 02-trees-and-unlocking.md §9, 05-stats-and-effects.md §2) Abyssal: saved Character record to info and new records (character-info.md §12.1–§12.2) in crates/abyssal-world/src/round/crew.rs; saved inventories restored partially (prefab, condition, slots). Experience, level thresholds and the gain rule (talents/01-experience.md §1–§3.1): abyssal-content/src/jobs/info.rs. Orders written and given again (2026-12-22, campaign/orders.rs, sim/crew/saved.rs)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/CharacterNetworking.cs"
@@ -548,7 +636,9 @@ notes = "Species id from speciesname/name, variant chain root (spec: docs/specs/
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/CorpsePrefab.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-content/src/level_subs.rs"
+notes = "Corpses are placed by round/corpses.rs. (spec: docs/specs/level-ruins-wrecks.md §6) Money goes to the bank when the body is taken hold of (2026-12-22), test a_body_gives_up_its_money."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Health/Afflictions/Affliction.cs"
@@ -566,7 +656,7 @@ notes = "Bleeding adds strength/60 per second to bloodloss. (spec: docs/specs/af
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Health/Afflictions/AfflictionHusk.cs"
 status = "implemented"
 source = "reference"
-notes = "Husk stages, setter cap, final damage, appendage hooks, transformation on death. (spec: docs/specs/afflictions.md §7.2) Abyssal: implemented (afflictions.md, character-health.md status; abyssal-content/src/afflictions, sim/characters/health); network, saves, damage modifiers, CPR not yet."
+notes = "Husk stages, setter cap, final damage, appendage hooks, transformation on death. (spec: docs/specs/afflictions.md §7.2) Abyssal: implemented (afflictions.md, character-health.md status; abyssal-content/src/afflictions, sim/characters/health); network, saves, damage modifiers, CPR not yet. Appendages: sim/characters/limbs.rs; transformation: sim/husks.rs; messages: view/hud.rs, sim/effects/triggers.rs. (spec: docs/specs/afflictions.md §7.2.1–§7.2.3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Health/Afflictions/AfflictionPrefab.cs"
@@ -576,9 +666,9 @@ notes = "Prefab attributes and defaults, effects, descriptions, periodic effects
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Health/Afflictions/AfflictionPsychosis.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Generic plus client hook. (spec: docs/specs/afflictions.md §7.3)"
+notes = "Generic plus client hook. (spec: docs/specs/afflictions.md §7.3) Abyssal: generic affliction; the visions in sim/psychosis.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Health/Afflictions/AfflictionSpaceHerpes.cs"
@@ -685,672 +775,672 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityCondition.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityCondition. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityCondition. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionData/AbilityConditionAffliction.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionAffliction. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionAffliction. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionData/AbilityConditionAttackData.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionAttackData. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionAttackData. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionData/AbilityConditionAttackResult.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionAttackResult. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionAttackResult. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionData/AbilityConditionCharacter.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionCharacter. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionCharacter. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionData/AbilityConditionCharacterNotLooted.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionCharacterNotLooted. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionCharacterNotLooted. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionData/AbilityConditionCharacterUnconcious.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionCharacterUnconcious. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionCharacterUnconcious. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionData/AbilityConditionData.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionData. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionData. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionData/AbilityConditionEvasiveManeuvers.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionEvasiveManeuvers. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionEvasiveManeuvers. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionData/AbilityConditionGeneHarvester.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionGeneHarvester. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionGeneHarvester. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionData/AbilityConditionInSubmarine.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionInSubmarine. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionInSubmarine. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionData/AbilityConditionIsAiming.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionIsAiming. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionIsAiming. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionData/AbilityConditionItem.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionItem. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionItem. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionData/AbilityConditionItemIsStatic.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionItemIsStatic. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionItemIsStatic. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionData/AbilityConditionLocation.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionLocation. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionLocation. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionData/AbilityConditionMission.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionMission. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionMission. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionData/AbilityConditionReduceAffliction.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionReduceAffliction. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionReduceAffliction. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionData/AbilityConditionSkill.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionSkill. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionSkill. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionData/AbilityConditionStatusEffectIdentifier.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionStatusEffectIdentifier. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionStatusEffectIdentifier. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionDataless/AbilityConditionAboveVitality.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionAboveVitality. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionAboveVitality. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionDataless/AbilityConditionAlliesAboveVitality.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionAlliesAboveVitality. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionAlliesAboveVitality. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionDataless/AbilityConditionAllyHasTalent.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionAllyHasTalent. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionAllyHasTalent. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionDataless/AbilityConditionAllyNearby.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionAllyNearby. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionAllyNearby. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionDataless/AbilityConditionCoauthor.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionCoauthor. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionCoauthor. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionDataless/AbilityConditionCrewMemberUnconscious.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionCrewMemberUnconscious. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionCrewMemberUnconscious. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionDataless/AbilityConditionCrouched.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionCrouched. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionCrouched. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionDataless/AbilityConditionDataless.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionDataless. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionDataless. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionDataless/AbilityConditionHasAffliction.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionHasAffliction. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionHasAffliction. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionDataless/AbilityConditionHasDifferentJobs.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionHasDifferentJobs. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionHasDifferentJobs. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionDataless/AbilityConditionHasItem.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionHasItem. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionHasItem. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionDataless/AbilityConditionHasLevel.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionHasLevel. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionHasLevel. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionDataless/AbilityConditionHasPermanentStat.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionHasPermanentStat. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionHasPermanentStat. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionDataless/AbilityConditionHasSkill.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionHasSkill. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionHasSkill. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionDataless/AbilityConditionHasStatusTag.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionHasStatusTag. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionHasStatusTag. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionDataless/AbilityConditionHasTalent.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionHasTalent. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionHasTalent. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionDataless/AbilityConditionHasVelocity.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionHasVelocity. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionHasVelocity. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionDataless/AbilityConditionHoldingItem.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionHoldingItem. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionHoldingItem. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionDataless/AbilityConditionInFriendlySubmarine.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionInFriendlySubmarine. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionInFriendlySubmarine. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionDataless/AbilityConditionInHull.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionInHull. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionInHull. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionDataless/AbilityConditionInWater.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionInWater. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionInWater. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionDataless/AbilityConditionLevelsBehindHighest.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionLevelsBehindHighest. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionLevelsBehindHighest. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionDataless/AbilityConditionLowestLevel.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionLowestLevel. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionLowestLevel. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionDataless/AbilityConditionNearbyCharacterCount.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionNearbyCharacterCount. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionNearbyCharacterCount. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionDataless/AbilityConditionNoCrewDied.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionNoCrewDied. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionNoCrewDied. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionDataless/AbilityConditionOnMission.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionOnMission. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionOnMission. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionDataless/AbilityConditionRagdolled.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionRagdolled. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionRagdolled. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionDataless/AbilityConditionRunning.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionRunning. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionRunning. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionDataless/AbilityConditionServerRandom.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionServerRandom. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionServerRandom. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityConditionals/AbilityConditionDataless/AbilityConditionShipFlooded.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition AbilityConditionShipFlooded. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition AbilityConditionShipFlooded. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/conditions.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityInterfaces.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability interfaces and ability objects. (spec: docs/specs/talents/03-abilities.md, 04-catalogue.md)"
+notes = "Ability interfaces and ability objects. (spec: docs/specs/talents/03-abilities.md, 04-catalogue.md) Abyssal: abyssal-sim/src/sim/talents/hooks.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/AbilityObjects.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability interfaces and ability objects. (spec: docs/specs/talents/03-abilities.md, 04-catalogue.md)"
+notes = "Ability interfaces and ability objects. (spec: docs/specs/talents/03-abilities.md, 04-catalogue.md) Abyssal: abyssal-sim/src/sim/talents/hooks.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbility.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbility. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbility. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityApplyForce.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityApplyForce. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityApplyForce. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityApplyStatusEffectToNonHumans.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityApplyStatusEffectToNonHumans. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityApplyStatusEffectToNonHumans. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityApplyStatusEffects.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityApplyStatusEffects. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityApplyStatusEffects. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityApplyStatusEffectsToAllies.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityApplyStatusEffectsToAllies. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityApplyStatusEffectsToAllies. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityApplyStatusEffectsToApprenticeship.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityApplyStatusEffectsToApprenticeship. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityApplyStatusEffectsToApprenticeship. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityApplyStatusEffectsToAttacker.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityApplyStatusEffectsToAttacker. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityApplyStatusEffectsToAttacker. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityApplyStatusEffectsToLastOrderedCharacter.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityApplyStatusEffectsToLastOrderedCharacter. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityApplyStatusEffectsToLastOrderedCharacter. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityApplyStatusEffectsToNearestAlly.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityApplyStatusEffectsToNearestAlly. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityApplyStatusEffectsToNearestAlly. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityApplyStatusEffectsToRandomAlly.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityApplyStatusEffectsToRandomAlly. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityApplyStatusEffectsToRandomAlly. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityGainSimultaneousSkill.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityGainSimultaneousSkill. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityGainSimultaneousSkill. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityGiveAffliction.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityGiveAffliction. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityGiveAffliction. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityGiveExperience.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityGiveExperience. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityGiveExperience. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityGiveFlag.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityGiveFlag. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityGiveFlag. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityGiveItemStat.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityGiveItemStat. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityGiveItemStat. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityGiveItemStatToTags.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityGiveItemStatToTags. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityGiveItemStatToTags. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityGiveMoney.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityGiveMoney. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityGiveMoney. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityGivePermanentStat.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityGivePermanentStat. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityGivePermanentStat. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityGiveReputation.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityGiveReputation. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityGiveReputation. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityGiveResistance.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityGiveResistance. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityGiveResistance. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityGiveStat.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityGiveStat. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityGiveStat. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityGiveTalentPoints.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityGiveTalentPoints. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityGiveTalentPoints. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityGiveTalentPointsToAllies.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityGiveTalentPointsToAllies. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityGiveTalentPointsToAllies. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityIncreaseSkill.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityIncreaseSkill. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityIncreaseSkill. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityMarkAsLooted.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityMarkAsLooted. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityMarkAsLooted. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityModifyAffliction.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityModifyAffliction. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityModifyAffliction. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityModifyAttackData.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityModifyAttackData. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityModifyAttackData. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityModifyFlag.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityModifyFlag. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityModifyFlag. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityModifyResistance.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityModifyResistance. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityModifyResistance. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityModifyStat.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityModifyStat. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityModifyStat. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityModifyStatToFlooding.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityModifyStatToFlooding. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityModifyStatToFlooding. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityModifyStatToLevel.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityModifyStatToLevel. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityModifyStatToLevel. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityModifyStatToSkill.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityModifyStatToSkill. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityModifyStatToSkill. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityModifyValue.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityModifyValue. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityModifyValue. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityPutItem.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityPutItem. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityPutItem. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityReduceAffliction.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityReduceAffliction. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityReduceAffliction. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityRemoveRandomIngredient.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityRemoveRandomIngredient. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityRemoveRandomIngredient. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityReplaceAffliction.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityReplaceAffliction. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityReplaceAffliction. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityResetPermanentStat.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityResetPermanentStat. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityResetPermanentStat. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilitySetMetadataInt.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilitySetMetadataInt. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilitySetMetadataInt. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilitySpawnItemsToContainer.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilitySpawnItemsToContainer. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilitySpawnItemsToContainer. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CharacterAbilityUpgradeSubmarine.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityUpgradeSubmarine. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityUpgradeSubmarine. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CustomAbilities/CharacterAbilityAlienHoarder.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityAlienHoarder. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityAlienHoarder. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CustomAbilities/CharacterAbilityApprenticeship.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityApprenticeship. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityApprenticeship. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CustomAbilities/CharacterAbilityAtmosMachine.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityAtmosMachine. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityAtmosMachine. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CustomAbilities/CharacterAbilityBountyHunter.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityBountyHunter. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityBountyHunter. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CustomAbilities/CharacterAbilityByTheBook.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityByTheBook. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityByTheBook. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CustomAbilities/CharacterAbilityInsurancePolicy.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityInsurancePolicy. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityInsurancePolicy. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CustomAbilities/CharacterAbilityMultitasker.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityMultitasker. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityMultitasker. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CustomAbilities/CharacterAbilityPsychoClown.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityPsychoClown. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityPsychoClown. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CustomAbilities/CharacterAbilityRegenerateLoot.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Abyssal: regenerate_loot API exists (sim/supplies/). Ability/condition CharacterAbilityRegenerateLoot. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Abyssal: regenerate_loot API exists (sim/supplies/). Ability/condition CharacterAbilityRegenerateLoot. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CustomAbilities/CharacterAbilityTandemFire.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityTandemFire. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityTandemFire. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CustomAbilities/CharacterAbilityUnlockApprenticeshipTalentTree.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityUnlockApprenticeshipTalentTree. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityUnlockApprenticeshipTalentTree. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/Abilities/CustomAbilities/CharacterAbilityWarStories.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability/condition CharacterAbilityWarStories. (spec: docs/specs/talents/04-catalogue.md)"
+notes = "Ability/condition CharacterAbilityWarStories. (spec: docs/specs/talents/04-catalogue.md) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/abilities.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/AbilityGroups/CharacterAbilityGroup.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability groups: parsing, activation, triggering, intervals, fallbacks, trigger counts. (spec: docs/specs/talents/03-abilities.md §2–§4)"
+notes = "Ability groups: parsing, activation, triggering, intervals, fallbacks, trigger counts. (spec: docs/specs/talents/03-abilities.md §2–§4) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/run.rs, mod.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/AbilityGroups/CharacterAbilityGroupEffect.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability groups: parsing, activation, triggering, intervals, fallbacks, trigger counts. (spec: docs/specs/talents/03-abilities.md §2–§4)"
+notes = "Ability groups: parsing, activation, triggering, intervals, fallbacks, trigger counts. (spec: docs/specs/talents/03-abilities.md §2–§4) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/run.rs, mod.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/AbilityGroups/CharacterAbilityGroupInterval.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Ability groups: parsing, activation, triggering, intervals, fallbacks, trigger counts. (spec: docs/specs/talents/03-abilities.md §2–§4)"
+notes = "Ability groups: parsing, activation, triggering, intervals, fallbacks, trigger counts. (spec: docs/specs/talents/03-abilities.md §2–§4) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/run.rs, mod.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/CharacterTalent.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Talent prefabs at runtime, trees, viability, selection check, stage states, instances, migrations. (spec: docs/specs/talents/02-trees-and-unlocking.md, 03-abilities.md §1)"
+notes = "Talent prefabs at runtime, trees, viability, selection check, stage states, instances, migrations. (spec: docs/specs/talents/02-trees-and-unlocking.md, 03-abilities.md §1) Abyssal: abyssal-content/src/talents/program.rs, abyssal-sim/src/sim/talents/run.rs, mod.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/TalentMigration.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Talent prefabs at runtime, trees, viability, selection check, stage states, instances, migrations. (spec: docs/specs/talents/02-trees-and-unlocking.md, 03-abilities.md §1)"
+notes = "Talent prefabs at runtime, trees, viability, selection check, stage states, instances, migrations. (spec: docs/specs/talents/02-trees-and-unlocking.md, 03-abilities.md §1) Abyssal: abyssal-content/src/talents/record.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/TalentPrefab.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Talent prefabs at runtime, trees, viability, selection check, stage states, instances, migrations. (spec: docs/specs/talents/02-trees-and-unlocking.md, 03-abilities.md §1)"
+notes = "Talent prefabs at runtime, trees, viability, selection check, stage states, instances, migrations. (spec: docs/specs/talents/02-trees-and-unlocking.md, 03-abilities.md §1) Abyssal: abyssal-content/src/talents.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/Talents/TalentTree.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Talent prefabs at runtime, trees, viability, selection check, stage states, instances, migrations. (spec: docs/specs/talents/02-trees-and-unlocking.md, 03-abilities.md §1)"
+notes = "Talent prefabs at runtime, trees, viability, selection check, stage states, instances, migrations. (spec: docs/specs/talents/02-trees-and-unlocking.md, 03-abilities.md §1) Abyssal: abyssal-content/src/talents.rs, talents/rules.rs."

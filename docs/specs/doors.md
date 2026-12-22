@@ -511,8 +511,9 @@ Numbers and rules the character/interaction spec must apply:
 - **Select** (interact key on a door with access, typically integrated buttons): if
   broken, nothing (handled). If the character has access (below): toggle state with user
   = character, picking time temporarily 0, stop picking.
-- **Access**: the item must be interactable by the character and the component's
-  required items must be met; then: integrated buttons → yes; otherwise yes if no
+- **Access**: the item must be interactable by the character, and one of the door's `Picked`
+  rules must be met by something in the inventory (`interaction.md` §3.8 "Has access"; a tool in
+  the hand gives no access; a door without `Equipped` and `Picked` rules lets everybody in); then: integrated buttons → yes; otherwise yes if no
   controller (button) is connected recursively, else if any connected controller grants
   access.
 - **Toggle state** (`ToggleState(action, user)`): if cooldown > 0 and user ≠ last user →
@@ -530,7 +531,12 @@ Numbers and rules the character/interaction spec must apply:
 - **Failure** (`OnFailedToOpen`): **[client]** if not already shaking: `OnFailure` sound,
   shake 5 px for 1 s. No state change.
 - Interaction messages (`ItemMsgOpen`/`Close`/`ForceOpenCrowbar`/`ForceCloseCrowbar`,
-  `AccessDenied`) are texts from the install (hook).
+  `AccessDenied`) are texts from the install.
+- **What a closed door says** (controlled character, top-centre message): a broken door never
+  has its required items and says nothing. When they are missing the text is always the door's
+  own, whatever the rules say: `AccessDenied` with integrated buttons, else
+  `DoorMsgCannotOpen`, pure red. When they are there but access is not (a crowbar in the hand),
+  selecting the door says `AccessDenied` in the style's red.
 
 ### 5.4 Toggle cooldown
 
@@ -1007,13 +1013,22 @@ Resolved from the reference source (keep in the parity run, no longer open):
 
 ## 22. Implementation status (Abyssal)
 
-Not simulated yet. At load, `crates/abyssal-sim/src/submarine.rs` reads `IsOpen` and sets
-the first linked gap's `open` (1 if broken), and `crates/abyssal-sim/src/physics.rs`
-creates the interior body and outside fixture **from the item rect** (physics.md §3.11);
-this spec changes the body size to the leaf sprite × scale (§3.1). Everything in §4–§17
-is still to do.
+At load, `crates/abyssal-sim/src/submarine.rs` reads `IsOpen` and sets the first linked gap's
+`open` (1 if broken). The state, animation, gap and bodies are in `sim/doors.rs`.
+Door signals are implemented through the unified item loop (`sim/items.rs`, `signals.md`): `toggle` with cooldown and the sender rule, `set_state`, then `state_out` and `condition_out` every tick; the door's condition is re-read from `ItemCondition` each update; `last_user` exists.
 
-Since: door signals are implemented through the unified item loop (`sim/items.rs`, `signals.md`): `toggle` with cooldown and the sender rule, `set_state`, then `state_out` and `condition_out` every tick; the door's condition is re-read from `ItemCondition` each update; `last_user` exists.
+What a closed door says (§5.3): `reach::has_required_items`, `act::door_select` (2026-12-22, test
+`closed_things_say_why`).
+
+Failure (§5.3): `view/door_shake.rs` (rattle) and the door's `OnFailure` sound (2026-12-22).
+
+Added 2026-12-22 (parity audit R1–R4, R7, R8): the wreckage sprite and its fade, the weld seam
+over the leaf (§11; `view/items/doors.rs` from `Simulation::doors`), the crowbar's own sound, a
+signal that moves the door ends the crowbar work on it and one that is refused makes it rattle
+(§5.2, §5.4), effects that read or write `shouldbeopen` (moves), `isopen` (at once) and
+`isjammed`. `BotsShouldKeepOpen` is read (`DoorState::bots_keep_open`) and respected by the bots
+(test `marked_doors_stay_open`). Closing doors push characters out of the doorway and reopen for
+another submarine (`sim/door_push.rs`; test `a_closing_door_pushes_out_of_the_doorway`). Tests: `tests/submarine_parity.rs`, `view/items/doors.rs`.
 
 ## 23. Notes for other specs (to apply by their owners)
 

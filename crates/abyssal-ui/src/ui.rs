@@ -6,6 +6,7 @@
 //! Rules: `docs/specs/gui-layout.md` §2–§7, §10.
 
 mod bitmap;
+mod checks;
 mod context_menu;
 mod cursor;
 mod list_box;
@@ -904,6 +905,24 @@ impl Ui {
         id
     }
 
+    /// A frame with the style of a part of another style, such as the
+    /// visible frame of a message box.
+    pub fn frame_part(
+        &mut self,
+        parent: Option<NodeId>,
+        layout: Layout,
+        style: &str,
+        part: &str,
+    ) -> NodeId {
+        let id = self.add(parent, layout, Kind::Frame);
+        let whole = self.res.styles.style(style).cloned();
+        let style = self
+            .child_style(whole.as_ref(), part)
+            .or_else(|| self.style_for(StyleRef::Default, "GUIFrame"));
+        self.apply_style(id, style);
+        id
+    }
+
     /// An image showing a style's sprites (`gui-layout.md` §10.2).
     pub fn image(&mut self, parent: Option<NodeId>, layout: Layout, style: StyleRef<'_>) -> NodeId {
         let id = self.add(parent, layout, Kind::Image(None));
@@ -1017,6 +1036,21 @@ impl Ui {
         {
             let mode = given.as_ref().map_or(ScaleMode::SmallestExtent, |g| g.1);
             *given = sprite.map(|s| Box::new((s, mode)));
+        }
+    }
+
+    /// A spacer at the start of a row, as wide as the left padding of the
+    /// first text in `column`, so that the row lines up with the texts.
+    pub fn indent_like_text(&mut self, row: NodeId, column: NodeId) {
+        let left =
+            self.children(column)
+                .into_iter()
+                .find_map(|c| match self.node(c).map(|n| &n.kind) {
+                    Some(Kind::Text(b)) => Some(b.params.padding[0] as i32),
+                    _ => None,
+                });
+        if let Some(w) = left.filter(|w| *w > 0) {
+            self.custom(Some(row), Layout::abs(w, 1));
         }
     }
 
@@ -1498,6 +1532,11 @@ impl Ui {
         }
     }
 
+    /// The component's enabled flag.
+    pub fn is_enabled(&self, id: NodeId) -> bool {
+        self.node(id).is_some_and(|n| n.enabled)
+    }
+
     /// Makes a component (not) receive the mouse.
     pub fn set_focusable(&mut self, id: NodeId, focusable: bool) {
         if let Some(n) = self.node_mut(id) {
@@ -1525,9 +1564,13 @@ impl Ui {
     }
 
     /// Sets the five state colours (normal, hover, selected, pressed,
-    /// disabled).
+    /// disabled; buttons: of their frame).
     pub fn set_state_colors(&mut self, id: NodeId, colors: [Color; 5]) {
-        if let Some(n) = self.node_mut(id) {
+        let target = match self.node(id).map(|n| &n.kind) {
+            Some(Kind::Button { frame, .. }) => *frame,
+            _ => id,
+        };
+        if let Some(n) = self.node_mut(target) {
             n.colors = colors;
         }
     }
@@ -1681,6 +1724,16 @@ impl Ui {
         }
     }
 
+    /// The colours of a component's states (a button: of its frame), as the
+    /// style gave them or [`Self::set_color`] set them.
+    pub fn state_colors(&self, id: NodeId) -> Option<[Color; 5]> {
+        let target = match self.node(id).map(|n| &n.kind) {
+            Some(Kind::Button { frame, .. }) => *frame,
+            _ => id,
+        };
+        self.node(target).map(|n| n.colors)
+    }
+
     /// Sets a rich-text tooltip (`texts.md` §4 tags parsed), for the places
     /// where the original builds the tooltip as rich text.
     pub fn set_rich_tooltip(&mut self, id: NodeId, tooltip: Option<String>) {
@@ -1695,6 +1748,37 @@ impl Ui {
         if let Some(n) = self.node_mut(id) {
             n.t.fixed = fixed;
         }
+    }
+
+    /// Makes a list row as high as the `column` of wrapped texts in it, at
+    /// least `min` px: minimum heights, so that the texts keep theirs when
+    /// the row grows. Call it again after a layout pass, because a list gets
+    /// narrower when its scroll bar appears.
+    pub fn fit_text_column(&mut self, row: NodeId, column: NodeId, gap: i32, min: i32) {
+        let mut total = 0;
+        for id in self.children(column) {
+            let text = matches!(self.node(id).map(|n| &n.kind), Some(Kind::Text(_)));
+            if text {
+                self.set_min_height(id, 0);
+            }
+            let h = if text {
+                self.fit_text_height(id)
+            } else {
+                self.rect(id).h
+            };
+            self.set_min_height(id, h);
+            total += h + gap;
+        }
+        self.set_min_height(row, total.max(min));
+    }
+
+    /// The height is `h` px whatever the parent's is.
+    fn set_min_height(&mut self, id: NodeId, h: i32) {
+        if let Some(n) = self.node_mut(id) {
+            n.t.min[1] = h;
+            n.t.relative[1] = 0.0;
+        }
+        self.compute(id);
     }
 
     /// Draws a component and its subtree after everything else, unclipped
@@ -1758,6 +1842,17 @@ impl Ui {
         }
     }
 
+    /// Measured size of a text block's (or label's) laid-out text, scaled.
+    pub fn text_size(&self, id: NodeId) -> [f32; 2] {
+        match self.node(self.label_of(id)).map(|n| &n.kind) {
+            Some(Kind::Text(block)) => block
+                .layout
+                .as_ref()
+                .map_or([0.0; 2], |l| [l.size[0] * l.scale, l.size[1] * l.scale]),
+            _ => [0.0; 2],
+        }
+    }
+
     /// The button the mouse is on (the mouse-on component or its nearest
     /// button ancestor), as of the last update.
     pub fn hovered_button(&self) -> Option<NodeId> {
@@ -1779,6 +1874,12 @@ impl Ui {
     /// The component's selected flag.
     pub fn is_selected(&self, id: NodeId) -> bool {
         self.node(id).is_some_and(|n| n.selected)
+    }
+
+    /// The mouse position while the pointer is inside the window (the
+    /// cursor is drawn then).
+    pub fn pointer(&self) -> Option<[f32; 2]> {
+        self.mouse.inside.then_some(self.mouse.pos)
     }
 
     /// The mouse position in window pixels.
@@ -3790,6 +3891,15 @@ impl Ui {
         }
         if let Some(n) = self.node_mut(id) {
             n.visible = false;
+        }
+    }
+
+    /// A component's own or its label's text (tests).
+    #[cfg(test)]
+    pub(crate) fn words(&self, id: NodeId) -> Option<String> {
+        match &self.node(self.label_of(id))?.kind {
+            Kind::Text(b) => Some(b.raw.clone()),
+            _ => None,
         }
     }
 

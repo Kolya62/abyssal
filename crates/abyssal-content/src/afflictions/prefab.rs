@@ -88,6 +88,19 @@ pub struct HuskParams {
     pub attach_limb: Option<AttachLimb>,
 }
 
+impl AfflictionPrefab {
+    /// The text for a death by it (§2): its own text, else
+    /// `causeofdeathdescription` as a text id or literally.
+    pub fn cause_of_death_text(&self, text: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+        let own = [&self.translation_override, &self.identifier];
+        let key = own.into_iter().find(|k| !k.is_empty())?;
+        let given = &self.cause_of_death_description;
+        text(&format!("AfflictionCauseOfDeath.{key}"))
+            .or_else(|| text(given).filter(|_| !given.is_empty()))
+            .or_else(|| (!given.is_empty()).then(|| given.clone()))
+    }
+}
+
 /// One affliction prefab (§2).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AfflictionPrefab {

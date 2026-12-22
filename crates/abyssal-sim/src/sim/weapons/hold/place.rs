@@ -83,6 +83,8 @@ pub struct PlaceInput {
     pub aimable: bool,
     /// `usehandrotationforholdangle`.
     pub use_hand_rotation: bool,
+    /// Aim wobble (rad, §6.6).
+    pub wobble: f32,
 }
 
 /// The result of placing one item.
@@ -147,7 +149,7 @@ pub fn place(input: &PlaceInput, req: &HoldRequest) -> Option<Placement> {
         && !input.incapacitated;
     let mut theta = if aim_branch {
         let target = req.target.or(input.cursor).unwrap_or(input.aim_source);
-        alpha = aim_hold_angle(input, target);
+        alpha = aim_hold_angle(input, target) + input.wobble;
         tau + alpha * dir
     } else if input.use_hand_rotation {
         let hand = input
@@ -233,6 +235,18 @@ pub fn equip_offset(degrees: f32, duration: f32, timer: f32) -> f32 {
         1.0
     };
     (degrees + (0.0 - degrees) * t).to_radians()
+}
+
+/// The aim wobble for a strength (0–1 counts) at the time `t` (s): a slow
+/// sway and a quarter of a fast tremble (`holdable.md` §6.6).
+pub fn wobble(strength: f32, t: f32) -> f32 {
+    if strength <= 0.1 {
+        return 0.0;
+    }
+    let map = abyssal_core::perlin::noise_map();
+    let slow = map.sample(t / 220.0, t / 240.0) - 0.5;
+    let fast = map.sample(t / 20.0, t / 30.0) - 0.5;
+    (slow + 0.25 * fast) * strength.min(1.0)
 }
 
 /// The swing noise offset (`holdable.md` §5.4) for a phase in [0, 1).

@@ -646,7 +646,9 @@ fn build_outpost(
         manually_outfitted: false,
         hull_decals: std::mem::take(&mut b.hull_decals),
         docked_at_load: None,
+        left_here: false,
         id_offset: 0,
+        context: Default::default(),
     };
     apply_faction_layers(&mut sub, req);
     world.ids = b.ids;

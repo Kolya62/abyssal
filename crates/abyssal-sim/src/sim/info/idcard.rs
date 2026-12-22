@@ -242,6 +242,34 @@ pub fn cards_of(world: &World, character: Entity) -> Vec<Entity> {
         .collect()
 }
 
+/// Matches original behaviour: the name of a masked character without a
+/// worn card (`character-info.md` §6).
+const NOBODY: &str = "???";
+
+/// The name a character with a hidden face goes by: the owner of the worn
+/// ID card, whoever that is.
+pub fn disguise(world: &World, character: Entity) -> Option<String> {
+    if !crate::sim::presentation::face_hidden(world, character) {
+        return None;
+    }
+    let card = (|| {
+        let id = world.get::<crate::sim::GameId>(character)?.0;
+        let store = world.get_resource::<Inventories>()?;
+        let inv = store.get(store.character_inventory(id)?)?;
+        let card = inv
+            .slots
+            .iter()
+            .enumerate()
+            .find(|(k, _)| {
+                inv.slot_type(*k) == Some(abyssal_content::prefabs::inventory::slot::CARD)
+            })
+            .and_then(|(_, s)| s.first())?;
+        let card = world.get_resource::<EntityIndex>()?.get(*card)?;
+        Some(world.get::<IdCard>(card)?.owner_name.clone())
+    })();
+    Some(card.unwrap_or_else(|| NOBODY.to_owned()))
+}
+
 /// Adds a spawn point's tags to the character's own cards (§9.2: only
 /// cards whose owner name equals the character's name).
 pub fn add_spawn_point_tags(world: &mut World, character: Entity, point: &SpawnPoint) {

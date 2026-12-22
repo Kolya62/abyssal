@@ -3,7 +3,8 @@
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Sprite/ConditionalSprite.cs"
-status = "todo"
+status = "implemented"
+notes = "Exclusive conditional sprites on limbs; plain non-exclusive ones are not drawn. (spec: docs/specs/character-rendering.md §4.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Sprite/DecorativeSprite.cs"
@@ -30,7 +31,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Sprite/DeformAnimations/PositionalDeformation.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal/src/view/deform.rs"
+source = "reference"
+notes = "Push and recovery (view/deform.rs). (spec: docs/specs/level-objects.md §6.3, character-rendering.md §6.8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Sprite/DeformAnimations/SpriteDeformation.cs"
@@ -54,7 +58,8 @@ notes = "Frame draw (engine propeller only). (spec: docs/specs/map-entity-prefab
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Sprite/ConditionalSprite.cs"
-status = "todo"
+status = "implemented"
+notes = "Exclusive conditional sprites on limbs; plain non-exclusive ones are not drawn. (spec: docs/specs/character-rendering.md §4.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Sprite/DeformableSprite.cs"

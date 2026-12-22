@@ -21,6 +21,7 @@
 mod damage;
 mod growth;
 mod infect;
+pub(crate) use infect::attempt as attempt_infection;
 mod save;
 mod state;
 mod targets;

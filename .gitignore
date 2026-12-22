@@ -1,5 +1,6 @@
 # Build output
 /target/
+/mods/*/target/
 **/*.rs.bk
 
 # Original game files and reference material must never be committed (AGENTS.md §2.3)

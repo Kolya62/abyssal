@@ -408,6 +408,39 @@ fn taken_items_are_removed() {
     assert!(contents(&sim, &p, EntityId(2)).is_empty());
 }
 
+/// §7.5 step 4.4: what is put into an outpost's own cabinet belongs to the
+/// cabinet's module, is counted among that module's items, and may be taken
+/// where the outpost allows it (audit SU1).
+#[test]
+fn supplies_of_an_outpost_belong_to_its_modules() {
+    use abyssal_sim::sim::supplies::OutpostModules;
+    let p = prefabs(&trace_items());
+    let mut sim = sim_with(&p, &[&sub("O", r#"type="Outpost""#, TRACE_SUB)], |_| {});
+    sim.set_outpost_items(vec![OutpostModules {
+        sub: 0,
+        allow_stealing: true,
+        // cab1 is of module 0, cab2 of module 3.
+        modules: [(EntityId(2), 0), (EntityId(4), 3)].into(),
+    }]);
+    sim.reseed_synced(123);
+    let level = SupplyLevel {
+        outpost_level: true,
+        friendly_outpost: true,
+        ..SupplyLevel::default()
+    };
+    sim.place_supplies(&[0], 0.0, SupplyMode::default(), Some(&level));
+    for (cabinet, module) in [(2, 0), (4, 3)] {
+        let inside = content_ids(&sim, EntityId(cabinet));
+        assert!(!inside.is_empty());
+        for id in inside {
+            let e = sim.world().resource::<EntityIndex>().get(id).unwrap();
+            let origin = *sim.world().get::<PlacedOrigin>(e).unwrap();
+            assert_eq!((origin.module_index, origin.container_index), (module, 0));
+            assert!(origin.allow_stealing && origin.spawned_in_non_player);
+        }
+    }
+}
+
 fn start_items() -> String {
     format!(
         r#"<Items>

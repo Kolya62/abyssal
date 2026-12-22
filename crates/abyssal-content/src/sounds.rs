@@ -44,7 +44,7 @@ pub struct GuiSound {
 }
 
 /// A `music` clip (`audio.md` §2.5).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct MusicClip {
     /// Prefab identifier.
     pub identifier: String,

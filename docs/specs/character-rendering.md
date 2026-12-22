@@ -293,8 +293,10 @@ strength `b` (0..1, `afflictions.md` §6.3); the limb `alpha` (0..1, status effe
    timer/time.
 6. An override colour (external highlight, silhouettes §10) replaces `color`, `untinted`
    and `blank`.
-7. `color` and `blank` × `alpha` (all four channels).
-8. Severed limbs in their last second of fade: `color` and `untinted` × (fade time − timer).
+7. `color` and `blank` × `alpha`: only their alpha changes (the bundled colour type's
+   `colour × number` leaves red, green and blue alone).
+8. Severed limbs in their last second of fade: alpha of `color` and `untinted` × (fade time −
+   timer).
 
 Colour multiplications clamp per channel and float→byte conversions truncate
 (`world-rendering.md` §1.2).
@@ -361,8 +363,8 @@ below are relative to the active sprite depth `D` *after* the §4.3 offset.
 4. Worn items' wearable sprites (hook, §5.6), with `blank` colour, alpha `color.a/255`.
 5. If the limb's own sprite is not hidden and no worn item hides other wearables:
    a. decorative sprites (§5.8);
-   b. damaged overlay, if the limb's damage overlay strength > 0 and it has a
-      `<damagedsprite>`: `untinted × strength`, the **active sprite's** origin, the body's
+   b. damaged overlay, if the limb's damage overlay strength > 0 (always 1 on a severed
+      limb) and it has a `<damagedsprite>`: `untinted` with its alpha × strength, the **active sprite's** origin, the body's
       draw rotation, the limb scale, the flip of step 2 (body `Dir`, mirror attributes),
       depth `D − d × max(1, 2 × worn item count)`.
 
@@ -628,7 +630,8 @@ Multiplier 1 (strength is already applied); the combine step multiplies by `S`.
 Grid starts at zero. Update: points with |v|² < 0.000001 become 0; otherwise
 `v −= clampLength(v, recoverspeed) · dt` (no update when `recoverspeed ≤ 0`). The only
 code that pushes it is the level object trigger reaction (`C/Map/Levels/LevelObjects/LevelObject.cs`);
-nothing pushes limb deformations, so on characters it stays zero. Multiplier 1.
+nothing pushes limb deformations, so on characters it stays zero (the push:
+`level-objects.md` §6.3). Multiplier 1.
 
 ### 6.9 Noise map
 
@@ -1145,13 +1148,27 @@ writes `false`); the slot offsets of outer clothes and bags apply to own depths 
 item sprite colour is the prefab's `spritecolor` (runtime items have no instance colour
 yet); a sprite is attached to the first limb of its type.
 
-Not yet (hooks): conditional sprites (no conditionals evaluated: they count as inactive),
-decorative sprites on limbs (§5.8), the alpha clip of worn sprites (§5.6), held items in
-silhouettes,
-ladder/controller depth offsets (§4.3), afflictions (burn, face/body tint, damage
-overlay, husk and herpes overlays incl. the husk mask cutoff), limb lights and the limb
-light map (§7), simple-physics collider outline (§3.2), invisibility timer and external
-highlight, highlight map (§10.3), front overlays (§11).
+Not yet (hooks): non-exclusive conditional sprites (no vanilla limb has one; the exclusive ones replace the limb's look since 2026-12-22, test `the_dead_show_their_conditional_sprites`),
+simple-physics collider outline (§3.2), external highlight, front overlays (§11).
+
+Depth offsets (§4.3, 2026-12-22): `view/characters/places.rs` with `Simulation::holdings`. The tie-breaker
+of an item's draw depth is not known to the character view, so "behind" adds the largest one possible
+(0.00011).
+
+Afflictions (2026-12-22): `Simulation::skin_look` (`sim/presentation.rs`) gives burns, wounds, tints and
+herpes, read every 0.5 s while the character lives and is visible, and once more at its death (the
+reference refreshes there too, so a corpse keeps the wounds it died of); the husk mask is joined with the tint mask into one texture
+(`CharacterViews::cut_mask`). Alpha clip (§5.6): `SpriteMode::Clip` with the clipping sprite's placement
+in the grid buffer. Invisible characters draw nothing but what was severed from them.
+
+Limb lights (§7, 2026-12-22): `characters::appearance::LimbLight`,
+`view/characters/limb_lights.rs`, drawn into a map of their own
+(`CharacterFrame::limb_lights`). Conditionals are evaluated against the simulation
+(`Simulation::limb_conditionals_hold`). The deformable glow uses the limb's own grid; for a
+limb facing left the custom rows and sine are reversed as §7.2 says (`deform::combine_glow_left`,
+turned over for our mirrored mesh). Not done: the fade of
+the lights in the fish death animation. Highlight map (§10.3): the focused character's plain
+sprites; deformable limbs are left out.
 
 Spec questions found while implementing:
 - §6.6 inflate: the formula `(c/r)·t·(2−t)` with `r = 2|c|` gave half the values of the

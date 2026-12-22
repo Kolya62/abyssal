@@ -43,15 +43,33 @@ round-start-failed =
 
     Tes sauvegardes n'ont pas été modifiées.
 
-# Notices of outpost NPC services whose window does not exist yet
+# Notice of an outpost NPC whose window does not exist yet (mods only)
 # (npc-interactions.md §4.2).
 # review
-npc-service-crew = Le recrutement d'équipage n'est pas encore implémenté dans Abyssal.
-# review
-npc-service-upgrade = Les améliorations du sous-marin ne sont pas encore implémentées dans Abyssal.
-# review
-npc-service-submarines = L'achat et le changement de sous-marin ne sont pas encore implémentés dans Abyssal.
-# review
-npc-service-clinic = La clinique médicale n'est pas encore implémentée dans Abyssal.
-# review
 npc-service-map = La carte de campagne n'est pas encore implémentée dans Abyssal.
+
+# Read-outs on the campaign map. The original shows these English words in every language: do not translate.
+map-flux = JOVIAN FLUX
+map-latitude = LAT
+map-longitude = LON
+
+# review
+gfx-anti-aliasing = Anticrénelage
+# review
+gfx-anti-aliasing-tooltip = Lisse les bords en escalier des murs, des objets tournés et des ombres. Le texte et l’interface restent nets. Absent du jeu d’origine.
+# review
+gfx-anti-aliasing-off = Désactivé
+# review
+gfx-anti-aliasing-fxaa = FXAA (rapide)
+# review
+gfx-anti-aliasing-smaa = SMAA (meilleur)
+# review
+gfx-world-resolution = Résolution du monde
+# review
+gfx-world-resolution-tooltip = Dessine le monde plus grand que la fenêtre puis le réduit : l’image la plus propre, mais jusqu’à quatre fois plus de travail pour la carte graphique. Absent du jeu d’origine.
+# review
+gfx-world-resolution-window = Comme la fenêtre
+# review
+gfx-mipmaps = Mipmaps
+# review
+gfx-mipmaps-tooltip = Calme le scintillement des petits détails quand la caméra est éloignée. Utilise un tiers de mémoire graphique en plus. Absent du jeu d’origine.

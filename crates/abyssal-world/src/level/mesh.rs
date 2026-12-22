@@ -9,11 +9,13 @@
 
 use abyssal_core::random::{GameRng, MtRandom};
 
+use super::CaveId;
+use super::bodies::{fan, sort_ccw};
 use super::generate::Gen;
-use super::graph::{CellId, EdgeId};
+use super::graph::{CellId, EdgeId, Geometry};
 use super::math::{Vec2, line_intersection};
+use super::params::LevelGenerationParams;
 use super::walls::edge_normal;
-use super::{CaveId, Level};
 
 /// Depth of all wall vertices (§19.1).
 pub const WALL_Z: f32 = 0.9;
@@ -90,12 +92,11 @@ fn angle(v: Vec2) -> f32 {
 /// adjacent cell) that cell's first other solid edge sharing `p`.
 /// Returns (own neighbour, chosen neighbour, the chosen one's cell).
 fn neighbour(
-    level: &Level,
+    geo: &Geometry,
     cell: CellId,
     edge: EdgeId,
     p: Vec2,
 ) -> (Option<EdgeId>, Option<(EdgeId, CellId)>) {
-    let geo = &level.geometry;
     let own = geo.cells[cell].edges.iter().copied().find(|&o| {
         o != edge && {
             let e = &geo.edges[o];
@@ -120,12 +121,11 @@ fn neighbour(
 
 /// §19.2 for one cell.
 fn cell_strips(
-    level: &Level,
+    geo: &Geometry,
     cell: CellId,
     s: &Strips,
     out: &mut Vec<WallVertex>,
 ) -> Result<(), InvalidNormal> {
-    let geo = &level.geometry;
     let edges = &geo.cells[cell].edges;
     let centre = geo.untranslated_centre(cell);
     let (mut lo, mut hi) = (Vec2::new(f32::MAX, f32::MAX), Vec2::new(f32::MIN, f32::MIN));
@@ -147,7 +147,7 @@ fn cell_strips(
         let normal = edge_normal(p1, p2, Some(centre));
         let side = |p: Vec2| -> (Vec2, f32, Option<EdgeId>) {
             let mut t = s.inward.min(len);
-            let (own, chosen) = neighbour(level, cell, e, p);
+            let (own, chosen) = neighbour(geo, cell, e, p);
             let n = match chosen {
                 None => (centre - p).normalize(),
                 Some((o, ocell)) => {
@@ -233,6 +233,51 @@ fn cell_strips(
     Ok(())
 }
 
+/// The mesh of a piece of a broken wall from its corners around its centre
+/// (§19.3 as for every destructible wall; `level-rendering.md` §7.4).
+pub fn piece_mesh(p: &LevelGenerationParams, corners: &[[f32; 2]]) -> WallMesh {
+    let corners: Vec<Vec2> = corners.iter().map(|c| Vec2::new(c[0], c[1])).collect();
+    let mut geo = Geometry::default();
+    let cell = geo.cell_from_vertices(&corners);
+    for e in geo.cells[cell].edges.clone() {
+        geo.edges[e].cell1 = Some(cell);
+        geo.edges[e].solid = true;
+    }
+    let centre = geo.untranslated_centre(cell);
+    let mut sorted = corners;
+    sort_ccw(&mut sorted, centre);
+    let size = p.wall_texture_size;
+    let wall = fan(&sorted, centre)
+        .into_iter()
+        .flatten()
+        .map(|v| vertex(v, WALL_Z, [255; 4], [v.x / size, v.y / size]))
+        .collect();
+    let strips = edge_strips(p, [255; 4], WALL_Z);
+    let mut edge = Vec::new();
+    // The strips made before an invalid normal stay (§19.2 step 4).
+    let _ = cell_strips(&geo, cell, &strips, &mut edge);
+    WallMesh {
+        cave: None,
+        wall,
+        edge,
+        fill: Vec::new(),
+    }
+}
+
+/// The edge strips of an extra wall in one colour.
+fn edge_strips(p: &LevelGenerationParams, colour: [u8; 4], z: f32) -> Strips {
+    Strips {
+        outward: p.wall_edge_expand_outwards_amount,
+        inward: p.wall_edge_expand_inwards_amount,
+        outer: colour,
+        inner: colour,
+        no_expand_through: false,
+        position_uv: None,
+        edge_texture_width: p.wall_edge_texture_width,
+        z,
+    }
+}
+
 impl Gen<'_, '_> {
     /// Edge strips of `cells`; an invalid normal removes that cell's body
     /// from the world and clears its body reference (§19.2 step 4).
@@ -240,7 +285,7 @@ impl Gen<'_, '_> {
         let mut out = Vec::new();
         for &c in cells {
             let mut v = Vec::new();
-            match cell_strips(&self.level, c, s, &mut v) {
+            match cell_strips(&self.level.geometry, c, s, &mut v) {
                 Ok(()) => out.extend(v),
                 Err(InvalidNormal) => {
                     // The vertices made before the invalid edge stay.
@@ -327,7 +372,12 @@ impl Gen<'_, '_> {
         } else {
             WALL_Z
         };
-        let colour = p.wall_color;
+        // Destructible walls are white (`level-rendering.md` §7.4).
+        let colour = if wall.destructible.is_some() {
+            [255; 4]
+        } else {
+            p.wall_color
+        };
         let tris: Vec<WallVertex> = wall
             .triangles
             .iter()
@@ -343,19 +393,7 @@ impl Gen<'_, '_> {
             })
             .collect();
         let cells = wall.cells.clone();
-        let edge = self.strips(
-            &cells,
-            &Strips {
-                outward: p.wall_edge_expand_outwards_amount,
-                inward: p.wall_edge_expand_inwards_amount,
-                outer: colour,
-                inner: colour,
-                no_expand_through: false,
-                position_uv: None,
-                edge_texture_width: p.wall_edge_texture_width,
-                z,
-            },
-        );
+        let edge = self.strips(&cells, &edge_strips(&p, colour, z));
         self.level.extra_walls[index].mesh = Some(WallMesh {
             cave: None,
             wall: tris,

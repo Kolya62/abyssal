@@ -253,6 +253,8 @@ pub struct SpawnDef {
     pub team: TeamId,
     /// `AllowDuplicates`.
     pub allow_duplicates: bool,
+    /// `DisableCreatureSaving`: a creature is gone after the round.
+    pub disable_creature_saving: bool,
     /// `Amount`.
     pub amount: i32,
     /// `SpawnIfInventoryFull`.
@@ -477,7 +479,7 @@ pub enum Check {
         /// `MinAmount`.
         min_amount: i32,
     },
-    /// `CheckDataAction` (§9.4).
+    /// `CheckDataAction` (§9.4), `CheckReputationAction` (§9.6).
     Data {
         /// `Identifier`.
         identifier: String,
@@ -487,6 +489,8 @@ pub enum Check {
         force_string: bool,
         /// `CheckAgainstMetadata`.
         against_metadata: bool,
+        /// `CheckReputationAction` (§9.6): whose reputation the number is.
+        reputation: Option<ReputationTarget>,
     },
     /// `CheckItemAction` (§9.9).
     Item(Box<CheckItemDef>),
@@ -587,6 +591,8 @@ pub enum Check {
         /// `Chance`.
         chance: f32,
     },
+    /// `CheckVisibilityAction` (§9.20).
+    Visibility(Box<VisibilityDef>),
     /// A known binary action Abyssal does not evaluate yet: it decides
     /// Failure.
     Unsupported,
@@ -646,6 +652,179 @@ pub struct CountTargetsDef {
     pub max_percentage: f32,
     /// Conditionals (any must match).
     pub conditionals: Vec<Comparison>,
+}
+
+/// Whose reputation an action means (`ReputationType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReputationTarget {
+    /// `None`: a content error.
+    #[default]
+    None,
+    /// The current location's faction.
+    Location,
+    /// The named faction.
+    Faction,
+}
+
+/// `AIObjectiveCombat.CombatMode` in content; `None` = no reaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CombatMode {
+    /// `Defensive`.
+    Defensive,
+    /// `Offensive`.
+    Offensive,
+    /// `Arrest`.
+    Arrest,
+    /// `Retreat`.
+    Retreat,
+    /// `None`.
+    #[default]
+    None,
+}
+
+/// `CombatAction` (§10.3).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CombatDef {
+    /// `CombatMode`.
+    pub mode: CombatMode,
+    /// `IsInstigator`.
+    pub instigator: bool,
+    /// `GuardReaction`.
+    pub guard_reaction: CombatMode,
+    /// `WitnessReaction`.
+    pub witness_reaction: CombatMode,
+    /// `NPCTag`.
+    pub npc_tag: String,
+    /// `EnemyTag`.
+    pub enemy_tag: String,
+    /// `CoolDown` (s).
+    pub cooldown: f32,
+    /// `AbandonOnReset`.
+    pub abandon_on_reset: bool,
+}
+
+/// Where a `MissionAction` starts looking (§8.1 `TargetLocation`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MissionTarget {
+    /// The current location.
+    #[default]
+    Default,
+    /// The first location of the mission that runs the action.
+    MissionStartLocation,
+    /// Its second location.
+    MissionEndLocation,
+}
+
+/// `MissionAction` (§8.1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MissionActionDef {
+    /// `MissionIdentifier`.
+    pub identifier: String,
+    /// `MissionTag` (used without an identifier).
+    pub tag: String,
+    /// `TargetLocation`.
+    pub target: MissionTarget,
+    /// `RequiredFaction`.
+    pub required_faction: String,
+    /// `AllowedBiomes`.
+    pub allowed_biomes: Vec<String>,
+    /// `locationtype`.
+    pub location_types: Vec<String>,
+    /// `MinLocationDistance`.
+    pub min_distance: i32,
+    /// `MaxLocationDistance`.
+    pub max_distance: i32,
+    /// `UnlockFurtherOnMap`.
+    pub further_on_map: bool,
+    /// `MarkLocationAsDiscovered`.
+    pub mark_discovered: bool,
+    /// `CreateLocationIfNotFound`.
+    pub create_location: bool,
+    /// `UnlockInitialMission`.
+    pub unlock_initial: bool,
+    /// `CreateUnlockNotification`.
+    pub notification: bool,
+    /// `DisallowBiomeGates`.
+    pub disallow_gates: bool,
+    /// `MinLevelDifficulty`, `MaxLevelDifficulty`.
+    pub difficulty: [f32; 2],
+    /// `MinMapPosition`, `MaxMapPosition`.
+    pub map_position: [f32; 2],
+    /// `UnlockInLevelLeadingToLocation`.
+    pub in_level_leading_there: bool,
+    /// `ExpireAfter`.
+    pub expire_after: i32,
+}
+
+/// `MissionStateAction` attributes (§10.27). `None` = the attribute is
+/// absent and does not apply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissionStateDef {
+    /// `MissionIdentifier` (empty = the event's triggering mission).
+    pub identifier: String,
+    /// `Operation` = Add.
+    pub add: bool,
+    /// `State` (or `value`).
+    pub state: Option<i32>,
+    /// `ForceFailure`.
+    pub force_failure: Option<bool>,
+    /// `ForceRetry`.
+    pub force_retry: Option<bool>,
+}
+
+/// `CheckVisibilityAction` attributes (§9.20).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VisibilityDef {
+    /// `EntityTag`: who looks.
+    pub entity_tag: String,
+    /// `ExcludedEntityTag`: those do not look.
+    pub excluded_tag: String,
+    /// `TargetTag`: who is to be seen.
+    pub target_tag: String,
+    /// `CheckFacing`.
+    pub check_facing: bool,
+    /// `MaxDistance` (px).
+    pub max_distance: f32,
+    /// `ApplyTagToEntity`.
+    pub apply_to_entity: String,
+    /// `ApplyTagToTarget`.
+    pub apply_to_target: String,
+    /// `AllowSameEntity`.
+    pub allow_same: bool,
+}
+
+/// How `SetPriceMultiplierAction` changes a multiplier (§10.20).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PriceOperation {
+    /// The new value.
+    Set,
+    /// Times the value.
+    Multiply,
+    /// No more than the value.
+    Min,
+    /// No less than the value.
+    Max,
+}
+
+/// `ModifyLocationAction` attributes (§10.12).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModifyLocationDef {
+    /// `TargetLocation`; `None` = `LocationType`.
+    pub target: Option<MissionTarget>,
+    /// `TargetLocationType`.
+    pub target_type: String,
+    /// `Faction`.
+    pub faction: String,
+    /// `SecondaryFaction`.
+    pub secondary_faction: String,
+    /// `Type`.
+    pub location_type: String,
+    /// `Name`.
+    pub name: String,
+    /// `ResetKilledCharacters`.
+    pub reset_killed: bool,
+    /// `ClearMissions`.
+    pub clear_missions: bool,
 }
 
 /// Every action type.
@@ -723,6 +902,76 @@ pub enum ActionKind {
     Money {
         /// `Amount`.
         amount: i32,
+        /// `TargetTag`.
+        target_tag: String,
+    },
+    /// `MissionAction` (§8).
+    Mission(Box<MissionActionDef>),
+    /// `MissionStateAction` (§10.27).
+    MissionState(Box<MissionStateDef>),
+    /// `ModifyLocationAction` (§10.12).
+    ModifyLocation(Box<ModifyLocationDef>),
+    /// `SetPriceMultiplierAction` (§10.20).
+    SetPriceMultiplier {
+        /// `Multiplier`.
+        multiplier: f32,
+        /// `Operation`.
+        operation: PriceOperation,
+        /// `TargetMultiplier`: repairs and shuttles instead of the clinic.
+        mechanical: bool,
+    },
+    /// `ReputationAction` (§10.19).
+    Reputation {
+        /// `Increase`.
+        increase: f32,
+        /// `Min`, `Max`.
+        range: [f32; 2],
+        /// `Identifier` (a faction).
+        identifier: String,
+        /// `TargetType`.
+        target: ReputationTarget,
+    },
+    /// `UnlockPathAction` (§10.24).
+    UnlockPath,
+    /// `UnhideSubmarineEncounterAction` (§10.23).
+    UnhideEncounter,
+    /// `LayerAction` (§10.10). Shaking and moving layers are not modelled
+    /// (never used by vanilla).
+    Layer {
+        /// `Layer`.
+        layer: String,
+        /// `Enabled`.
+        enabled: bool,
+        /// `SubmarineType` flags (0 = any).
+        submarine_type: u8,
+        /// `ContinueIfNotFound`.
+        go_on: bool,
+    },
+    /// `DamageBeaconStationAction` (§10.4): the chances per wire, wall and
+    /// device.
+    DamageBeacon {
+        /// `DisconnectWireProbability`.
+        wires: f32,
+        /// `DamageWallProbability`.
+        walls: f32,
+        /// `DamageDeviceProbability`.
+        devices: f32,
+    },
+    /// `CombatAction` (§10.3).
+    Combat(Box<CombatDef>),
+    /// `GiveExpAction` (§10.7).
+    GiveExp {
+        /// `Amount`.
+        amount: i32,
+        /// `TargetTag`.
+        target_tag: String,
+    },
+    /// `GiveSkillExpAction` (§10.8).
+    GiveSkillExp {
+        /// `Skill`.
+        skill: String,
+        /// `Amount`.
+        amount: f32,
         /// `TargetTag`.
         target_tag: String,
     },
@@ -1028,29 +1277,15 @@ pub(crate) fn parse_list<'a>(
 
 /// Base-game action names Abyssal does not run yet (lower-case), and
 /// whether they are binary options.
-const UNSUPPORTED: [(&str, bool); 22] = [
-    ("missionaction", false),
-    ("missionstateaction", false),
-    ("modifylocationaction", false),
-    ("unlockpathaction", false),
-    ("reputationaction", false),
-    ("setpricemultiplieraction", false),
+const UNSUPPORTED: [(&str, bool); 8] = [
     ("addscoreaction", false),
-    ("combataction", false),
-    ("damagebeaconstationaction", false),
-    ("layeraction", false),
     ("persistenttagcharacteraction", false),
-    ("unhidesubmarineencounteraction", false),
     ("waitforitemfabricatedaction", false),
     ("waitforitemusedaction", false),
-    ("giveexpaction", false),
-    ("giveskillexpaction", false),
-    ("checkreputationaction", true),
     ("checklocationaction", true),
     ("checktraitoreventstateaction", true),
     ("checktraitorvoteaction", true),
     ("checktalentaction", true),
-    ("checkvisibilityaction", true),
 ];
 
 /// Home & Harbor plugin action names (exact case, `event-actions.md` §12.0
@@ -1276,6 +1511,135 @@ fn parse_action(
             amount: i32_or(el, "amount", 0),
             target_tag: id(el, "targettag"),
         },
+        "missionaction" => ActionKind::Mission(Box::new(parse_mission(el, issues))),
+        "missionstateaction" => {
+            let def = MissionStateDef {
+                identifier: id(el, "missionidentifier"),
+                add: enum_or(el, "operation", &["set", "add"], 0) == 1,
+                state: (el.attr("value").is_some() || el.attr("state").is_some())
+                    .then(|| i32_or(el, "value", i32_or(el, "state", 0))),
+                force_failure: el
+                    .attr("forcefailure")
+                    .map(|_| bool_or(el, "forcefailure", false)),
+                force_retry: el
+                    .attr("forceretry")
+                    .map(|_| bool_or(el, "forceretry", false)),
+            };
+            if def.add && def.state.unwrap_or(0) == 0 && def.force_failure != Some(true) {
+                issues.warn(format!(
+                    "line {}: MissionStateAction adds 0 to the state",
+                    el.line
+                ));
+            }
+            ActionKind::MissionState(Box::new(def))
+        }
+        "setpricemultiplieraction" => ActionKind::SetPriceMultiplier {
+            multiplier: f32_or(el, "multiplier", 1.0),
+            operation: match enum_or(el, "operation", &["set", "multiply", "min", "max"], 0) {
+                1 => PriceOperation::Multiply,
+                2 => PriceOperation::Min,
+                3 => PriceOperation::Max,
+                _ => PriceOperation::Set,
+            },
+            mechanical: enum_or(el, "targetmultiplier", &["store", "mechanical"], 0) == 1,
+        },
+        "modifylocationaction" => ActionKind::ModifyLocation(Box::new(ModifyLocationDef {
+            target: match enum_or(
+                el,
+                "targetlocation",
+                &[
+                    "default",
+                    "missionstartlocation",
+                    "missionendlocation",
+                    "locationtype",
+                ],
+                0,
+            ) {
+                1 => Some(MissionTarget::MissionStartLocation),
+                2 => Some(MissionTarget::MissionEndLocation),
+                3 => None,
+                _ => Some(MissionTarget::Default),
+            },
+            target_type: id(el, "targetlocationtype"),
+            faction: id(el, "faction"),
+            secondary_faction: id(el, "secondaryfaction"),
+            location_type: id(el, "type"),
+            name: id(el, "name"),
+            reset_killed: bool_or(el, "resetkilledcharacters", false),
+            clear_missions: bool_or(el, "clearmissions", false),
+        })),
+        "reputationaction" => {
+            let target = reputation_target(el);
+            if target == ReputationTarget::None {
+                issues.error(format!(
+                    "line {}: ReputationAction without a TargetType",
+                    el.line
+                ));
+            }
+            ActionKind::Reputation {
+                increase: f32_or(el, "increase", 0.0),
+                range: [f32_or(el, "min", f32::MIN), f32_or(el, "max", f32::MAX)],
+                identifier: id(el, "identifier"),
+                target,
+            }
+        }
+        "unlockpathaction" => ActionKind::UnlockPath,
+        "unhidesubmarineencounteraction" => ActionKind::UnhideEncounter,
+        "layeraction" => ActionKind::Layer {
+            layer: id(el, "layer"),
+            enabled: bool_or(el, "enabled", false),
+            submarine_type: el
+                .attr("submarinetype")
+                .map_or(0, |v| flags(v, &TAG_SUB_TYPES)),
+            go_on: bool_or(el, "continueifnotfound", true),
+        },
+        "damagebeaconstationaction" => ActionKind::DamageBeacon {
+            wires: f32_or(el, "disconnectwireprobability", 0.0),
+            walls: f32_or(el, "damagewallprobability", 0.0),
+            devices: f32_or(el, "damagedeviceprobability", 0.0),
+        },
+        "combataction" => {
+            let mode = |name: &str, default: u8| match enum_or(
+                el,
+                name,
+                &["defensive", "offensive", "arrest", "retreat", "none"],
+                default,
+            ) {
+                0 => CombatMode::Defensive,
+                1 => CombatMode::Offensive,
+                2 => CombatMode::Arrest,
+                3 => CombatMode::Retreat,
+                _ => CombatMode::None,
+            };
+            ActionKind::Combat(Box::new(CombatDef {
+                mode: mode("combatmode", 1),
+                instigator: bool_or(el, "isinstigator", false),
+                guard_reaction: mode("guardreaction", 4),
+                witness_reaction: mode("witnessreaction", 4),
+                npc_tag: id(el, "npctag"),
+                enemy_tag: id(el, "enemytag"),
+                cooldown: f32_or(el, "cooldown", 120.0),
+                abandon_on_reset: bool_or(el, "abandononreset", true),
+            }))
+        }
+        "giveexpaction" | "giveskillexpaction" => {
+            let target_tag = id(el, "targettag");
+            if target_tag.is_empty() {
+                issues.error(format!("line {}: {} without a TargetTag", el.line, el.name));
+            }
+            if lower == "giveexpaction" {
+                ActionKind::GiveExp {
+                    amount: i32_or(el, "amount", 0),
+                    target_tag,
+                }
+            } else {
+                ActionKind::GiveSkillExp {
+                    skill: id(el, "skill"),
+                    amount: f32_or(el, "amount", 0.0),
+                    target_tag,
+                }
+            }
+        }
         "spawnaction" => ActionKind::Spawn(Box::new(parse_spawn(el, issues))),
         "statuseffectaction" => {
             let mut effects = Vec::new();
@@ -1538,6 +1902,73 @@ fn unsupported(binary: bool, (success, failure): (Option<Group>, Option<Group>))
     }
 }
 
+fn reputation_target(el: &Element) -> ReputationTarget {
+    match enum_or(el, "targettype", &["none", "location", "faction"], 0) {
+        1 => ReputationTarget::Location,
+        2 => ReputationTarget::Faction,
+        _ => ReputationTarget::None,
+    }
+}
+
+/// `MissionAction` (§8.1) with its load errors.
+fn parse_mission(el: &Element, issues: &mut Issues) -> MissionActionDef {
+    let notification = bool_or(el, "createunlocknotification", true);
+    let def = MissionActionDef {
+        identifier: id(el, "missionidentifier"),
+        tag: id(el, "missiontag"),
+        target: match enum_or(
+            el,
+            "targetlocation",
+            &["default", "missionstartlocation", "missionendlocation"],
+            0,
+        ) {
+            1 => MissionTarget::MissionStartLocation,
+            2 => MissionTarget::MissionEndLocation,
+            _ => MissionTarget::Default,
+        },
+        required_faction: id(el, "requiredfaction"),
+        allowed_biomes: list(str_or(el, "allowedbiomes")),
+        location_types: list(str_or(el, "locationtype")),
+        min_distance: i32_or(el, "minlocationdistance", 0),
+        max_distance: i32_or(el, "maxlocationdistance", i32::MAX),
+        further_on_map: bool_or(el, "unlockfurtheronmap", true),
+        mark_discovered: bool_or(el, "marklocationasdiscovered", notification),
+        create_location: bool_or(el, "createlocationifnotfound", false),
+        unlock_initial: bool_or(el, "unlockinitialmission", true),
+        notification,
+        disallow_gates: bool_or(el, "disallowbiomegates", false),
+        difficulty: [
+            f32_or(el, "minleveldifficulty", 0.0),
+            f32_or(el, "maxleveldifficulty", f32::MAX),
+        ],
+        map_position: [
+            f32_or(el, "minmapposition", 0.0),
+            f32_or(el, "maxmapposition", 1.0),
+        ],
+        in_level_leading_there: bool_or(el, "unlockinlevelleadingtolocation", false),
+        expire_after: i32_or(el, "expireafter", -1),
+    };
+    let problem = if def.identifier.is_empty() && def.tag.is_empty() {
+        Some("neither MissionIdentifier nor MissionTag")
+    } else if !def.identifier.is_empty() && !def.tag.is_empty() {
+        Some("both MissionIdentifier and MissionTag (the tag is ignored)")
+    } else if def.max_distance < def.min_distance {
+        Some("a MaxLocationDistance below MinLocationDistance")
+    } else {
+        None
+    };
+    if let Some(p) = problem {
+        issues.error(format!("line {}: MissionAction with {p}", el.line));
+    }
+    def
+}
+
+/// The `CompleteCheckDataAction` child of a mission (§9.4): the
+/// `CheckDataAction` its element describes.
+pub(crate) fn parse_data_check(el: &Element, issues: &mut Issues) -> Option<Check> {
+    parse_check(el, "checkdataaction", issues)
+}
+
 fn parse_check(el: &Element, lower: &str, issues: &mut Issues) -> Option<Check> {
     Some(match lower {
         "checkafflictionaction" => Check::Affliction {
@@ -1588,22 +2019,20 @@ fn parse_check(el: &Element, lower: &str, issues: &mut Issues) -> Option<Check> 
             other_connection: id(el, "otherconnectionname"),
             min_amount: i32_or(el, "minamount", 1),
         },
-        "checkdataaction" => {
+        "checkdataaction" | "checkreputationaction" => {
             let mut condition = s(el, "condition");
             if condition.is_empty() {
                 condition = s(el, "value");
             }
             if condition.is_empty() {
-                issues.error(format!(
-                    "line {}: CheckDataAction without a condition",
-                    el.line
-                ));
+                issues.error(format!("line {}: {} without a condition", el.line, el.name));
             }
             Check::Data {
                 identifier: id(el, "identifier"),
                 condition,
                 force_string: bool_or(el, "forcestring", false),
                 against_metadata: bool_or(el, "checkagainstmetadata", false),
+                reputation: (lower == "checkreputationaction").then(|| reputation_target(el)),
             }
         }
         "checkitemaction" => {
@@ -1664,6 +2093,16 @@ fn parse_check(el: &Element, lower: &str, issues: &mut Issues) -> Option<Check> 
             kind: enum_or(el, "type", &["added", "completed", "incomplete"], 1),
             identifier: id(el, "identifier"),
         },
+        "checkvisibilityaction" => Check::Visibility(Box::new(VisibilityDef {
+            entity_tag: id(el, "entitytag"),
+            excluded_tag: id(el, "excludedentitytag"),
+            target_tag: id(el, "targettag"),
+            check_facing: bool_or(el, "checkfacing", false),
+            max_distance: f32_or(el, "maxdistance", 1000.0),
+            apply_to_entity: id(el, "applytagtoentity"),
+            apply_to_target: id(el, "applytagtotarget"),
+            allow_same: bool_or(el, "allowsameentity", true),
+        })),
         "checkmoneyaction" => Check::Money {
             amount: i32_or(el, "amount", 0),
             target_tag: id(el, "targettag"),
@@ -1853,6 +2292,7 @@ fn parse_spawn(el: &Element, issues: &mut Issues) -> SpawnDef {
         spawn_point_tag: id(el, "spawnpointtag"),
         team: team(el, TeamId::FriendlyNpc, issues),
         allow_duplicates: bool_or(el, "allowduplicates", true),
+        disable_creature_saving: bool_or(el, "disablecreaturesaving", false),
         amount: i32_or(el, "amount", 1),
         spawn_if_full: bool_or(el, "spawnifinventoryfull", true),
         offset: f32_or(el, "offset", 100.0),

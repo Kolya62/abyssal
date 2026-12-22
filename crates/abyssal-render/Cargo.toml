@@ -19,6 +19,7 @@ texture-compressor = { version = "=0.2.4", features = ["parallel"] }
 thiserror = "2.0.21"
 tracing = "0.1.45"
 wgpu = "30"
+smaa = "0.21"
 winit = "0.30"
 
 [lints]

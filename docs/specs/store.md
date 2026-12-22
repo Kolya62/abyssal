@@ -866,7 +866,7 @@ panel height in fourteenths.
      (tooltip `MapEntityCategory.All`), then one per item category (enum order, `None`
      excluded) for which **some** item prefab can be bought anywhere (§2.1), style
      `CategoryButton.<Category>`, tooltip `MapEntityCategory.<Category>`; each button's height
-     then follows its sprite's aspect ratio. Vanilla: All, Machine, Medical, Weapon, Diving,
+     then follows its sprite's aspect ratio. Vanilla: All, Medical, Weapon, Diving,
      Equipment, Fuel, Electrical, Material, Alien, Misc;
    - right column (92 %, stretching, 1.5 % spacing): a sort/filter row (8 % height,
      horizontal, 1.5 %): sort group (40 %: label `campaignstore.sortby` over a dropdown with
@@ -1296,7 +1296,10 @@ not sold (city entry `sold="false"`), sells for 63 (0.3 × 212 = 63.6). Display 
    `numberdisplay`'s `<Price sold="false"/>` over `textdisplay`, is a candidate); or open the
    original's coalition outpost store at difficulty ≤ 12 and compare the list with
    `store_install` output.
-8. **Category buttons and row height** (found comparing with the user's screenshot of the
+8. (Category buttons **settled** 2026-12-22: the original reads `category` as a whole, so the
+   unknown name in "Weapons,Machine" of `defensebotammobox`, the only item for sale with
+   `Machine`, makes it `Misc`; `map-entity-prefabs.md` §1.6. The row height is open.)
+   **Category buttons and row height** (found comparing with the user's screenshot of the
    original, English, 1920×1080): the original shows 10 category buttons (no `Machine`
    button below `All`) where §9.3 lists 11 for vanilla, and rows ≈ 76 px apart where
    int(80 × yScale) gives 80. Check: which categories the original lists (some `Machine`
@@ -1365,9 +1368,9 @@ categories, store names, the user's save: current location stores, prices, round
 5. Row tooltips lack the wearable lines, skill hints and the package line of the prefab
    tooltip (`inventory-hud.md` §9.3–§9.4); the HUD is not hidden behind the screen (it is
    covered by the full-screen frame); chat state is not saved/restored.
-6. Delivery: immediate delivery uses the general put (the health-interface slot exclusion of
-   §5.5 is not applied); the `Cargo` interaction icon and buyer ID cards (§5.7) are hooks;
-   crates of docked same-type subs are not reused.
+6. Delivery: the `Cargo` interaction icon is a hook. Done 2026-12-22: §5.5 (no health
+   interface slot, then what the buyer carries, `sim/trade.rs`), buyer ID cards (§5.7,
+   `initialize_bought_card`), crates on shelves and of docked submarines of the same type.
 7. Abyssal choices where the spec is silent: the sell rows' "owned" number subtracts the
    crate quantity like the Buy rows; unknown item ids in a loaded store are dropped (as the
    original) and so are not written back; a loaded save whose current location has no store

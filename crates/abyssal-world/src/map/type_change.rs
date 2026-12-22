@@ -15,6 +15,10 @@ use super::model::{CampaignMap, PendingTypeChange};
 use super::names::MapTexts;
 use super::rules::{ChangeTypeOptions, change_type};
 
+/// The rule index of a mission's type change: it is no rule of the type, so
+/// it has no proximity timers.
+const NO_RULE: usize = usize::MAX;
+
 /// `Add` or `Multiply`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Function {
@@ -129,6 +133,20 @@ pub struct ChangeRule {
 impl ChangeRule {
     /// Reads a `<ChangeTo>` element of the type `from`.
     pub fn parse(from: &str, el: &Element, errors: &mut Vec<String>) -> Self {
+        Self::parse_with(from, el, 0.0, errors)
+    }
+
+    /// Reads the `<LocationTypeChange>` of a mission (`missions.md` §2.4).
+    pub fn parse_of_mission(el: &Element, errors: &mut Vec<String>) -> Self {
+        Self::parse_with(attr(el, "from").unwrap_or("").trim(), el, 1.0, errors)
+    }
+
+    fn parse_with(
+        from: &str,
+        el: &Element,
+        default_probability: f32,
+        errors: &mut Vec<String>,
+    ) -> Self {
         let to = attr(el, "type")
             .or_else(|| attr(el, "to"))
             .unwrap_or("")
@@ -151,7 +169,7 @@ impl ChangeRule {
                 str::to_owned,
             ),
             to,
-            probability: f32_attr(el, "probability", 0.0, errors),
+            probability: f32_attr(el, "probability", default_probability, errors),
             require_discovered: bool_attr(el, "requirediscovered", false),
             disallowed_adjacent: id_list(el, "disallowedadjacentlocations"),
             disallowed_proximity: i32_attr(el, "disallowedproximity", 1, errors).max(1),
@@ -167,7 +185,7 @@ impl ChangeRule {
 /// (the original's breadth-first walk, quirks kept: a matching connection
 /// of a location at distance d counts as d; the walk stops with "none" after
 /// the first location of a batch beyond `max`).
-fn distance_to_match(
+pub(super) fn distance_to_match(
     map: &CampaignMap,
     start: usize,
     max: i32,
@@ -349,17 +367,14 @@ pub fn apply_change(
         return false;
     };
     let old_type = content.location_type(&l.location_type);
-    let blocked =
-        l.forbid_type_changes || old_type.is_some_and(|t| t.disallow_location_type_changes);
-    if blocked {
+    if l.type_changes_blocked(content) {
         return false;
     }
     let previous_name = l.display_name.clone();
     if let (Some(old), Some(new)) = (old_type, content.location_types.get(new_index))
         && (old.outpost_team != new.outpost_team || old.has_outpost != new.has_outpost)
     {
-        // The location's missions are cleared (missions are not modelled
-        // yet: the initial-mission list is what the map keeps).
+        l.missions.clear();
         l.initial_missions.clear();
     }
     let critically_radiated = l.is_critically_radiated(radiation.as_ref());
@@ -384,6 +399,7 @@ pub fn apply_change(
         previous_name,
         message_tag: rule.message_tag.clone(),
     });
+    super::missions::settle(map, content, unsynced);
     true
 }
 
@@ -430,9 +446,26 @@ pub fn process_location(
             }
             return false;
         }
-        Some(PendingTypeChange::Mission { .. }) => {
-            // Mission-driven changes wait for the missions system.
-            return false;
+        Some(PendingTypeChange::Mission { identifier, timer }) => {
+            // A change whose mission is missing (a disabled mod) stays as it
+            // is (`save-format.md` §12.2 class 2).
+            let Some(el) = content
+                .missions
+                .get(&identifier)
+                .and_then(|p| p.location_type_change.as_ref())
+            else {
+                return false;
+            };
+            let rule = ChangeRule::parse_of_mission(el, &mut Vec::new());
+            let allowed = probability(map, content, loc, NO_RULE, &rule, facts) > 0.0;
+            let timer = timer - 1;
+            if let Some(l) = map.locations.get_mut(loc) {
+                l.pending_type_change =
+                    allowed.then_some(PendingTypeChange::Mission { identifier, timer });
+            }
+            return allowed
+                && timer <= 0
+                && apply_change(map, input, loc, NO_RULE, &rule, unsynced, notices);
         }
         None => {}
     }

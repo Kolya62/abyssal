@@ -982,13 +982,19 @@ need `store.md` and the other tab specs.
   label (§6.1–§6.3), name colour from the bubble style, full name-tag alpha, the title on the
   name tag and in the hover texts, the green hover hint `CampaignInteraction.<type>` (§6.4).
   Use on a merchant opens the store with its store key and faction (`store.md` §3.8); the store
-  closes when the wait routine ends. Crew, Upgrade, PurchaseSub and MedicalClinic open an
-  Abyssal notice "… is not implemented in Abyssal yet" (own strings `npc-service-*`).
-- Not yet: the campaign interface container itself (§5: the store screen stands in for it;
-  no pause rule needed since only the map tab pauses), right-click closing (§5.3), the upgrade
-  refusal line (§4.2), `dialoglowrepcampaigninteraction` (§4.2), the `Examine` line-of-sight test
-  (§6.3), item interaction icons (§6.6), `CampaignNPC.<type>` chatter flags (§6.5), the speaker's
+  closes when the wait routine ends. Crew, Upgrade, PurchaseSub and MedicalClinic open their
+  windows (`campaign-ui/02`–`04`, since 2026-12-22; `crates/abyssal/src/view/services/`), which close
+  with the wait routine too; the upgrade NPC refuses while another submarine is chosen (§4.2).
+- The map tab (§5) exists since 2026-12-22 as its own screen with its pause rule and right-click
+  closing (`campaign-ui/01-campaign-map.md` status).
+- Not yet: one container for all tabs (§5: the store is a screen of its own), `dialoglowrepcampaigninteraction` (§4.2), `CampaignNPC.<type>` chatter flags (§6.5), the speaker's
   forced follow order and release (§7 steps 3–4, events engine), multiplayer (§12).
+- Icons over NPCs, items and cargo waiting to be taken (§6.3, §6.6) need a free line of sight
+  (2026-12-22, `view/events.rs`, `sim::npcs::clear_line_between`, `supplies/cargo.rs`).
+- Items (2026-12-22): a waiting `TriggerAction` gives its items `Examine` (`events::item_examinable`):
+  campaign-gated items become focusable, the normal interaction is blocked, the hover text is
+  `CampaignInteraction.Examine`, the icon is drawn; test `the_notice_board_offers_a_job`
+  (`outpost_reactions_install`).
 - Tests: `cargo test -p abyssal-sim --test outpost_npcs`, `cargo test -p abyssal --bin abyssal
   view::npcs`, `cargo test -p abyssal-ui markers`; install: `cargo test -p abyssal-ui --test
   npc_markers_install -- --ignored`, `cargo test --release -p abyssal-world --test

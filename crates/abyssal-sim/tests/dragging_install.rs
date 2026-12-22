@@ -280,3 +280,184 @@ fn humpback_drag_and_bandage() {
     eprintln!("bleeding after 20 s: {left}");
     assert!(left < 0.01, "the bandage stopped the bleeding: {left}");
 }
+
+/// Handcuffs (`cpr-and-dragging.md` §2.6): the hands lock behind the back,
+/// the wearer cannot interact, others can drag it and take the cuffs off.
+#[test]
+#[ignore = "needs ABYSSAL_GAME_DIR"]
+fn handcuffs_lock_the_hands_behind_the_back() {
+    let mut h = humpback();
+    let id = h.human([-790.0, 40.0], false);
+    let e = h.sim.world().resource::<EntityIndex>().get(id).expect("e");
+    let hands = |h: &Humpback| -> Vec<[f32; 2]> {
+        let rd = h.sim.world().get::<Ragdoll>(e).expect("ragdoll");
+        let at = |t| {
+            let l = rd.limb_of_type(t).expect("limb");
+            let b = h.sim.physics().solver().body(rd.limbs[l].body);
+            b.expect("body").position()
+        };
+        let waist = at(LimbType::Waist);
+        [LimbType::RightHand, LimbType::LeftHand]
+            .into_iter()
+            .map(|t| {
+                let p = at(t);
+                [(p.x - waist.x) * rd.dir, p.y - waist.y]
+            })
+            .collect()
+    };
+    let locked = |h: &Humpback| {
+        let rd = h.sim.world().get::<Ragdoll>(e).expect("ragdoll");
+        rd.hands_locked()
+    };
+    eprintln!("free hands: {:?}", hands(&h));
+    let cuffs = h
+        .sim
+        .spawn_item_in_inventory(id, "handcuffs")
+        .expect("cuffs");
+    for _ in 0..30 {
+        h.sim.tick();
+    }
+    assert!(!locked(&h), "carried handcuffs do nothing");
+    assert!(h.sim.equip_item(id, cuffs));
+    for _ in 0..90 {
+        h.sim.tick();
+    }
+    assert!(locked(&h));
+    let cuffed = hands(&h);
+    eprintln!("cuffed hands: {cuffed:?}");
+    for p in &cuffed {
+        assert!(p[0] < -0.05, "behind the back: {p:?}");
+    }
+    let rd = h.sim.world().get::<Ragdoll>(e).expect("ragdoll");
+    assert!(abyssal_sim::sim::interaction::reach::hands_disabled(rd));
+    assert!(!abyssal_sim::sim::interaction::reach::hands_lost(rd));
+    // A conscious cuffed character can be dragged.
+    let other = h.human([-790.0, 40.0], false);
+    let o = h
+        .sim
+        .world()
+        .resource::<EntityIndex>()
+        .get(other)
+        .expect("o");
+    let world = h.sim.world();
+    assert!(abyssal_sim::sim::characters::drag::can_be_dragged_by(
+        world, e, o
+    ));
+    assert!(!abyssal_sim::sim::characters::drag::can_be_dragged_by(
+        world, o, e
+    ));
+    // Off again: 20 ticks empty a full counter.
+    assert!(h.sim.unequip_item(id, cuffs));
+    for _ in 0..25 {
+        h.sim.tick();
+    }
+    assert!(!locked(&h));
+}
+
+/// `animation.md` §3.9, §4.2: the walking and running speed on a flat deck,
+/// and what slows a human down (a diving suit's gait, an injured foot).
+#[test]
+#[ignore = "needs ABYSSAL_GAME_DIR"]
+fn a_suit_and_injuries_slow_a_human_down() {
+    let speed = |h: &mut Humpback, id: EntityId, run: bool| -> f32 {
+        h.sim.set_character_input(
+            id,
+            Some(MovementInput {
+                right: true,
+                run,
+                ..MovementInput::default()
+            }),
+        );
+        for _ in 0..30 {
+            h.sim.tick();
+        }
+        let from = h.collider(id)[0];
+        for _ in 0..60 {
+            h.sim.tick();
+        }
+        let v = h.collider(id)[0] - from;
+        h.sim
+            .set_character_input(id, Some(MovementInput::default()));
+        v
+    };
+    for (what, run, expected) in [
+        ("bare", false, 174.5),
+        ("bare", true, 472.5),
+        ("divingsuit", false, 110.0),
+        ("divingsuit", true, 250.0),
+        // +20 % and −20 % walking speed.
+        ("combatdivingsuit", false, 132.0),
+        ("combatdivingsuit", true, 300.0),
+        ("abyssdivingsuit", false, 88.0),
+    ] {
+        let mut h = humpback();
+        let id = h.human([-790.0, 40.0], false);
+        if what != "bare" {
+            let suit = h.sim.spawn_item_in_inventory(id, what).expect("suit");
+            assert!(h.sim.equip_item(id, suit));
+        }
+        let v = speed(&mut h, id, run);
+        eprintln!("{what}, run {run}: {v:.1} px/s");
+        assert!((v - expected).abs() < 6.0, "{what}, run {run}: {v}");
+    }
+    // An injured foot: slower, by the temporary speed limit.
+    let mut h = humpback();
+    let id = h.human([-790.0, 40.0], false);
+    let e = h
+        .sim
+        .world()
+        .resource::<EntityIndex>()
+        .get(id)
+        .expect("entity");
+    let foot = h
+        .sim
+        .world()
+        .get::<Ragdoll>(e)
+        .and_then(|rd| rd.limb_of_type(LimbType::RightFoot))
+        .expect("foot");
+    assert!(
+        h.sim
+            .apply_affliction(id, "gunshotwound", 30.0, Some(foot), false)
+    );
+    let v = speed(&mut h, id, false);
+    eprintln!("injured foot: {v:.1} px/s");
+    assert!(v < 160.0 && v > 40.0, "{v}");
+}
+
+/// The campaign's difficulty (`sim/difficulty.rs`): the crew's vitality and
+/// how much oxygen a tank holds, loaded ones and new ones.
+#[test]
+#[ignore = "needs ABYSSAL_GAME_DIR"]
+fn the_difficulty_changes_vitality_and_oxygen() {
+    use abyssal_sim::sim::components::ItemCondition;
+    use abyssal_sim::sim::difficulty::CampaignRules;
+    let run = |rules: Option<CampaignRules>| {
+        let mut h = humpback();
+        if let Some(r) = rules {
+            h.sim.set_campaign_rules(r);
+        }
+        let id = h.human([-790.0, 40.0], false);
+        let tank = h
+            .sim
+            .spawn_item_in_inventory(id, "oxygentank")
+            .expect("tank");
+        for _ in 0..5 {
+            h.sim.tick();
+        }
+        let w = h.sim.world();
+        let e = w.resource::<EntityIndex>().get(tank).expect("item");
+        let c = *w.get::<ItemCondition>(e).expect("condition");
+        let vitality = h.sim.character_health(id).expect("health").max_vitality;
+        (vitality, c.value, c.max)
+    };
+    let normal = run(None);
+    let hard = run(Some(CampaignRules {
+        crew_vitality: 0.5,
+        other_vitality: 0.5,
+        oxygen: 0.5,
+        ..CampaignRules::default()
+    }));
+    eprintln!("normal {normal:?}, hard {hard:?}");
+    assert!((hard.0 - normal.0 * 0.5).abs() < 0.01);
+    assert!((hard.1 - normal.1 * 0.5).abs() < 0.01 && (hard.2 - normal.2 * 0.5).abs() < 0.01);
+}

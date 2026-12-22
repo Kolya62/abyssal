@@ -590,7 +590,8 @@ stretched to fit):
    or hides the panel (above); opening it from code can flash it `gui.Green` after 0.5 s.
 
 Derived approximate heights at 1080p (inner 340 × 615): name ≈ 78, bar ≈ 27, spacer ≈ 19,
-character area ≈ 368, heading ≈ 38, treatments ≈ 58, tick box ≈ 19 (exact values from
+character area ≈ 368, heading ≈ 38, treatments ≈ 58; the tick box is as high as its style says,
+30 at 1080p and 25 at 720p (the others from
 GL §3; UNVERIFIED in the screenshot test only for rounding).
 
 ### 7.4 Limb figure drawing
@@ -838,7 +839,7 @@ tests in `screen_effects/tests.rs`), drawn by `abyssal-render` (`world/screen_fx
 - §8.2 affliction overlays: `<AfflictionOverlay>` and `<AfflictionOverlayAnimated>`
   (`columns`, `rows`, `emptyframes`, `animspeed`, `sourcerect`), textures from the install
   through the case-insensitive resolver (paths relative to the install root; `%ModDir%`
-  not resolved yet). Thermal overlays from afflictions are not drawn (§13.6 hook).
+  not resolved yet). Thermal overlays from afflictions: §13.6.
 - §8.3 damage overlay and the §6.4 attack reaction (overlay timer, damage intensity,
   pulsation): attack results come from the health container
   (`Simulation::take_character_attacks`, every `DamageLimb` result, at most 16 kept); the
@@ -1068,9 +1069,18 @@ with the same text exists; plays the `UIMessage` UI sound (unless disabled). Onl
   (0, text height / 2); black shadow at +1, then the colour; removed when the timer ≤ 0.
 
 Messages produced near the cursor's interactions (callers are hooks): missing required
-items (the rule's message, `gui.Red`, INT §3.8), insufficient skills (`InsufficientSkills`
+items (the rule's message, INT §3.8), insufficient skills (`InsufficientSkills`
 with `[requiredskill]` = `SkillName.<id>` and `[requiredlevel]`, `gui.Red`, INT §6.1),
-treatment warnings (§7.9), item-in-use notices, and many others.
+treatment warnings (`medical-treatment.md` §2.2, `gui.Red`), item-in-use notices, and many others.
+
+Two reds are in use. **Pure red** (255,0,0): missing required items and contained items, a
+door's own text, limits when attaching items, machines that take or refuse people.
+**The style's red** (`gui.Red`): `AccessDenied` of a door whose required items are there,
+insufficient skills, treatments, husk stages. `ItemMsgAlreadyHasCharacterFail` and
+`ItemMsgNotEnoughSpaceCharacterFail` come without the message sound but with `PickItemFail`.
+Limits per submarine, hull, module and team when attaching (`itemmsgtotalnumberlimited…`,
+`toomanyattachedinhull`, `toomanyattachedinmodule`, `itemmsgcannotattachotherteam`) are used by no
+vanilla item; Abyssal has only `itemmsgrequiretraining` and `itemmsgtotalnumberlimited`.
 
 ### 10.6 World-space messages (hook)
 
@@ -1312,12 +1322,12 @@ pointer 69.5 px.
 
 - HUD update while `Aim` is held: `PreviousFireMode`/`NextFireMode` cycle the spray size
   setting 0 … 2 (1 × 1, 2 × 2, 3 × 3 sections; default 2) and clear the targets; the
-  target hull sections are found by a ray (painting spec).
+  target hull sections are found by a ray (`decals.md` §8.3).
 - Draw: only while aiming; hides the cursor whenever target sections exist. The section
   markers are drawn in the **world** pass of the item (not the HUD): without crosshair
   sprites a white outline per target section; with them, at the mean centre of the
   sections, the crosshair at scale 3 × section width / sprite width and the pointer at
-  (setting + 1) × section width / sprite width. (Painting spec owns the targets.)
+  (setting + 1) × section width / sprite width. Targets: `decals.md` §8.3.
 
 ### 13.5 Attachable holdable prompt
 
@@ -1486,7 +1496,11 @@ weapon in the other hand.
   cursor after every layer (also after the end-round button and its destination
   picker, `round-flow.md` §7.6), taking the state the GUI under the mouse asks for.
   The end-round controls count as "a GUI component under the mouse" for §13.3 (user
-  report 2026-12-21: their own arrow was drawn over a turret's crosshair).
+  report 2026-12-21: their own arrow was drawn over a turret's crosshair), like every
+  other GUI part: dialogs, crew list, orders, windows (as of the last frame).
+- The cursor position is the pointer's latest one on every screen. It is kept while
+  another part takes the mouse and handed to a screen that opens under a resting mouse
+  (Abyssal: `play/input_queue.rs`), so no screen starts without a cursor.
 - Observed by the user in the original (not found in the derivation; **UNVERIFIED** U10):
   while the controlled character has a focused item in the world and the mouse is on no
   GUI component, the cursor is `Hand`. Abyssal applies it after the HUD and inventory
@@ -1931,19 +1945,23 @@ crosshair match the structure of the references.
 
 Deviations and hooks:
 - §12 is drawn in the GUI list (screen space, above lighting and LOS), not in the world
-  pass; visibility is "inside the view" (no line-of-sight check, no floor rule).
+  pass; visibility is "inside the view" (no line-of-sight check; the floor rule of §12.3 since 2026-12-22,
+  `Simulation::stands_below`; on stairs the original's mixed units let everybody show, reproduced).
+- §9 "Give in": `ui/hud/character/give_in.rs` (2026-12-22), drawn with the campaign's buttons.
 - Pressure (2026-12-21): "in pressure" = no hull, or the hull's lethal pressure > 0
   (`Simulation::hull_lethal_pressure`); docking hulls are found too (their freed id is not
   in the id index).
 - Treatment clicks, drops on the window (§7.9) and CPR clicks are reported to the client
   and logged: the simulation has no treatment or CPR API yet. Prediction bars (§7.6) are
-  not drawn. The prosthesis tick box and panel are not built.
+  not drawn. The prosthesis tick box and panel: since 2026-12-22 (`prosthetics.md`, status).
 - §8 overlays stay under the HUD (see §8.5). §9 give-in button, §11 world indicators,
-  §13.4, §13.5, §13.7 (sprayer, attach prompt, controllers/turret HUD parts), §15
-  boss/mission bars and §10.6–§10.7 world/floating messages are hooks (not drawn).
+  §13.4, §13.5, §13.7 (sprayer, attach prompt, controllers/turret HUD parts),
+  §10.6–§10.7 world/floating messages are hooks (not drawn). Mission bars and boss bars (§15,
+  2026-12-22): `hud/character/mission_bars.rs`, fed by `view/events.rs`.
 - Multiplayer smoothing (displayed-vitality delay, strength spring) is not modelled
   (single player).
-- Name colours use the info teams; disguises are not evaluated.
+- Name colours use the info teams. Hidden faces show the worn ID card's owner or `???`
+  (`InfoSnapshot::shown_name`).
 
 ---
 
@@ -2062,8 +2080,11 @@ Corrections for other specs (apply with this change):
   affliction instance (reference: the threshold is checked on each instance before
   summing; poison/paralysis exemption for non-human, non-player-team characters). A
   character covered by a texts-on status HUD gets no §10.2 hover texts. Debug wiring keeps
-  `wiring.md` §5.9 on for 0.5 s (electrician's goggles). Not done: thermal overlay
-  (`thermalgoggles`), plant info panel (`showplantinfo`).
+  `wiring.md` §5.9 on for 0.5 s (electrician's goggles). Thermal overlay
+  (2026-12-22): `StatusHud::sense_heat`, additive quads with the glow's own soft edge instead of the
+  four-sample blur; afflictions with a thermal range too (§8.2).
+  Plant info panel (`showplantinfo`, 2026-12-22): `view/plant_info.rs` and `hud/character/plant_info.rs`
+  (`growables.md` §16).
 - §13.8 equipped-item interfaces (`view/machines.rs` `equipped_frame`): one machine HUD
   per equipped item, built from the components with `drawhudwhenequipped` and a frame
   (sonar, terminal, custom interface, mini map), gated by alive / not incapacitated / not

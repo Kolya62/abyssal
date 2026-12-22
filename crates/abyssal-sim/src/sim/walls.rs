@@ -12,20 +12,29 @@
 //!
 //! Callers outside the simulation (explosions, attacks, repair tools,
 //! campaign repairs) are reached through the `Simulation` methods at the
-//! end of this file. Effects the simulation cannot run yet (explosions,
-//! sounds, particles, missions, skills, logs, network events) are recorded
-//! as [`WallEvent`]s in the [`WallEvents`] outbox, drained by the caller.
+//! end of this file. The blast of a breach runs here ([`breach`]); its
+//! sound and particles, those of struck sections, missions, logs and
+//! network events are recorded as [`WallEvent`]s in the [`WallEvents`]
+//! outbox, drained by the caller.
 
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_3, FRAC_PI_4, FRAC_PI_6, PI, TAU};
 
+use abyssal_content::jobs::info::DEFAULT_MAX_GAIN;
+use abyssal_content::jobs::settings::GainKind;
 use abyssal_content::prefabs::StructurePrefab;
+use abyssal_content::prefabs::weapons::ExplosionDef;
+use abyssal_physics::Vec2;
 use bevy_ecs::prelude::{Component, Entity, IntoScheduleConfigs, Query, Res, Resource};
 use bevy_ecs::schedule::Schedule;
 use bevy_ecs::world::World as EcsWorld;
 
+use super::characters::health::AfflictionRegistry;
 use super::water::{self, GapState, HullState, SubFrames};
-use super::{EntityIndex, EntityOrder, LocalRect, Physics, Simulation, SubIndex, TickSet};
+use super::{
+    EntityIndex, EntityOrder, LocalRect, Physics, Simulation, StructureRef, SubIndex, TickSet,
+};
 use crate::entities::{Gap, MapEntity, Structure};
+use crate::physics::SIM_TO_DISPLAY;
 use crate::{EntityId, EntityIds, Rect};
 
 // Matches original behaviour: constants of wall-damage.md §1.1.
@@ -723,12 +732,16 @@ pub struct WallState {
     pub has_body: bool,
     /// A platform (never damaged).
     pub platform: bool,
+    /// `CastShadow`; what casts none (glass) can be seen through.
+    pub casts_shadow: bool,
     /// `MaxHealth`.
     pub max_health: f32,
     /// Prefab `minhealth`.
     pub min_health: f32,
     /// `Indestructible`.
     pub indestructible: bool,
+    /// Meant to be broken even in an outpost, like the ice in a mine.
+    pub expendable: bool,
     /// Sections in index order.
     pub sections: Vec<WallSection>,
     /// Any section damage > 0; refreshed only by `SetDamage` (§3.3).
@@ -787,9 +800,11 @@ impl WallState {
             geometry,
             has_body,
             platform: p.platform,
+            casts_shadow: s.cast_shadow,
             max_health: s.max_health,
             min_health: p.min_health,
             indestructible: s.indestructible,
+            expendable: !p.indestructible_in_outposts,
             sections,
             has_damage: false,
             ai_target: has_body
@@ -839,6 +854,12 @@ impl WallState {
         } else {
             0.0
         }
+    }
+
+    /// The section at a sub-local point (§3.5), if the point is on one.
+    pub fn section_at(&self, p: [f32; 2]) -> Option<usize> {
+        let rects: Vec<Rect> = self.sections.iter().map(|s| s.rect).collect();
+        self.geometry.find_section(&rects, p, false)
     }
 
     /// Bodies for the current damage (§7.2).
@@ -917,6 +938,26 @@ pub struct BreachEffect {
     /// Angle of a `walldamageprojectile` to spawn and fire, when the attack
     /// asked for wall damage projectiles and the gap links a hull.
     pub projectile_angle: Option<f32>,
+    /// The gap's rectangle in the world: left, top, width, height.
+    pub rect: [f32; 4],
+    /// The first linked hull and the unit vector along the gap's normal
+    /// towards it (particles fly there); `None`: no hull, no particles.
+    pub inward: Option<(EntityId, [f32; 2])>,
+}
+
+/// A section that took damage, for the client's particles (§12).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StruckSection {
+    /// Structure prefab (its `damageparticle`).
+    pub prefab: usize,
+    /// World position of the section.
+    pub position: [f32; 2],
+    /// Width and height of the section.
+    pub size: [f32; 2],
+    /// Body rotation (rad).
+    pub rotation: f32,
+    /// Damage the section took of this hit.
+    pub damage: f32,
 }
 
 /// Effects the simulation records for other systems (§5, §6.7, §8).
@@ -959,8 +1000,44 @@ pub enum WallEvent {
         /// The attacker.
         attacker: EntityId,
     },
-    /// §6.7: run the breach explosion and its client effects.
+    /// §6.7: a breach whose blast has run; its sound and particles.
     Breach(BreachEffect),
+    /// §4.1 step 4: a section was struck; its particles.
+    Struck(StruckSection),
+    /// §4.2 step 4: the sound of an attack that damaged a wall.
+    AttackSound {
+        /// Game id of the wall.
+        structure: EntityId,
+        /// Structure prefab (its `damagesound` wins).
+        prefab: usize,
+        /// The attack's structure sound type.
+        kind: String,
+        /// Damage of the last section hit.
+        damage: f32,
+        /// The hit point (world px).
+        position: [f32; 2],
+    },
+    /// §12: a heavy body ran into a wall; its sound.
+    Thud {
+        /// Game id of the wall.
+        structure: EntityId,
+        /// Speed × mass × 0.1.
+        impact: f32,
+        /// The section hit (world px).
+        position: [f32; 2],
+    },
+}
+
+/// Struck sections and sounds nobody fetched are dropped beyond this many
+/// (headless runs).
+const MAX_CLIENT_EVENTS: usize = 4096;
+
+/// Records something only the client shows.
+fn client_event(world: &mut EcsWorld, e: WallEvent) {
+    let mut events = world.resource_mut::<WallEvents>();
+    if events.0.len() < MAX_CLIENT_EVENTS {
+        events.0.push(e);
+    }
 }
 
 /// Outbox of [`WallEvent`]s, drained by the caller.
@@ -1019,6 +1096,8 @@ pub struct RangedDamage {
     pub distance_falloff: bool,
     /// Create wall damage projectiles.
     pub create_projectiles: bool,
+    /// Struck sections throw particles.
+    pub emit_particles: bool,
 }
 
 impl RangedDamage {
@@ -1032,6 +1111,7 @@ impl RangedDamage {
             ignored_subs: Vec::new(),
             distance_falloff: true,
             create_projectiles: false,
+            emit_particles: true,
         }
     }
 }
@@ -1135,22 +1215,21 @@ fn breach_effect(
             }
         }
     }
-    let projectile_angle = match first {
-        Some(h) if projectiles => {
-            let hull = world.get::<HullState>(h)?;
-            let o = sub_origin(world, hull.sub);
-            let c = hull.rect.center();
-            let hull_pos = [c[0] + o[0], c[1] + o[1]];
-            Some(if gap.horizontal {
-                if hull_pos[0] < position[0] { PI } else { 0.0 }
-            } else if hull_pos[1] < position[1] {
-                -FRAC_PI_2
-            } else {
-                FRAC_PI_2
-            })
-        }
-        _ => None,
-    };
+    // The angle and the unit vector towards the hull along the gap's normal.
+    let towards = first.and_then(|h| {
+        let hull = world.get::<HullState>(h)?;
+        let o = sub_origin(world, hull.sub);
+        let c = hull.rect.center();
+        let hull_pos = [c[0] + o[0], c[1] + o[1]];
+        let id = world.get::<super::GameId>(h)?.0;
+        Some(match gap.horizontal {
+            true if hull_pos[0] < position[0] => (id, PI, [-1.0, 0.0]),
+            true => (id, 0.0, [1.0, 0.0]),
+            false if hull_pos[1] < position[1] => (id, -FRAC_PI_2, [0.0, -1.0]),
+            false => (id, FRAC_PI_2, [0.0, 1.0]),
+        })
+    });
+    let origin = sub_origin(world, gap.sub);
     Some(BreachEffect {
         structure,
         section,
@@ -1160,8 +1239,74 @@ fn breach_effect(
         range: BREACH_RANGE * open,
         stun: clamp(strength, 0.5, 1.0),
         attacker,
-        projectile_angle,
+        projectile_angle: towards.filter(|_| projectiles).map(|(_, a, _)| a),
+        rect: [
+            gap.rect.x as f32 + origin[0],
+            gap.rect.y as f32 + origin[1],
+            gap.rect.w as f32,
+            gap.rect.h as f32,
+        ],
+        inward: towards.map(|(id, _, v)| (id, v)),
     })
+}
+
+/// The blast of a breach (§6.7 steps 2–3) and the fragment it fires into
+/// the room.
+fn breach(world: &mut EcsWorld, effect: &BreachEffect) {
+    let affliction = world
+        .get_resource::<AfflictionRegistry>()
+        .is_none_or(|r| r.0.index("lacerations").is_some());
+    let affliction = if affliction {
+        "lacerations"
+    } else {
+        "internaldamage"
+    };
+    let xml = format!(
+        concat!(
+            r#"<Explosion range="{range}" force="{force}" showeffects="false" "#,
+            r#"stun="{stun}" severlimbsprobability="1" onlyinside="true" "#,
+            r#"distancefalloff="false" playdamagesounds="true" "#,
+            r#"camerashake="{shake}" camerashakerange="{range}">"#,
+            r#"<Affliction identifier="{affliction}" strength="{strength}" "#,
+            r#"probability="1" dividebylimbcount="false"/></Explosion>"#
+        ),
+        range = effect.range,
+        force = BREACH_FORCE,
+        stun = effect.stun,
+        shake = BREACH_CAMERA_SHAKE,
+        affliction = affliction,
+        strength = BREACH_AFFLICTION,
+    );
+    let Ok(doc) = abyssal_xml::Document::parse(&xml) else {
+        return;
+    };
+    let mut errors = Vec::new();
+    let def = ExplosionDef::parse(&doc.root, &mut errors);
+    let attacker = effect
+        .attacker
+        .and_then(|a| world.resource::<EntityIndex>().get(a));
+    // A monster does not hurt itself with the hole it makes.
+    let ignored_character = attacker.filter(|&a| {
+        world
+            .get::<super::characters::Character>(a)
+            .is_some_and(|c| !c.species.eq_ignore_ascii_case("human"))
+    });
+    super::weapons::explosion::explode(
+        world,
+        &super::weapons::explosion::Explosion {
+            def: &def,
+            effects: &[],
+            position: effect.position,
+            source: None,
+            attacker,
+            ignored_cover: Some(effect.structure),
+            ignored_subs: &[],
+            ignored_character,
+        },
+    );
+    if let Some(angle) = effect.projectile_angle {
+        super::weapons::spawn::queue_wall_fragment(world, effect.position, angle);
+    }
 }
 
 /// Rebuilds the wall's bodies for its current damage (§7.2).
@@ -1231,6 +1376,25 @@ pub fn set_damage(
             .resource_mut::<WallEvents>()
             .0
             .push(WallEvent::NetworkState { structure: id });
+    }
+    if d > stored
+        && let Some(sub) = world.get::<WallState>(wall).map(|w| w.sub)
+    {
+        crate::sim::ship_command::wall_damaged(world, sub, d - stored, attacker);
+        let offender = attacker
+            .and_then(|a| world.get_resource::<EntityIndex>()?.get(a))
+            .filter(|_| world.get::<WallState>(wall).is_some_and(|w| !w.expendable));
+        if let Some(offender) = offender {
+            crate::sim::ai::vandalism::report(
+                world,
+                crate::sim::ai::vandalism::StructureHit {
+                    sub,
+                    wall: true,
+                    damage: d - stored,
+                    offender,
+                },
+            );
+        }
     }
     // Step 7.
     let mut new_gap = gap;
@@ -1310,6 +1474,7 @@ pub fn set_damage(
                     flags.create_wall_damage_projectiles,
                 )
             {
+                breach(world, &effect);
                 world
                     .resource_mut::<WallEvents>()
                     .0
@@ -1342,6 +1507,14 @@ pub fn set_damage(
                 diff,
                 attacker,
             });
+        // Mending teaches (`character-info.md` §4.6).
+        if diff < 0.0
+            && let Some(mender) = attacker.and_then(|a| world.resource::<EntityIndex>().get(a))
+        {
+            use super::info::skills;
+            let gain = skills::site_gain(world, GainKind::RepairedStructureDamage);
+            skills::apply_skill_gain(world, mender, "mechanical", -diff * gain, DEFAULT_MAX_GAIN);
+        }
         // Health listeners (`misc-item-components.md` §4.4).
         super::misc_items::inherit::wall_health_changed(world, wall);
     }
@@ -1352,7 +1525,7 @@ pub fn set_damage(
 }
 
 /// The per-section form of `AddDamage` (§4.1), as single player or the
-/// server runs it. Client particles are not emitted here.
+/// server runs it, with the particles of the damage.
 pub fn add_damage(
     world: &mut EcsWorld,
     wall: Entity,
@@ -1360,6 +1533,52 @@ pub fn add_damage(
     amount: f32,
     attacker: Option<EntityId>,
     create_wall_damage_projectiles: bool,
+) {
+    strike(
+        world,
+        wall,
+        i,
+        amount,
+        attacker,
+        create_wall_damage_projectiles,
+        true,
+    );
+}
+
+/// Records the particles of a section that just took `damage`.
+fn emit_struck(world: &mut EcsWorld, wall: Entity, i: usize, damage: f32) {
+    let Some(prefab) = world.get::<StructureRef>(wall).map(|s| s.prefab) else {
+        return;
+    };
+    let struck = {
+        let Some(w) = world.get::<WallState>(wall) else {
+            return;
+        };
+        let Some(s) = w.sections.get(i) else {
+            return;
+        };
+        let o = sub_origin(world, w.sub);
+        let p = w.geometry.section_position(&s.rect);
+        StruckSection {
+            prefab,
+            position: [p[0] + o[0], p[1] + o[1]],
+            size: [s.rect.w as f32, s.rect.h as f32],
+            rotation: w.geometry.body_rotation,
+            damage,
+        }
+    };
+    client_event(world, WallEvent::Struck(struck));
+}
+
+/// Damages one section; `particles`: the hit shows.
+fn strike(
+    world: &mut EcsWorld,
+    wall: Entity,
+    i: usize,
+    amount: f32,
+    attacker: Option<EntityId>,
+    create_wall_damage_projectiles: bool,
+    particles: bool,
 ) {
     let current = {
         let Some(w) = world.get::<WallState>(wall) else {
@@ -1384,6 +1603,13 @@ pub fn add_damage(
             ..DamageFlags::default()
         },
     );
+    if particles && amount > 0.0 {
+        let now = world
+            .get::<WallState>(wall)
+            .and_then(|w| w.sections.get(i))
+            .map_or(current, |s| s.damage);
+        emit_struck(world, wall, i, (now - current).min(amount));
+    }
 }
 
 /// The attack form of `AddDamage` (§4.2); returns the amount applied to
@@ -1432,6 +1658,59 @@ pub fn attack(
     last
 }
 
+/// World position of the section of `wall` a body at `at` (solver space)
+/// ran into (§12, impact sound); `None` for platforms and where the wall
+/// has no section.
+pub(crate) fn blow_position(world: &EcsWorld, wall: Entity, at: Vec2) -> Option<[f32; 2]> {
+    let w = world.get::<WallState>(wall)?;
+    if w.platform {
+        return None;
+    }
+    let hidden = world.resource::<Physics>().0.hidden_position(w.sub)?;
+    let local = [
+        at.x * SIM_TO_DISPLAY - hidden[0],
+        at.y * SIM_TO_DISPLAY - hidden[1],
+    ];
+    let section = w.sections.get(w.section_at(local)?)?;
+    let p = w.geometry.section_position(&section.rect);
+    let o = sub_origin(world, w.sub);
+    Some([p[0] + o[0], p[1] + o[1]])
+}
+
+/// A heavy body ran into a wall (§12, impact sound).
+pub(crate) fn thud(world: &mut EcsWorld, structure: EntityId, impact: f32, position: [f32; 2]) {
+    let event = WallEvent::Thud {
+        structure,
+        impact,
+        position,
+    };
+    client_event(world, event);
+}
+
+/// The sound of an attack that damaged a wall (§4.2 step 4).
+pub(crate) fn attack_sound(
+    world: &mut EcsWorld,
+    wall: Entity,
+    kind: &str,
+    damage: f32,
+    position: [f32; 2],
+) {
+    let (Some(structure), Some(prefab)) = (
+        world.get::<WallState>(wall).map(|w| w.id),
+        world.get::<StructureRef>(wall).map(|s| s.prefab),
+    ) else {
+        return;
+    };
+    let sound = WallEvent::AttackSound {
+        structure,
+        prefab,
+        kind: kind.to_owned(),
+        damage,
+        position,
+    };
+    client_event(world, sound);
+}
+
 /// Ranged structure damage (§4.4) over the wall list; returns the damage
 /// dealt per structure (indestructible walls included).
 pub fn ranged_damage(world: &mut EcsWorld, r: &RangedDamage) -> Vec<(EntityId, f32)> {
@@ -1472,7 +1751,15 @@ pub fn ranged_damage(world: &mut EcsWorld, r: &RangedDamage) -> Vec<(EntityId, f
         };
         let mut total = 0.0;
         for (i, amount) in targets {
-            add_damage(world, e, i, amount, r.attacker, r.create_projectiles);
+            strike(
+                world,
+                e,
+                i,
+                amount,
+                r.attacker,
+                r.create_projectiles,
+                r.emit_particles,
+            );
             total += amount;
         }
         totals.push((id, total));

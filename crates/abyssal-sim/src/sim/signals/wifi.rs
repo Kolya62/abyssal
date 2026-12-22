@@ -230,6 +230,42 @@ fn transmit(world: &mut World, item: usize, entity: Entity, index: usize, signal
     }
 }
 
+/// The wifi components a wifi component (`item` in the power net) can talk
+/// to now, whether or not anything hangs on their outputs
+/// (`engine-steering.md` §11); none for other items.
+pub(crate) fn partners(world: &World, item: usize) -> Vec<usize> {
+    let net = world.resource::<PowerNet>();
+    let (Some(entity), Some(bus)) = (
+        net.items().get(item).map(|i| i.entity),
+        world.get_resource::<SignalBus>(),
+    ) else {
+        return Vec::new();
+    };
+    let own = bus.wifi.iter().find(|w| w.0 == entity);
+    let Some(me) = own.and_then(|&(e, i, _)| wifi_of(world, e, i)) else {
+        return Vec::new();
+    };
+    if me.jam_timer > 0.0 {
+        return Vec::new();
+    }
+    let from = world_position(world, item);
+    bus.wifi
+        .iter()
+        .filter(|w| w.0 != entity)
+        .filter(|&&(e, i, other)| {
+            let to = world_position(world, other);
+            let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+            wifi_of(world, e, i).is_some_and(|w| {
+                w.channel == me.channel
+                    && (w.allow_cross_team || w.team.eq_ignore_ascii_case(&me.team))
+                    && w.jam_timer <= 0.0
+                    && dx * dx + dy * dy <= me.range * me.range
+            })
+        })
+        .map(|w| w.2)
+        .collect()
+}
+
 /// The wifi update: counts the chat cooldown and jam timer down; without
 /// chat it has nothing to do and deactivates.
 pub(crate) fn update(world: &mut World, entity: Entity, index: usize) {

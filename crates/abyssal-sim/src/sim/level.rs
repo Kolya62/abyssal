@@ -104,6 +104,118 @@ pub fn depth_at(world: &World, y: f32) -> f32 {
         .map_or(DEPTH_WITHOUT_LEVEL, |l| l.info.real_world_depth(y))
 }
 
+/// A level cell near a point as the autopilot sees it
+/// (`engine-steering.md` §9.4).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NearCell {
+    /// Cell centre (world display units, translation included).
+    pub center: [f32; 2],
+    /// Damages submarines that touch it (ice spires).
+    pub damaging: bool,
+    /// Its body is dynamic (floating ice, moving walls).
+    pub dynamic: bool,
+    /// Its edges, as a range of [`NearCells::edges`].
+    pub edges: std::ops::Range<usize>,
+}
+
+/// The level cells near a point, with their edges in one flat list.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NearCells {
+    /// Cells in lookup order (a cell can appear more than once).
+    pub cells: Vec<NearCell>,
+    /// Edge end points (world display units, translation included).
+    pub edges: Vec<[[f32; 2]; 2]>,
+}
+
+impl NearCells {
+    /// Adds a cell.
+    pub fn push(
+        &mut self,
+        center: [f32; 2],
+        damaging: bool,
+        dynamic: bool,
+        edges: impl IntoIterator<Item = [[f32; 2]; 2]>,
+    ) {
+        let start = self.edges.len();
+        self.edges.extend(edges);
+        self.cells.push(NearCell {
+            center,
+            damaging,
+            dynamic,
+            edges: start..self.edges.len(),
+        });
+    }
+}
+
+/// Where the level's route starts and ends (`engine-steering.md` §9.6).
+#[derive(Resource, Debug, Clone, Copy, PartialEq)]
+pub struct LevelRoute {
+    /// The level start exit (world display units).
+    pub start_exit: [f32; 2],
+    /// The level end exit.
+    pub end_exit: [f32; 2],
+    /// The level connects two locations (else it is an outpost level).
+    pub connection: bool,
+}
+
+/// What the client draws of an extra wall's runtime state
+/// (`level-rendering.md` §7.4).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LevelWallState {
+    /// Damage ÷ maximum health, 0–1 (0 when not destructible).
+    pub damage: f32,
+    /// Alpha of the fade-out (1 outside its last second).
+    pub alpha: f32,
+    /// Destroyed: not drawn.
+    pub destroyed: bool,
+}
+
+/// A piece of a broken level wall (`level-generation.md` §24.2). It touches
+/// nothing, so the client moves it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WallPiece {
+    /// Corners around the centre (display units).
+    pub vertices: Vec<[f32; 2]>,
+    /// Centre (world display units).
+    pub centre: [f32; 2],
+    /// Velocity (m/s).
+    pub velocity: [f32; 2],
+    /// Angular velocity (rad/s).
+    pub spin: f32,
+    /// Linear and angular damping.
+    pub damping: [f32; 2],
+}
+
+/// What happened to a destructible level wall, for the client (§24.2).
+#[derive(Debug, Clone, PartialEq)]
+pub enum LevelWallEvent {
+    /// It was hit: the point, the direction of the splinters, the damage.
+    Hit {
+        /// World position (display units).
+        position: [f32; 2],
+        /// Direction.
+        direction: [f32; 2],
+        /// Damage.
+        amount: f32,
+    },
+    /// It fell to pieces.
+    Broken(Vec<WallPiece>),
+}
+
+/// Where an item should lie in the open level.
+pub struct ItemPlace<'a> {
+    /// Position type flags.
+    pub types: u32,
+    /// Minimum distance from the player's submarines (px).
+    pub sub_distance: f32,
+    /// Random spread around the position (px).
+    pub spread: f32,
+    /// Distance from the wall it lies on (px).
+    pub wall_offset: f32,
+    /// Which positions may be used.
+    pub filter: &'a dyn Fn(&crate::sim::events::level::LevelPlace) -> bool,
+}
+
 /// The level's per-tick work that lives outside this crate (moving and
 /// destructible extra walls, `level-generation.md` §24). Called once per
 /// tick in the level stage with the physics scene and the level bodies
@@ -119,6 +231,56 @@ pub trait LevelRuntime: Send + Sync {
     fn damage_on_touch(&self, wall: usize) -> f32 {
         let _ = wall;
         0.0
+    }
+
+    /// The level cells near `position` (world display units), grid search
+    /// depth `depth` (`level-generation.md` §10.4), with the extra walls at
+    /// their current places.
+    fn cells_near(&self, position: [f32; 2], depth: i32) -> NearCells {
+        let _ = (position, depth);
+        NearCells::default()
+    }
+
+    /// The state of every extra wall, by its index in the level's extra
+    /// wall list (presentation only).
+    fn wall_states(&self) -> Vec<LevelWallState> {
+        Vec::new()
+    }
+
+    /// The centre of a level cell where it is now (world display units).
+    fn cell_centre(&self, cell: usize) -> Option<[f32; 2]> {
+        let _ = cell;
+        None
+    }
+
+    /// A world point lies inside a level wall (`level-generation.md` §25).
+    fn inside_wall(&self, position: [f32; 2]) -> bool {
+        let _ = position;
+        false
+    }
+
+    /// A world point lies inside a level cell near it, extra walls included
+    /// (`hull-water.md` §5.4).
+    fn inside_cell(&self, position: [f32; 2]) -> bool {
+        self.inside_wall(position)
+    }
+
+    /// The level's floor at world `x`.
+    fn bottom_at(&self, x: f32) -> f32 {
+        let _ = x;
+        f32::NEG_INFINITY
+    }
+
+    /// A place for an item (`missions.md` Appendix A.2), `None` without
+    /// positions of interest.
+    fn item_place(
+        &self,
+        world: &World,
+        wanted: &ItemPlace<'_>,
+        rng: &mut MtRandom,
+    ) -> Option<[f32; 2]> {
+        let _ = (world, wanted, rng);
+        None
     }
 
     /// Level wall damage of ranged structure damage (`wall-damage.md`
@@ -139,6 +301,33 @@ pub trait LevelRuntime: Send + Sync {
         let _ = (scene, bodies, position, range, amount, unsynced);
         Vec::new()
     }
+
+    /// A shot or a tool damages the extra wall `wall` at `position` (world
+    /// display units, §24.2). Returns where it broke, if it did.
+    fn damage_wall(
+        &mut self,
+        scene: &mut PhysicsScene,
+        bodies: &[Option<BodyHandle>],
+        wall: usize,
+        position: [f32; 2],
+        amount: f32,
+        unsynced: &mut MtRandom,
+    ) -> Option<[f32; 2]> {
+        let _ = wall;
+        self.damage_walls_in_range(scene, bodies, position, 1.0, amount, unsynced)
+            .pop()
+    }
+
+    /// The extra wall `wall` can be destroyed.
+    fn is_destructible(&self, wall: usize) -> bool {
+        let _ = wall;
+        false
+    }
+
+    /// The hits and breaks since the last call (presentation only).
+    fn take_wall_events(&mut self) -> Vec<LevelWallEvent> {
+        Vec::new()
+    }
 }
 
 /// A waypoint level generation made (no submarine), for the AI path
@@ -156,6 +345,9 @@ pub struct LevelWaypoint {
     pub obstructed: Vec<EntityId>,
     /// The waypoint belongs to a cave tunnel (§3.3).
     pub cave: bool,
+    /// The waypoint belongs to a tunnel that is not the main path (a side
+    /// path or a cave; `engine-steering.md` §9.6).
+    pub side_tunnel: bool,
     /// The waypoint is a path node (else a spawn point).
     pub path: bool,
     /// The submarine generation assigned it to (outpost rings), else
@@ -335,6 +527,18 @@ impl Simulation {
         }
     }
 
+    /// Sets the level's start and end exits and whether it connects two
+    /// locations (the autopilot's destinations, `engine-steering.md` §9.6;
+    /// the navigation options of `steer`, `ai-human.md` §12.2).
+    pub fn set_level_route(&mut self, route: LevelRoute) {
+        self.world.insert_resource(route);
+    }
+
+    /// The level's exits, if set.
+    pub fn level_route(&self) -> Option<LevelRoute> {
+        self.world.get_resource::<LevelRoute>().copied()
+    }
+
     /// The loaded level's size and depth, if a level is loaded.
     pub fn level(&self) -> Option<&LevelInfo> {
         self.world.get_resource::<LevelState>().map(|l| &l.info)
@@ -357,6 +561,25 @@ impl Simulation {
             angle: body.angle(),
             enabled: body.is_enabled(),
         })
+    }
+
+    /// The state of every extra wall for drawing (empty without a level or
+    /// its runtime hook).
+    pub fn level_wall_states(&self) -> Vec<LevelWallState> {
+        self.world
+            .get_resource::<LevelState>()
+            .and_then(|l| l.runtime.as_ref())
+            .map_or_else(Vec::new, |r| r.wall_states())
+    }
+
+    /// What happened to the level's destructible walls since the last call.
+    pub fn take_level_wall_events(&mut self) -> Vec<LevelWallEvent> {
+        let Some(mut l) = self.world.get_resource_mut::<LevelState>() else {
+            return Vec::new();
+        };
+        l.runtime
+            .as_mut()
+            .map_or_else(Vec::new, |r| r.take_wall_events())
     }
 
     /// Real-world depth (metres) of a world `y` in the loaded level; `None`

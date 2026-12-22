@@ -71,7 +71,6 @@ card-language = Language
 game-supported = Supported version
 content-summary = { $packages } packages, { $refused } refused
 status-checking = Checking…
-about-title = About Abyssal
 gfx-resolution-auto = Automatic (monitor: { $size })
 lang-auto = System language ({ $name })
 gfx-frame-limit = Frame rate limit when vertical sync is off (0 = unlimited)

@@ -226,3 +226,41 @@ console-ballastflora-unknown = "{ $name }" adında bir balast florası yok.
 console-ballastflora-growthwarp = Balast florası büyüme hızlandırması: sonraki { $amount } dal ardışık tiklerde büyür.
 # review
 console-ballastflora-usage = Kullanım: ballastflora infect [tanımlayıcı] | ballastflora growthwarp [miktar]
+
+# Talents and experience (docs/specs/talents/06-ui.md §7).
+# review
+console-talent-unknown = "{ $name }" yeteneği bulunamadı.
+# review
+console-talent-given = { $name } artık "{ $talent }" yeteneğine sahip.
+# review
+console-talent-job-unknown = "{ $name }" mesleği bulunamadı.
+# review
+console-talent-no-tree = "{ $name }" mesleğinin yeteneği yok.
+# review
+console-experience-missing = Bir deneyim miktarı girin.
+# review
+console-experience-no-info = Bu karakter deneyim kazanamaz.
+# review
+console-experience-bad = "{ $value }" bir tam sayı değil.
+# review
+console-experience-given = { $name }: { $amount } deneyim eklendi
+# review
+console-garden-number = Bir sayı girin.
+# review
+console-garden-delay = Bitkiler her { $value } saniyede bir büyümeye çalışır.
+# review
+console-garden-speed = Bitkiler { $value } kat hızlı büyür.
+# review
+console-garden-health = { $count } bitkinin sağlığı %{ $value } olarak ayarlandı.
+# review
+console-tainted-no-gene = İmlecin altında genetik materyal yok.
+# review
+console-tainted-on = Genetik materyal artık bozuk.
+# review
+console-tainted-off = Genetik materyal artık temiz.
+# review
+console-campaign-teleport-on = Sefer haritasında ışınlanma açık. Bir konuma gitmek için çift tıklayın; Alt basılıyken hemen yüklenir.
+# review
+console-campaign-teleport-off = Sefer haritasında ışınlanma kapalı.
+# review
+console-no-campaign = Sefer yok.

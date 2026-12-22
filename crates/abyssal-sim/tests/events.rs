@@ -234,3 +234,51 @@ fn waypoint_targets_and_entity_ids() {
         [Target::WayPoint(EntityId(7))]
     );
 }
+
+/// §7 module test, §9.25 `RequiredModuleTag`: hulls carry the tags of their
+/// outpost module.
+#[test]
+fn outpost_module_tags_reach_the_events() {
+    let events = r#"<ScriptedEvent identifier="e">
+        <TagAction criteria="itemidentifier:crate" tag="crate"/>
+        <TagAction criteria="itemtag:tutorialbutton" tag="medical" RequiredModuleTag="medicalmodule"/>
+        <TriggerAction target1tag="crate" targetmoduletype="MedicalModule" radius="10"/>
+        <SetDataAction identifier="near" value="true"/>
+        <TriggerAction target1tag="crate" targetmoduletype="SecurityModule" radius="10"/>
+        <SetDataAction identifier="far" value="true"/></ScriptedEvent>"#;
+    for tagged in [false, true] {
+        let mut s = sim(events);
+        if tagged {
+            s.set_outpost_module_tags(&[(EntityId(1), vec!["MedicalModule".to_owned()])]);
+        }
+        s.start_event("e").unwrap();
+        run(&mut s, 30);
+        assert_eq!(flag(&s, "near"), tagged);
+        assert!(!flag(&s, "far"), "no such module");
+        if tagged {
+            assert_eq!(item_ids(&mut s, "e", "medical"), [2, 3]);
+        }
+    }
+}
+
+/// §9.20: somebody sees a target within the distance; both get tags, and
+/// one that is excluded or too far away sees nothing.
+#[test]
+fn visibility_checks_tag_who_saw_whom() {
+    let mut s = sim(r#"<ScriptedEvent identifier="e">
+      <TagAction criteria="itemtag:crate" tag="looks"/>
+      <TagAction criteria="itemtag:tutorialbutton" tag="seen"/>
+      <CheckVisibilityAction entitytag="looks" targettag="seen" maxdistance="100">
+        <Success><SetDataAction identifier="near" value="true"/></Success></CheckVisibilityAction>
+      <CheckVisibilityAction entitytag="looks" targettag="seen" excludedentitytag="looks">
+        <Success><SetDataAction identifier="excluded" value="true"/></Success></CheckVisibilityAction>
+      <CheckVisibilityAction entitytag="looks" targettag="seen" applytagtoentity="seer" applytagtotarget="spotted">
+        <Success><SetDataAction identifier="far" value="true"/></Success></CheckVisibilityAction>
+      <WaitAction time="100"/></ScriptedEvent>"#);
+    s.start_event("e").unwrap();
+    run(&mut s, 20);
+    assert!(!flag(&s, "near") && !flag(&s, "excluded"));
+    assert!(flag(&s, "far"));
+    assert_eq!(item_ids(&mut s, "e", "seer"), [4]);
+    assert_eq!(item_ids(&mut s, "e", "spotted"), [2]);
+}

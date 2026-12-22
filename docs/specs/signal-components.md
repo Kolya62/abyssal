@@ -715,7 +715,7 @@ bounds 0 and `UpdateInterval` (`random.md` §3), drawn at construction from the
 **unsynced** stream (the helper's default). The first detection therefore happens at a
 machine-dependent tick within the first interval; it is not synchronised.
 
-**Update** (always active):
+**Update** (always active; nested in another component it follows that one's active state):
 
 1. Send `Output` if detected else `FalseOutput` (unless empty) on `state_out` as a fresh
    signal with **step count 1**.
@@ -1139,8 +1139,9 @@ the §17 HSV examples, §4 `"0.1" + "0.2"` → `"0.3"`.
   and hulls reached through open gaps, search depth 10), §21 motion sensor
   (`Target` enum parse ignoring case with numbers and lists, `TargetCharacters`
   split on `,` and trimmed, per-shape maximum extents, the integer-rectangle
-  circle test, the per-axis character window; own motion, level walls and other
-  submarines are hooks that never hit yet), §25.1 terminal (history, colour, clear, welcome message,
+  circle test, the per-axis character window, own motion, the item's place at the
+  check, readable `MotionDetected`, also in items without connections (flak bolts, active only in flight), level walls and other submarines for sensors on the outside, `OnUse` while
+  something is detected (all 2026-12-22)), §25.1 terminal (history, colour, clear, welcome message,
   `msgN` load, player input), §25.2 button terminal (`Signals` split on `;`, untrimmed, empty → none;
   without activating items),
   §25.3 custom interface (elements, `Labels`/`Signals`/`ElementStates`, continuous
@@ -1156,10 +1157,12 @@ the §17 HSV examples, §4 `"0.1" + "0.2"` → `"0.3"`.
   engine needs an ADR (dependency or own engine; OPEN). No timing rule (literal
   matches are fast).
 
-Not implemented: status effects (`OnActive`, `OnUse`, light/custom interface element
-effects), property-linked custom interface elements and `GetValueInterval`, motion
-sensor own motion (no item bodies) / level walls (no level) / other submarines / the
-1 s spawn rule / pets, groups and tags (species name only), button terminal activating
+Status effects of buttons and tick boxes of custom interfaces (§25.3, 2026-12-22):
+`signals/interface_effects.rs`, also for carried devices without connections; the install test
+`the_sonar_beacon_can_be_switched_on`. Motion sensors ignore characters in their first second.
+
+Not implemented: `OnActive` effects of the components, property-linked custom interface elements and
+`GetValueInterval`, button terminal activating
 items (a listed item never activates), controller focus/`position_out`, health,
 campaign and quality condition multipliers (1), terminal and
 memory/selector/light network sync, saving.
@@ -1169,8 +1172,8 @@ Assumptions:
 1. Asin/Acos outside −1…1 forward the float text of the parsed value.
 2. Regex "empty allowed" means capture mode with `OutputEmptyCaptureGroup` and a found
    group.
-3. Water detector: outside any hull counts as in water; the item's rect bottom is its
-   rect's lower edge at load.
+3. Water detector: outside any hull counts as in water. Every detector reads the room and
+   place it is in now (2026-12-22, `tests/submarine_parity.rs`).
 4. Smoke detector "not in water": the item's centre is above its hull's surface; the
    range test is the fire's range box widened by max(2 × damage range, 500) with the
    fire hull's top.

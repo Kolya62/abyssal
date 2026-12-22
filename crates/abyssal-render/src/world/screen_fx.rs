@@ -359,7 +359,7 @@ impl ScreenFx {
         self.post_on = blur > 0.0 || distort != 0.0;
         self.grain_on = fx.grain > 0.0;
         // A new seed every frame (visual noise only).
-        let seed = (self.frame as f32 * 0.618_034).fract() * 100.0;
+        let seed = (self.frame as f32 * 0.618_034).fract();
         let uniform = FxUniform {
             aberration,
             params: [blur, distort, fx.distort_offset[0], fx.distort_offset[1]],

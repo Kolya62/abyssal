@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use abyssal_content::events::actions::{
     ActionDef, ActionKind, Check, CheckItemDef, CountTargetsDef, DataOp, SpawnDef, TagDef, TextDef,
-    TriggerDef,
+    TriggerDef, VisibilityDef,
 };
 use abyssal_content::status_effects::{LogicOp, check_conditionals, item_matches, matches};
 use abyssal_core::random::{GameRng, random_index, range_f32, vector};
@@ -21,7 +21,7 @@ use bevy_ecs::prelude::{Entity, World};
 use super::runner::{Cx, St};
 use super::targets::{Predicate, Target};
 use super::world::{self as w, Requirements};
-use super::{EventUi, MetaValue, Objective, Shared};
+use super::{CampaignRequest, EventUi, MetaValue, Objective, Shared, campaign};
 use crate::sim::effects::WorldEnv;
 use crate::sim::interaction::Interactor;
 
@@ -58,6 +58,7 @@ pub(crate) fn finished(def: &ActionDef, st: &mut St, cx: &mut Cx<'_>) -> (bool, 
             (true, None)
         }
         (ActionKind::Trigger(_), St::Trigger(s)) => (s.triggered, None),
+        (_, St::Mission(done, _)) => (*done, None),
         (_, St::Npc { done, .. }) => (*done, None),
         (_, St::Once(done)) => (*done, None),
         _ => (true, None),
@@ -99,7 +100,13 @@ pub(crate) fn reset(def: &ActionDef, st: &mut St, key: u32, cx: &mut Cx<'_>) {
             chosen.clear();
             *done = false;
         }
-        (_, St::Once(done)) => *done = false,
+        (ActionKind::Combat(c), St::Once(done)) => {
+            if *done {
+                super::combat::reset(c, cx);
+            }
+            *done = false;
+        }
+        (_, St::Once(done) | St::Mission(done, _)) => *done = false,
         _ => {}
     }
 }
@@ -144,6 +151,10 @@ pub(crate) fn update(def: &ActionDef, st: &mut St, key: u32, cx: &mut Cx<'_>) {
             if !*done {
                 *done = npc_update(kind, affected, chosen, pool, cx);
             }
+        }
+        (ActionKind::Mission(m), St::Mission(done, generator)) if !*done => {
+            campaign::request_mission(cx.sim, cx.sh, key, cx.ev, m, generator);
+            *done = true;
         }
         (kind, St::Once(done)) if !*done => *done = once(def, kind, cx),
         _ => {}
@@ -190,11 +201,123 @@ fn once(def: &ActionDef, kind: &ActionKind, cx: &mut Cx<'_>) -> bool {
             op,
             value,
             identifier,
-        } => set_data(*op, value.as_deref(), identifier, cx.sh),
-        ActionKind::Money { .. } => {
-            // Without a campaign wallet the action only finishes.
+        } => {
+            if let Some(v) = set_data(*op, value.as_deref(), identifier, cx.sh) {
+                campaign::request(
+                    cx.sim,
+                    CampaignRequest::Metadata {
+                        key: identifier.clone(),
+                        value: v,
+                    },
+                );
+            }
+        }
+        ActionKind::MissionState(def) => campaign::request(
+            cx.sim,
+            CampaignRequest::MissionState {
+                def: (**def).clone(),
+                mission: cx.ev.mission,
+            },
+        ),
+        ActionKind::SetPriceMultiplier {
+            multiplier,
+            operation,
+            mechanical,
+        } => {
             if cx.sh.campaign {
-                cx.sh.report_unsupported("MoneyAction (campaign wallet)");
+                let request = CampaignRequest::PriceMultiplier {
+                    multiplier: *multiplier,
+                    operation: *operation,
+                    mechanical: *mechanical,
+                };
+                campaign::request(cx.sim, request);
+            }
+        }
+        ActionKind::ModifyLocation(def) => {
+            if cx.sh.campaign {
+                campaign::request(
+                    cx.sim,
+                    CampaignRequest::ModifyLocation {
+                        def: (**def).clone(),
+                        event: cx.ev.prefab.identifier.clone(),
+                    },
+                );
+            }
+        }
+        // Outside a campaign these only finish. `TargetTag` of the money
+        // means a player's wallet, which only multiplayer has.
+        ActionKind::Money { amount, .. } => {
+            if cx.sh.campaign {
+                campaign::request(cx.sim, CampaignRequest::Money { amount: *amount });
+            }
+        }
+        ActionKind::Reputation {
+            increase,
+            range,
+            identifier,
+            target,
+        } => {
+            if cx.sh.campaign {
+                campaign::request(
+                    cx.sim,
+                    CampaignRequest::Reputation {
+                        target: *target,
+                        faction: identifier.clone(),
+                        increase: *increase,
+                        range: *range,
+                        event: cx.ev.prefab.identifier.clone(),
+                    },
+                );
+            }
+        }
+        ActionKind::UnlockPath => {
+            if cx.sh.campaign {
+                campaign::request(cx.sim, CampaignRequest::UnlockPath);
+            }
+        }
+        ActionKind::UnhideEncounter => {
+            campaign::request(cx.sim, CampaignRequest::UnhideEncounter);
+        }
+        ActionKind::Layer {
+            layer,
+            enabled,
+            submarine_type,
+            go_on,
+        } => {
+            let world = cx.sim.world_mut();
+            let found = crate::sim::layers::set_layer(world, layer, *enabled, *submarine_type);
+            return found || *go_on;
+        }
+        ActionKind::DamageBeacon {
+            wires,
+            walls,
+            devices,
+        } => cx
+            .sim
+            .damage_beacon_station(crate::sim::beacon::BeaconDamage {
+                wires: *wires,
+                walls: *walls,
+                devices: *devices,
+            }),
+        ActionKind::Combat(c) => super::combat::start(c, cx),
+        ActionKind::GiveExp { amount, target_tag } => {
+            for e in characters(cx, target_tag) {
+                crate::sim::info::give_experience(cx.sim.world_mut(), e, *amount);
+            }
+        }
+        ActionKind::GiveSkillExp {
+            skill,
+            amount,
+            target_tag,
+        } => {
+            for e in characters(cx, target_tag) {
+                crate::sim::info::skills::increase_skill_level(
+                    cx.sim.world_mut(),
+                    e,
+                    skill,
+                    *amount,
+                    false,
+                );
             }
         }
         ActionKind::StatusEffect {
@@ -422,7 +545,7 @@ fn once(def: &ActionDef, kind: &ActionKind, cx: &mut Cx<'_>) -> bool {
 }
 
 /// The characters among the targets of a tag.
-fn characters(cx: &mut Cx<'_>, tag: &str) -> Vec<Entity> {
+pub(super) fn characters(cx: &mut Cx<'_>, tag: &str) -> Vec<Entity> {
     cx.targets(tag)
         .into_iter()
         .filter_map(Target::character)
@@ -515,37 +638,46 @@ fn parse_meta(value: &str) -> MetaValue {
     }
 }
 
-/// `SetDataAction` (§9.5).
-fn set_data(op: DataOp, value: Option<&str>, key: &str, sh: &mut Shared) {
+/// `SetDataAction` (§9.5) on the mirror of the metadata; returns the value
+/// the campaign has to store.
+fn set_data(op: DataOp, value: Option<&str>, key: &str, sh: &mut Shared) -> Option<MetaValue> {
     if !sh.campaign {
-        return;
+        return None;
     }
     let Some(value) = value else {
         // E1: a missing value is reported and not written until checked.
         tracing::error!("SetDataAction \"{key}\" has no value; nothing written");
-        return;
+        return None;
     };
+    let new = combine_data(op, sh.meta(key), value).or_else(|| {
+        tracing::error!("SetDataAction \"{key}\": {value} or the stored value is not a number");
+        None
+    })?;
+    sh.set_meta(key, new.clone());
+    Some(new)
+}
+
+/// The value `SetDataAction` and a mission's data reward store (§9.5
+/// steps 1–2); `None` = a value that is not a number.
+pub fn combine_data(op: DataOp, current: Option<&MetaValue>, value: &str) -> Option<MetaValue> {
     let new = parse_meta(value);
     if op == DataOp::Set {
-        sh.set_meta(key, new);
-        return;
+        return Some(new);
     }
-    let current = match sh.meta(key) {
-        None => Some(0.0),
-        Some(MetaValue::Float(f)) => Some(*f),
-        Some(MetaValue::Int(i)) => Some(*i as f32),
-        _ => None,
+    let current = match current {
+        None => 0.0,
+        Some(MetaValue::Float(f)) => *f,
+        Some(MetaValue::Int(i)) => *i as f32,
+        _ => return None,
     };
     let MetaValue::Float(n) = new else {
-        tracing::error!("SetDataAction \"{key}\": {value} is not a number");
-        return;
+        return None;
     };
-    let Some(c) = current else {
-        tracing::error!("SetDataAction \"{key}\": the stored value is not a number");
-        return;
-    };
-    let r = if op == DataOp::Add { c + n } else { c * n };
-    sh.set_meta(key, MetaValue::Float(r));
+    Some(MetaValue::Float(if op == DataOp::Add {
+        current + n
+    } else {
+        current * n
+    }))
 }
 
 /// `StatusEffectAction` (§10.21).
@@ -1351,8 +1483,12 @@ fn spawn_creature(s: &SpawnDef, cx: &mut Cx<'_>) -> bool {
     let mut any = false;
     for _ in 0..s.amount.max(0) {
         let p = offset_position(base, s, cx);
-        match cx.sim.spawn_character(&chars, &s.species, p) {
+        let seed = crate::sim::spawner::random_seed(cx.sim.world_mut());
+        match cx.sim.spawn_creature(&chars, &s.species, p, &seed) {
             Ok(id) => {
+                if s.disable_creature_saving {
+                    cx.sim.never_save_creature(id);
+                }
                 if let Some(e) = w::entity(cx.sim.world(), id) {
                     any = true;
                     cx.tag(&s.target_tag, Target::Character(e));
@@ -1463,7 +1599,7 @@ fn location_subs(world: &World, location: &str) -> Option<Vec<Option<usize>>> {
 }
 
 /// The spawn position search (§6.4), simplified where the level is
-/// missing (no level waypoints, no view test, no module tags).
+/// missing (no level waypoints, no view test).
 fn spawn_position(s: &SpawnDef, cx: &mut Cx<'_>) -> Option<[f32; 2]> {
     let world = cx.sim.world();
     let subs = location_subs(world, &s.location)?;
@@ -1488,15 +1624,95 @@ fn spawn_position(s: &SpawnDef, cx: &mut Cx<'_>) -> Option<[f32; 2]> {
             return w::position(cx.sim.world(), targets[i]);
         }
     }
-    let world = cx.sim.world();
+    let q = SpawnPointQuery {
+        subs,
+        spawn_type: s.spawn_point_type,
+        modules: s.module_tags.clone(),
+        tags: (!s.spawn_point_tag.is_empty())
+            .then(|| s.spawn_point_tag.clone())
+            .into_iter()
+            .collect(),
+        require_tag: s.require_spawn_point_tag,
+        far_from_airlock: false,
+    };
+    cx.sim.find_spawn_point(&q).map(|(_, p)| p)
+}
+
+/// A search for a spawn point (§6.4, steps 2–8).
+#[derive(Debug, Clone, Default)]
+pub struct SpawnPointQuery {
+    /// The submarines it may be in; `None` = the open level.
+    pub subs: Vec<Option<usize>>,
+    /// `SpawnType` flags, when only these will do.
+    pub spawn_type: Option<u8>,
+    /// Outpost module tags.
+    pub modules: Vec<String>,
+    /// Spawn point tags (any of them).
+    pub tags: Vec<String>,
+    /// Without a tagged point there is none.
+    pub require_tag: bool,
+    /// The point farthest from the airlock instead of a random one.
+    pub far_from_airlock: bool,
+}
+
+impl crate::sim::Simulation {
+    /// The spawn point of a search: its id and world position.
+    pub fn find_spawn_point(&mut self, q: &SpawnPointQuery) -> Option<(EntityIdOf, [f32; 2])> {
+        let points = spawn_points(self.world(), q)?;
+        let far = if q.far_from_airlock {
+            farthest_from_airlock(self.world(), q, &points)
+        } else {
+            None
+        };
+        let id = match far {
+            Some(id) => id,
+            None => {
+                let mut rng = self.world_mut().resource_mut::<crate::sim::Unsynced>();
+                random_index(&mut rng.0, points.len()).map(|i| points[i])?
+            }
+        };
+        Some((id, w::position(self.world(), Target::WayPoint(id))?))
+    }
+}
+
+/// The candidate farthest from the first airlock spawn point.
+fn farthest_from_airlock(
+    world: &World,
+    q: &SpawnPointQuery,
+    points: &[EntityIdOf],
+) -> Option<EntityIdOf> {
+    let airlock = ["airlock".to_owned()];
+    let first = world
+        .get_resource::<w::EventWorld>()?
+        .waypoints
+        .iter()
+        .filter(|p| q.subs.contains(&p.sub) && p.spawn != 0)
+        .find(|p| {
+            w::hull_of(world, Target::WayPoint(p.id))
+                .is_some_and(|h| w::hull_in_module(world, h, &airlock))
+        })
+        .and_then(|p| w::position(world, Target::WayPoint(p.id)))?;
+    let d = |id: EntityIdOf| {
+        w::position(world, Target::WayPoint(id)).map_or(0.0, |p| {
+            (p[0] - first[0]).powi(2) + (p[1] - first[1]).powi(2)
+        })
+    };
+    points
+        .iter()
+        .copied()
+        .reduce(|a, b| if d(b) > d(a) { b } else { a })
+}
+
+/// The points a search may choose from.
+fn spawn_points(world: &World, s: &SpawnPointQuery) -> Option<Vec<EntityIdOf>> {
     let ew = world.get_resource::<w::EventWorld>()?;
-    let wanted_tag = s.spawn_point_tag.to_lowercase();
+    let wanted: Vec<String> = s.tags.iter().map(|t| t.to_lowercase()).collect();
     let mut points: Vec<&w::EventWayPoint> = ew
         .waypoints
         .iter()
-        .filter(|p| subs.contains(&p.sub) && !p.door_or_ladder && !p.disabled)
+        .filter(|p| s.subs.contains(&p.sub) && !p.door_or_ladder && !p.disabled)
         .collect();
-    if let Some(ty) = s.spawn_point_type {
+    if let Some(ty) = s.spawn_type {
         let typed: Vec<_> = points
             .iter()
             .copied()
@@ -1512,13 +1728,31 @@ fn spawn_position(s: &SpawnDef, cx: &mut Cx<'_>) -> Option<[f32; 2]> {
             points = typed;
         }
     }
-    if !wanted_tag.is_empty() {
+    // Step 4: the outpost modules asked for, if there are any.
+    let modules: Vec<String> = s.modules.iter().map(|t| t.to_lowercase()).collect();
+    let point_in = |p: &w::EventWayPoint, wanted: &[String]| {
+        w::hull_of(world, Target::WayPoint(p.id))
+            .is_some_and(|h| w::hull_in_module(world, h, wanted))
+    };
+    if !modules.is_empty() {
+        let inside: Vec<_> = points
+            .iter()
+            .copied()
+            .filter(|p| point_in(p, &modules) || p.tags.iter().any(|t| modules.contains(t)))
+            .collect();
+        if !inside.is_empty() {
+            points = inside;
+        } else if modules.iter().any(|m| m != "none") {
+            tracing::warn!("no outpost module with the flags {modules:?}");
+        }
+    }
+    if !wanted.is_empty() {
         let tagged: Vec<_> = points
             .iter()
             .copied()
-            .filter(|p| p.tags.contains(&wanted_tag))
+            .filter(|p| p.tags.iter().any(|t| wanted.contains(t)))
             .collect();
-        if !tagged.is_empty() || s.require_spawn_point_tag {
+        if !tagged.is_empty() || s.require_tag {
             points = tagged;
         } else {
             let untagged: Vec<_> = points
@@ -1541,25 +1775,30 @@ fn spawn_position(s: &SpawnDef, cx: &mut Cx<'_>) -> Option<[f32; 2]> {
         }
     }
     if points.is_empty() {
-        if s.require_spawn_point_tag {
-            tracing::info!(
-                "SpawnAction: no spawn point with the tag \"{}\"",
-                s.spawn_point_tag
-            );
+        if s.require_tag {
+            tracing::info!("no spawn point with one of the tags {:?}", s.tags);
         } else {
-            tracing::error!("SpawnAction: no spawn point found");
+            tracing::error!("no spawn point found");
         }
         return None;
     }
-    if s.spawn_point_type != Some(0) {
+    if s.spawn_type != Some(0) {
         let non_path: Vec<_> = points.iter().copied().filter(|p| p.spawn != 0).collect();
         if !non_path.is_empty() {
             points = non_path;
         }
     }
-    let ids: Vec<EntityIdOf> = points.iter().map(|p| p.id).collect();
-    let i = random_index(&mut cx.rng().0, ids.len())?;
-    w::position(cx.sim.world(), Target::WayPoint(ids[i]))
+    // Step 7: not in an airlock module when there is another place.
+    let airlock = ["airlock".to_owned()];
+    let elsewhere: Vec<_> = points
+        .iter()
+        .copied()
+        .filter(|p| !point_in(p, &airlock))
+        .collect();
+    if !elsewhere.is_empty() {
+        points = elsewhere;
+    }
+    Some(points.iter().map(|p| p.id).collect())
 }
 
 type EntityIdOf = crate::EntityId;
@@ -1694,6 +1933,36 @@ fn within(world: &World, a: Target, b: Target, radius: f32) -> bool {
     d[0] * d[0] + d[1] * d[1] < radius * radius
 }
 
+/// The module test (§7): in a hull of the module, or with a radius within
+/// that many px of one.
+fn in_module(world: &World, e: Target, module: &str, radius: f32) -> bool {
+    let wanted = [module.to_lowercase()];
+    if radius <= 0.0 {
+        return w::hull_of(world, e).is_some_and(|h| w::hull_in_module(world, h, &wanted));
+    }
+    let Some(p) = w::position(world, e) else {
+        return false;
+    };
+    // Matches original behaviour: the inflation is in whole px.
+    let r = radius.trunc();
+    let Some(ew) = world.get_resource::<w::EventWorld>() else {
+        return false;
+    };
+    ew.module_tags
+        .iter()
+        .filter(|(_, tags)| tags.contains(&wanted[0]))
+        .filter_map(|(id, _)| w::entity(world, *id))
+        .filter_map(|e| world.get::<crate::sim::water::HullState>(e))
+        .any(|h| {
+            let o = crate::sim::effects::target::sub_origin(world, h.sub);
+            let (x, y) = (o[0] + h.rect.x as f32, o[1] + h.rect.y as f32);
+            p[0] >= x - r
+                && p[0] <= x + h.rect.w as f32 + r
+                && p[1] <= y + r
+                && p[1] >= y - h.rect.h as f32 - r
+        })
+}
+
 fn trigger_update(t: &TriggerDef, s: &mut Trig, key: u32, cx: &mut Cx<'_>) {
     let t1 = cx.targets(&t.target1);
     if t1.is_empty() {
@@ -1708,8 +1977,7 @@ fn trigger_update(t: &TriggerDef, s: &mut Trig, key: u32, cx: &mut Cx<'_>) {
             continue;
         }
         if !t.module_type.is_empty() {
-            // Outpost module tags of hulls are not loaded: nothing is inside.
-            let inside = false;
+            let inside = in_module(cx.sim.world(), e1, &t.module_type, t.radius);
             if inside != t.outside {
                 if !t.check_all {
                     trigger_now(t, s, key, e1, None, cx);
@@ -1765,6 +2033,22 @@ fn trigger_update(t: &TriggerDef, s: &mut Trig, key: u32, cx: &mut Cx<'_>) {
                 }
                 let item = [e1, e2].into_iter().find_map(Target::item);
                 if let Some(item) = item {
+                    // The item offers `Examine` until the trigger ends: that
+                    // alone makes campaign-gated items (the notice board)
+                    // focusable (`npc-interactions.md` §2.3, §6.6).
+                    if !cx
+                        .sh
+                        .interactions
+                        .iter()
+                        .any(|i| i.npc == item && i.owner == key)
+                    {
+                        cx.sh.interactions.push(super::CampaignInteraction {
+                            npc: item,
+                            talk: false,
+                            owner: key,
+                            priority: 0,
+                        });
+                    }
                     let used = cx.sim.world().get::<Interactor>(player).is_some_and(|i| {
                         i.selected == Some(item)
                             || i.secondary == Some(item)
@@ -1815,7 +2099,11 @@ fn npc_targets(cx: &mut Cx<'_>, tag: &str) -> Vec<Entity> {
         .collect()
 }
 
-fn with_ai(world: &mut World, e: Entity, f: impl FnOnce(&mut crate::sim::ai::Controller)) {
+pub(super) fn with_ai(
+    world: &mut World,
+    e: Entity,
+    f: impl FnOnce(&mut crate::sim::ai::Controller),
+) {
     if let Some(mut ais) = world.get_resource_mut::<crate::sim::ai::HumanAis>()
         && let Some(c) = ais.0.get_mut(&e)
     {
@@ -2169,13 +2457,18 @@ pub(crate) fn evaluate(def: &ActionDef, check: &Check, cx: &mut Cx<'_>) -> Optio
             condition,
             force_string,
             against_metadata,
-        } => check_data(
-            identifier,
-            condition,
-            *force_string,
-            *against_metadata,
-            cx.sh,
-        ),
+            reputation,
+        } => {
+            let number = reputation.map(|t| campaign::reputation(cx.sim, t, identifier));
+            check_data(
+                identifier,
+                condition,
+                *force_string,
+                *against_metadata,
+                number,
+                cx.sh,
+            )
+        }
         Check::Item(d) => return check_item(d, cx),
         Check::Selected {
             character_tag,
@@ -2274,17 +2567,24 @@ pub(crate) fn evaluate(def: &ActionDef, check: &Check, cx: &mut Cx<'_>) -> Optio
                 }
             }
         }
-        Check::Money { .. } => {
-            // No campaign wallet yet: not a campaign → false.
-            false
-        }
+        // Single player: the shared bank, with or without a target (§9.12).
+        Check::Money { amount, .. } => cx.sh.facts.balance.is_some_and(|b| b >= *amount),
         Check::Mission {
+            kind,
             identifier,
             tag,
             count,
-            ..
-        } => identifier.is_empty() && tag.is_empty() && *count == 0,
-        Check::PurchasedItems { .. } | Check::Difficulty { .. } => false,
+            state,
+        } => cx
+            .sh
+            .facts
+            .check_mission(*kind, identifier, tag, *count, *state),
+        Check::Difficulty { min, max } => cx
+            .sh
+            .facts
+            .difficulty
+            .is_some_and(|d| *min <= d && d <= *max),
+        Check::PurchasedItems { .. } => false,
         Check::Fire {
             submarine_type,
             connected: _,
@@ -2336,11 +2636,75 @@ pub(crate) fn evaluate(def: &ActionDef, check: &Check, cx: &mut Cx<'_>) -> Optio
             ok
         }
         Check::Rng { chance } => cx.rng().0.next_double() <= f64::from(*chance),
+        Check::Visibility(v) => check_visibility(v, cx),
         Check::Unsupported => {
             cx.sh.report_unsupported(&def.name);
             false
         }
     })
+}
+
+/// `CheckVisibilityAction` (§9.20): somebody sees a target, through glass
+/// too.
+fn check_visibility(v: &VisibilityDef, cx: &mut Cx<'_>) -> bool {
+    use crate::sim::ai::rays;
+    let excluded = if v.excluded_tag.is_empty() {
+        Vec::new()
+    } else {
+        cx.targets(&v.excluded_tag)
+    };
+    let targets = cx.targets(&v.target_tag);
+    let seers = cx.targets(&v.entity_tag);
+    let seen = {
+        let world = cx.sim.world();
+        let place = |t: &Target| {
+            let e = t.character().or(t.item())?;
+            Some((
+                e,
+                crate::sim::ai::conduct::position(world, e)?,
+                crate::sim::ai::conduct::sub_of(world, e),
+            ))
+        };
+        seers
+            .into_iter()
+            .filter(|s| !excluded.contains(s))
+            .find_map(|s| {
+                let (seer, from, sub) = place(&s)?;
+                let target = targets.iter().copied().find(|t| {
+                    let Some((e, to, to_sub)) = place(t) else {
+                        return false;
+                    };
+                    if (!v.allow_same && s == *t)
+                        || (from[0] - to[0]).hypot(from[1] - to[1]) > v.max_distance
+                    {
+                        return false;
+                    }
+                    // The character has to look that way.
+                    if v.check_facing
+                        && let Some(rd) = world.get::<crate::sim::characters::Ragdoll>(seer)
+                        && (to[0] - from[0]) * rd.dir <= 0.0
+                    {
+                        return false;
+                    }
+                    if t.character().is_some() {
+                        match s.character() {
+                            Some(c) => rays::sees_character(world, c, e, true),
+                            None => rays::character_seen_from(world, (from, sub), e, true),
+                        }
+                    } else {
+                        let id = crate::sim::ai::items::id_of(world, e);
+                        rays::clear(world, (from, sub), (to, to_sub), id)
+                    }
+                })?;
+                Some((s, target))
+            })
+    };
+    let Some((entity, target)) = seen else {
+        return false;
+    };
+    cx.tag(&v.apply_to_entity, entity);
+    cx.tag(&v.apply_to_target, target);
+    true
 }
 
 fn conditional_match(
@@ -2562,7 +2926,14 @@ fn compare_float(op: &str, a: f32, b: f32) -> bool {
 }
 
 /// `CheckDataAction` (§9.4).
-fn check_data(key: &str, condition: &str, force_string: bool, against: bool, sh: &Shared) -> bool {
+pub(super) fn check_data(
+    key: &str,
+    condition: &str,
+    force_string: bool,
+    against: bool,
+    reputation: Option<f32>,
+    sh: &Shared,
+) -> bool {
     if !sh.campaign {
         return false;
     }
@@ -2591,7 +2962,11 @@ fn check_data(key: &str, condition: &str, force_string: bool, against: bool, sh:
     if !force_string {
         if let Ok(b) = abyssal_xml::values::parse_bool(&value) {
             let stored = match sh.meta(key) {
-                None => return false,
+                _ if reputation.is_some() => {
+                    tracing::error!("CheckReputationAction: a reputation is not a bool");
+                    false
+                }
+                None => false,
                 Some(MetaValue::Bool(x)) => *x,
                 Some(_) => {
                     tracing::error!("CheckDataAction \"{key}\": the stored value is not a bool");
@@ -2606,6 +2981,7 @@ fn check_data(key: &str, condition: &str, force_string: bool, against: bool, sh:
         }
         if let Ok(f) = abyssal_xml::values::parse_f32(&value) {
             let stored = match sh.meta(key) {
+                _ if reputation.is_some() => reputation.unwrap_or(0.0),
                 None => 0.0,
                 Some(MetaValue::Float(x)) => *x,
                 Some(_) => {

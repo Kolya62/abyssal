@@ -120,3 +120,23 @@ console-ballastflora-no-pump = Нет балластного насоса без
 console-ballastflora-unknown = Балластной флоры «{ $name }» нет.
 console-ballastflora-growthwarp = Ускорение роста балластной флоры: следующие { $amount } ветвей вырастут на последовательных тиках.
 console-ballastflora-usage = Использование: ballastflora infect [идентификатор] | ballastflora growthwarp [количество]
+
+# Talents and experience (docs/specs/talents/06-ui.md §7).
+console-talent-unknown = Талант «{ $name }» не найден.
+console-talent-given = { $name }: получен талант «{ $talent }».
+console-talent-job-unknown = Профессия «{ $name }» не найдена.
+console-talent-no-tree = У профессии «{ $name }» нет талантов.
+console-experience-missing = Укажите количество опыта.
+console-experience-no-info = Этот персонаж не может получать опыт.
+console-experience-bad = «{ $value }» — не целое число.
+console-experience-given = { $name }: добавлено опыта: { $amount }
+console-garden-number = Укажите число.
+console-garden-delay = Растения пытаются расти каждые { $value } с.
+console-garden-speed = Скорость роста растений: ×{ $value }.
+console-garden-health = Здоровье установлено на { $value } %, растений: { $count }.
+console-tainted-no-gene = Под курсором нет генетического материала.
+console-tainted-on = Генетический материал теперь испорчен.
+console-tainted-off = Генетический материал теперь чист.
+console-campaign-teleport-on = Телепортация на карте кампании включена. Дважды щёлкните по локации, чтобы попасть туда; с Alt она загрузится сразу.
+console-campaign-teleport-off = Телепортация на карте кампании выключена.
+console-no-campaign = Кампании нет.

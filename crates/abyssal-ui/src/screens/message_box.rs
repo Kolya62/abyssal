@@ -12,6 +12,9 @@ use crate::ui::{Layout, NodeId, StyleRef, Ui, UiEvent};
 #[derive(Debug, Clone)]
 pub struct MessageBox {
     canvas: NodeId,
+    inner: NodeId,
+    /// Header and body.
+    texts: Vec<NodeId>,
     buttons: Vec<NodeId>,
 }
 
@@ -73,6 +76,7 @@ impl MessageBox {
         );
         ui.set_text_options(head, Some("SubHeadingFont"), true, None);
         let header_h = ui.fit_text_height(head);
+        let mut texts = vec![head];
         let body_h = if body.is_empty() {
             0
         } else {
@@ -86,6 +90,7 @@ impl MessageBox {
             ui.set_text_options(text, None, true, None);
             let h = ui.fit_text_height(text);
             ui.set_fixed_size(text, true);
+            texts.push(text);
             h
         };
         let button_h = ui.style_height("GUIButton").unwrap_or(35);
@@ -121,6 +126,9 @@ impl MessageBox {
         // The button column sits at the bottom of the content area.
         let bottom_pad = (frame_h - scale_i(frame_h, 0.85)) / 2;
         ui.set_offset(column, [0, bottom_pad]);
+        // Its height does not follow the box's.
+        ui.set_abs_size(column, [scale_i(width, 0.9), column_h]);
+        ui.set_fixed_size(column, true);
         // Wide labels make every button 95 % wide (§10.10).
         if ids.iter().any(|b| ui.text_width(*b) > ui.rect(*b).w as f32) {
             for b in &ids {
@@ -130,8 +138,33 @@ impl MessageBox {
         }
         Self {
             canvas,
+            inner,
+            texts,
             buttons: ids,
         }
+    }
+
+    /// Parts that stick out of the box, its texts out of their places, or
+    /// the box out of the screen (`AGENTS.md` §5): the layout tests expect
+    /// none.
+    pub fn layout_problems(&self, ui: &Ui) -> Vec<String> {
+        let mut out = Vec::new();
+        let (r, screen) = (ui.rect(self.inner), ui.screen());
+        if r.x < 0 || r.y < 0 || r.right() > screen.0 as i32 || r.bottom() > screen.1 as i32 {
+            out.push(format!("the box {r:?} on a screen of {screen:?}"));
+        }
+        let mut above = r.y;
+        for &id in self.texts.iter().chain(&self.buttons) {
+            let (at, w) = (ui.rect(id), ui.text_width(id));
+            if w > at.w as f32 + 1.0 {
+                out.push(format!("{w} px of text in {at:?}"));
+            }
+            if at.x < r.x || at.right() > r.right() || at.y < above || at.bottom() > r.bottom() {
+                out.push(format!("{at:?} outside {r:?} or over its neighbour"));
+            }
+            above = at.bottom();
+        }
+        out
     }
 
     /// A box sized relative to the screen (with a minimum size) whose
@@ -227,6 +260,8 @@ impl MessageBox {
         (
             Self {
                 canvas,
+                inner,
+                texts: Vec::new(),
                 buttons: ids,
             },
             content,

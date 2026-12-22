@@ -131,6 +131,7 @@ fn vanilla_subs_run_misc_components() {
                     }
                     MiscKind::Trigger(_) => t += 1,
                     MiscKind::Label(_) => c.labels += 1,
+                    MiscKind::Spawner(_) => {}
                     MiscKind::Propulsion(_) => prop = true,
                     MiscKind::Inherit(i) => {
                         c.inherit += 1;

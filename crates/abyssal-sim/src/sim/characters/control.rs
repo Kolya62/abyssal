@@ -151,6 +151,12 @@ fn shared_part(
         rd.reset_pull_joints(solver);
         return;
     }
+    // A bot has no crouch key: reaching low (§12.1) crouches it again after
+    // this, tick by tick.
+    if ch.humanoid && ch.input.is_none() {
+        rd.anim.crouching =
+            rd.anim.forced == Some(abyssal_content::characters::AnimationType::Crouch);
+    }
     // 20. Control (`animation.md` §4).
     if let Some(input) = ch.input {
         let cursor = ch.cursor.map(|c| {
@@ -203,10 +209,12 @@ pub(crate) fn controller(
     held: Option<&mut super::drag::Held<'_>>,
     out: &mut super::drag::PassResult,
 ) {
+    rd.anim.no_running = (rd.anim.no_running - cx.dt).max(0.0);
+    rd.anim.update_swaps();
     if ch.humanoid {
         super::humanoid::update(cx, me, ch, rd, held, out);
     } else {
-        super::fish::update(cx, ch, rd);
+        super::fish::update(cx, ch, rd, held.is_some());
         if let Some(h) = held
             && ch.enabled
             && !ch.removed

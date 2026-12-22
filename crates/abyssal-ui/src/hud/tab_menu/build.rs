@@ -62,7 +62,7 @@ pub(super) fn measure(ui: &mut Ui, font: &'static str, s: &str) -> [f32; 2] {
 }
 
 /// `LimitString` (`machine-interfaces.md` §2.8) in a font.
-pub(super) fn limit(ui: &mut Ui, font: &'static str, s: &str, width: f32) -> String {
+pub(crate) fn limit(ui: &mut Ui, font: &'static str, s: &str, width: f32) -> String {
     let mut m = |p: &str| measure(ui, font, p)[0];
     limit_string(s, width, &mut m)
 }

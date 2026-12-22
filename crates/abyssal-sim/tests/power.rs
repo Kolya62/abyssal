@@ -686,6 +686,15 @@ fn distributor_output() {
         .map(|s| s.value.clone())
         .collect();
     assert_eq!(ratio, vec!["50".to_owned()]);
+    // A broken one ignores the signal: repaired, it has the old ratio.
+    sim.set_item_condition(EntityId(3), 0.0);
+    sim.power_mut()
+        .receive_signal(EntityId(3), "set_supply_ratio_0", "90");
+    sim.set_item_condition(EntityId(3), 100.0);
+    for _ in 0..3 {
+        sim.tick();
+    }
+    assert_eq!(grid_load(&sim, 3, "power_in"), 25.0);
 }
 
 /// §12 signals reach the outbox; the snapshot exposes voltages and charge.

@@ -120,7 +120,7 @@ The decision update (§3) runs inside the character's own update (`game-loop.md`
 the authority only (server or single player), only for an enabled AI controller on a
 character that is not controlled by a player and not remote-controlled, and only after the
 shared character update (so never for dead, unconscious, incapacitated or stunned
-characters, which return earlier). Pet needs (§17.4) run before that in the same
+characters, which return earlier). Pet needs (`pets.md` §4) run before that in the same
 character update, also on clients (partly). A static debug switch can turn the whole enemy
 AI off, and a static debug "targeting restrictions" setting (ignore player characters /
 player subs) exists; both are console tools (§3 step 9).
@@ -237,7 +237,7 @@ here. Defaults in brackets.
 Limb attribute `attackpriority` (ragdoll limb, default 1, editor range 0.1–10): how much
 attackers prefer hitting **this** limb (§8.8).
 
-### 2.4 `<latchonto>` — §15.1. `<swarmbehavior>` — §16.1. `<petbehavior>` — §17.1.
+### 2.4 `<latchonto>` — §15.1. `<swarmbehavior>` — §16.1. `<petbehavior>` — `pets.md` §1.
 
 ### 2.5 Content found in the install (for tests)
 
@@ -515,11 +515,11 @@ target stays, and the target timer is not restarted, so it is tried again every 
 - **Character** target (let "wants to attack me" = it is currently trying to attack this
   creature, `ai-core.md`): the first rule that applies gives exactly one tag:
   1. dead → `dead`;
-  2. pet with `attackwhenprovoked` and provoked by it (§17.3) → `hostile`;
+  2. pet with `attackwhenprovoked` and provoked by it (`pets.md` §3) → `hostile`;
   3. pet and it is the owner → `owner`;
   4. pet and (it is on an unfriendly team, not handcuffed, and either its "force disable
      targeting" timer is 0 or it wants to attack me — or it is attacking the owner or
-     being attacked by the owner, §17.3) → `hostile`;
+     being attacked by the owner, `pets.md` §3) → `hostile`;
   5. the highest-priority target entry whose tag is among the candidate's active
      affliction tags, if its `threshold` ≥ the damage the candidate has done to this
      creature (attackers list, decays over time; `character-health.md`) → that tag;
@@ -649,7 +649,8 @@ Start with 1.
    `wall`, cast a ray (walls and level, allowing a start inside a fixture) from the creature
    to the target; if it hits something whose distance from the target exceeds half the
    sub's border width (x) or height (y) — "the target is on the other side of the sub" —
-   ignore the target, drop it and skip. Otherwise ×1.1 (stick to the current target).
+   ignore the target, drop it and skip. Otherwise the entry's **value** modifier (§6.6) is
+   multiplied by 1.1, so the creature sticks to its target; d is not touched.
 5. Unless being chased: Avoid/PassiveAggressive/Aggressive entries with a react distance
    > 0 smaller than d → skip.
 
@@ -1004,7 +1005,8 @@ torso); none → Idle.
   physics. Patterns (only outside hulls):
   - **Sweep** (`sweepdistance` > 0): amplitude = lerp(0, strength, (sweepdistance − D)/
     sweepdistance clamped); while > 0 the sweep time advances by dt × speed and the steer
-    point is rotated about the creature by sin(time) × amplitude; at 0 the time restarts at
+    point is rotated about the creature by sin(time) × amplitude **radians** (strength 10 = up to
+    10 rad; corrected 2026-12-22, an earlier note said degrees); at 0 the time restarts at
     U(−1000, 1000) × speed.
   - **Circle**: §8.7.1.
   - Then (unless the circle FallBack took over): Straight + ranged limb → hold-position
@@ -1161,7 +1163,8 @@ update (clamped at 0). The AI's "until-can-attack" rules use the secondary timer
   mass × `force` × multiplier toward the attack position (capped at the max body speed) —
   on the `applyforceonlimbs` limbs (non-severed, valid indices) or on the attack limb. The
   root force (Bézier of start/middle/end at timer/duration, eased; x × facing) × the
-  character's mass is applied to the main limb every call. When a melee attack is not
+  character's mass is applied to the main limb every call, as an **impulse** at the
+  collider's position with the same speed cap, also with `applyforcesonlyonce`. When a melee attack is not
   running any more, the collider is moved to the main limb if they are farther apart than
   0.1 m.
 - `blink` triggers the blink of the force limbs (or the attack limb).
@@ -1290,6 +1293,8 @@ tagged `engine`.
 - The trigger object belongs to the status effect that carries it, so its "triggered"
   flag is shared by every character that effect is applied to (reproduce per owner of the
   effect object).
+- A trigger that another one has overridden is dropped without clearing that flag: it never
+  launches again (quirk, reproduce).
 
 ### 11.6 Entry reset
 
@@ -1438,8 +1443,10 @@ collider's extent horizontally, ragdoll to drop through (at most 1 s per attempt
    an item within the item's extent horizontally and the collider extent + height from
    floor vertically is pulled in (body: velocity ×0.9 − 0.25 × direction; no body: the
    mouth limb is pinned to it with the "using item" animation), marked as eaten now, and
-   damaged by 0.02 × `eatingspeed` per second (legacy item damage, per-dt), with OnEating
-   effects on both; when its condition reaches 0 and it has no repair component, the pet
+   damaged by 0.02 × `eatingspeed` × its `itemdamagemultiplier` in **every update** (an attack
+   without a duration is not scaled by time: 6 condition/s at speed 5; corrected 2026-12-22),
+   with OnEating effects on both and the creature's `healthregenerationwheneating` per
+   second; when its condition reaches 0 and it has no repair component, the pet
    is told (only on the transition) and the item is removed. Items farther away get a pull
    force on the mouth limb (max 5 m/s). Steer toward the target (3 × direction) and, on
    ground or in water, push the collider (×50 mass, max 10 m/s).
@@ -1616,85 +1623,13 @@ selected (§6.4), so swarms spread over targets (decoys excepted).
 
 ## 17. Pets (`PetBehavior`)
 
-### 17.1 `<petbehavior>` attributes
+`docs/specs/pets.md` owns pets: their data, team, owner, needs, playing, production, eating,
+sounds and saving. What this spec keeps:
 
-`maxhappiness` 100, `unhappythreshold` (25 % of max), `happythreshold` (80 % of max),
-`hidestatusindicators` false, `maxhunger` 100, `hungrythreshold` (50 % of max),
-`happinessdecreaserate` 0.1/s, `hungerincreaserate` 0.25/s, `playforce` 15, `playcooldown`
-5 s, `toggleowner` false. Start: happiness and hunger at half their max. Children:
-- `eat`: `tag`, `hunger` (−1, added on eating; negative feeds), `happiness` (1), `priority`
-  (100), `ignorecontained` (true), `requiredhunger` "0-100" (min-max; malformed parts keep
-  0/100);
-- `itemproduction`: `requiredhappiness`, `requiredhunger` ("0-100" ranges), `rate` (0.016),
-  `hungerrate`, `invhungerrate`, `happinessrate`, `invhappinessrate` (0), and `item`
-  children (`identifier`, `commonness` 0; an empty or unknown identifier gives no prefab).
-
-### 17.2 Team and targeting
-
-Pets are FriendlyNPC (§1.2). Their perception always tests visibility when either side is
-in a sub (§5.2). Target tags for pets follow §6.1 (owner, hostile, pet relations).
-
-### 17.3 Provocation and defending the owner
-
-- Provoked by X (with `attackwhenprovoked`): X has done damage to the pet (attackers list);
-  an unfriendly X always provokes; a friendly bot provokes only while it is attacking the
-  pet; a friendly player provokes from 10 damage on.
-- "Attacking the owner": X is conscious, not handcuffed, and X's AI is attacking the owner,
-  or the owner's AI is attacking X.
+- Perception always tests visibility when either side is in a sub (§5.2).
+- Target tags follow §6.1; "provoked" and "fights with the owner" are `pets.md` §3.
 - Changing target states never turns a pet against humans as a species (§11.1).
-- Non-owners cannot drag a pet that is in an aggressive state and not incapacitated (they
-  are deselected).
-- When a pet is attacked, an owner using the human AI reacts as if attacked (§10 step 8).
-
-### 17.4 Needs update (every character update, before the AI decision)
-
-1. Dead or removed → nothing.
-2. The non-owner drag rule (§17.3).
-3. Play hop: while within the first second after playing, stay ragdolled until the main
-   limb falls back to within 3 × its extent above the starting height (falling); after that
-   second stop ragdolling. The play timer counts down.
-4. **Clients stop here.**
-5. Owner dead or removed → no owner. Hunger += rate × dt, happiness −= rate × dt (clamped
-   to [0, max]).
-6. Foods: hunger within a food's range → make sure an Eat entry for its tag exists (use the
-   **last** existing entry with that tag, else add one) and set it to Eat, the food's
-   priority and `ignorecontained`; outside the range → **remove** the remembered entry
-   (even one that came from the XML).
-7. Hunger ≥ 99 % of max → internal damage 8 × dt on the main limb (starving).
-8. Being dragged (selected by someone) → ragdoll and remember the height (play hop rule).
-9. Item production: for each producer whose happiness and hunger are within its ranges:
-   rate = base + happinessrate × h + invhappinessrate × (1 − h) + hungerrate × g +
-   invhungerrate × (1 − g), with h, g the positions within the ranges (0–1; a zero-width
-   range divides by zero); its timer (start 1) decreases by rate × dt; at ≤ 0 reset to 1 and
-   draw r = U(0, Σ commonness) (unsynced); walk the items accumulating commonness and spawn
-   the **first item with a prefab** whose running sum ≥ r (an earlier prefab-less entry
-   passes the pick on to the next one).
-
-### 17.5 Eating, playing, status
-
-- Eating: an item fully eaten (§14) or a character fully eaten (`animation.md` §16.8) tells
-  the pet: the first food whose tag matches one of the item's tags (or `dead` for a dead
-  character) adds its hunger and happiness; **[client]** happy sound.
-- Playing (a friendly character interacts): ignored while the play timer runs or the player
-  is not on a friendly team; with `toggleowner` the owner playing again clears the owner,
-  otherwise the first player becomes the owner; play timer = cooldown; ragdoll; happiness
-  +10; main limb velocity +(0, `playforce`); remember the height. **[client]** happy sound
-  with an owner, unhappy without.
-- Status indicator (hidden with `hidestatusindicators`): hungry above the hungry threshold,
-  else happy above the happy threshold, else sad below the unhappy threshold, else none.
-- Display name: the written name of a name tag in the pet's inventory, if any.
-- Spawned from an item held in a character's inventory (status effect spawn), the pet's
-  owner is that character.
-
-### 17.6 Persistence (campaign creatures)
-
-Creatures (non-human, alive, in a sub, not "force saved in outpost") are saved with the
-campaign only when they are in a player sub, or outside but owned by a player-team
-character. Pets save `ownerhash` (on the creature element, the owner's info identifier, 0
-none) and a `petbehavior` child with `hunger` and `happiness` (invariant "G" format); load
-restores them (defaults 50) and finds the owner by that hash. A pet whose owner is a living
-friendly NPC is saved with the outpost instead. Loading into a different sub than saved
-places pets at their owner (if in a player sub), otherwise at a waypoint (campaign spec).
+- A pet's owner reacts to attacks on it (§10 step 8).
 
 ---
 
@@ -1751,7 +1686,7 @@ the original need the same order per creature (test plan §23).
   → detach without reset.
 - Inputs (attack, aim, ragdoll) travel with the character's input state (`ai-core.md`).
 
-**Save:** no enemy AI state is saved; pet data only (§17.6).
+**Save:** no enemy AI state is saved; pet data only (`pets.md` §10).
 
 ---
 
@@ -2238,20 +2173,41 @@ Avoid/PassiveAggressive/Aggressive, Protect, Follow, GoTo, FleeTo/HideTo/Hiding 
 Observe), §5, §6 (tags, filters, entries, value formula, memory, ignore list), §7.1–§7.6,
 §8.1–§8.6, §8.7 (Straight and Sweep, reach timeout, wall blocking), §8.8–§8.9, §8.11, §9.1–§9.4,
 §9.6 (the active attack's `submarineimpactmultiplier` feeds `physics.md` §6.3), §10 (steps 1–7),
-§11.1–§11.3, §11.6, §12, §13.1 (without crush depth and level edges), §13.4, §14 (characters
+§11.1–§11.3, §11.6, §12, §13.1 (without the abyss return of §13.6), §13.4, §14 (characters
 through the drag/eat animation; items only lose condition), §15 (sub walls and characters),
 §16, sounds (`world-audio.md` §8.3: idle/attack on the character timer, attack on Attack
 and on each attack start, damage after attacks), debug switches (`disableenemyai`,
 `enableenemyai`, the four restriction commands; the crew switch too).
 
-Not yet: AI triggers (§11.5), monster missions (§11.4), pets (§17), patrol (§13.2), play
-dead and hiding poses (§13.3), ladders and platform dropping (§13.7 beyond "ignore platforms
-when moving down"), circle pattern (§8.7.1: Circle entries approach straight), ranged attacks
-and held weapons (§8.10: ranged limb attacks are never valid), obstacle-avoidance ray casts
-(`ai-pathfinding.md` §6.4), the blocked-approach ray and lead margin (§8.7), level walls and
-level rules (no levels: no idle latching, everything inside the allowed zone), affliction-tag
-entries and pet relations in §6.1, the walking facing of step 6 (the fish controller faces
-the movement), outposts/missions/unattackable subs filters, network events (§19), save.
+AI triggers (§11.5) are in `sim/ai/enemy/triggers.rs`, eating items (§14) in `eating.rs`, pets in
+`docs/specs/pets.md`. A player strikes with its limbs by `afflictions.md` §7.2.2
+(`sim/ai/enemy/player.rs`).
+
+Leftovers of phase 5 (2026-12-22): circling (§8.7.1, `circle.rs`), patrol (§13.2, `patrol.rs`), shelter pose and
+the hidden tail (§13.3, `hiding.rs`), held weapons (§8.10, `weapon.rs`), the allowed zone and the way back
+(§13.6, `bounds.rs`; the round gives the zone through `Simulation::set_abyss`), latching onto cave walls and
+`freezewhenlatched` (§15.4 step 5, `latch.rs`), pets of an attacked owner (`pets.rs`). Tests in
+`tests/enemy_ai.rs`: `a_circling_attacker_swims_round_its_target`, `monsters_keep_out_of_the_abyss`,
+`an_idle_creature_clings_to_the_rock`; on the install `guardians_patrol_shoot_and_shelter`,
+`pets_defend_their_owner`, `a_spared_human_stays_spared_as_a_husk`.
+
+Not yet: the walking facing of step 6 (the fish controller faces the movement), unattackable subs filters,
+network events (§19), `OnLatched` effects (vanilla has none), the joint's mirroring when a latched creature
+turns (§15.4 step 2). A held weapon is aimed with the formula for people also by creatures of other shapes;
+the ceiling of a patrolled room is taken from the room's height.
+
+Parity audits S2, A8 (2026-12-22): ranged limb attacks (§8.2, §8.3, §8.10: facing angle, minimum
+and preferred range, aiming limbs, friendly fire), leaps as impulses with the landing (§9.4),
+limb forces at the pull point, avoidance with the state's weights, the blocked-approach ray and
+the lead (§8.7), limp drops and platforms (§13.7), deep creatures rise (§13.1), affliction tags,
+rock between creature and target, docked submarines, the outpost rules and play-dead perception
+(§5, §6), entries for unknown attackers (§11.1), watchers, swarm units in metres (§16). Order of
+a limb attack: timer and cooldown → hit → limb forces → root force (the last tick uses the start
+of the curve) → landing. Tests in `tests/enemy_ai.rs`: `a_leaping_attack_throws_the_body`,
+`a_ranged_attack_fires_from_a_distance`, `an_unknown_attacker_becomes_a_target`,
+`playing_dead_dulls_the_senses`, `rock_hides_a_distant_diver`, `a_monster_swims_round_a_rock`,
+`an_infected_human_is_spared`, `a_watcher_backs_off_fast`,
+`a_closed_hull_ends_the_hunt_for_the_weak`, `inverted_controls_turn_a_monster_round`.
 
 Deviations (Abyssal): `OnAttacked` runs at the start of the next AI stage from a queue the
 attack code fills (§10 says synchronously); the AI decisions of monsters run after the crew

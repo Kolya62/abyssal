@@ -34,7 +34,7 @@ use crate::sim::machines::{
     PumpState, ReactorState, SonarState, SteeringState, VentState, devices::DevicePart,
 };
 use crate::sim::power::{PowerNet, Role};
-use crate::sim::signals::logic::LogicParts;
+use crate::sim::signals::logic::{Logic, LogicParts};
 use crate::sim::water::HullState;
 
 /// A property value.
@@ -143,8 +143,6 @@ const ITEM_BAG: &[Bag] = &[
     ("dontcleanup", T::Bool, B(false)),
     ("spawnedincurrentoutpost", T::Bool, B(false)),
     ("allowstealing", T::Bool, B(true)),
-    ("sightrange", T::Float, F(0.0)),
-    ("soundrange", T::Float, F(0.0)),
     ("spritedepth", T::Float, F(0.0)),
     ("spritecolor", T::Color, C([255; 4])),
     ("indetectable", T::Bool, B(false)),
@@ -255,8 +253,6 @@ const COMPONENT_BAG: &[(&[&str], Bag)] = &[
         &["itemcontainer", "connectionpanel"],
         ("locked", T::Bool, B(false)),
     ),
-    (&["door"], ("isjammed", T::Bool, B(false))),
-    (&["door"], ("shouldbeopen", T::Bool, B(false))),
     (&["wificomponent"], ("jamtimer", T::Float, F(0.0))),
     (
         &["powertransfer", "junctionbox"],
@@ -270,10 +266,6 @@ const COMPONENT_BAG: &[(&[&str], Bag)] = &[
     (&["rope"], ("snapped", T::Bool, B(false))),
     (&["projectile"], ("isstucktotarget", T::Bool, B(false))),
     (&["motionsensor"], ("motiondetected", T::Bool, B(false))),
-    (
-        &["repairable"],
-        ("stressdeteriorationmultiplier", T::Float, F(1.0)),
-    ),
     (&["reactor"], ("triggerinfographic", T::Bool, B(false))),
     // Owner: `Sonar` in the tutorial data and `tutorial-runtime.md` §3.3,
     // `Steering` in `status-effects.md` §16.9; no behaviour is specified
@@ -282,6 +274,8 @@ const COMPONENT_BAG: &[(&[&str], Bag)] = &[
         &["sonar", "steering"],
         ("useautodocking", T::Bool, B(false)),
     ),
+    // `machine-interfaces.md` §6.3: the terminal's controls are off.
+    (&["steering"], ("disablecontrols", T::Bool, B(false))),
     (&["scanner"], ("scantimer", T::Float, F(0.0))),
 ];
 
@@ -304,27 +298,16 @@ const CHARACTER_BAG: &[Bag] = &[
     ("usehealthwindow", T::Bool, B(true)),
     ("enabledespawn", T::Bool, B(true)),
     ("collapseeffectstrength", T::Float, F(0.0)),
-    ("lockhands", T::Bool, B(false)),
-    ("disablerunning", T::Bool, B(false)),
     ("indetectable", T::Bool, B(false)),
     ("istraitor", T::Bool, B(false)),
-    ("isbot", T::Bool, B(false)),
-    ("islocalplayer", T::Bool, B(false)),
     ("isplayer", T::Bool, B(false)),
     ("ispet", T::Bool, B(false)),
-    ("islatched", T::Bool, B(false)),
     ("ishusk", T::Bool, B(false)),
     ("jobidentifier", T::Text, S("")),
-    ("teamid", T::Enum(TEAMS), S("None")),
-    ("currentspeed", T::Float, F(0.0)),
-    ("disablecontrols", T::Bool, B(false)),
 ];
 
 /// Limb properties not modelled yet.
-const LIMB_BAG: &[Bag] = &[
-    ("alpha", T::Float, F(1.0)),
-    ("blinktimer", T::Float, F(0.0)),
-];
+const LIMB_BAG: &[Bag] = &[("alpha", T::Float, F(1.0))];
 
 fn find_bag(list: &'static [Bag], name: &str) -> Option<&'static Bag> {
     list.iter().find(|b| b.0 == name)
@@ -466,6 +449,20 @@ pub(crate) fn read_typed(world: &World, t: Target, name: &str) -> Option<(PropTy
     if let Some(v) = read_modelled(world, t, name) {
         return Some(v);
     }
+    if name == "obstructvision" && matches!(t, Target::Character(_)) {
+        // The old name of "is vision obstructed at all".
+        let (_, v) = read_typed(world, t, "obstructvisionamount")?;
+        return Some((
+            T::Bool,
+            Value::Bool(matches!(v, Value::Float(a) if a > 0.01)),
+        ));
+    }
+    if name == "hideface"
+        && let Target::Character(e) = t
+    {
+        let hidden = crate::sim::presentation::face_hidden(world, e);
+        return Some((T::Bool, Value::Bool(hidden)));
+    }
     let bag = bag_of(world, t, name)?;
     let v = world
         .get_resource::<PropBags>()
@@ -483,6 +480,11 @@ fn b(v: bool) -> Option<(PropType, Value)> {
 }
 
 fn read_modelled(world: &World, t: Target, name: &str) -> Option<(PropType, Value)> {
+    // Seen by no AI and no sonar (`ai-core.md` §4.5).
+    if name == "indetectable" && t.is_entity() {
+        let target = world.get::<crate::sim::ai::targets::AiTarget>(t.entity());
+        return b(target.is_some_and(crate::sim::ai::targets::AiTarget::is_indetectable));
+    }
     match t {
         Target::Item(e) => read_item(world, e, name),
         Target::Component(e, k) => read_component(world, e, k, name),
@@ -496,6 +498,7 @@ fn read_modelled(world: &World, t: Target, name: &str) -> Option<(PropType, Valu
                 "scale" => f(l.scale),
                 "hidden" => b(l.hidden),
                 "mass" => f(l.mass),
+                "blinktimer" => f(l.blink.timer),
                 _ => None,
             }
         }
@@ -521,6 +524,13 @@ fn read_modelled(world: &World, t: Target, name: &str) -> Option<(PropType, Valu
         }
         Target::Structure(_) => None,
     }
+}
+
+/// An effect has written this property, which nothing else keeps.
+fn written(world: &World, t: Target, name: &str) -> bool {
+    world
+        .get_resource::<PropBags>()
+        .is_some_and(|bags| bags.0.contains_key(&(t, name.to_owned())))
 }
 
 fn read_item(world: &World, e: Entity, name: &str) -> Option<(PropType, Value)> {
@@ -571,7 +581,44 @@ fn read_item(world: &World, e: Entity, name: &str) -> Option<(PropType, Value)> 
         }
         "inplayersubmarine" => b(world.get::<SubIndex>(e).is_some_and(|s| s.0 == 0)),
         "worldpositionx" => f(target::item_world_position(world, e)[0]),
+        "sightrange" | "soundrange" => {
+            let target = world.get::<crate::sim::ai::targets::AiTarget>(e);
+            f(target.map_or(0.0, |t| {
+                if name == "sightrange" {
+                    t.sight
+                } else {
+                    t.sound
+                }
+            }))
+        }
         "removed" => b(false),
+        // What an effect has set comes first (read below).
+        "quality" | "indestructible" if written(world, Target::Item(e), name) => None,
+        "quality" => Some((
+            PropType::Int,
+            Value::Int(
+                world
+                    .get::<crate::sim::fabricators::run::ItemQuality>(e)
+                    .map_or(0, |q| q.0),
+            ),
+        )),
+        "speed" => {
+            let id = world.get::<GameId>(e)?.0;
+            f(world
+                .get_resource::<crate::sim::Physics>()
+                .and_then(|p| p.0.solver().body(p.0.body(id)?))
+                .filter(|body| body.is_enabled())
+                .map_or(0.0, |body| body.linear_velocity().length()))
+        }
+        "indestructible" => b(world
+            .get::<ItemRef>(e)
+            .and_then(|r| {
+                world
+                    .get_resource::<crate::sim::weapons::WeaponLibrary>()?
+                    .facts
+                    .get(r.prefab)
+            })
+            .is_some_and(|x| x.durability.indestructible)),
         "physicsbodyactive" => {
             let id = world.get::<GameId>(e)?.0;
             b(world
@@ -584,12 +631,16 @@ fn read_item(world: &World, e: Entity, name: &str) -> Option<(PropType, Value)> 
 }
 
 fn read_component(world: &World, e: Entity, k: u16, name: &str) -> Option<(PropType, Value)> {
+    if let Some(v) = crate::sim::gardening::read(world, e, usize::from(k), name) {
+        return Some(v);
+    }
     let comp = target::component_name(world, e, k)?.to_ascii_lowercase();
     if let Some(d) = device(world, e, k) {
         let net = world.get_resource::<PowerNet>()?;
         let dev = net.devices().get(d)?;
         match name {
             "voltage" => return f(net.voltage(dev)),
+            "relativevoltage" => return f(crate::sim::audio::relative_voltage(net, dev)),
             "powerconsumption" => return f(dev.power_consumption),
             "currpowerconsumption" => return f(dev.curr_consumption),
             "minvoltage" => return f(dev.min_voltage()),
@@ -610,6 +661,9 @@ fn read_component(world: &World, e: Entity, k: u16, name: &str) -> Option<(PropT
                 "capacity" => return f(bat.effective_capacity()),
                 "rechargespeed" => return f(bat.recharge_speed()),
                 "maxrechargespeed" => return f(bat.max_recharge_speed()),
+                // Without a recharge speed 0 ÷ 0: no comparison holds.
+                "rechargeratio" => return f(bat.recharge_speed() / bat.max_recharge_speed()),
+                "outputdisabled" => return b(bat.output_disabled),
                 _ => {}
             },
             Role::Relay(_, r) if name == "ison" => return b(r.is_on),
@@ -622,6 +676,13 @@ fn read_component(world: &World, e: Entity, k: u16, name: &str) -> Option<(PropT
             }
             _ => {}
         }
+    }
+    if name == "showmessage"
+        && let Some(i) = logic(world, e, k)
+        && let Logic::Terminal(t) = &world.get::<LogicParts>(e)?.0.get(i)?.kind
+    {
+        let last = t.history.last().map(|l| l.text.clone());
+        return Some((PropType::Text, Value::Text(last.unwrap_or_default())));
     }
     if let Some(i) = logic(world, e, k)
         && name == "isactive"
@@ -658,7 +719,8 @@ fn read_component(world: &World, e: Entity, k: u16, name: &str) -> Option<(PropT
         && let Some(d) = world.get::<DoorState>(e)
     {
         match name {
-            "isopen" => return b(d.open),
+            "isopen" | "shouldbeopen" => return b(d.open),
+            "isjammed" => return b(d.jammed),
             "stuck" => return f(d.stuck),
             "isstuck" => return b(d.is_stuck),
             "openingspeed" => return f(d.opening_speed),
@@ -672,6 +734,7 @@ fn read_component(world: &World, e: Entity, k: u16, name: &str) -> Option<(PropT
     {
         match name {
             "temperature" => return f(r.temperature()),
+            "temperaturecritical" => return b(r.temperature_critical()),
             "fissionrate" => return f(r.fission_rate()),
             "turbineoutput" => return f(r.turbine_output()),
             "availablefuel" => return f(r.available_fuel),
@@ -688,7 +751,9 @@ fn read_component(world: &World, e: Entity, k: u16, name: &str) -> Option<(PropT
     {
         match name {
             "autopilot" => return b(s.autopilot()),
-            "maintainpos" => return b(s.maintain_pos),
+            "maintainpos" => return b(s.maintain_pos()),
+            "levelstartselected" => return b(s.level_start_selected()),
+            "levelendselected" => return b(s.level_end_selected()),
             _ => {}
         }
     }
@@ -704,6 +769,20 @@ fn read_component(world: &World, e: Entity, k: u16, name: &str) -> Option<(PropT
             "usedirectionalping" => return b(s.directional),
             _ => {}
         }
+    }
+    // `engine-steering.md` §4: the lit engine reads its own volume.
+    if name == "currentvolume" && has_part(world, e, k, Part::Machine(DevicePart::Engine)) {
+        return f(crate::sim::audio::component_number(
+            world, e, k as usize, name,
+        )?);
+    }
+    // `repair.md` §4.3: the stress warnings.
+    if name == "stressdeteriorationmultiplier"
+        && let Some(unit) = world
+            .get::<crate::sim::repair::ItemRepair>(e)
+            .and_then(|r| r.units.iter().find(|u| u.def.component == k as usize))
+    {
+        return f(unit.stress_multiplier);
     }
     // Client-side interface states (`tutorial-runtime.md` §3.3, §4.5).
     if name == "isinfographicvisible" && has_part(world, e, k, Part::Machine(DevicePart::Reactor)) {
@@ -726,9 +805,18 @@ fn read_component(world: &World, e: Entity, k: u16, name: &str) -> Option<(PropT
     if name == "waterdetected"
         && let Some(parts) = world.get::<LogicParts>(e)
         && let Some(slot) = parts.0.iter().find(|s| s.component == k as usize)
-        && let crate::sim::signals::logic::Logic::Water(w) = &slot.kind
+        && let Logic::Water(w) = &slot.kind
     {
         return b(w.in_water);
+    }
+    // `signal-components.md` §21: a flak bolt bursts when its sensor has
+    // detected something.
+    if name == "motiondetected"
+        && let Some(parts) = world.get::<LogicParts>(e)
+        && let Some(slot) = parts.0.iter().find(|s| s.component == k as usize)
+        && let Logic::Motion(m) = &slot.kind
+    {
+        return b(m.detected);
     }
     // `ropes.md` §14: the rope timers' conditionals read whether the
     // projectile is stuck.
@@ -747,6 +835,28 @@ fn read_component(world: &World, e: Entity, k: u16, name: &str) -> Option<(PropT
             })
     {
         return b(st.stick.is_some());
+    }
+    if comp == "controller" && name == "state" {
+        return b(crate::sim::interaction::controller::state(
+            world,
+            e,
+            usize::from(k),
+        ));
+    }
+    if name == "attached"
+        && ATTACHABLE.contains(&comp.as_str())
+        && !written(world, Target::Component(e, k), name)
+    {
+        return b(world
+            .get::<crate::sim::interaction::ItemInteract>(e)
+            .is_some_and(|i| i.attached));
+    }
+    if name == "triggeractive" && comp == "triggercomponent" {
+        return b(crate::sim::misc_items::trigger::is_triggered(
+            world,
+            e,
+            usize::from(k),
+        ));
     }
     // `ropes.md` §2.4: `snapped` on a rope that exists.
     if name == "snapped"
@@ -772,6 +882,7 @@ fn read_component(world: &World, e: Entity, k: u16, name: &str) -> Option<(PropT
         }
     }
     match name {
+        "doesbleed" => b(crate::sim::occupant::does_bleed(world, e, usize::from(k))?),
         "isactive" => {
             let v = world
                 .get_resource::<PropBags>()
@@ -825,8 +936,54 @@ fn read_character(world: &World, e: Entity, name: &str) -> Option<(PropType, Val
                 .get_resource::<crate::sim::crew::CrewState>()
                 .is_some_and(|s| s.controlled.is_some() && s.controlled == Some(ch.id))),
         "inwater" => b(in_water),
+        "lockhands" => b(rd?.hands_locked()),
+        "disablerunning" => b(rd?.anim.no_running > 0.0),
+        // The whole ragdoll (`ropes.md` §3.4): spears drag only on light
+        // targets.
+        "mass" => f(rd?.mass),
         "stun" => f(ch.stun_value()),
         "ishuman" => b(ch.species.eq_ignore_ascii_case("human")),
+        "ispet" => b(crate::sim::talents::is_pet(world, e)),
+        "isbot" => b(crate::sim::events::world::is_bot(world, e)),
+        "islocalplayer" => b(crate::sim::events::world::is_player(world, e)),
+        "teamid" => {
+            use abyssal_content::jobs::Team;
+            let name = match crate::sim::info::team_of(world, e) {
+                Team::None => "None",
+                Team::Team1 => "Team1",
+                Team::Team2 => "Team2",
+                Team::FriendlyNpc => "FriendlyNPC",
+            };
+            Some((PropType::Enum(TEAMS), Value::Text(name.to_owned())))
+        }
+        // The speed of the collider, whatever moves it.
+        "currentspeed" => f(rd.and_then(Ragdoll::collider).map_or(0.0, |c| {
+            world
+                .get_resource::<crate::sim::Physics>()
+                .map_or(0.0, |p| {
+                    crate::sim::characters::ragdoll::velocity(p.0.solver(), c.body).length()
+                })
+        })),
+        // Creatures without the enemy AI are idle.
+        "aistate" => {
+            let state = world
+                .get::<crate::sim::ai::enemy::Creature>(e)
+                .map_or("Idle", |c| c.state.name());
+            Some((PropType::Enum(AI_STATES), Value::Text(state.to_owned())))
+        }
+        "islatched" => b(world
+            .get::<crate::sim::ai::enemy::Creature>(e)
+            .is_some_and(|c| c.latched)),
+        "ishusk" => b(world
+            .get::<crate::sim::ai::enemy::Creature>(e)
+            .is_some_and(|c| c.husk)),
+        "wasfullhealth" => b(h?.was_in_full_health),
+        "jobidentifier" => {
+            let job = world
+                .get::<crate::sim::info::Info>(e)
+                .and_then(|i| Some(i.0.job.as_ref()?.identifier().to_owned()));
+            Some((PropType::Text, Value::Text(job.unwrap_or_default())))
+        }
         "isincapacitated" => b(ch.incapacitated || !ch.alive),
         "speciesname" => Some((PropType::Text, Value::Text(ch.species.clone()))),
         "speedmultiplier" => f(world.get::<SpeedStack>(e).map_or(1.0, |s| s.current)),
@@ -918,6 +1075,37 @@ const ANIMS: &[&str] = &[
     "UsingItemWhileClimbing",
 ];
 
+/// `AIState` member names (`ai-enemy.md` §4).
+const AI_STATES: &[&str] = &[
+    "Idle",
+    "Attack",
+    "Escape",
+    "Eat",
+    "Flee",
+    "Avoid",
+    "Aggressive",
+    "PassiveAggressive",
+    "Protect",
+    "Observe",
+    "Freeze",
+    "Follow",
+    "GoTo",
+    "FleeTo",
+    "Patrol",
+    "PlayDead",
+    "HideTo",
+    "Hiding",
+];
+
+/// Components that hang on walls.
+const ATTACHABLE: &[&str] = &[
+    "holdable",
+    "meleeweapon",
+    "rangedweapon",
+    "repairtool",
+    "throwable",
+];
+
 /// Sonar `CurrentMode` member names (`sonar.md` §2: active / passive).
 const SONAR_MODES: &[&str] = &["Active", "Passive"];
 
@@ -941,6 +1129,18 @@ pub(crate) fn write(
         Some(r) => r,
         None => {
             if bag_of(world, t, name).is_some() {
+                // The old name sets the amount to a half or to nothing, and
+                // the amount stays within 0-1 (`world-rendering.md` §5.2).
+                let (name, v) = match (name, v) {
+                    ("obstructvision", Value::Bool(on)) if matches!(t, Target::Character(_)) => (
+                        "obstructvisionamount",
+                        Value::Float(if on { 0.5 } else { 0.0 }),
+                    ),
+                    ("obstructvisionamount", Value::Float(a)) => {
+                        (name, Value::Float(a.clamp(0.0, 1.0)))
+                    }
+                    (_, v) => (name, v),
+                };
                 if let Some(mut bags) = world.get_resource_mut::<PropBags>() {
                     bags.0.insert((t, name.to_owned()), v);
                 }
@@ -974,6 +1174,14 @@ fn done(r: Result<(), String>) -> WriteResult {
 }
 
 fn write_modelled(world: &mut World, t: Target, name: &str, v: &Value) -> WriteResult {
+    if name == "indetectable" && t.is_entity() {
+        return done(want_bool(v).map(|on| {
+            let target = world.get_mut::<crate::sim::ai::targets::AiTarget>(t.entity());
+            if let Some(mut target) = target {
+                target.set_indetectable(on);
+            }
+        }));
+    }
     match t {
         Target::Item(e) => write_item(world, e, name, v),
         Target::Component(e, k) => write_component(world, e, k, name, v),
@@ -1025,6 +1233,23 @@ fn write_item(world: &mut World, e: Entity, name: &str, v: &Value) -> WriteResul
             }
             done(Ok(()))
         }
+        // The item's AI target (`ai-core.md` §4.7.3); items without one
+        // ignore it.
+        "sightrange" | "soundrange" => {
+            let x = match want_f32(v) {
+                Ok(x) => x.max(0.0),
+                Err(m) => return Some(Err(m)),
+            };
+            crate::sim::ai::targets::ensure_item(world, e);
+            if let Some(mut t) = world.get_mut::<crate::sim::ai::targets::AiTarget>(e) {
+                if name == "sightrange" {
+                    t.set_sight(x);
+                } else {
+                    t.set_sound(x);
+                }
+            }
+            done(Ok(()))
+        }
         "tags" => {
             let Value::Text(text) = v else {
                 return Some(Err("expected a string".into()));
@@ -1072,6 +1297,9 @@ pub(crate) fn prefab_tags(world: &World, e: Entity) -> Vec<String> {
 
 fn write_component(world: &mut World, e: Entity, k: u16, name: &str, v: &Value) -> WriteResult {
     let comp = target::component_name(world, e, k)?.to_ascii_lowercase();
+    if let Some(r) = crate::sim::gardening::write(world, e, usize::from(k), name, v) {
+        return done(r);
+    }
     if let Some(d) = device(world, e, k) {
         let text = match v {
             Value::Float(x) => x.to_string(),
@@ -1093,6 +1321,16 @@ fn write_component(world: &mut World, e: Entity, k: u16, name: &str, v: &Value) 
         ) || (name == "ison" && (comp == "lightcomponent" || comp == "pump"));
         if known {
             dev.apply_attribute(name, &text);
+            return done(Ok(()));
+        }
+    }
+    if name == "showmessage"
+        && let Value::Text(text) = v
+        && let Some(i) = logic(world, e, k)
+    {
+        let mut parts = world.get_mut::<LogicParts>(e)?;
+        if let Logic::Terminal(t) = &mut parts.0.get_mut(i)?.kind {
+            t.show(text);
             return done(Ok(()));
         }
     }
@@ -1119,13 +1357,19 @@ fn write_component(world: &mut World, e: Entity, k: u16, name: &str, v: &Value) 
         }
     }
     if has_part(world, e, k, Part::Door) {
+        // `doors.md` §2.2: asks the door to move, as a click does.
+        if name == "shouldbeopen" {
+            return done(want_bool(v).map(|x| {
+                if world.get::<DoorState>(e).is_some_and(|d| d.open != x) {
+                    crate::sim::interaction::act::door_toggle(world, e, None, false);
+                }
+            }));
+        }
         let mut d = world.get_mut::<DoorState>(e)?;
         match name {
-            "isopen" => {
-                return done(want_bool(v).map(|x| {
-                    d.set_state(x);
-                }));
-            }
+            // At once, without movement or sound.
+            "isopen" => return done(want_bool(v).map(|x| d.set_is_open(x))),
+            "isjammed" => return done(want_bool(v).map(|x| d.jammed = x)),
             "stuck" => return done(want_f32(v).map(|x| d.set_stuck(x))),
             "openingspeed" => return done(want_f32(v).map(|x| d.opening_speed = x)),
             "closingspeed" => return done(want_f32(v).map(|x| d.closing_speed = x)),
@@ -1160,7 +1404,20 @@ fn write_component(world: &mut World, e: Entity, k: u16, name: &str, v: &Value) 
         let mut s = world.get_mut::<SteeringState>(e)?;
         match name {
             "autopilot" => return done(want_bool(v).map(|x| s.set_autopilot(x))),
-            "maintainpos" => return done(want_bool(v).map(|x| s.maintain_pos = x)),
+            // Unticking the selected destination does nothing
+            // (`engine-steering.md` §7.4).
+            "maintainpos" | "levelstartselected" | "levelendselected" => {
+                let d = match name {
+                    "maintainpos" => crate::sim::Destination::Maintain,
+                    "levelstartselected" => crate::sim::Destination::LevelStart,
+                    _ => crate::sim::Destination::LevelEnd,
+                };
+                return done(want_bool(v).map(|x| {
+                    if x {
+                        s.select(d);
+                    }
+                }));
+            }
             _ => {}
         }
     }
@@ -1227,6 +1484,24 @@ fn write_component(world: &mut World, e: Entity, k: u16, name: &str, v: &Value) 
 fn write_character(world: &mut World, e: Entity, name: &str, v: &Value) -> WriteResult {
     let id = char_id(world, e)?;
     match name {
+        // `animation.md` §4.1: lasts 0.1 s after the last write.
+        "disablerunning" => done(want_bool(v).map(|on| {
+            if on && let Some(mut rd) = world.get_mut::<Ragdoll>(e) {
+                rd.anim.no_running = 0.1;
+            }
+        })),
+        // `cpr-and-dragging.md` §2.6.
+        "lockhands" => {
+            let lock = match want_bool(v) {
+                Ok(x) => x,
+                Err(m) => return Some(Err(m)),
+            };
+            world.get_mut::<Ragdoll>(e)?.write_lock_hands(lock);
+            if lock {
+                crate::sim::characters::drag::clear(world, e);
+            }
+            done(Ok(()))
+        }
         "speedmultiplier" => {
             let x = match want_f32(v) {
                 Ok(x) => x,

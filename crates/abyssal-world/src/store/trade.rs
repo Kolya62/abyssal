@@ -66,7 +66,7 @@ pub struct PurchasedLine {
     pub immediate: bool,
     /// Already delivered.
     pub delivered: bool,
-    /// The buyer's character-info id (0 = none).
+    /// The buyer's identity hash (`character-info.md` §5.9; 0 = none).
     pub buyer: i32,
     /// The saved `item` element (unknown attributes are written back).
     pub saved: Option<CargoItem>,
@@ -128,6 +128,9 @@ pub struct Trade {
     /// The last round-start delivery (the client shows its notification,
     /// §5.6 step 4; not saved).
     pub last_delivery: Option<abyssal_sim::sim::supplies::CargoDelivery>,
+    /// Delivered items and their buyers, until the crew is there (§5.7;
+    /// not saved).
+    pub unclaimed: Vec<(abyssal_sim::EntityId, i32)>,
 }
 
 fn entry<'a, T: Default>(list: &'a mut Vec<(String, T)>, key: &str) -> &'a mut T {
@@ -335,7 +338,7 @@ impl Trade {
 
     /// Confirms the buy crate (§5.2 steps 1–2 and §5.3). `unlocked` says
     /// whether some crew character has the talent unlock of an item;
-    /// `buyer` is the controlled character's info id (0 without one).
+    /// `buyer` is the controlled character's identity hash (0 without one).
     /// Returns `None` when nothing happens (empty or unaffordable).
     #[allow(clippy::too_many_arguments)]
     pub fn purchase(

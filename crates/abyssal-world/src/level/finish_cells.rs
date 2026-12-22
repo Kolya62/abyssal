@@ -495,6 +495,13 @@ impl Gen<'_, '_> {
         let c = &mut self.level.geometry.cells[cell];
         c.destructible = true;
         c.translation = centre;
+        // Every edge of an extra wall is a wall face: it gets an edge strip
+        // and answers the sonar (§24.1).
+        for e in c.edges.clone() {
+            let edge = &mut self.level.geometry.edges[e];
+            edge.cell1 = Some(cell);
+            edge.solid = true;
+        }
         ExtraWall {
             kind: ExtraWallKind::FloatingIce,
             cells: vec![cell],

@@ -22,11 +22,13 @@
 pub mod ai;
 pub mod animation;
 pub mod appearance;
+mod appendage;
 pub mod health;
 mod husk;
 pub mod inventory;
 mod lookup;
 pub mod params;
+pub mod pet;
 pub mod ragdoll;
 pub(crate) mod read;
 
@@ -41,12 +43,13 @@ pub use animation::{
     AnimationDetail, AnimationParams, AnimationType, CommonAnimation, CrouchExtras, FishGrounded,
     FishSwim, GroundedAnimation, HumanoidGrounded, HumanoidSwim, SwimAnimation,
 };
+pub use appendage::{FittedAppendage, HuskAppendage};
 pub use health::{HealthConfig, HealthParams, LimbHealthParams, choose_health};
 pub use husk::HuskAffliction;
 pub use params::{AttackMultipliers, CharacterParams, VariantOverrides, VariantScale};
 pub use ragdoll::{
-    BodyType, CanEnterSubmarine, ColliderParams, JointParams, LimbParams, LimbType, RagdollParams,
-    Shape,
+    BlinkParams, BodyType, CanEnterSubmarine, ColliderParams, Easing, JointParams, LimbParams,
+    LimbType, RagdollParams, Shape,
 };
 
 /// Ragdoll mass at or below which a character fits in a container by default.
@@ -124,6 +127,8 @@ pub struct CharacterPrefab {
     /// when the step does not run. Character info of a husk is created for
     /// this species.
     pub non_husked: Option<String>,
+    /// The husk appendages of its file (`afflictions.md` §7.2.1).
+    pub husk_appendages: Vec<HuskAppendage>,
     /// The animation types this species uses and their instances in
     /// [`CharacterPrefabs::animations`].
     pub animations: Vec<(AnimationType, usize)>,
@@ -136,6 +141,19 @@ pub struct CharacterPrefab {
 }
 
 impl CharacterPrefab {
+    /// What a character of the species without a name of its own is called:
+    /// `displayname`, else the text of the species or of the one named by
+    /// `speciestranslationoverride`, else the identifier.
+    pub fn shown_name(&self, text: &dyn Fn(&str) -> Option<String>) -> String {
+        let attr = |name: &str| self.element.attr(name).map(str::trim);
+        let written = |name: &str| attr(name).filter(|v| !v.is_empty());
+        let key = written("speciestranslationoverride").unwrap_or(&self.identifier);
+        written("displayname")
+            .map(str::to_owned)
+            .or_else(|| text(&format!("character.{key}")).filter(|t| !t.trim().is_empty()))
+            .unwrap_or_else(|| self.identifier.clone())
+    }
+
     /// The health configuration a character with `seed` gets (§2.1); the
     /// fallback container without `<Health>` (§2.4).
     pub fn health_config(&self, seed: &str) -> HealthConfig {
@@ -220,6 +238,23 @@ pub struct CharacterPrefabs {
     /// The affliction registry the husk step used, shared with the
     /// simulation (character health). Empty for [`CharacterPrefabs::build`].
     pub afflictions: Arc<crate::afflictions::AfflictionPrefabs>,
+    /// The temporary animations effects ask for, loaded with the content,
+    /// by lower-case species identifier (`animation.md` §3.9).
+    variants: HashMap<String, Arc<AnimationVariants>>,
+}
+
+/// Animations by type and lower-case file name.
+pub type AnimationVariants = HashMap<(AnimationType, String), AnimationParams>;
+
+/// A temporary animation some status effect asks for.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AnimationRequest {
+    /// Type.
+    pub kind: AnimationType,
+    /// File name.
+    pub file: String,
+    /// The species it is made for (lower case; empty: humans).
+    pub species: Vec<String>,
 }
 
 struct Candidate<'a> {
@@ -333,6 +368,7 @@ impl CharacterPrefabs {
             let mut errors = Vec::new();
             let ragdoll = out.spawn_ragdoll(&mut cx, s, husks, &mut errors);
             out.species[s].ragdoll = ragdoll;
+            out.load_appendages(&mut cx, s, &mut errors);
             out.deferred_errors.extend(errors);
         }
         out.validate_ragdolls();
@@ -407,6 +443,48 @@ impl CharacterPrefabs {
             return self.resolve_ragdoll(cx, s, errors);
         }
         self.husk_ragdoll(cx, s, &lookup, errors)
+    }
+
+    /// The husk appendages of species `s` (`afflictions.md` §7.2.1).
+    fn load_appendages(
+        &mut self,
+        cx: &mut lookup::Cx<'_>,
+        s: usize,
+        errors: &mut Vec<(usize, String)>,
+    ) {
+        let prefab = &self.species[s];
+        let (priority, identifier) = (prefab.priority, prefab.identifier.clone());
+        let list: Vec<_> = prefab
+            .element
+            .children
+            .iter()
+            .filter(|c| c.is("huskappendage"))
+            .map(HuskAppendage::reference)
+            .collect();
+        for (affliction, path, only) in list {
+            let doc = path
+                .ok_or_else(|| "it names no file".to_owned())
+                .and_then(|p| cx.load_content(priority, &p));
+            match doc {
+                Ok(doc) => {
+                    let mut issues = Vec::new();
+                    let a = HuskAppendage::read(affliction, only, &doc.root, &mut issues);
+                    errors.extend(
+                        issues
+                            .into_iter()
+                            .map(|e| (priority, format!("{identifier}: husk appendage: {e}"))),
+                    );
+                    self.species[s].husk_appendages.push(a);
+                }
+                // The original opens the file only when somebody turns, so a
+                // missing one does not spoil the package (vanilla's crawler
+                // husk names one that is not there).
+                Err(e) => self.warnings.push((
+                    priority,
+                    format!("{identifier}: husk appendage of \"{affliction}\": {e}"),
+                )),
+            }
+        }
     }
 
     /// Picks the active element per species (`content-packages.md` §5.2).
@@ -565,6 +643,7 @@ impl CharacterPrefabs {
                 has_character_info,
                 ragdoll: None,
                 non_husked: None,
+                husk_appendages: Vec::new(),
                 animations: Vec::new(),
                 health,
                 inventory_commonness,
@@ -634,6 +713,38 @@ impl CharacterPrefabs {
         self.ids.get(&identifier.to_lowercase()).copied()
     }
 
+    /// The husk species of a species for a husk affliction with this name
+    /// suffix (`afflictions.md` §7.2 "Species name helpers").
+    pub fn husked_species(&self, species: &str, suffix: &str) -> String {
+        let own = self
+            .get(species)
+            .map_or("", |p| p.params.husked_species.trim());
+        if own.is_empty() {
+            format!("{species}{suffix}")
+        } else {
+            own.to_owned()
+        }
+    }
+
+    /// The appendage a husk affliction gives a species, and where it
+    /// attaches (`afflictions.md` §7.2.1): a husk's own, else that of the
+    /// species it turns into.
+    pub fn husk_appendage(
+        &self,
+        species: &str,
+        affliction: &str,
+    ) -> Option<(&HuskAppendage, Option<&crate::afflictions::AttachLimb>)> {
+        let husk = self.afflictions.get(affliction)?.husk.as_ref()?;
+        let turned = self.husked_species(species, &husk.husked_species_name);
+        [species, turned.as_str()].into_iter().find_map(|s| {
+            let list = &self.get(s)?.husk_appendages;
+            let a = list
+                .iter()
+                .find(|a| a.affliction.eq_ignore_ascii_case(affliction))?;
+            Some((a, husk.attach_limb.as_ref()))
+        })
+    }
+
     /// A species by identifier (case-insensitive).
     pub fn get(&self, identifier: &str) -> Option<&CharacterPrefab> {
         self.index(identifier).map(|i| &self.species[i])
@@ -692,6 +803,52 @@ impl CharacterPrefabs {
         let i = self.resolve_animation(&mut cx, s, t, file_name, None, &mut errors);
         self.deferred_errors.extend(errors);
         Some(&self.animations[i].params)
+    }
+
+    /// Loads the animations effects may switch characters to, so a round
+    /// never reads files for them. A name a species does not have is left
+    /// out (its lookup would fall back to another file).
+    pub fn preload_animations(&mut self, fs: &dyn CharacterFs, requests: &[AnimationRequest]) {
+        let mut found: HashMap<String, AnimationVariants> = HashMap::new();
+        for r in requests {
+            let human = ["human".to_owned()];
+            let species: &[String] = if r.species.is_empty() {
+                &human
+            } else {
+                &r.species
+            };
+            for id in species {
+                let Some(s) = self.index(id) else { continue };
+                let mut cx = lookup::Cx::new(fs, self.species.len());
+                let mut errors = Vec::new();
+                let i =
+                    self.resolve_animation(&mut cx, s, r.kind, Some(&r.file), None, &mut errors);
+                self.deferred_errors.extend(errors);
+                let a = &self.animations[i];
+                let same = a
+                    .source
+                    .as_deref()
+                    .and_then(Path::file_stem)
+                    .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&r.file));
+                if same {
+                    found
+                        .entry(id.to_lowercase())
+                        .or_default()
+                        .insert((r.kind, r.file.to_lowercase()), a.params.clone());
+                }
+            }
+        }
+        for (id, v) in found {
+            self.variants.insert(id, Arc::new(v));
+        }
+    }
+
+    /// The temporary animations of a species.
+    pub fn animation_variants(&self, identifier: &str) -> Arc<AnimationVariants> {
+        self.variants
+            .get(&identifier.to_lowercase())
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Requests a ragdoll by file name through the cache (§4.1). Errors go to
@@ -860,7 +1017,50 @@ pub fn build_from_reports(
         resolver,
     };
     let afflictions = crate::afflictions::build_from_reports(reports);
-    CharacterPrefabs::build_with_afflictions(&files, &fs, afflictions)
+    let mut out = CharacterPrefabs::build_with_afflictions(&files, &fs, afflictions);
+    let mut requests = Vec::new();
+    for report in reports {
+        for (_, result) in &report.files {
+            if let Ok(f) = result
+                && let Some(doc) = &f.document
+            {
+                collect_animation_requests(&doc.root, &mut requests);
+            }
+        }
+    }
+    out.preload_animations(&fs, &requests);
+    out
+}
+
+/// Every `<TriggerAnimation>` below `el`, each once.
+fn collect_animation_requests(el: &Element, out: &mut Vec<AnimationRequest>) {
+    if el.is("triggeranimation") {
+        let file = ["filename", "file", "path"]
+            .iter()
+            .find_map(|a| el.attr(a))
+            .unwrap_or("")
+            .trim();
+        let kind = AnimationType::parse_name(el.attr("type").unwrap_or(""));
+        if let Some(kind) = kind.filter(|_| !file.is_empty()) {
+            let r = AnimationRequest {
+                kind,
+                file: file.to_owned(),
+                species: el
+                    .attr("expectedspecies")
+                    .unwrap_or("")
+                    .split(',')
+                    .map(|s| s.trim().to_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .collect(),
+            };
+            if !out.contains(&r) {
+                out.push(r);
+            }
+        }
+    }
+    for child in &el.children {
+        collect_animation_requests(child, out);
+    }
 }
 
 #[cfg(test)]

@@ -117,7 +117,8 @@ impl CameraLink {
             if Some(hit.character) != controlled {
                 continue;
             }
-            let spin = self.borders.get(hit.sub).and_then(|&[w, h]| {
+            let borders = self.borders.get(hit.sub).filter(|_| hit.tilts);
+            let spin = borders.and_then(|&[w, h]| {
                 (w > 0.0 && h > 0.0).then(|| {
                     let d = [
                         hit.point[0] - hit.body_center[0],
@@ -139,6 +140,20 @@ impl CameraLink {
                 camera.shake_at_least(shake);
             }
         }
+        // What the controlled character's own body goes through: effects,
+        // impacts, the pull of flowing water (§11).
+        if let Some(id) = controlled {
+            if let Some(shake) = sim.take_effect_shake(id) {
+                camera.set_shake(shake);
+            }
+            let jolt = sim.jolt(id);
+            if let Some(impact) = jolt.impact {
+                camera.body_impact(impact);
+            }
+            camera.shake_at_least(jolt.flow);
+        }
+        // Vents and currents (`level-objects.md` §5.3 step 7).
+        camera.shake_at_least(sim.level_object_shake());
         let mut input = CameraInput {
             direction: ui.direction,
             fast: ui.fast,

@@ -125,7 +125,7 @@ original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUIMessageBox.cs"
 status = "studying"
 rust = "crates/abyssal-ui/src/screens/message_box.rs"
 source = "reference"
-notes = "Default type layout, sizing, button column; other types and Enter todo. (spec: docs/specs/gui-layout.md) Used by the character editor. (spec: docs/specs/character-editor/) Conversation box restyle, background icon placement and fade. (spec: docs/specs/npc-interactions.md §8.1) InGame/Tutorial layout, animation, close key, queue. (spec: docs/specs/tutorial-runtime.md §4.2) Tutorial/InGame types for events implemented in crates/abyssal-ui/src/hud/events/ (message_box.rs, conversation.rs): layout, slide, one shown per type, close button/key/conditions, conversation dialog with options, continue arrow, event sprite."
+notes = "Default type layout, sizing, button column; other types and Enter todo. (spec: docs/specs/gui-layout.md) Used by the character editor. (spec: docs/specs/character-editor/) Conversation box restyle, background icon placement and fade. (spec: docs/specs/npc-interactions.md §8.1) InGame/Tutorial layout, animation, close key, queue. (spec: docs/specs/tutorial-runtime.md §4.2) Tutorial/InGame types for events implemented in crates/abyssal-ui/src/hud/events/ (message_box.rs, conversation.rs): layout, slide, one shown per type, close button/key/conditions, conversation dialog with options, continue arrow, event sprite. InGame notifications (15 s, icon sprite, one queue with the dialogs) since 2026-12-22."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUINumberInput.cs"
@@ -198,9 +198,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/HRManagerUI.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-ui/src/screens/crew_hiring/mod.rs"
 source = "reference"
-notes = "Crew tab layout, rows, sorting, pending, validate, fire, rename dialog, preview. (spec: docs/specs/campaign-ui/02-crew-hiring.md) Crew limit, hire validation, fire and rename rules (data). (spec: docs/specs/round-flow.md §16)"
+notes = "Crew tab layout, rows, sorting, pending, validate, fire, rename dialog, preview. (spec: docs/specs/campaign-ui/02-crew-hiring.md) Crew limit, hire validation, fire and rename rules (data). (spec: docs/specs/round-flow.md §16) Abyssal 2026-12-22: crew tab and its rules (services/hiring.rs); no reserve bench."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/HUDLayoutSettings.cs"
@@ -221,9 +222,10 @@ notes = "Abyssal: implemented (loading-screen.md §17; abyssal-ui/src/screens/lo
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/MedicalClinicUI.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-ui/src/screens/medical_clinic/mod.rs"
 source = "reference"
-notes = "Clinic tab layout, crew entries, pop-up, pending list. (spec: docs/specs/campaign-ui/04-medical-clinic.md)"
+notes = "Clinic tab layout, crew entries, pop-up, pending list. (spec: docs/specs/campaign-ui/04-medical-clinic.md) Abyssal 2026-12-22: clinic tab."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/MultiGraph.cs"
@@ -258,13 +260,14 @@ original = "Barotrauma/BarotraumaClient/ClientSource/GUI/Store.cs"
 status = "implemented"
 rust = "crates/abyssal-ui/src/screens/store/mod.rs"
 source = "reference"
-notes = "Store screen. (spec: docs/specs/store.md §9, §10) Abyssal 2026-12-21: store screen (layout, tabs, categories, filter, sorting, rows, deal groups, crate rows with number inputs, confirm boxes, sounds); client model in crates/abyssal/src/view/store.rs. Screenshot parity (store.md §16.3) not done."
+notes = "Store screen. (spec: docs/specs/store.md §9, §10) Abyssal 2026-12-21: store screen (layout, tabs, categories, filter, sorting, rows, deal groups, crate rows with number inputs, confirm boxes, sounds); client model in crates/abyssal/src/view/store.rs. Screenshot parity (store.md §16.3) not done. Abyssal 2026-12-22: category lists are parsed as a whole, layout test in three languages."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/SubmarineSelection.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-ui/src/screens/shipyard/mod.rs"
 source = "reference"
-notes = "Shipyard and switch terminal screens. (spec: docs/specs/campaign-ui/03-upgrades-shipyard.md §8)"
+notes = "Shipyard and switch terminal screens. (spec: docs/specs/campaign-ui/03-upgrades-shipyard.md §8) Abyssal 2026-12-22: shipyard and switch terminal; not the full-screen preview."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/TabMenu.cs"
@@ -276,7 +279,7 @@ notes = "Abyssal: implemented (tab-menu.md): crew, submarine, character tabs; mi
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/TalentMenu.cs"
 status = "implemented"
 source = "reference"
-notes = "Abyssal: stat panel, footer and locked tree layout (tab-menu.md §8); talent rules are phase 5. Talents: selection, showcase popups, apply, reset/refund popup. (spec: docs/specs/talents/06-ui.md)"
+notes = "Abyssal: stat panel, footer and locked tree layout (tab-menu.md §8); talent rules are phase 5. Talents: selection, showcase popups, apply, reset/refund popup. (spec: docs/specs/talents/06-ui.md) Abyssal: abyssal-ui/src/hud/tab_menu/talents.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/UISprite.cs"
@@ -287,9 +290,10 @@ notes = "(spec: docs/specs/gui-layout.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/UpgradeStore.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-ui/src/screens/upgrade_store/mod.rs"
 source = "reference"
-notes = "Upgrade tab: upgrades, customize (item swaps), maintenance, sub preview, tooltip. (spec: docs/specs/campaign-ui/03-upgrades-shipyard.md §2–§7)"
+notes = "Upgrade tab: upgrades, customize (item swaps), maintenance, sub preview, tooltip. (spec: docs/specs/campaign-ui/03-upgrades-shipyard.md §2–§7) Abyssal 2026-12-22: three parts, plan, tooltip; lost shuttles always disabled."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/VideoPlayer.cs"

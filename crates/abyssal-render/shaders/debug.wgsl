@@ -7,7 +7,8 @@
 struct Camera {
     position: vec2<f32>,
     zoom: f32,
-    pad0: f32,
+    // Clockwise on screen (world-rendering.md §2.1).
+    rotation: f32,
     viewport: vec2<f32>,
     pad1: vec2<f32>,
 };
@@ -29,7 +30,9 @@ struct VertexOut {
 // World point (Y up) to screen pixels (Y down).
 fn to_pixel(p: vec2<f32>) -> vec2<f32> {
     let d = vec2<f32>(p.x - camera.position.x, camera.position.y - p.y) * camera.zoom;
-    return d + camera.viewport * 0.5;
+    let c = cos(camera.rotation);
+    let s = sin(camera.rotation);
+    return vec2<f32>(d.x * c - d.y * s, d.x * s + d.y * c) + camera.viewport * 0.5;
 }
 
 @vertex

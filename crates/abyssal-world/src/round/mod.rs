@@ -13,12 +13,14 @@
 //! Outpost NPCs (§5.2 step 11) are [`npcs`]; the event manager gets its
 //! content and, in outpost levels, its round start (`events.md` §4).
 //!
-//! Not yet (hooks): round missions (§5.1 step 4, §5.2 steps 6–10), the
-//! event manager's round start in other levels, creatures from
-//! the save (§5.4), purchased items, upgrades and services (§5.4 steps 2,
+//! The round's missions are listed before the level is generated and start
+//! after the crew (`crate::missions`, §5.1 step 4, §5.2 steps 6–10).
+//!
+//! Not yet (hooks): purchased items, upgrades and services (§5.4 steps 2,
 //! 3a–3b), the round summary record (§5.5 step 2). The level is generated
 //! by [`level`] (`level-generation.md`).
 
+pub mod corpses;
 pub mod crew;
 pub mod level;
 pub mod npcs;
@@ -33,6 +35,7 @@ use abyssal_content::characters::CharacterPrefabs;
 use abyssal_content::crew::StartItemSet;
 use abyssal_content::jobs::{CrewContent, Team};
 use abyssal_content::level_objects::LevelObjectPrefabs;
+use abyssal_content::missions::prefab::LevelEffects;
 use abyssal_content::outposts::OutpostContent;
 use abyssal_content::prefabs::MapPrefabs;
 use abyssal_core::random::MtRandom;
@@ -246,6 +249,16 @@ impl RoundBuilder for RoundBuilderImpl {
         };
         // Store stock and rebuilds before the save (`store.md` §7.1, §11).
         crate::store::campaign::save_and_quit(session, &self.content, friendly);
+        // §14.1 step 3: the missions end without a transition.
+        crate::missions::end(
+            &mut round.view(),
+            &self.content,
+            crate::campaign::TransitionKind::None,
+        );
+        crate::campaign::event_history::register(&mut round.view(), true);
+        let Some(session) = round.session.as_mut() else {
+            return Ok(None);
+        };
         // Dead or removed outpost NPCs are registered as killed at the
         // location (`round-flow.md` §14.1 step 4, §9.1 step 4).
         if round.level.start_outpost.is_some()
@@ -288,12 +301,14 @@ impl RoundBuilder for RoundBuilderImpl {
         }
         let end = crate::campaign::round_end::end_round(&self.content, round, kind, game_over);
         if let Some(s) = round.session.as_mut() {
-            s.pending_summary = Some(end.summary.clone());
+            // The ending has no summary (round-flow §9 step 3e).
+            s.pending_summary = (!end.ending).then(|| end.summary.clone());
         }
         Some(crate::flow::RoundEndOutcome {
             summary: end.summary,
             save: end.save,
             next: end.next,
+            ending: end.ending,
         })
     }
 
@@ -341,6 +356,49 @@ pub fn initial_level(map: &CampaignMap) -> InitialLevel {
     }
 }
 
+/// The faction of a location is hostile to the crew (`reputation.md` §1).
+pub fn faction_hostile(session: &GameSession, map: &MapContent, l: usize) -> bool {
+    session
+        .map
+        .locations
+        .get(l)
+        .and_then(|l| map.faction(l.faction.as_deref()?))
+        .zip(session.campaign())
+        .is_some_and(|(f, c)| crate::campaign::reputation::is_hostile(c, f))
+}
+
+/// Why the outpost at `l` does not let the submarine dock by itself: the
+/// text of the message (`outpost-generation.md` §16.2 step 4, round-flow
+/// §5.2 step 3).
+fn docking_refusal(
+    content: &RoundContent,
+    map: &CampaignMap,
+    l: usize,
+    hostile: bool,
+) -> Option<String> {
+    let here = map.locations.get(l)?;
+    let ty = content.map.location_type(&here.location_type)?;
+    // The visit that starts now is counted already. Another place of the
+    // type counts by its visits, whatever it was then.
+    let first = ty.refuse_docking_first
+        && here.times_visited <= 1
+        && map
+            .locations
+            .iter()
+            .enumerate()
+            .filter(|(i, o)| *i != l && o.is_type(&here.location_type))
+            .all(|(_, o)| o.times_visited == 0);
+    if !(hostile || ty.refuse_docking || first) {
+        return None;
+    }
+    let key = ty
+        .docking_refuse_text
+        .as_deref()
+        .unwrap_or("campaignenteroutpostprompt.cantdockwithhostile");
+    let text = content.texts.current.get_pinned(key);
+    Some(text.map_or_else(|| key.to_owned(), abyssal_l10n::unescape))
+}
+
 /// The campaign round start (round-flow §5) on a staging world.
 pub fn start_campaign_round(
     content: &RoundContent,
@@ -367,10 +425,22 @@ pub fn start_campaign_round(
     let outpost_level = level_data
         .as_ref()
         .is_some_and(|d| d.level_type == crate::map::content::LevelType::Outpost);
-    // Step 4: round missions (hook).
+    // Step 4: the round's missions (`missions.md` §5.2).
     cx.stage(BuildStage::Missions)?;
-    // Step 5: the main sub from the current sub document.
+    let missions = round_missions(content, &mut session, level_data.as_ref(), outpost_level);
+    let mission_flag = |f: fn(&LevelEffects) -> bool| missions.iter().any(|m| f(&m.prefab.level));
+    // The first mission that asks for an outpost of its own
+    // (`outpost-generation.md` §3.2 item 1).
+    let mission_outpost_params = missions
+        .iter()
+        .map(|m| m.prefab.level.force_outpost_params.clone())
+        .find(|p| !p.is_empty())
+        .filter(|p| content.outposts.params_by_id(p).is_some());
+    let (wrecks, beacon) = crate::missions::level_requests(content, &missions, level_data.as_ref());
+    // Step 5: the main sub from the current sub document, with what the
+    // crew bought for it (`upgrades.md` §13.3).
     cx.stage(BuildStage::Submarine)?;
+    crate::services::refit::start_round(&mut session, content, outpost_level, &mut issues);
     let entry = session
         .current_sub()
         .ok_or_else(|| data("the session has no current submarine document"))?;
@@ -380,10 +450,33 @@ pub fn start_campaign_round(
     if doc.root.children.is_empty() {
         return Err(data("the current submarine document is empty"));
     }
+    let crew_size = abyssal_formats::sub_info::SubInfo::from_root(&path, &doc.root).crew_size;
     let mut world = World::new();
+    world.save_version = Some(session.saved_version());
+    // Shuttles left behind in another level stay there.
+    world.linked_rules = abyssal_sim::submarine::LinkedSubRules {
+        level_seed: level_data.as_ref().map(|d| d.seed.clone()),
+        mirrored_width: level_data
+            .as_ref()
+            .filter(|_| level.mirror)
+            .map(|d| d.size[0] as f32),
+        restore: session
+            .campaign()
+            .is_some_and(|c| c.purchased_lost_shuttles),
+    };
     let main = world
         .load_submarine(&doc.root, &content.prefabs, [0.0, 0.0])
         .map_err(data)?;
+    world.linked_rules = Default::default();
+    // Submarines of missions come before the level (`missions.md` §7.9).
+    let encounters = crate::missions::encounter::load(
+        content,
+        &missions,
+        &session.map,
+        level_data.as_ref(),
+        level.end,
+        &mut world,
+    );
     // Step 7: the level, with the current location as start and the
     // selected one as end (`campaign-map.md` §5.4).
     cx.stage(BuildStage::Level)?;
@@ -399,9 +492,15 @@ pub fn start_campaign_round(
     let location_type = start_location
         .as_ref()
         .and_then(|l| content.map.location_type(&l.location_type));
-    let hostile = false; // Reputation is not modelled yet (factions spec).
+    let hostile = level
+        .start
+        .is_some_and(|l| faction_hostile(&session, &content.map, l));
+    let refusal = level
+        .start
+        .filter(|_| outpost_level)
+        .and_then(|l| docking_refusal(content, &session.map, l, hostile));
     let unnamed = unnamed_sub_name(content);
-    let round_level = match &level_data {
+    let mut round_level = match &level_data {
         Some(d) => {
             let gen_data = level::generation_data(&content.map.level, d).map_err(level_error)?;
             let input = level::LevelInput {
@@ -411,7 +510,9 @@ pub fn start_campaign_round(
                 level_objects: content.level_objects.as_deref(),
                 unnamed_sub_name: &unnamed,
                 data: &gen_data,
-                forced_outpost_params: d.forced_outpost_params.clone(),
+                forced_outpost_params: mission_outpost_params
+                    .clone()
+                    .or_else(|| d.forced_outpost_params.clone()),
                 mirror: level.mirror,
                 main_sub: main,
                 start: start_location
@@ -420,16 +521,37 @@ pub fn start_campaign_round(
                 end: end_location.as_ref().map(|l| level_location(content, l, d)),
                 campaign: true,
                 start_outpost_allowed: true,
+                requires_cave: mission_flag(|l| l.require_cave),
+                requires_ruin: mission_flag(|l| l.require_ruin),
+                wrecks,
+                beacon,
                 game_mode: Some(outpost::SINGLE_PLAYER_CAMPAIGN.to_owned()),
-                // §16.2 step 4: docking refusal is not modelled yet (the
-                // location types lack the attributes); hostility neither.
-                dock: outpost_level && !hostile,
+                // §16.2 step 4.
+                dock: outpost_level && refusal.is_none(),
                 cancel: Some(cx.cancel_flag()),
             };
             level::build_round_level(&input, &mut world, &mut synced).map_err(level_error)?
         }
         None => level::level_less(None),
     };
+    // A station that found no place is gone from the level data
+    // (`level-ruins-wrecks.md` §7.1 step 7).
+    if round_level
+        .level
+        .as_ref()
+        .is_some_and(|l| l.contents.beacon_failed)
+        && let Some(d) = &level_data
+    {
+        let own = session
+            .map
+            .connections
+            .iter_mut()
+            .filter_map(|c| c.level.as_mut())
+            .filter(|l| l.seed == d.seed);
+        for l in own.chain(session.round_level.as_mut()) {
+            l.has_beacon_station = false;
+        }
+    }
     // §5.2 step 3: the main sub was placed by the level (§16.2).
     cx.stage(BuildStage::Outposts)?;
     let start_record = round_level.start_outpost_record().cloned();
@@ -458,6 +580,8 @@ pub fn start_campaign_round(
         session: true,
         test_mode: false,
     });
+    let difficulty = level_data.as_ref().map(|d| d.difficulty);
+    sim.set_campaign_rules(campaign_rules(&session.settings(), difficulty));
     // The session's streams move into the round (ADR 0021 §4 rule 3).
     sim.world_mut()
         .insert_resource(Unsynced(session.unsynced.clone()));
@@ -472,10 +596,13 @@ pub fn start_campaign_round(
             report.items
         );
     }
+    secure_outposts(&mut sim, &content.outposts, &round_level);
     if !matches!(round_level.placement, Some(Placement::Docked(..))) {
         for sub in 0..world.submarines.len() {
             sim.neutralize_ballast(sub);
         }
+        // `outpost-generation.md` §16.2 steps 4–6.
+        sim.enable_maintain_position(main);
     }
     // A friendly outpost level stops spontaneous wear of every item
     // (`repair.md` §4.1); reputation does not matter here.
@@ -491,11 +618,47 @@ pub fn start_campaign_round(
     repair.friendly_outpost = friendly_outpost_level;
     sim.set_repair_config(repair);
     sim.set_crew_content(Arc::clone(&content.crew), true, false);
+    // The crew and the outpost's people talk (`ai-human.md` §17.2).
+    let location = session
+        .map
+        .current_location
+        .and_then(|i| session.map.locations.get(i));
+    let population_low = location.zip(location_type).is_some_and(|(l, t)| {
+        npcs::Population {
+            replace_after: t.replace_killed_characters_after,
+            threshold: t.insufficient_population_threshold,
+        }
+        .below_threshold(l)
+    });
+    sim.allow_chatter(abyssal_sim::sim::crew::chatter::ChatterPlace {
+        location_type: location.map_or_else(String::new, |l| l.location_type.clone()),
+        population_low,
+        radiated: location
+            .into_iter()
+            .chain(end_location.as_ref())
+            .any(|l| l.is_radiated(session.map.radiation.as_ref())),
+        end_biome: level_data
+            .as_ref()
+            .and_then(|d| content.map.level.biome(&d.biome))
+            .is_some_and(|b| b.is_end_biome),
+    });
     // §5.4: the game mode start.
     cx.stage(BuildStage::ModeStart)?;
     // Step 3a: purchased items to the main sub (`store.md` §5.6).
     let cargo = crate::store::campaign::deliver_round_cargo(&mut session, &mut sim, main);
     issues.extend(cargo.issues);
+    // Step 2: paid repairs, of the submarine and what is docked to it.
+    let repaired: Vec<usize> = world
+        .submarines
+        .iter()
+        .enumerate()
+        .filter(|(i, s)| {
+            s.sub_type.eq_ignore_ascii_case("player")
+                && (*i == main || sim.docked_to(main).contains(i))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    crate::services::refit::carry_out_repairs(&mut session, &mut sim, &repaired);
     // Step 3c: the on-load save of a new campaign, before the crew spawns.
     let mut on_load_save = None;
     let mut new_variants = Vec::new();
@@ -531,7 +694,7 @@ pub fn start_campaign_round(
         .map(|r| outpost_crew_points(&sim, &world, r))
         .unwrap_or_default();
     let main_origin = world.submarines[main].position;
-    let spawned = spawn_crew(
+    let mut spawned = spawn_crew(
         content,
         &mut session,
         &mut sim,
@@ -541,60 +704,36 @@ pub fn start_campaign_round(
         &new_variants,
         &mut issues,
     );
-    // §5.2 step 11: outpost NPCs (`outpost-generation.md` §18), then the
-    // initial supplies.
-    cx.stage(BuildStage::Npcs)?;
-    let location_faction = level
-        .start
-        .and_then(|i| session.map.locations.get(i))
-        .and_then(|l| l.faction.clone());
-    let reputations = crate::store::campaign::factions(session.campaign(), &content.map)
-        .into_iter()
-        .map(|f| abyssal_sim::sim::npcs::FactionReputation {
-            identifier: f.identifier,
-            value: f.value,
-            min: f.min as f32,
-            max: f.max as f32,
-        })
-        .collect();
-    // The event manager starts before the NPCs (`outpost-generation.md`
-    // §18.1).
-    events_round_start(
+    crate::store::campaign::claim_bought_cards(&mut session, &mut sim, &spawned.crew, main);
+    // Pets and others that live on board (round-flow §5.4 step 2f).
+    let creatures = crate::campaign::creatures::restore(
         content,
+        &mut session,
         &mut sim,
-        &session,
-        &round_level,
-        outpost_level,
-        &level,
+        &world,
+        main,
+        &spawned.crew,
+        &mut spawned.sources,
+        &mut issues,
     );
-    sim.set_npc_rules(true, outpost_level, location_faction, reputations);
-    let mut npcs = Vec::new();
-    if outpost_level
-        && let (Some(record), Some(d), Some(start)) = (&start_record, &level_data, level.start)
-        && let Some(loc) = session.map.locations.get_mut(start)
-    {
-        let report = npcs::spawn_outpost_npcs(
-            content,
-            &mut sim,
-            &world,
-            record,
-            &d.seed,
-            loc,
-            &mut session.info_ids,
-            true,
-        );
-        issues.extend(report.issues);
-        npcs = report.spawned;
+    // What everybody was doing (`save-format.md` §5.9.6).
+    let reader = crate::campaign::orders::OrderReader::new(&doc.root, &world.submarines, main);
+    reader.restore(&mut sim, &session, &spawned.records);
+    // What a crew older than learned recipes could already make
+    // (`submarine-format.md` §8.3 item 1).
+    let recipes = abyssal_sim::legacy::unlocked_recipes(&world, &content.prefabs);
+    if let Some(c) = session.campaign_mut() {
+        for r in recipes {
+            crate::campaign::talents::learn_recipe(c, r);
+        }
     }
-    cx.stage(BuildStage::Supplies)?;
-    let mut start = RoundStart::test_mode(main, Arc::clone(&content.item_sets));
-    start.mode.campaign = true;
-    start.start_item_set = Some(session.settings().start_item_set.clone());
-    sim.place_initial_supplies(&start);
-    for issue in sim.physics().issues() {
-        tracing::warn!("physics: {issue}");
+    // The talents of the crew act once the bodies are complete
+    // (`talents/02-trees-and-unlocking.md` §9).
+    *sim.round_talents_mut() =
+        crate::campaign::talents::round_facts(&session.map, session.campaign(), main, None);
+    for &c in &spawned.crew {
+        sim.load_talents(c);
     }
-    let sub_name = world.submarines[main].name.clone();
     // The campaign state of the round (round-flow §5.4 step 1 snapshot,
     // `reputation.md` §4.3 origins, §6).
     let mut campaign = crate::campaign::CampaignRound {
@@ -617,12 +756,163 @@ pub fn start_campaign_round(
             .map(|c| crate::campaign::reputation::snapshot(c, &content.map))
             .unwrap_or_default(),
         crew_dead_timer: crate::campaign::round_state::CREW_DEAD_DELAY,
-        crew_records: spawned.records,
-        item_sources: spawned.sources,
+        crew_records: spawned.records.clone(),
+        item_sources: spawned.sources.clone(),
+        creatures,
         summary: session.pending_summary.take(),
         ..Default::default()
     };
+    if let Some(text) = refusal {
+        campaign.notices.push(crate::campaign::RoundNotice::Message(
+            crate::campaign::round_state::Message {
+                header: String::new(),
+                text,
+            },
+        ));
+    }
+    if std::mem::take(&mut session.items_relocated)
+        && let Some(text) = content.texts.lookup("itemrelocated")
+    {
+        campaign.notices.push(crate::campaign::RoundNotice::Message(
+            crate::campaign::round_state::Message {
+                header: String::new(),
+                text,
+            },
+        ));
+    }
+    // §5.2 steps 6–10: the missions start before the event manager.
+    let mut info = RoundInfo {
+        main_sub: main,
+        crew: spawned.crew.clone(),
+        controlled: spawned.controlled,
+        ..RoundInfo::default()
+    };
+    info.sub_name = world.submarines[main].name.clone();
+    crate::missions::start_with(
+        &mut RoundView {
+            session: Some(&mut session),
+            records: &world,
+            sim: &mut sim,
+            info: &info,
+            level: &round_level,
+            campaign: &mut campaign,
+        },
+        content,
+        missions,
+        &encounters,
+        Some(crew_size),
+    );
+    let objects = crate::missions::take_level_objects(&mut campaign.missions);
+    round_level.keep_objects(objects);
+    // §5.2 step 11: outpost NPCs (`outpost-generation.md` §18), then the
+    // initial supplies.
+    cx.stage(BuildStage::Npcs)?;
+    let location_faction = level
+        .start
+        .and_then(|i| session.map.locations.get(i))
+        .and_then(|l| l.faction.clone());
+    let reputations = crate::campaign::event_requests::faction_reputations(&session, content);
+    // The event manager starts before the NPCs (`outpost-generation.md`
+    // §18.1).
+    events_round_start(
+        content,
+        &mut sim,
+        &world,
+        &mut session,
+        &round_level,
+        outpost_level,
+        &level,
+    );
+    sim.set_npc_rules(true, outpost_level, location_faction, reputations);
+    // The first event update reads the campaign.
+    crate::campaign::facts::sync(
+        &mut RoundView {
+            session: Some(&mut session),
+            records: &world,
+            sim: &mut sim,
+            info: &info,
+            level: &round_level,
+            campaign: &mut campaign,
+        },
+        content,
+    );
+    let mission_npcs = campaign
+        .missions
+        .list
+        .iter()
+        .all(|m| m.mission.prefab.level.allow_outpost_npcs);
+    let mut npcs = Vec::new();
+    if outpost_level
+        && mission_npcs
+        && let (Some(record), Some(d), Some(start)) = (&start_record, &level_data, level.start)
+        && let Some(loc) = session.map.locations.get_mut(start)
+    {
+        let report = npcs::spawn_outpost_npcs(
+            content,
+            &mut sim,
+            &world,
+            record,
+            &d.seed,
+            loc,
+            &mut session.info_ids,
+            true,
+        );
+        issues.extend(report.issues);
+        npcs = report.spawned;
+    }
+    level::populate(content, &mut sim, &world, &round_level);
+    cx.stage(BuildStage::Supplies)?;
+    let mut start = RoundStart::test_mode(main, Arc::clone(&content.item_sets));
+    // With a second submarine none is filled any more (§4 step 2).
+    start.owned_submarines = session.archive.session.owned_submarines.len().max(1);
+    start.mode.campaign = true;
+    start.level = level::supply_level(&content.map.level, &round_level).map(|mut l| {
+        if let Some(loc) = &start_location {
+            l.start_outpost_name.clone_from(&loc.display_name);
+            l.friendly_outpost = location_type
+                .is_some_and(|t| t.outpost_team == crate::map::content::OutpostTeam::FriendlyNpc);
+            l.taken_items = Some(
+                loc.taken_items
+                    .iter()
+                    .map(|t| abyssal_sim::sim::supplies::TakenItem {
+                        identifier: t.identifier.clone(),
+                        original_id: t.original_id,
+                        container_index: t.container_index,
+                        module_index: i32::from(t.module_index),
+                    })
+                    .collect(),
+            );
+        }
+        l
+    });
+    start.start_item_set = Some(session.settings().start_item_set.clone());
+    sim.round_talents_mut().supplies = start.level.clone().map(|l| (start.mode, l));
+    sim.set_outpost_items(outpost_items(content, &round_level));
+    sim.place_initial_supplies(&start);
+    for issue in sim.physics().issues() {
+        tracing::warn!("physics: {issue}");
+    }
+    let sub_name = world.submarines[main].name.clone();
     campaign.origins = item_origins(content, &sim, &world, &round_level);
+    if campaign
+        .missions
+        .list
+        .iter()
+        .any(|m| m.mission.prefab.level.force_allow_stealing)
+    {
+        for o in campaign.origins.values_mut() {
+            o.allow_stealing = true;
+        }
+    }
+    // What was taken from here before is still not the crew's.
+    if outpost_level && let Some(d) = &level_data {
+        campaign.taken_before = crate::campaign::origins::stolen_items(&spawned.sources, &d.seed);
+        reader.visit(&doc.root, &world.submarines, main, &mut |el, id| {
+            if el.is("Item") && crate::campaign::origins::is_stolen(el, &d.seed) {
+                campaign.taken_before.insert(id);
+            }
+        });
+    }
     let (crew, controlled) = (spawned.crew, spawned.controlled);
     Ok(BuiltRound {
         mode: RoundMode::Campaign,
@@ -645,6 +935,68 @@ pub fn start_campaign_round(
         sim,
         level: round_level,
     })
+}
+
+/// The missions of the coming round in session order (`missions.md` §5.2).
+fn round_missions(
+    content: &RoundContent,
+    session: &mut GameSession,
+    level: Option<&LevelData>,
+    outpost_level: bool,
+) -> Vec<crate::map::missions::Mission> {
+    let campaign = session.archive.session.campaign.as_ref();
+    let reputation = |f: &crate::map::content::FactionDef| {
+        campaign.map_or(f.initial_reputation, |c| {
+            crate::campaign::reputation::value(c, f)
+        })
+    };
+    let extras = level.map(|level| crate::map::round_list::Extras {
+        content: &content.map,
+        level,
+        factions: crate::map::automatic::FactionInput {
+            reputation: &reputation,
+            passed_levels: campaign.map_or(0, |c| c.stats.total_passed_levels),
+        },
+        playable: &crate::missions::playable,
+    });
+    crate::map::round_list::build(&mut session.map, outpost_level, extras.as_ref())
+}
+
+/// Nobody rewires the outposts or takes their devices off the walls
+/// (`outpost-generation.md` §17.2).
+pub(crate) fn secure_outposts(
+    sim: &mut Simulation,
+    outposts: &OutpostContent,
+    round_level: &RoundLevel,
+) {
+    for sub in outpost_subs(round_level) {
+        let params = round_level
+            .generated_outposts
+            .iter()
+            .find(|o| o.submarine == sub)
+            .and_then(|o| outposts.params_by_id(&o.params));
+        // Only outposts made by the generator lock their wiring.
+        sim.secure_outpost(sub, params.is_none_or(|p| p.always_rewireable));
+    }
+}
+
+/// The items generated outposts were built with (`initial-supplies.md`
+/// §7.5): what is put into them belongs to their modules.
+fn outpost_items(
+    content: &RoundContent,
+    round_level: &RoundLevel,
+) -> Vec<abyssal_sim::sim::supplies::OutpostModules> {
+    let outposts = round_level.generated_outposts.iter();
+    outposts
+        .map(|o| abyssal_sim::sim::supplies::OutpostModules {
+            sub: o.submarine,
+            allow_stealing: content
+                .outposts
+                .params_by_id(&o.params)
+                .is_some_and(|p| p.allow_stealing),
+            modules: o.module_index.clone(),
+        })
+        .collect()
 }
 
 /// Origins of the items that belong to outposts (`reputation.md` §4.3):
@@ -955,6 +1307,10 @@ fn spawn_crew(
                 .unzip()
         })
         .unwrap_or_default();
+    let from = crew::SavedFrom {
+        prefabs: &content.prefabs,
+        version: session.saved_version(),
+    };
     let mut mapping = Vec::new();
     let mut sources = std::collections::HashMap::new();
     // Crew members join team 1, and so do the main sub and its linked subs
@@ -1068,7 +1424,7 @@ fn spawn_crew(
         match &rec.inventory {
             Some(inv) => {
                 let sub = Some(spawn_point.map_or(main, |p| p.sub));
-                for e in crew::restore_inventory(sim, id, inv, sub, at, &mut sources) {
+                for e in crew::restore_inventory(sim, id, inv, from, sub, at, &mut sources) {
                     tracing::warn!("crew member {name}: {e}");
                     issues.push(e);
                 }
@@ -1081,7 +1437,18 @@ fn spawn_crew(
                     sim.set_character_info(id, info);
                 }
             }
-            None => sim.initialize_crew_member(id, main_point),
+            None => {
+                // Somebody hired from a faction wears what its NPCs wear.
+                let npc = rec
+                    .npc_set_id
+                    .as_deref()
+                    .zip(rec.npc_id.as_deref())
+                    .and_then(|(set, npc)| content.outposts.npc_sets.find(set, npc));
+                match npc {
+                    Some(prefab) => sim.initialize_hired_npc(id, prefab, main_point),
+                    None => sim.initialize_crew_member(id, main_point),
+                }
+            }
         }
         sim.add_to_crew(id);
         sim.set_crew_list_index(id, rec.crew_list_index);
@@ -1113,13 +1480,12 @@ struct SpawnedCrew {
 }
 
 /// The event manager of a campaign round: content, texts, spawn content and
-/// the round start (`events.md` §4). Set selection runs only in outpost
-/// levels for now: the monster events of other levels need level contents
-/// that are not built yet (`events.md` status section).
+/// the round start (`events.md` §4).
 fn events_round_start(
     content: &RoundContent,
     sim: &mut Simulation,
-    session: &GameSession,
+    records: &World,
+    session: &mut GameSession,
     round_level: &RoundLevel,
     outpost_level: bool,
     level: &InitialLevel,
@@ -1144,12 +1510,26 @@ fn events_round_start(
         },
     );
     sim.set_event_campaign(true);
-    if !outpost_level {
-        return;
+    for o in &round_level.generated_outposts {
+        sim.set_outpost_module_tags(&o.module_tags);
     }
     let Some(data) = level.data.as_ref() else {
         return;
     };
+    let unlock_event = if outpost_level {
+        crate::campaign::event_history::unlock_event(
+            &mut session.map,
+            content,
+            level.start,
+            &data.biome,
+        )
+    } else {
+        None
+    };
+    let queued = session
+        .campaign_mut()
+        .map(|c| std::mem::take(&mut c.event_manager.queued))
+        .unwrap_or_default();
     let map = &session.map;
     let start = level.start.and_then(|i| map.locations.get(i));
     let start_params = round_level.start_outpost_record().map(|r| r.params.clone());
@@ -1167,6 +1547,7 @@ fn events_round_start(
     keys.extend(end_params);
     let trigger_events = start_params
         .as_deref()
+        .filter(|_| outpost_level)
         .and_then(|p| content.outposts.params_by_id(p))
         .map(|p| p.trigger_events.clone())
         .unwrap_or_default();
@@ -1231,7 +1612,7 @@ fn events_round_start(
         level: Some(abyssal_sim::sim::events::round_start::LevelFacts {
             seed: data.seed.clone(),
             difficulty: data.difficulty,
-            outpost: true,
+            outpost: outpost_level,
             biome: data.biome.clone(),
             commonness_keys: keys,
             event_history: data.event_history.clone(),
@@ -1239,18 +1620,93 @@ fn events_round_start(
             finished: data.finished_events.clone(),
             exhausted: data.exhausted_event_sets.clone(),
             hunting_grounds: data.has_hunting_grounds,
-            layers: Vec::new(),
+            layers: layers(records),
             spawn_point_tags,
         }),
         map_position: start
             .filter(|_| map.width > 0)
             .map(|l| l.position[0] / map.width as f32),
         location,
-        // `ExtraEventManagerDifficulty` is not read from the campaign
-        // settings yet (0 outside hostile world settings).
-        extra_difficulty: 0.0,
+        // The world hostility's share (missing definition: 0).
+        extra_difficulty: content
+            .presets
+            .definition(
+                "ExtraEventManagerDifficulty",
+                session.settings().world_hostility.name(),
+            )
+            .map_or(0.0, |v| v as f32),
         tutorial: session.settings().tutorial_enabled,
         outpost_trigger_events: trigger_events,
+        unlock_event,
+        queued,
+        ways: ways_out(content, map),
     };
     sim.start_round_events(input);
+}
+
+/// The connections of the current location, for events that need a certain
+/// place to go to (`events.md` §9.1).
+fn ways_out(
+    content: &RoundContent,
+    map: &CampaignMap,
+) -> Vec<abyssal_sim::sim::events::round_start::WayOut> {
+    let Some(here) = map.current_location else {
+        return Vec::new();
+    };
+    let connections = map.locations.get(here).map(|l| &l.connections);
+    connections
+        .into_iter()
+        .flatten()
+        .filter_map(|&c| {
+            let c = map.connections.get(c)?;
+            let other = map.locations.get(c.other(here))?;
+            let ty = content.map.location_type(&other.location_type);
+            Some(abyssal_sim::sim::events::round_start::WayOut {
+                beacon: c.level.as_ref().is_some_and(|l| l.has_beacon_station),
+                faction: other.faction.clone(),
+                location_type: other.location_type.clone(),
+                any_outpost: ty.is_some_and(|t| t.valid_for_any_outpost)
+                    && other.has_outpost(&content.map, map.radiation.as_ref()),
+            })
+        })
+        .collect()
+}
+
+/// The editor layers some loaded submarine has entities on, lower case.
+fn layers(records: &World) -> Vec<String> {
+    let mut out: Vec<String> = records
+        .submarines
+        .iter()
+        .flat_map(|s| &s.entities)
+        .filter(|e| !e.layer.is_empty())
+        .map(|e| e.layer.to_lowercase())
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The difficulty settings that act inside a round
+/// (`abyssal_sim::sim::difficulty`).
+fn campaign_rules(
+    s: &abyssal_config::CampaignSettings,
+    level_difficulty: Option<f32>,
+) -> abyssal_sim::sim::difficulty::CampaignRules {
+    abyssal_sim::sim::difficulty::CampaignRules {
+        crew_vitality: s.crew_vitality_multiplier,
+        other_vitality: s.non_crew_vitality_multiplier,
+        oxygen: s.oxygen_multiplier,
+        fuel: s.fuel_multiplier,
+        repair_fail: s.repair_fail_multiplier,
+        hostility: Some(s.world_hostility as i64),
+        level_difficulty,
+        // Matches original behaviour: `Data/campaignsettings.xml`.
+        pat_down: Some(match s.patdown_probability {
+            abyssal_config::PatdownProbability::Off => [0.0, 0.0],
+            abyssal_config::PatdownProbability::Low => [0.2, 0.9],
+            abyssal_config::PatdownProbability::Medium => [0.3, 0.9],
+            abyssal_config::PatdownProbability::High => [0.4, 1.0],
+        }),
+        husk_warning: s.show_husk_warning,
+    }
 }

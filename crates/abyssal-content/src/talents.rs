@@ -2,9 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! Talent prefabs (`Talents` content) and talent trees (`TalentTrees`
-//! content): the parts the tab menu's Character tab draws. Talent
-//! abilities and the unlock rules are phase 5.
-//! Rules: docs/specs/tab-menu.md §8.3, §8.3.1.
+//! content), the rules of the trees ([`rules`]), what a character remembers
+//! ([`record`], [`stats`]) and what talents do ([`program`]).
+//! Rules: docs/specs/tab-menu.md §8.3, §8.3.1; docs/specs/talents/.
+
+pub mod program;
+pub mod record;
+pub mod rules;
+pub mod stats;
 
 use std::cmp::Ordering;
 use std::sync::Arc;
@@ -12,6 +17,8 @@ use std::sync::Arc;
 use abyssal_xml::{Element, color, values};
 
 use crate::prefab_files::{PrefabSource, Shape, active};
+use record::{Migration, MigrationKind};
+use stats::StatType;
 
 /// A `<Replace>` of a talent description (§8.3.1 step 2).
 #[derive(Debug, Clone, PartialEq)]
@@ -48,10 +55,58 @@ pub struct TalentPrefab {
     pub tracked_stat: Option<(String, f32)>,
     /// `<Description>` lines in order.
     pub description: Vec<DescriptionPart>,
+    /// `ishiddenextratalent`: not listed and not announced.
+    pub hidden_extra: bool,
+    /// `abilityeffectsstackwithsametalent`: false = a crew-wide trigger
+    /// reaches only the first crew member who has it.
+    pub stacks: bool,
+    /// What old saves need.
+    pub migrations: Vec<Migration>,
+    /// The element, for [`program::TalentProgram`].
+    pub element: Arc<Element>,
+}
+
+fn read_migrations(el: &Element, talent: &str, errors: &mut Vec<String>) -> Vec<Migration> {
+    let text = |c: &Element, name: &str| c.attr(name).unwrap_or("").trim().to_owned();
+    let mut out = Vec::new();
+    for c in el.children_named("migrations").flat_map(|m| &m.children) {
+        let version = text(c, "version");
+        let kind = if c.is("addstat") {
+            MigrationKind::AddStat {
+                stat: StatType::parse(&text(c, "stattype")).unwrap_or(StatType::None),
+                identifier: text(c, "statidentifier"),
+                value: values::parse_f32(&text(c, "value")).unwrap_or(0.0),
+                remove_on_death: values::parse_bool(&text(c, "removeondeath")).unwrap_or(false),
+            }
+        } else if c.is("updatestatidentifier") {
+            MigrationKind::Rename {
+                old: text(c, "old"),
+                new: text(c, "new"),
+            }
+        } else {
+            errors.push(format!(
+                "talent \"{talent}\": unknown migration <{}>",
+                c.name
+            ));
+            continue;
+        };
+        if version.is_empty() {
+            errors.push(format!(
+                "talent \"{talent}\": a migration without a version"
+            ));
+            continue;
+        }
+        out.push(Migration { version, kind });
+    }
+    out
 }
 
 impl TalentPrefab {
-    fn read(el: &Element, identifier: String) -> Self {
+    fn read(el: &Element, identifier: String, errors: &mut Vec<String>) -> Self {
+        let flag = |name: &str, default: bool| {
+            let v = el.attr(name).and_then(|v| values::parse_bool(v).ok());
+            v.unwrap_or(default)
+        };
         let tracked_stat = el
             .attr("trackedstat")
             .map(str::trim)
@@ -93,6 +148,10 @@ impl TalentPrefab {
                         .collect(),
                 })
                 .collect(),
+            hidden_extra: flag("ishiddenextratalent", false),
+            stacks: flag("abilityeffectsstackwithsametalent", true),
+            migrations: read_migrations(el, &identifier, errors),
+            element: Arc::new(el.clone()),
             identifier,
         }
     }
@@ -241,7 +300,7 @@ impl SubTree {
 }
 
 /// A job's `<TalentTree>`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct TalentTree {
     /// `jobidentifier`.
     pub job: String,
@@ -392,8 +451,11 @@ impl TalentContent {
             id_attr: "identifier",
         };
         for c in active(talents, talent_shape, &mut out.errors) {
-            out.talents
-                .push(Arc::new(TalentPrefab::read(c.element, c.identifier)));
+            let mut errors = Vec::new();
+            let talent = TalentPrefab::read(c.element, c.identifier, &mut errors);
+            out.errors
+                .extend(errors.into_iter().map(|e| (c.priority, e)));
+            out.talents.push(Arc::new(talent));
         }
         let tree_shape = Shape {
             plural: &["talenttrees"],

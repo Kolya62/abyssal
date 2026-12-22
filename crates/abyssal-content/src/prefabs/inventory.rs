@@ -258,8 +258,12 @@ pub struct ContainerUpgrade {
     pub campaign_only: bool,
     /// New `maxstacksize` (on the upgrade element or its container child).
     pub max_stack_size: Option<i32>,
-    /// Replacement containables of the main slots (empty = unchanged).
+    /// Replacement containables of the main slots, which from then on hold
+    /// for every slot (empty = unchanged).
     pub containables: Vec<ContainableDef>,
+    /// `<ClearSubContainerRestrictions>`: the last slots, as many as the
+    /// container has main ones, take whole stacks and lose their icons.
+    pub clear_sub_containers: bool,
 }
 
 /// An `<ItemContainer>` component (§2.1).
@@ -426,6 +430,8 @@ pub struct InventoryDef {
     pub tags: Vec<String>,
     /// Direct variant parent (`variantof` / `inherit`), if any.
     pub variant_of: Option<String>,
+    /// Category flags ([`super::recipes::CATEGORIES`]).
+    pub categories: u32,
     /// Maximum condition (`health`).
     pub max_condition: f32,
     /// Has a `<Body>`.
@@ -548,7 +554,7 @@ fn first_list(el: &Element, names: &[&str]) -> Vec<String> {
 
 /// Parses one `<Containable>`. `None` = skipped (no identifiers and no
 /// exclusions), with the error pushed.
-fn parse_containable(el: &Element, errors: &mut Vec<String>) -> Option<ContainableDef> {
+pub(crate) fn parse_containable(el: &Element, errors: &mut Vec<String>) -> Option<ContainableDef> {
     let mut identifiers = first_list(el, &IDENTIFIER_ATTRS);
     if let Some(names) = el.attr("name") {
         // Legacy item names: kept as identifiers-or-tags (they cannot be
@@ -622,6 +628,8 @@ fn parse_upgrades(item: &Element, errors: &mut Vec<String>) -> Vec<ContainerUpgr
             game_version: version.trim().to_owned(),
             campaign_only: bool_or(up, "campaignsaveonly", false),
             max_stack_size,
+            clear_sub_containers: !containables.is_empty()
+                && child.is_some_and(|c| c.child("clearsubcontainerrestrictions").is_some()),
             containables,
         });
     }
@@ -704,6 +712,7 @@ pub fn parse_inventory(
 ) -> InventoryDef {
     let mut errors = Vec::new();
     let mut def = InventoryDef {
+        categories: super::recipes::parse_categories(el),
         identifier: identifier.to_owned(),
         tags: tags.to_vec(),
         variant_of: abyssal_xml::variant::parent_identifier(el).map(str::to_owned),

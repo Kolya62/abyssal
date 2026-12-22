@@ -46,7 +46,12 @@ pub struct CameraImpact {
     pub impulse: [f32; 2],
     /// Submarine body centre (solver space, m).
     pub body_center: [f32; 2],
+    /// The hit also tilts the view.
+    pub tilts: bool,
 }
+
+/// Name of the property effects shake the view with.
+const SHAKE: &str = "camerashake";
 
 /// Impacts of the ticks since the client last took them.
 #[derive(Resource, Debug, Default)]
@@ -90,6 +95,24 @@ pub(crate) fn insert_resources(world: &mut bevy_ecs::world::World) {
 }
 
 impl Simulation {
+    /// What a character's own body does to the view of whoever controls it
+    /// this tick (`camera.md` §11).
+    pub fn jolt(&self, id: EntityId) -> crate::sim::characters::Jolt {
+        self.character(id).map(|(c, _)| c.jolt).unwrap_or_default()
+    }
+
+    /// Takes the camera shake an effect has set on a character (§11, status
+    /// effect `camerashake`).
+    pub fn take_effect_shake(&mut self, id: EntityId) -> Option<f32> {
+        let world = self.world_mut();
+        let e = world.get_resource::<EntityIndex>()?.get(id)?;
+        let mut bags = world.get_resource_mut::<crate::sim::effects::PropBags>()?;
+        match bags.0.remove(&(Target::Character(e), SHAKE.to_owned()))? {
+            Value::Float(v) => Some(v).filter(|v| v.is_finite()),
+            _ => None,
+        }
+    }
+
     /// The camera inputs of character `id` after the last tick; `None` for
     /// unknown characters.
     pub fn camera_inputs(&self, id: EntityId) -> Option<CameraInputs> {

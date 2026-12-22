@@ -1,10 +1,11 @@
 // Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
-//! Tutorial message boxes: the code-built layout, the slide in from below
-//! and out to the right, closing by button, key and condition.
+//! Tutorial and in-game message boxes: the code-built layout, the slide in
+//! from below and out to the right, closing by button, key, condition and
+//! (in-game boxes) by itself.
 //! Rules: docs/specs/tutorial-runtime.md §4.2, docs/specs/event-actions.md
-//! §11.4, docs/specs/gui-layout.md §10.10.
+//! §11.4, docs/specs/gui-layout.md §10.10, docs/specs/missions.md §9.3.
 
 use crate::color::Color;
 use crate::draw::UiDrawList;
@@ -15,6 +16,7 @@ use crate::style::State;
 use crate::ui::Ui;
 
 use super::{FLASH_TIME, Flash, RichText, draw_style_all, rich_block};
+use crate::hud::inventory::Icon;
 
 /// Matches original behaviour: the open state advances by 2 per second
 /// (0.5 s slide).
@@ -23,6 +25,10 @@ pub const OPEN_SPEED: f32 = 2.0;
 /// Matches original behaviour: the default message box width at 1920 px,
 /// before the type factor (`gui-layout.md` §10.10).
 const DEFAULT_WIDTH: f32 = 400.0;
+
+/// Matches original behaviour: an in-game box closes after 15 s fully open
+/// without the mouse on it (`gui-layout.md` §10.10).
+pub const IN_GAME_TIME: f32 = 15.0;
 
 /// The slide animation shared by the in-game and tutorial boxes
 /// (`tutorial-runtime.md` §4.2).
@@ -102,7 +108,22 @@ impl CloseOn {
     }
 }
 
-/// A tutorial-type message box (`MessageBoxAction` style `Tutorial`).
+/// What makes a box an in-game notification (type `InGame`) instead of a
+/// tutorial box.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct InGame {
+    /// Relative size of the screen and the smallest size in px.
+    pub size: ([f32; 2], [i32; 2]),
+    /// The icon sprite and its colour (instead of an icon style).
+    pub icon: Option<(Icon, Color)>,
+    /// Seconds it has been fully open without the mouse on it.
+    pub shown: f32,
+    /// Its place among the in-game boxes (dialogs included).
+    pub order: u64,
+}
+
+/// A tutorial-type message box (`MessageBoxAction` style `Tutorial`), or
+/// with [`TutorialBox::in_game`] a notification.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TutorialBox {
     /// The action's identifier.
@@ -127,9 +148,28 @@ pub struct TutorialBox {
     pub flash: Option<Flash>,
     /// The close button's flash (closed by key).
     pub button_flash: Option<Flash>,
+    /// The box is an in-game notification.
+    pub in_game: Option<InGame>,
 }
 
 impl TutorialBox {
+    /// An in-game notification of the size the campaign's boxes have
+    /// (`missions.md` §4.5): 30 % × 15 % of the screen, at least 512 × 128.
+    /// `icon_style` is used without an `icon` sprite.
+    pub fn notification(body: &str, icon: Option<(Icon, Color)>, icon_style: &str) -> Self {
+        let mut b = Self::new("", "", "", body, icon_style, true, None);
+        b.in_game = Some(InGame {
+            size: ([0.3, 0.15], [512, 128]),
+            icon,
+            ..InGame::default()
+        });
+        b
+    }
+
+    fn has_icon(&self) -> bool {
+        !self.icon_style.is_empty() || self.in_game.as_ref().is_some_and(|g| g.icon.is_some())
+    }
+
     /// A new box, below the screen.
     pub fn new(
         identifier: &str,
@@ -152,6 +192,7 @@ impl TutorialBox {
             slide: Slide::default(),
             flash: None,
             button_flash: None,
+            in_game: None,
         }
     }
 
@@ -199,18 +240,26 @@ pub fn stretch_row(width: i32, rel: &[f32], spacing: f32) -> Vec<(i32, i32)> {
     out
 }
 
-/// Lays out a tutorial box: `wrap(text, width)` wraps rich text into a
-/// block of that width (its measured height). `screen_w` and the scales
-/// give the width; `y_scale` the extra height.
+/// Lays out a box: `wrap(text, width)` wraps rich text into a block of that
+/// width (its measured height). A tutorial box is as high as its text plus
+/// 50 × `y_scale`; a notification has its own size (and grows only when the
+/// text would not fit, which the original's texts never need).
 pub fn tutorial_layout(
     b: &TutorialBox,
-    screen_w: u32,
+    screen: (u32, u32),
     y_scale: f32,
     wrap: &mut dyn FnMut(&str, i32) -> RichText,
 ) -> TutorialLayout {
-    let width = box_width(screen_w, 1.5);
+    let given = b.in_game.as_ref().map(|g| {
+        let ([rw, rh], [mw, mh]) = g.size;
+        [
+            ((screen.0 as f32 * rw) as i32).max(mw),
+            ((screen.1 as f32 * rh) as i32).max(mh),
+        ]
+    });
+    let width = given.map_or_else(|| box_width(screen.0, 1.5), |g| g[0]);
     let group_w = (width as f32 * 0.98) as i32;
-    let has_icon = !b.icon_style.is_empty();
+    let has_icon = b.has_icon();
     let mut rel = Vec::new();
     if has_icon {
         rel.push(0.2);
@@ -224,7 +273,10 @@ pub fn tutorial_layout(
     let header = (!b.header.trim().is_empty()).then(|| wrap(&b.header, content.1));
     let body = (!b.body.trim().is_empty()).then(|| wrap(&b.body, content.1));
     let h = header.as_ref().map_or(0, |t| t.size[1]) + body.as_ref().map_or(0, |t| t.size[1]);
-    let inner_h = h + (50.0 * y_scale) as i32;
+    let inner_h = match given {
+        Some(g) => g[1].max((h as f32 / 0.95).ceil() as i32),
+        None => h + (50.0 * y_scale) as i32,
+    };
     let group_h = (inner_h as f32 * 0.95) as i32;
     let gx = (width - group_w) / 2;
     let gy = (inner_h - group_h) / 2;
@@ -281,7 +333,11 @@ pub fn draw_tutorial(
     let frame_style = ui
         .resources()
         .styles
-        .style("GUIMessageBox.Tutorial")
+        .style(if b.in_game.is_some() {
+            "GUIMessageBox.InGame"
+        } else {
+            "GUIMessageBox.Tutorial"
+        })
         .and_then(|s| s.child("GUIFrame"))
         .cloned();
     let text_color = frame_style
@@ -296,7 +352,25 @@ pub fn draw_tutorial(
         super::draw_flash(ui, list, frame, f);
     }
     let at = |r: Rect| Rect::new(frame.x + r.x, frame.y + r.y, r.w, r.h);
-    if let Some(r) = layout.icon {
+    let sprite = b.in_game.as_ref().and_then(|g| g.icon.as_ref());
+    if let (Some(r), Some((icon, color))) = (layout.icon, sprite) {
+        // Scaled to fit, centred.
+        let [_, _, w, h] = icon.source;
+        let r = at(r);
+        let fit = (r.w as f32 / w.max(1.0)).min(r.h as f32 / h.max(1.0));
+        let (w, h) = (w * fit, h * fit);
+        list.quad(
+            crate::draw::TextureKey::File(icon.texture.clone()),
+            [
+                r.x as f32 + (r.w as f32 - w) / 2.0,
+                r.y as f32 + (r.h as f32 - h) / 2.0,
+                w,
+                h,
+            ],
+            Some(icon.source),
+            color.to_f32(),
+        );
+    } else if let Some(r) = layout.icon {
         let color = ui
             .resources()
             .styles

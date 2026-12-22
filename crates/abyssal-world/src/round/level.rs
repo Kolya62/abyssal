@@ -19,15 +19,25 @@ use abyssal_core::random::{MtRandom, SyncedStreams};
 use abyssal_physics::BodyHandle;
 use abyssal_sim::outpost::GeneratedOutpost;
 use abyssal_sim::outpost::dock::Placement;
-use abyssal_sim::sim::level::{LevelInfo, LevelRuntime, LevelSetup, LevelWaypoint};
+use abyssal_sim::sim::ai::enemy::bounds::AbyssRange;
+use abyssal_sim::sim::events::level::{Area, EventLevel, LevelPlace};
+use abyssal_sim::sim::level::{
+    ItemPlace, LevelInfo, LevelRoute, LevelRuntime, LevelSetup, LevelWallEvent, LevelWallState,
+    LevelWaypoint, NearCells, WallPiece,
+};
+use abyssal_sim::sim::level_items::LevelItemRecord;
+use abyssal_sim::sim::level_triggers::LevelObjectRecord;
+use abyssal_sim::sim::thalamus::ThalamusSetup;
 use abyssal_sim::{PhysicsScene, Simulation, World};
 
-use crate::level::runtime::{LevelWalls, WallPhysics};
+use crate::level::objects::LevelObject;
+use crate::level::runtime::{Fragment, LevelWalls, WallPhysics};
 use crate::level::{
     self, Level, LevelGenContent, LevelGenError, LevelLocation, MainSubPlacement, RoundRequest,
     Vec2,
 };
 use crate::map::LevelData;
+use crate::missions::positions;
 
 /// What the round knows about its level.
 #[derive(Debug, Clone, Default)]
@@ -49,6 +59,11 @@ pub struct RoundLevel {
     pub generated_outposts: Vec<GeneratedOutpost>,
     /// The level data's initial depth (campaign; `None` outside campaigns).
     pub initial_depth: Option<i32>,
+    /// The level data's beacon station: `None` = none, else whether it is
+    /// active.
+    pub beacon: Option<bool>,
+    /// The level lies in the last biome.
+    pub end_biome: bool,
     /// Problems reported by generation (also logged).
     pub warnings: Vec<String>,
 }
@@ -59,10 +74,27 @@ impl RoundLevel {
         self.level.is_some()
     }
 
+    /// Takes objects that came after generation (nests).
+    pub fn keep_objects(&mut self, objects: Vec<LevelObject>) {
+        if let Some(level) = self.level.as_mut().filter(|_| !objects.is_empty()) {
+            Arc::make_mut(level).objects.extend(objects);
+        }
+    }
+
     /// The generated outpost record of the start outpost.
     pub fn start_outpost_record(&self) -> Option<&GeneratedOutpost> {
         let s = self.start_outpost?;
         self.generated_outposts.iter().find(|g| g.submarine == s)
+    }
+
+    /// The abyss creatures stay out of or in; they go anywhere in the last
+    /// biome (`ai-enemy.md` §13.6).
+    fn abyss(&self) -> Option<AbyssRange> {
+        let l = self.level.as_ref().filter(|_| !self.end_biome)?;
+        Some(AbyssRange {
+            start: l.abyss.start as f32,
+            end: l.abyss.end as f32,
+        })
     }
 
     /// The simulation's view of the level (§25).
@@ -111,6 +143,14 @@ pub struct LevelInput<'a> {
     /// The game mode allows a start outpost on connection levels
     /// (campaign, test mode; `level-generation.md` §4.4).
     pub start_outpost_allowed: bool,
+    /// A mission of the round needs a cave.
+    pub requires_cave: bool,
+    /// A mission of the round needs a ruin.
+    pub requires_ruin: bool,
+    /// What the missions want of the wrecks.
+    pub wrecks: level::WreckRequest,
+    /// What the missions want of the beacon station.
+    pub beacon: level::BeaconRequest,
     /// Game mode preset (outpost parameter filter).
     pub game_mode: Option<String>,
     /// Dock the main sub to the start outpost (§16.2 step 4: an outpost
@@ -174,7 +214,12 @@ pub fn build_round_level(
     req.game_mode = input.game_mode.clone();
     req.forced_outpost_params = input.forced_outpost_params.clone();
     req.mode_start_outpost_compatible = input.start_outpost_allowed;
+    req.mission_requires_cave = input.requires_cave;
+    req.mission_requires_ruin = input.requires_ruin;
     req.place_main_sub = MainSubPlacement::Start { dock: input.dock };
+    req.campaign = input.campaign;
+    req.wrecks = input.wrecks.clone();
+    req.beacon = input.beacon.clone();
     req.cancel = input.cancel.clone();
     let mut streams = SyncedStreams {
         synced: synced.clone(),
@@ -185,7 +230,7 @@ pub fn build_round_level(
     warnings.extend(built.level.warnings.iter().cloned());
     tracing::info!(
         "level {} ({}, seed \"{}\"): {}×{}, {} bodies, {} extra walls, {} objects, \
-         start outpost {:?}, end outpost {:?}, sub {:?}",
+         {} resources, wrecks {:?}, beacon {:?}, start outpost {:?}, end outpost {:?}, sub {:?}",
         built.level.params.identifier,
         built.level.biome,
         built.level.seed,
@@ -194,6 +239,20 @@ pub fn build_round_level(
         built.level.bodies.len(),
         built.level.extra_walls.len(),
         built.level.objects.len(),
+        built.level.contents.items.len(),
+        built
+            .level
+            .contents
+            .wrecks
+            .iter()
+            .map(|w| w.file.as_str())
+            .collect::<Vec<_>>(),
+        built
+            .level
+            .contents
+            .beacon
+            .as_ref()
+            .map(|b| b.file.as_str()),
         built.start_outpost,
         built.end_outpost,
         built.main_sub_placement,
@@ -202,10 +261,18 @@ pub fn build_round_level(
         generation_params: Some(built.level.params.identifier.clone()),
         biome: Some(built.level.biome.clone()),
         initial_depth: input.campaign.then_some(input.data.initial_depth),
+        beacon: input
+            .data
+            .has_beacon_station
+            .then_some(input.data.is_beacon_active),
         start_outpost: built.start_outpost,
         end_outpost: built.end_outpost,
         placement: built.main_sub_placement,
         generated_outposts: built.generated_outposts,
+        end_biome: input
+            .level_content
+            .biome(&built.level.biome)
+            .is_some_and(|b| b.is_end_biome),
         level: Some(Arc::new(built.level)),
         warnings,
     })
@@ -256,10 +323,271 @@ pub fn build_simulation(
         .filter(|i| i.starts_with("level body"))
         .cloned()
         .collect();
-    if !level.extra_walls.is_empty() {
-        sim.set_level_runtime(Box::new(RuntimeWalls::new(level)));
-    }
+    // Always: the autopilot also reads the level's cells through it.
+    sim.set_level_runtime(Box::new(RuntimeWalls::new(level)));
+    sim.set_level_route(route(level));
+    sim.set_abyss(round_level.abyss());
+    sim.set_event_level(event_level(level));
+    add_items(&mut sim, level);
     (sim, issues)
+}
+
+/// The items of the open level and what the mineral scanner shows of them
+/// (`level-resources.md` §8, §11).
+fn add_items(sim: &mut Simulation, level: &Level) {
+    let items: Vec<LevelItemRecord> = level
+        .contents
+        .items
+        .iter()
+        .map(|i| LevelItemRecord {
+            id: i.id,
+            prefab: i.prefab,
+            rect: i.rect,
+            rotation: i.rotation,
+            attached: i.attached,
+            body_angle: i.body_angle,
+            host_wall: i.host_wall,
+        })
+        .collect();
+    sim.add_level_items(&items);
+    let groups: Vec<Vec<abyssal_sim::EntityId>> = level
+        .resource_clusters()
+        .map(|c| {
+            c.items
+                .iter()
+                .map(|&i| level.contents.items[i].id)
+                .collect()
+        })
+        .collect();
+    sim.set_mineral_clusters(&groups);
+}
+
+/// What the automatic item placer reads of the level (`initial-supplies.md`
+/// §4, §6.2): the caller adds the start location's facts.
+pub fn supply_level(
+    content: &LevelGenContent,
+    round_level: &RoundLevel,
+) -> Option<abyssal_sim::sim::supplies::SupplyLevel> {
+    let l = round_level.level.as_ref()?;
+    Some(abyssal_sim::sim::supplies::SupplyLevel {
+        difficulty: l.difficulty,
+        biome_max_difficulty: content
+            .biome(&l.biome)
+            .map_or(100.0, |b| b.adjusted_max_difficulty()),
+        outpost_level: l.level_type == level::LevelType::Outpost,
+        start_outpost: round_level.start_outpost,
+        ..Default::default()
+    })
+}
+
+/// The inhabitants of the generated level at the round start, before the
+/// supplies: the corpses of the wrecks and their Thalami, then the beacon
+/// station (`level-ruins-wrecks.md` §6, §7.2).
+pub fn populate(
+    content: &super::RoundContent,
+    sim: &mut Simulation,
+    records: &World,
+    round_level: &RoundLevel,
+) {
+    super::corpses::spawn_corpses(content, sim, records, round_level);
+    add_objects(content, sim, round_level);
+    for t in thalami(round_level) {
+        sim.add_thalamus(&content.characters, t);
+    }
+    let Some(level) = &round_level.level else {
+        return;
+    };
+    if let Some(b) = &level.contents.beacon {
+        sim.set_beacon_station(
+            b.submarine,
+            b.allow_damaged_walls,
+            b.allow_damaged_devices,
+            b.allow_disconnected_wires,
+        );
+    }
+    if let Some(active) = round_level.beacon.filter(|_| !level.contents.beacon_failed) {
+        sim.prepare_beacon_station(active);
+    }
+}
+
+/// The level objects with their triggers (`level-objects.md` §3, §5).
+fn add_objects(content: &super::RoundContent, sim: &mut Simulation, round_level: &RoundLevel) {
+    if let (Some(level), Some(prefabs)) = (&round_level.level, &content.level_objects) {
+        sim.add_level_objects(prefabs, &object_records(&level.objects));
+    }
+}
+
+fn object_records(objects: &[LevelObject]) -> Vec<LevelObjectRecord> {
+    objects
+        .iter()
+        .map(|o| LevelObjectRecord {
+            prefab: o.prefab,
+            position: [o.position[0], o.position[1]],
+            scale: o.scale,
+            rotation: o.rotation,
+            triggers: o.triggers.iter().map(|p| [p.x, p.y]).collect(),
+        })
+        .collect()
+}
+
+/// Where a nest mission wants its objects (`level-objects.md` §4.9).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Nest {
+    /// The cave.
+    pub cave: level::CaveId,
+    /// The nest's position.
+    pub centre: level::IPoint,
+    /// Distance to it (px).
+    pub radius: f32,
+    /// How many times an object is drawn.
+    pub amount: i32,
+}
+
+/// Puts the objects of a nest into the simulation at the mission's start.
+/// Uses the session's synced stream as generation does. The round's level
+/// has to take them too ([`RoundLevel::keep_objects`]) before the client
+/// builds its view.
+pub fn make_nest_objects(
+    content: &super::RoundContent,
+    sim: &mut Simulation,
+    level: &Level,
+    nest: Nest,
+    synced: &mut MtRandom,
+) -> Result<Vec<LevelObject>, RoundLevelError> {
+    let Some(prefabs) = &content.level_objects else {
+        return Ok(Vec::new());
+    };
+    let mut streams = SyncedStreams {
+        synced: synced.clone(),
+        client_only: None,
+    };
+    let objects = level.nest_objects(
+        prefabs,
+        nest.cave,
+        nest.centre,
+        nest.radius,
+        nest.amount,
+        &mut level::LevelRng::new(&mut streams, &level.seed, true),
+    )?;
+    *synced = streams.synced;
+    sim.add_level_objects(prefabs, &object_records(&objects));
+    Ok(objects)
+}
+
+/// [`make_nest_objects`] for a caller that owns the round's level. Returns
+/// how many there are.
+pub fn add_nest_objects(
+    content: &super::RoundContent,
+    sim: &mut Simulation,
+    round_level: &mut RoundLevel,
+    nest: Nest,
+    synced: &mut MtRandom,
+) -> Result<usize, RoundLevelError> {
+    let Some(level) = round_level.level.clone() else {
+        return Ok(0);
+    };
+    let objects = make_nest_objects(content, sim, &level, nest, synced)?;
+    drop(level);
+    let n = objects.len();
+    round_level.keep_objects(objects);
+    Ok(n)
+}
+
+/// The living Thalami of the level's wrecks.
+fn thalami(round_level: &RoundLevel) -> Vec<ThalamusSetup> {
+    let Some(level) = &round_level.level else {
+        return Vec::new();
+    };
+    level
+        .contents
+        .wrecks
+        .iter()
+        .filter_map(|w| {
+            let t = w.thalamus.as_ref()?;
+            Some(ThalamusSetup {
+                sub: w.submarine,
+                config: Arc::clone(&t.config),
+                difficulty: level.difficulty,
+                turrets: t.turrets.clone(),
+                brain: t.brain?,
+                items: t.items.clone(),
+                structures: t.structures.clone(),
+                organs: t.organs.clone(),
+                jammed_doors: t.jammed_doors.clone(),
+            })
+        })
+        .collect()
+}
+
+/// A position of interest as events read it.
+fn event_place(p: &level::PositionOfInterest) -> LevelPlace {
+    LevelPlace {
+        position: positions::at(p),
+        kind: positions::flag(p.position_type),
+        sub: p.submarine,
+        ruin: p.ruin,
+        cave: p.cave,
+    }
+}
+
+/// The level as the event manager reads it (`events.md` §4.5, §7, §10.3).
+fn event_level(level: &Level) -> EventLevel {
+    let p = |v: level::IPoint| [v.x as f32, v.y as f32];
+    let area = |r: &level::Rect| Area {
+        min: [r.x0() as f32, r.y0() as f32],
+        max: [r.x1() as f32, r.y1() as f32],
+    };
+    EventLevel {
+        outpost: level.level_type == level::LevelType::Outpost,
+        seed: level.seed.clone(),
+        start: [p(level.start), p(level.start_exit)],
+        end: [p(level.end), p(level.end_exit)],
+        places: level
+            .positions_of_interest
+            .iter()
+            .filter(|p| p.is_valid)
+            .map(event_place)
+            .collect(),
+        ruins: level
+            .ruins
+            .iter()
+            .map(|r| (r.submarine, area(&r.area)))
+            .collect(),
+        caves: level.caves.iter().map(|c| area(&c.area)).collect(),
+        wrecks: level
+            .contents
+            .wrecks
+            .iter()
+            .map(|w| {
+                let lives = w.thalamus.as_ref().is_some_and(|t| t.brain.is_some());
+                (w.submarine, lives)
+            })
+            .collect(),
+        path_nodes: level
+            .waypoints
+            .iter()
+            .filter(|w| !w.removed && w.submarine.is_none() && w.ruin.is_none())
+            .filter_map(|w| {
+                let flag = match level.tunnels.get(w.tunnel?)?.tunnel_type {
+                    level::TunnelType::MainPath => level::PositionType::MainPath,
+                    level::TunnelType::SidePath => level::PositionType::SidePath,
+                    level::TunnelType::Cave => return None,
+                };
+                let at = w.position();
+                Some(([at.x, at.y], positions::flag(flag)))
+            })
+            .collect(),
+    }
+}
+
+/// The level's exits for the autopilot (`engine-steering.md` §9.6).
+fn route(level: &Level) -> LevelRoute {
+    let p = |v: level::IPoint| [v.x as f32, v.y as f32];
+    LevelRoute {
+        start_exit: p(level.start_exit),
+        end_exit: p(level.end_exit),
+        connection: level.level_type == level::LevelType::LocationConnection,
+    }
 }
 
 /// The level's waypoints as the AI path finder reads them
@@ -307,6 +635,10 @@ pub fn level_waypoints(level: &Level) -> Vec<LevelWaypoint> {
                 links,
                 obstructed,
                 cave: w.cave.is_some(),
+                side_tunnel: w
+                    .tunnel
+                    .and_then(|t| level.tunnels.get(t))
+                    .is_some_and(|t| t.tunnel_type != level::TunnelType::MainPath),
                 path: w.spawn_type == level::SpawnType::Path,
                 submarine: w.submarine,
             })
@@ -324,9 +656,11 @@ pub fn install(sim: &mut Simulation, round_level: &RoundLevel) -> Vec<String> {
         return Vec::new();
     };
     let issues = sim.install_level(info, &level.bodies);
-    if !level.extra_walls.is_empty() {
-        sim.set_level_runtime(Box::new(RuntimeWalls::new(level)));
-    }
+    sim.set_level_runtime(Box::new(RuntimeWalls::new(level)));
+    sim.set_level_route(route(level));
+    sim.set_abyss(round_level.abyss());
+    sim.set_event_level(event_level(level));
+    add_items(sim, level);
     issues
 }
 
@@ -337,7 +671,14 @@ pub struct RuntimeWalls {
     walls: LevelWalls,
     /// Extra wall index → level body index.
     wall_bodies: Vec<Option<usize>>,
+    /// Per cell: it belongs to a wall with a dynamic body.
+    dynamic: Vec<bool>,
+    /// Hits and breaks the client has not taken yet.
+    events: Vec<LevelWallEvent>,
 }
+
+/// Events kept for a client that does not come for them.
+const MAX_EVENTS: usize = 256;
 
 impl std::fmt::Debug for RuntimeWalls {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -350,7 +691,17 @@ impl std::fmt::Debug for RuntimeWalls {
 impl RuntimeWalls {
     /// The runtime state of `level`'s extra walls.
     pub fn new(level: &Level) -> Self {
+        let mut dynamic = vec![false; level.geometry.cells.len()];
+        for w in level.extra_walls.iter().filter(|w| !w.body.is_static) {
+            for &c in &w.cells {
+                if let Some(d) = dynamic.get_mut(c) {
+                    *d = true;
+                }
+            }
+        }
         Self {
+            dynamic,
+            events: Vec::new(),
             walls: LevelWalls::new(level),
             wall_bodies: level.extra_walls.iter().map(|w| w.body_id).collect(),
             level: level.clone(),
@@ -429,6 +780,90 @@ impl LevelRuntime for RuntimeWalls {
             .map_or(0.0, |w| w.damage_on_touch)
     }
 
+    fn cells_near(&self, position: [f32; 2], depth: i32) -> NearCells {
+        let p = Vec2::new(position[0], position[1]);
+        near_cells(&self.level, &self.dynamic, p, depth)
+    }
+
+    fn cell_centre(&self, cell: usize) -> Option<[f32; 2]> {
+        let g = &self.level.geometry;
+        g.cells.get(cell)?;
+        let c = g.centre(cell);
+        Some([c.x, c.y])
+    }
+
+    fn inside_wall(&self, position: [f32; 2]) -> bool {
+        self.level
+            .is_inside_wall(Vec2::new(position[0], position[1]))
+    }
+
+    fn inside_cell(&self, position: [f32; 2]) -> bool {
+        let p = Vec2::new(position[0], position[1]);
+        self.level
+            .cells_near(p, 1)
+            .into_iter()
+            .any(|c| self.level.geometry.contains(c, p))
+    }
+
+    fn bottom_at(&self, x: f32) -> f32 {
+        self.level.bottom_at(x)
+    }
+
+    fn item_place(
+        &self,
+        world: &abyssal_sim::sim::EcsWorld,
+        wanted: &ItemPlace<'_>,
+        rng: &mut MtRandom,
+    ) -> Option<[f32; 2]> {
+        use abyssal_sim::sim::events::world::{submarine_count, submarine_type};
+        if self.level.positions_of_interest.is_empty() {
+            return None;
+        }
+        let players: Vec<usize> = (0..submarine_count(world))
+            .filter(|&s| submarine_type(world, s).is_some_and(|t| t.eq_ignore_ascii_case("player")))
+            .collect();
+        let at: Vec<[f32; 2]> = {
+            let physics = &world.get_resource::<abyssal_sim::sim::Physics>()?.0;
+            players
+                .iter()
+                .filter_map(|&s| physics.submarine_world_position(s))
+                .collect()
+        };
+        let filter = |p: &level::PositionOfInterest| (wanted.filter)(&event_place(p));
+        Some(positions::item_position(
+            &self.level,
+            &positions::Query {
+                types: wanted.types,
+                min_sub_distance: wanted.sub_distance,
+                player_subs: &at,
+                main_subs: at.get(..1).unwrap_or_default(),
+                filter: Some(&filter),
+            },
+            wanted.spread,
+            wanted.wall_offset,
+            &|p| positions::ground_below(world, &self.level, p, &players),
+            &|_| Vec::new(),
+            rng,
+        ))
+    }
+
+    fn wall_states(&self) -> Vec<LevelWallState> {
+        self.level
+            .extra_walls
+            .iter()
+            .zip(&self.walls.states)
+            .enumerate()
+            .map(|(i, (wall, state))| LevelWallState {
+                damage: wall
+                    .destructible
+                    .filter(|d| d.max_health > 0.0)
+                    .map_or(0.0, |d| (state.damage / d.max_health).clamp(0.0, 1.0)),
+                alpha: self.walls.alpha(i),
+                destroyed: state.destroyed,
+            })
+            .collect()
+    }
+
     fn damage_walls_in_range(
         &mut self,
         scene: &mut PhysicsScene,
@@ -449,22 +884,96 @@ impl LevelRuntime for RuntimeWalls {
                         .any(|&c| cell_within(&self.level, c, p, range))
             })
             .collect();
+        hit.into_iter()
+            .filter_map(|i| self.damage_wall(scene, bodies, i, position, amount, unsynced))
+            .collect()
+    }
+
+    fn damage_wall(
+        &mut self,
+        scene: &mut PhysicsScene,
+        bodies: &[Option<BodyHandle>],
+        wall: usize,
+        position: [f32; 2],
+        amount: f32,
+        unsynced: &mut MtRandom,
+    ) -> Option<[f32; 2]> {
         let mut physics = ScenePhysics {
             scene,
             bodies,
             wall_bodies: &self.wall_bodies,
         };
-        let mut destroyed = Vec::new();
-        for i in hit {
-            let r = self
-                .walls
-                .damage(&mut self.level, &mut physics, i, amount, p, false, unsynced);
-            if let Some((at, _fragments)) = r.destroyed {
-                destroyed.push([at.x, at.y]);
-            }
+        let p = Vec2::new(position[0], position[1]);
+        let r = self.walls.damage(
+            &mut self.level,
+            &mut physics,
+            wall,
+            amount,
+            p,
+            false,
+            unsynced,
+        );
+        if let Some((at, dir)) = r.hit {
+            self.events.push(LevelWallEvent::Hit {
+                position: [at.x, at.y],
+                direction: [dir.x, dir.y],
+                amount,
+            });
         }
-        destroyed
+        let broke = r.destroyed.map(|(at, fragments)| {
+            let pieces = fragments.into_iter().map(piece).collect();
+            self.events.push(LevelWallEvent::Broken(pieces));
+            [at.x, at.y]
+        });
+        let extra = self.events.len().saturating_sub(MAX_EVENTS);
+        self.events.drain(..extra);
+        broke
     }
+
+    fn is_destructible(&self, wall: usize) -> bool {
+        self.level
+            .extra_walls
+            .get(wall)
+            .is_some_and(|w| w.destructible.is_some())
+            && !self.walls.states.get(wall).is_some_and(|s| s.destroyed)
+    }
+
+    fn take_wall_events(&mut self) -> Vec<LevelWallEvent> {
+        std::mem::take(&mut self.events)
+    }
+}
+
+fn piece(f: Fragment) -> WallPiece {
+    WallPiece {
+        vertices: f.vertices.iter().map(|v| [v.x, v.y]).collect(),
+        centre: [f.centre.x, f.centre.y],
+        velocity: [f.velocity.x, f.velocity.y],
+        spin: f.angular_velocity,
+        damping: [f.linear_damping, f.angular_damping],
+    }
+}
+
+/// The cells near `p` for the autopilot's avoidance (`engine-steering.md`
+/// §9.4); `dynamic` per cell: the body of the cell's extra wall is dynamic.
+fn near_cells(level: &Level, dynamic: &[bool], p: Vec2, depth: i32) -> NearCells {
+    let g = &level.geometry;
+    let mut out = NearCells::default();
+    for c in level.cells_near(p, depth) {
+        let cell = &g.cells[c];
+        let t = cell.translation;
+        let centre = g.centre(c);
+        out.push(
+            [centre.x, centre.y],
+            cell.does_damage,
+            dynamic.get(c).copied().unwrap_or(false),
+            cell.edges.iter().map(|&e| {
+                let e = &g.edges[e];
+                let (a, b) = (e.p1 + t, e.p2 + t);
+                [[a.x, a.y], [b.x, b.y]]
+            }),
+        );
+    }
+    out
 }
 
 /// `p` (world) lies inside `cell` or within `range` of one of its edges

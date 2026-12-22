@@ -27,6 +27,7 @@ pub use content::{StoreContent, StoreItem, StoreSettings, merchant_key};
 pub use model::{LifetimeStock, LocationStores, StockEntry, StoreRecord};
 pub use price::{
     CrewMemberStats, CrewStats, EffectColor, FactionStanding, Pricing, StatType, effect_text,
+    liked_most,
 };
 pub use save::{read_location_stores, write_location_stores};
 pub use sellable::{

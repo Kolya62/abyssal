@@ -1043,8 +1043,8 @@ sonar `Range` rule of `sonar.md` §2.1), §4.3 setter, clamp and update flag, §
 item update step 3, §4.5 indetectable (flag and ranges), §4.6 sector (sonar pings), §4.7
 writers: characters (§4.7.1, without chat and voice), hulls (§4.7.2), sonar pings, engines
 (their hull too), ranged weapon use, melee swings, projectile launches, turret launches,
-light components, the reactor (§4.7.3). Not yet: scanner and propulsion writers, status-effect writes of the
-`SoundRange`/`SightRange` properties, "an item stays active while its target needs
+light components, the reactor (§4.7.3). Since 2026-12-22 also talking (§4.7.1), a scooter in use
+and status effects that set `SoundRange`/`SightRange`. Not yet: the scanner, "an item stays active while its target needs
 updates" (items are always updated), the `aitargets` debug draw, the bots' noise check.
 
 Not yet: unequip/re-equip helpers, network and save hooks (§7–§8). The AI

@@ -31,6 +31,7 @@ pub mod container;
 pub mod instance;
 pub mod saved;
 pub mod tick;
+pub mod treatment;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -50,10 +51,11 @@ use crate::sim::schedule::TickSet;
 use crate::sim::water::HullState;
 use crate::sim::{STEP, Simulation};
 
+pub(crate) use container::RolledHit;
 pub use container::{
     AfflictionEffectRequest, AttackAffliction, AttackResult, BodyView, CauseOfDeath,
-    CauseOfDeathType, CharacterHealth, HealthEffect, HealthOut, LastDamage, LimbHit, LimbModifiers,
-    LimbView, MissingAffliction, RECENT_ATTACKS, RecentAttack,
+    CauseOfDeathType, CharacterHealth, HealthEffect, HealthOut, HitLook, LastDamage, LimbHit,
+    LimbModifiers, LimbSound, LimbView, MissingAffliction, RECENT_ATTACKS, RecentAttack,
 };
 pub use instance::{Affliction, HuskStage};
 pub use tick::{DEPTH_WITHOUT_LEVEL, HullAir};
@@ -106,19 +108,30 @@ pub enum HealthEvent {
         /// The husk affliction.
         affliction: String,
     },
-    /// A cosmetic hit (`animation.md` §16.8, eating a dead body): the
-    /// health is unchanged; the client shows damage or blood particles and,
-    /// for bleeding on a target that bleeds, a blood decal of size
-    /// clamp(bleeding / 5, 0.5, 1) in its hull (client hooks).
-    CosmeticHit {
+    /// A hit did damage; consumed by the status-effect system
+    /// (`status-effects.md` §3.2 `OnDamaged`).
+    Damaged {
+        /// The character.
+        character: EntityId,
+        /// What it suffered.
+        damage: Box<LastDamage>,
+    },
+    /// A husk infection has reached a stage the character notices
+    /// (`afflictions.md` §7.2 "Messages").
+    HuskMessage {
+        /// The character.
+        character: EntityId,
+        /// The stage.
+        stage: HuskStage,
+    },
+    /// A hit that wounds or bleeds, for the client's particles
+    /// (`character-health.md` §5.5 step 4); also bites into a dead body,
+    /// which change no health (`animation.md` §16.8).
+    LimbHit {
         /// The character hit.
         character: EntityId,
-        /// The limb (main limb).
-        limb: usize,
-        /// The hit point (the character's world position, px).
-        point: [f32; 2],
-        /// The result's afflictions (identifier, strength).
-        afflictions: Vec<(String, f32)>,
+        /// How it looks.
+        look: HitLook,
     },
     /// Affliction status effects are due; consumed by the status-effect
     /// system in the same tick (`afflictions.md` §5.4).
@@ -205,6 +218,7 @@ fn apply_crew_hits(world: &mut World) {
         .filter_map(|h| index.get(h.character).map(|e| (e, *h)))
         .collect();
     for (e, hit) in targets {
+        let mut heard = None;
         with_healths(world, &[e], |hc, _, _, _, _| {
             let Some(blunt) = hc.health.known.blunttrauma else {
                 return;
@@ -217,7 +231,7 @@ fn apply_crew_hits(world: &mut World) {
                 point: Some(hit.point),
                 ..LimbHit::default()
             };
-            hc.health.damage_limb_hit(
+            let result = hc.health.damage_limb_hit(
                 hc.reg,
                 hc.rng,
                 hc.body,
@@ -230,7 +244,17 @@ fn apply_crew_hits(world: &mut World) {
                 true,
                 &at,
             );
+            heard = hc
+                .health
+                .heard(hc.reg, &result)
+                .zip(hc.body.limbs.get(limb).map(|l| l.position));
         });
+        if let Some((sound, position)) = heard {
+            crate::sim::weapons::event(
+                world,
+                crate::sim::weapons::WeaponEvent::LimbSound { position, sound },
+            );
+        }
     }
 }
 
@@ -403,6 +427,14 @@ fn apply_out(
                     affliction: reg.prefabs[affliction].identifier.clone(),
                 });
             }
+            HealthEffect::Damaged(damage) => events.push(HealthEvent::Damaged {
+                character: ch.id,
+                damage,
+            }),
+            HealthEffect::HuskMessage(stage) => events.push(HealthEvent::HuskMessage {
+                character: ch.id,
+                stage,
+            }),
             HealthEffect::StatusEffects(request) => {
                 events.push(HealthEvent::AfflictionEffects {
                     character: ch.id,
@@ -439,6 +471,14 @@ pub(crate) struct Pass {
     blood: Vec<crate::sim::decals::BloodSplat>,
     /// The loaded level (real-world depth, maximum entity depth).
     level: Option<crate::sim::level::LevelInfo>,
+}
+
+/// Reports the hits a container noted (§5.5 step 4).
+fn report_hits(h: &mut CharacterHealth, id: EntityId, out: &mut Vec<HealthEvent>) {
+    out.extend(h.take_hits().into_iter().map(|look| HealthEvent::LimbHit {
+        character: id,
+        look,
+    }));
 }
 
 /// The blood decals of a container's noted bleeding hits (§5.5 step 4):
@@ -602,8 +642,14 @@ impl Pass {
             }
             h.apply_stacked_health_multiplier();
             h.update(&reg, rng, &body, dt, &mut out);
+            rd.anim.speed_multiplier = h.speed_multiplier(rd.anim.speed_stack);
+            rd.anim.penalties = super::slowdown::Penalties::of(h, &reg, &body, ch.humanoid);
+            rd.anim.inverted = h
+                .afflictions()
+                .any(|(a, _)| reg.prefabs[a.prefab].is_type("invertcontrols"));
         }
         blood_splats(h, solver, env, ch, rd, &mut self.blood);
+        report_hits(h, ch.id, &mut self.events);
         apply_out(solver, dt, &reg, h, ch, rd, out, &mut self.events);
         true
     }
@@ -618,12 +664,8 @@ impl Pass {
                 h.set_oxygen(a.oxygen);
             }
         }
-        if !self.events.is_empty()
-            && let Some(mut ev) = world.get_resource_mut::<HealthEvents>()
-        {
-            ev.0.extend(self.events);
-        }
         push_blood(world, self.blood);
+        push_events(world, self.events);
     }
 }
 
@@ -682,17 +724,117 @@ pub(crate) fn with_healths(
             f(&mut hc, ch, rd, cx.env, cx.solver);
         }
         blood_splats(h, cx.solver, cx.env, ch, rd, &mut blood);
+        report_hits(h, ch.id, &mut events);
         apply_out(cx.solver, cx.dt, &reg, h, ch, rd, out, &mut events);
     });
     push_blood(world, blood);
     if let Some(mut h) = world.get_resource_mut::<Healths>() {
         h.0.extend(healths);
     }
-    if !events.is_empty()
-        && let Some(mut ev) = world.get_resource_mut::<HealthEvents>()
-    {
+    push_events(world, events);
+}
+
+/// Reports health events; talents answer a death at once
+/// (`talents/03-abilities.md` §5).
+fn push_events(world: &mut World, events: Vec<HealthEvent>) {
+    if events.is_empty() {
+        return;
+    }
+    let deaths: Vec<(EntityId, Option<EntityId>, bool)> = events
+        .iter()
+        .filter_map(|e| match e {
+            HealthEvent::Died {
+                character,
+                cause,
+                killer,
+                ..
+            } => Some((
+                *character,
+                *killer,
+                *cause == CauseOfDeathType::Disconnected,
+            )),
+            _ => None,
+        })
+        .collect();
+    if let Some(mut ev) = world.get_resource_mut::<HealthEvents>() {
         ev.0.extend(events);
     }
+    for (victim, killer, disconnected) in deaths {
+        let index = world.resource::<EntityIndex>();
+        let (victim, killer) = (index.get(victim), killer.and_then(|k| index.get(k)));
+        if let Some(victim) = victim {
+            crate::sim::talents::character_died(world, victim, killer, disconnected);
+        }
+    }
+}
+
+/// A hit on one limb (`DamageLimb`, `character-health.md` §5.5) that lets
+/// the attacker's talents change the afflictions before they do harm.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Blow<'a> {
+    /// The limb.
+    pub limb: usize,
+    /// The affliction templates.
+    pub templates: &'a [AttackAffliction],
+    /// Damage multiplier.
+    pub multiplier: f32,
+    /// Who deals it.
+    pub attacker: Option<EntityId>,
+    /// Recalculate the vitality at once.
+    pub recalc: bool,
+    /// Penetration, hit point and source.
+    pub hit: LimbHit,
+}
+
+/// Deals a blow without a stun of its own.
+pub(crate) fn deal(world: &mut World, target: Entity, blow: &Blow<'_>) {
+    deal_with(world, target, blow, 0.0, |_, _, _| {});
+}
+
+/// Deals a blow with the attack's stun; `then` sees the result and whether
+/// the character was dead before.
+pub(crate) fn deal_with(
+    world: &mut World,
+    target: Entity,
+    blow: &Blow<'_>,
+    stun: f32,
+    mut then: impl FnMut(&mut HealthCx<'_>, &AttackResult, bool),
+) {
+    let mut rolled = None;
+    if crate::sim::talents::change_damage_of(world, blow.attacker) {
+        with_healths(world, &[target], |hc, _, _, _, _| {
+            hc.health.set_stun(hc.reg, stun, false, hc.body, hc.out);
+            let (h, b) = (&hc.health, blow);
+            rolled = Some(h.roll_hit(
+                hc.reg,
+                hc.rng,
+                hc.body,
+                b.limb,
+                b.templates,
+                b.multiplier,
+                &b.hit,
+            ));
+        });
+        if let Some(r) = &mut rolled {
+            crate::sim::talents::change_damage(world, blow.attacker, target, r);
+        }
+    }
+    with_healths(world, &[target], |hc, _, _, _, _| {
+        let was_dead = hc.health.dead;
+        let (h, b) = (&mut *hc.health, blow);
+        let (reg, rng, body) = (hc.reg, &mut *hc.rng, hc.body);
+        let r = match rolled.take() {
+            Some(r) => r,
+            None => {
+                h.set_stun(reg, stun, false, body, hc.out);
+                h.roll_hit(reg, rng, body, b.limb, b.templates, b.multiplier, &b.hit)
+            }
+        };
+        let r = h.land_hit(
+            reg, rng, body, hc.out, b.limb, r, b.attacker, b.recalc, &b.hit,
+        );
+        then(hc, &r, was_dead);
+    });
 }
 
 fn mark_impacts(world: &mut World) {
@@ -1024,6 +1166,31 @@ impl Simulation {
             true
         })
         .unwrap_or(false)
+    }
+
+    /// The end of the campaign heals everybody on a player team
+    /// (`round-flow.md` §15 step 1; `character-health.md` §11.5).
+    pub fn heal_player_team(&mut self) {
+        use abyssal_content::jobs::Team;
+        for c in self.character_briefs() {
+            if matches!(c.team, Team::Team1 | Team::Team2) {
+                self.health_call(c.id, |hc, _, _| hc.health.remove_negative(hc.reg, hc.out));
+            }
+        }
+    }
+
+    /// Kills a character of a given cause (§11.2).
+    pub(crate) fn kill_with_cause(&mut self, id: EntityId, cause: CauseOfDeath) {
+        self.health_call(id, |hc, _, _| hc.health.kill(hc.reg, cause, hc.out));
+    }
+
+    /// The player gives in: the character dies of what it suffers from most
+    /// (`character-health.md` §11.1).
+    pub fn give_in(&mut self, id: EntityId) {
+        self.health_call(id, |hc, _, _| {
+            let cause = hc.health.cause_of_death(hc.reg, hc.rng);
+            hc.health.kill(hc.reg, cause, hc.out);
+        });
     }
 
     /// An attack's afflictions hit a character (`DamageLimb`,

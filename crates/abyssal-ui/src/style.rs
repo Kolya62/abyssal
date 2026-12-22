@@ -776,9 +776,12 @@ impl StyleRegistry {
         self.styles.get(&name.to_ascii_lowercase())
     }
 
-    /// A named UI colour (`gui.<Name>`), with the built-in fallbacks.
+    /// A named UI colour, with the built-in fallbacks. The `gui.` prefix that
+    /// data and rich text use is optional.
     pub fn color(&self, name: &str) -> Option<Color> {
-        self.colors.get(&name.to_ascii_lowercase()).copied()
+        let name = name.to_ascii_lowercase();
+        let slot = name.strip_prefix("gui.").unwrap_or(&name);
+        self.colors.get(slot).copied()
     }
 
     /// A sprite slot (`UIGlow`, …).
@@ -873,6 +876,9 @@ mod tests {
             Color::rgba(1, 2, 3, 255),
             "gui. colour resolved"
         );
+        assert_eq!(registry.color("gui.Orange"), registry.color("Orange"));
+        assert_eq!(registry.color("gui.orange"), Some(button.color));
+        assert_eq!(registry.color("gui.NoSuchColour"), None);
         assert_eq!(button.hover_color, button.color);
         assert_eq!(button.text_color, Color::rgba(16, 34, 33, 255));
         assert_eq!(button.font, Some("SubHeadingFont"));

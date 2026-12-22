@@ -4,8 +4,8 @@
 //! What fires show on the client: flame and smoke particles and one
 //! flickering point light per fire.
 //!
-//! Rules: docs/specs/fire.md §14.1 (light), §14.2 (flames and smoke). Steam
-//! on extinguishing (§14.2) and the fire sounds (§14.3) are not done yet.
+//! Rules: docs/specs/fire.md §14.1 (light), §14.2 (flames, smoke and
+//! steam). The fire sounds (§14.3) are in `view::audio`.
 //!
 //! The light is kept in world coordinates; the original parents it to the
 //! submarine, which only differs while the submarine moves.
@@ -22,6 +22,8 @@ const LIGHT_START_RANGE: f32 = 50.0;
 const LIGHT_START_COLOR: [u8; 3] = [255, 229, 178];
 const LIGHT_COLOR: [u8; 3] = [255, 114, 76];
 const LIGHT_OFFSET_Y: f32 = 30.0;
+/// Steam starts this far above the fire (§14.2).
+const STEAM_ABOVE: f32 = 10.0;
 
 /// One fire's light as the renderer gets it (world px, colour 0–1).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -53,6 +55,35 @@ pub struct FireHull {
     pub index: Option<usize>,
     /// Oxygen ÷ volume.
     pub oxygen_fraction: f32,
+}
+
+/// Steam of a fire that water or a tool puts out (§14.2). `hull` is the
+/// particles' hull guess.
+pub fn steam(
+    system: &mut ParticleSystem,
+    env: &Env,
+    s: &abyssal_sim::sim::fire::FireSteam,
+    hull: Option<usize>,
+) {
+    let Some(prefab) = system.prefab_index("steam") else {
+        return;
+    };
+    let ([x, y], [w, h]) = (s.position, s.size);
+    let count = random::range_f32(&mut system.rng, -5.0, s.count);
+    let mut i = 0;
+    while (i as f32) < count {
+        i += 1;
+        let px = x + random::range_f32(&mut system.rng, 0.0, w);
+        let py = if s.by_tool {
+            random::range_f32(&mut system.rng, y - h, y) + STEAM_ABOVE
+        } else {
+            y + STEAM_ABOVE
+        };
+        let rise = w.max(0.0).sqrt() * random::range_f32(&mut system.rng, 20.0, 25.0);
+        let mut spawn = Spawn::at(prefab, [px, py], [px - (x + w / 2.0), rise]);
+        spawn.hull_guess = hull;
+        system.create(env, spawn);
+    }
 }
 
 impl FireEmitter {

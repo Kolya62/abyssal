@@ -1,0 +1,363 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! The end of the campaign: the ending slideshow, then the credits. When
+//! they are over the flow builds the first round of the next run.
+//!
+//! Rules: `docs/specs/round-flow.md` §15.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
+use abyssal_config::Settings;
+use abyssal_l10n::TextStore;
+use abyssal_ui::screens::campaign_end::CampaignEndUi;
+use abyssal_ui::screens::pause_menu::SessionMode;
+use abyssal_ui::screens::xml_layout::XmlContext;
+use abyssal_ui::{InputEvent, Key, MouseButton, UiDrawList, UiResources};
+use abyssal_world::round::RoundBuilderImpl;
+use crossbeam_channel::TryRecvError;
+
+use super::Content;
+use super::flow::{Flow, FlowCommand, FlowState, Screens};
+use super::render::Frame;
+use super::sound::SoundSystem;
+use super::summary::SummaryExit;
+use crate::view::cinematics::{SlidePlayer, slide_texts};
+
+/// The slideshow of the ending and its music.
+const SLIDESHOW: &str = "campaignending";
+const MUSIC: &str = "ending";
+
+/// What the ending shows.
+pub struct Ending {
+    slides: Option<SlidePlayer>,
+    credits: CampaignEndUi,
+    /// The mouse, for the cursor over the credits.
+    pointer: Option<InputEvent>,
+    /// Any key or click since the last frame.
+    key: bool,
+    time: f64,
+    unit: f32,
+}
+
+impl std::fmt::Debug for Ending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Ending").finish_non_exhaustive()
+    }
+}
+
+fn resources(content: &Content, settings: &Settings, language: &str) -> UiResources {
+    let g = &settings.graphics;
+    UiResources {
+        styles: Arc::new(content.styles.clone()),
+        fonts: Arc::new(content.fonts.clone()),
+        install_root: Arc::from(content.install_root.as_path()),
+        language: language.to_owned(),
+        hud_scale: g.hud_scale,
+        inventory_scale: g.inventory_scale,
+        text_scale: g.text_scale,
+    }
+}
+
+impl Ending {
+    /// The ending from its first slide; `submarine` is the main
+    /// submarine's name.
+    pub fn new(
+        content: &Content,
+        settings: &Settings,
+        size: (u32, u32),
+        submarine: Option<&str>,
+    ) -> anyhow::Result<Self> {
+        let slides = content
+            .slideshows
+            .iter()
+            .find(|s| s.identifier.eq_ignore_ascii_case(SLIDESHOW))
+            .and_then(|s| {
+                let texts = slide_texts(s, [submarine, None], content, settings, size);
+                SlidePlayer::new(s, texts)
+            });
+        let g = &settings.graphics;
+        Ok(Self {
+            slides,
+            credits: Self::credits(content, settings, size)?,
+            pointer: None,
+            key: false,
+            time: 0.0,
+            unit: abyssal_font::GuiScale::new(size.0, size.1, g.hud_scale, g.inventory_scale).scale,
+        })
+    }
+
+    fn credits(
+        content: &Content,
+        settings: &Settings,
+        size: (u32, u32),
+    ) -> anyhow::Result<CampaignEndUi> {
+        let language = abyssal_l10n::fluent::effective_language(settings.language.as_deref())
+            .original
+            .to_owned();
+        let texts = TextStore::build(&content.text_files, &language);
+        let close = texts
+            .get_pinned("close")
+            .map_or_else(|| "close".to_owned(), abyssal_l10n::unescape);
+        let resolver = abyssal_platform::CaseInsensitiveResolver::new();
+        let root = &content.install_root;
+        let resolve = |p: &str| resolver.resolve(&root.join(p)).map(|r| r.path);
+        let v = &abyssal_core::version::SUPPORTED_GAME_VERSIONS[0];
+        let xml = XmlContext {
+            language: &language,
+            game_version: [v.major, v.minor, v.build, v.revision],
+            dismissed: &[],
+            resolve: &resolve,
+        };
+        Ok(CampaignEndUi::new(
+            resources(content, settings, &language),
+            size,
+            content.credits.as_ref(),
+            &xml,
+            &close,
+        )?)
+    }
+
+    /// The window has another size: the credits are laid out again.
+    fn resize(&mut self, content: &Content, settings: &Settings, size: (u32, u32)) {
+        match Self::credits(content, settings, size) {
+            Ok(c) => self.credits = c,
+            Err(e) => tracing::error!("credits: {e}"),
+        }
+        if let Some(p) = &self.pointer {
+            self.credits.event(p);
+        }
+        let g = &settings.graphics;
+        self.unit =
+            abyssal_font::GuiScale::new(size.0, size.1, g.hud_scale, g.inventory_scale).scale;
+    }
+
+    /// The slideshow runs (any key goes on).
+    pub fn slideshow(&self) -> bool {
+        self.slides.as_ref().is_some_and(|s| !s.finished())
+    }
+
+    /// Input.
+    pub fn event(&mut self, ev: &InputEvent) {
+        match ev {
+            InputEvent::Key {
+                pressed: true,
+                repeat: false,
+                ..
+            }
+            | InputEvent::Button {
+                button: MouseButton::Left,
+                pressed: false,
+            } => self.key = true,
+            InputEvent::PointerMoved(_) => self.pointer = Some(ev.clone()),
+            _ => {}
+        }
+        // The credits learn where the mouse is before they are shown.
+        if !self.slideshow() || matches!(ev, InputEvent::PointerMoved(_)) {
+            self.credits.event(ev);
+        }
+    }
+
+    /// One frame; true when everything was shown.
+    pub fn update(&mut self, dt: f32) -> bool {
+        self.time += f64::from(dt);
+        let key = std::mem::take(&mut self.key);
+        if self.slideshow() {
+            if let Some(s) = &mut self.slides {
+                s.update(dt, key);
+            }
+            return false;
+        }
+        self.credits.update(dt)
+    }
+
+    /// Draws the ending; `cursor`: nothing else draws one.
+    pub fn draw(&mut self, list: &mut UiDrawList, cursor: bool) {
+        let screen = [0.0, 0.0, list.screen.0 as f32, list.screen.1 as f32];
+        list.rect(screen, [0.0, 0.0, 0.0, 1.0]);
+        if self.slideshow() {
+            if let Some(s) = &mut self.slides {
+                s.draw(list, self.time, self.unit);
+            }
+            if cursor {
+                self.credits.draw_cursor(list);
+            }
+        } else {
+            self.credits.draw(list, cursor);
+        }
+    }
+
+    /// The parts, for the layout tests.
+    #[cfg(test)]
+    pub fn parts(&mut self) -> (Option<&mut SlidePlayer>, &mut CampaignEndUi) {
+        (self.slides.as_mut(), &mut self.credits)
+    }
+}
+
+/// Shows the ending while the flow is in `CampaignEnd`.
+pub fn run(screens: &mut Screens, flow: &mut Flow, closing: &AtomicBool) -> SummaryExit {
+    let mut sound = screens.sound.take().unwrap_or_else(|| {
+        let mut audio = screens.settings.audio.clone();
+        SoundSystem::start(&mut audio, screens.content.sounds.clone())
+    });
+    // Whatever the round left playing gives way at once.
+    sound.force_music(MUSIC, None);
+    sound.refresh_music();
+    let exit = show(screens, &mut sound, flow, closing);
+    sound.release_music();
+    screens.sound = Some(sound);
+    exit
+}
+
+fn show(
+    screens: &mut Screens,
+    sound: &mut SoundSystem,
+    flow: &mut Flow,
+    closing: &AtomicBool,
+) -> SummaryExit {
+    let send = |flow: &mut Flow, command: FlowCommand<RoundBuilderImpl>| {
+        if let Err(e) = flow.command(command) {
+            tracing::warn!("{e}");
+        }
+        SummaryExit::Left
+    };
+    let submarine = flow.summary().map(|s| s.header.sub.clone());
+    let ending = Ending::new(
+        &screens.content,
+        &screens.settings,
+        screens.size,
+        submarine.as_deref(),
+    );
+    let pause = crate::view::pause::PauseView::new(
+        &screens.content,
+        &screens.settings,
+        Some(screens.settings_path.clone()),
+        screens.system.clone(),
+        screens.size,
+        // The last level is no friendly outpost: nothing can be saved here.
+        SessionMode::SinglePlayerCampaign {
+            friendly_outpost: false,
+            crew_dead: false,
+            saving_disallowed: true,
+        },
+    );
+    let (mut ending, mut pause) = match (ending, pause) {
+        (Ok(e), Ok(p)) => (e, p),
+        (Err(e), _) | (_, Err(e)) => {
+            tracing::error!("the end of the campaign: {e}");
+            return send(flow, FlowCommand::CampaignEndFinished);
+        }
+    };
+    if let Some(ev) = screens.input.pointer() {
+        ending.event(&ev);
+        pause.event(&ev);
+    }
+    // Nobody watches a scripted run: it goes on after a moment.
+    let unattended = screens.view.unattended;
+    let mut shown = 0.0f32;
+    let rate = screens.rate_hz.clone();
+    let mut last = Instant::now();
+    let mut next = Instant::now();
+    loop {
+        if closing.load(Ordering::Relaxed) {
+            return SummaryExit::Closed;
+        }
+        flow.poll();
+        for e in flow.take_events() {
+            tracing::debug!("flow: {e:?}");
+        }
+        if flow.state() != FlowState::CampaignEnd {
+            return SummaryExit::Left;
+        }
+        loop {
+            match screens.input.try_recv() {
+                Ok(ev) => {
+                    let covered = pause.captures(&ev);
+                    let was_open = pause.blocks_input();
+                    pause.event(&ev);
+                    if let InputEvent::Resized(w, h) = ev
+                        && w > 0
+                        && h > 0
+                    {
+                        screens.size = (w, h);
+                        ending.resize(&screens.content, &screens.settings, screens.size);
+                    }
+                    if !covered || matches!(ev, InputEvent::PointerMoved(_)) {
+                        ending.event(&ev);
+                    }
+                    if matches!(
+                        ev,
+                        InputEvent::Key {
+                            key: Key::Escape,
+                            pressed: true,
+                            repeat: false,
+                            ..
+                        }
+                    ) {
+                        if was_open {
+                            pause.escape(false);
+                        } else {
+                            pause.toggle();
+                        }
+                    }
+                    if matches!(ev, InputEvent::Focused(false)) && !unattended {
+                        pause.focus_lost(false);
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return SummaryExit::Closed,
+            }
+        }
+        let now = Instant::now();
+        let dt = now.duration_since(last).as_secs_f32();
+        last = now;
+        let frame = pause.update(dt, sound, &screens.proxy);
+        sound.update(dt);
+        for s in ending.credits.take_sounds() {
+            sound.play_ui(s);
+        }
+        if frame.quit_game {
+            let _ = screens.proxy.send_event(super::UserEvent::Exit(None));
+            return SummaryExit::Closed;
+        }
+        let mut command = if frame.quit_to_menu {
+            Some(FlowCommand::Quit)
+        } else if frame.retry {
+            Some(FlowCommand::Reload)
+        } else {
+            None
+        };
+        if command.is_none() && !pause.pauses_game() {
+            shown += dt;
+            if ending.update(dt) || (unattended && shown > 2.0) {
+                command = Some(FlowCommand::CampaignEndFinished);
+            }
+        }
+        if let Some(command) = command {
+            screens.settings = pause.settings().clone();
+            return send(flow, command);
+        }
+        let mut list = UiDrawList::new(screens.size);
+        ending.draw(&mut list, !pause.blocks_input());
+        pause.draw(&mut list);
+        pause.draw_cursor(&mut list);
+        screens.frames.write(Frame {
+            ui: list,
+            world: None,
+            loading: false,
+            videos: Vec::new(),
+        });
+        next += rate.tick();
+        let now = Instant::now();
+        match next.checked_duration_since(now) {
+            Some(w) => std::thread::sleep(w),
+            None => next = now,
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "ending_tests.rs"]
+mod tests;

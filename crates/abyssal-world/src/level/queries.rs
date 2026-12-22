@@ -6,7 +6,7 @@
 //!
 //! Rules: `docs/specs/level-generation.md` §10.4.
 
-use super::graph::{CellId, GRID_CELL_SIZE};
+use super::graph::{CellId, EdgeId, GRID_CELL_SIZE};
 use super::math::{IPoint, Vec2, point_segment_distance_squared};
 use super::{ExtraWallKind, Level};
 
@@ -66,6 +66,34 @@ impl Level {
         out
     }
 
+    /// "Close to the start/end" (§25) of a truncated point.
+    pub fn close_to(&self, p: Vec2, start: bool, d: f32) -> bool {
+        let (a, b) = if start {
+            (self.start, self.start_exit)
+        } else {
+            (self.end, self.end_exit)
+        };
+        point_segment_distance_squared(p.trunc(), a, b) < f64::from(d) * f64::from(d)
+    }
+
+    /// The floor at `x` (`events.md` §10.3): between the two floor points
+    /// around it, the lowest level outside of them.
+    pub fn bottom_at(&self, x: f32) -> f32 {
+        let points = &self.sea_floor.points;
+        let lowest = self.sea_floor.bottom_pos as f32;
+        if points.len() < 2 {
+            return lowest;
+        }
+        let interval = self.width as f32 / (points.len() - 1) as f32;
+        let i = (x / interval).floor();
+        if !(0.0..(points.len() - 1) as f32).contains(&i) {
+            return lowest;
+        }
+        let (a, b) = (points[i as usize], points[i as usize + 1]);
+        let t = ((x - a.x as f32) / interval).clamp(0.0, 1.0);
+        a.y as f32 + (b.y - a.y) as f32 * t
+    }
+
     /// "Position inside a wall" (§25): inside the closest cell.
     pub fn is_inside_wall(&self, p: Vec2) -> bool {
         self.closest_cell(p)
@@ -89,6 +117,64 @@ impl Level {
             }
         }
         None
+    }
+
+    /// The point lies inside an extra wall (ice, cave walls, sea floor).
+    pub fn in_extra_wall(&self, p: Vec2) -> bool {
+        self.extra_walls
+            .iter()
+            .filter(|w| !w.destructible.is_some_and(|d| d.destroyed))
+            .flat_map(|w| &w.cells)
+            .any(|&c| self.geometry.contains(c, p))
+    }
+
+    /// The cave walls a nest can sit on (`missions.md` §7.5 step 2): end
+    /// points and the direction off the wall. Those within `radius` of
+    /// `nest`, else the closest one with a radius that reaches it.
+    pub fn nest_walls(&self, nest: Vec2, radius: f32) -> (Vec<([Vec2; 2], Vec2)>, f32) {
+        let g = &self.geometry;
+        let edges: Vec<EdgeId> = self
+            .cells_near(nest, 3)
+            .into_iter()
+            .flat_map(|c| g.cells[c].edges.iter().copied())
+            .filter(|&e| g.edges[e].next_to_cave && g.edges[e].solid)
+            .collect();
+        let mut near: Vec<EdgeId> = Vec::new();
+        for &e in &edges {
+            let edge = &g.edges[e];
+            let out = g.edge_normal(e, edge.cell1.or(edge.cell2));
+            let close =
+                point_segment_distance_squared(nest.trunc(), edge.p1.trunc(), edge.p2.trunc())
+                    < f64::from(radius) * f64::from(radius);
+            if close && !near.contains(&e) && !self.in_extra_wall(edge.centre() + out * 100.0) {
+                near.push(e);
+            }
+        }
+        let mut radius = radius;
+        if near.is_empty() {
+            let d = |e: EdgeId| g.edges[e].centre().distance_squared(nest);
+            let closest = edges
+                .into_iter()
+                .reduce(|a, b| if d(b) < d(a) { b } else { a });
+            if let Some(e) = closest {
+                radius = radius.max(d(e).sqrt() * 1.5);
+                near.push(e);
+            }
+        }
+        let solid = |c: Option<CellId>| {
+            c.filter(|&c| g.cells[c].cell_type == super::graph::CellType::Solid)
+        };
+        let walls = near
+            .into_iter()
+            .map(|e| {
+                let edge = &g.edges[e];
+                let normal = solid(edge.cell1)
+                    .or_else(|| solid(edge.cell2))
+                    .map_or(Vec2::new(0.0, 1.0), |c| g.edge_normal(e, Some(c)));
+                ([edge.p1, edge.p2], normal)
+            })
+            .collect();
+        (walls, radius)
     }
 
     /// Too-close cells of a point (§10.4), without duplicates, in

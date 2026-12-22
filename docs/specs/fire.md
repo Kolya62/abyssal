@@ -1090,12 +1090,13 @@ deterioration and the water part, `hull-water.md` §3 steps 3 → 4 → 7):
   damages nothing, counts as from the network) and `Simulation::set_local_psychosis`.
 - Overvoltage fires (`power.md` §7.3 step 6): `PowerNet::fires` requests are consumed in
   `TickSet::SpawnQueue` and started at the item's world position, size 10, no hint.
+- Steam (§14.2): `Fires::steam`, drawn by `view/particles/fire.rs`. The psychosis (§11 first list)
+  is in `sim/psychosis.rs`.
 - Renderer extraction: `SimSnapshot::fires` (id, hull id, world top-left, size, fake).
 
 Not yet (no consumer or caller exists): applying burns to characters and §9.4 path
 distance, §9.5 readers, §13 network status and its application,
-§14 light/particles/sounds (renderer and audio read the snapshot later), the psychosis
-affliction timer and hull choice (§11 first list), reactor / repair-tool / status-effect /
+reactor / repair-tool / status-effect /
 `FireAction` / `editfire` callers, freed-id hull refusal (no docking hulls), hull removal,
 decal entities and fading, the hull-level positional extinguish of §6.3 (no caller).
 

@@ -30,6 +30,8 @@ pub struct EngineState {
     /// Index of the component among the prefab's components.
     pub component: usize,
     max_force: f32,
+    /// The item's talent stats: maximum speed and speed (1 = none).
+    pub talents: [f32; 2],
     /// `PropellerPos` with the item's current flips applied.
     pub propeller_pos: [f32; 2],
     /// `DisablePropellerDamage`.
@@ -80,6 +82,7 @@ impl EngineState {
         let mut e = Self {
             component,
             max_force: DEFAULT_MAX_FORCE,
+            talents: [1.0; 2],
             propeller_pos: [0.0; 2],
             disable_propeller_damage: false,
             disable_propeller_particles: false,
@@ -225,10 +228,10 @@ impl EngineState {
         if let Some(skill) = helm {
             m *= lerp(0.5, 2.0, (skill / 100.0).sqrt());
         }
-        // Talent stats ("engine max speed", "engine speed") are 1 and
-        // there is no tinkering yet.
-        f = f * self.max_force * m;
+        // There is no tinkering yet.
+        f = f * (self.max_force * self.talents[0]) * m;
         f *= lerp(0.5, 2.0, condition_ratio);
+        f *= self.talents[1];
         if sub_flipped != (self.flipped_x && self.has_turret) {
             f = -f;
         }

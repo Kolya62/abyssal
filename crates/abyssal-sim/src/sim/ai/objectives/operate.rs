@@ -6,14 +6,15 @@
 //! repair tool (welding a leak).
 //!
 //! Rules: docs/specs/ai-objectives.md §5.1 (objective), §5.3 (reactor),
-//! §5.4 (steering), §5.7 (pump), §5.8 (repair tool).
+//! §5.4 (steering), §5.6 (battery), §5.7 (pump), §5.8 (repair tool).
 //!
-//! Simplified: the reactor's fuel and repair-first steps are hooks (bots
-//! do not refuel yet) and its control uses the automatic mode; sonar
-//! reports, turrets and batteries are not operated yet (orders for them
-//! answer "cannot do"); the weld's facing test, door-stuck checks and the
+//! Turrets (§5.5) are in [`super::gunnery`].
+//!
+//! Simplified: the reactor's control uses the automatic mode; no sonar
+//! reports; the weld's facing test, door-stuck checks and the
 //! friendly-in-line ray are not reproduced.
 
+use abyssal_content::jobs::Team;
 use bevy_ecs::prelude::{Entity, World};
 
 use super::get_item::GetItem;
@@ -23,20 +24,30 @@ use crate::sim::ai::items;
 use crate::sim::ai::manager::AUTONOMOUS_CEILING;
 use crate::sim::ai::nav::can_reach;
 use crate::sim::ai::objective::{Cx, Kind, Objective};
+use crate::sim::characters::Character;
+use crate::sim::docking::DockedSubs;
 use crate::sim::interaction::{Force, act};
-use crate::sim::power::PowerNet;
+use crate::sim::machines::devices;
+use crate::sim::machines::reactor::ReactorJob;
+use crate::sim::power::{PowerNet, Role};
 use crate::sim::walls::{BreachGap, WallState};
 use crate::sim::water::GapState;
-use crate::sim::{GameId, ItemCondition, PumpState, ReactorState, SteeringState};
+use crate::sim::{
+    Destination, EntityOrder, GameId, ItemCondition, PumpState, ReactorState, SteeringState,
+};
 
 // Matches original behaviour: the component AI update interval and the
 // weld bands (§5.3, §5.8).
 const AI_INTERVAL: f32 = 0.2;
 const WELD_TIMEOUT: f32 = 5.0;
+/// The recharge speed bots set, as a fraction of the fastest (§5.6).
+pub const CHARGE_RATIO: f32 = 0.5;
 /// The reactor refuel skill limit (§5.3).
 const REFUEL_SKILL: f32 = 0.3;
 /// Repair first when the mean repairable degree of success exceeds this.
 const REPAIR_FIRST: f32 = 0.4;
+/// With fewer fuel rods aboard the bot says so (§5.3).
+const LOW_ON_RODS: usize = 3;
 
 /// What the weld remembers of its gap: (gap, connected wall, position,
 /// flow hull).
@@ -49,6 +60,8 @@ pub struct Operate {
     pub item: Entity,
     /// The component (repair tools).
     pub component: Option<usize>,
+    /// The periscope or other controller the item is operated from.
+    pub controller: Option<Entity>,
     /// Option.
     pub option: String,
     /// The operate target (a gap for welding).
@@ -63,6 +76,8 @@ pub struct Operate {
     pub require_ready: bool,
     /// The operation reported done.
     pub done: bool,
+    /// What loading a turret needs to remember.
+    pub(super) loading: super::gunnery::Loading,
     timer: f32,
     weld_timer: f32,
     sweep: f32,
@@ -73,12 +88,48 @@ pub struct Operate {
     get_item: Option<u64>,
 }
 
+/// Another captain of the crew is up and about, here or on a connected
+/// submarine: nobody else takes the helm on their own.
+fn captain_aboard(cx: &Cx<'_>) -> bool {
+    use crate::sim::ai::{conduct, reactions};
+    let (world, me) = (&*cx.world, cx.me());
+    let team = crate::sim::info::team_of(world, me);
+    let mine = cx.body.sub.map(|s| {
+        world
+            .get_resource::<DockedSubs>()
+            .map_or_else(|| vec![s], |d| d.connected(s))
+    });
+    let near = |c: Entity| match (&mine, conduct::sub_of(world, c)) {
+        (Some(mine), Some(s)) => mine.contains(&s),
+        (mine, s) => mine.is_none() && s.is_none(),
+    };
+    for &c in &world.resource::<EntityOrder>().characters {
+        let able = world
+            .get::<Character>(c)
+            .is_some_and(|c| c.alive && !c.removed && !c.incapacitated);
+        if !able || crate::sim::info::team_of(world, c) != team {
+            continue;
+        }
+        // Matches original behaviour: somebody of the crew elsewhere ends
+        // the search.
+        if !near(c) {
+            return false;
+        }
+        if c != me && reactions::job_of(world, c).is_some_and(|j| j.eq_ignore_ascii_case("captain"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 impl Operate {
     /// New.
     pub fn new(item: Entity, option: &str) -> Self {
         Self {
             item,
             component: None,
+            controller: None,
             option: option.to_owned(),
             target: None,
             require_equip: false,
@@ -86,6 +137,7 @@ impl Operate {
             repeat: false,
             require_ready: false,
             done: false,
+            loading: super::gunnery::Loading::default(),
             timer: 0.0,
             weld_timer: 0.0,
             sweep: 0.0,
@@ -100,10 +152,23 @@ impl Operate {
         self.done = false;
         self.goto = None;
         self.get_item = None;
+        self.loading.child = None;
+    }
+
+    /// What the bot stands at: the controller, else the item itself.
+    pub fn station(&self) -> Entity {
+        self.controller.unwrap_or(self.item)
+    }
+
+    /// Goes first while it fetches fuel or ammunition (reactors, turrets).
+    fn goes_first(&self, world: &World) -> bool {
+        world.get::<ReactorState>(self.item).is_some() || is_turret(world, self.item)
     }
 
     fn selectable(&self, world: &World) -> bool {
-        world.get::<ReactorState>(self.item).is_some()
+        self.controller.is_some()
+            || battery(world, self.item).is_some()
+            || world.get::<ReactorState>(self.item).is_some()
             || world.get::<SteeringState>(self.item).is_some()
             || world.get::<PumpState>(self.item).is_some()
     }
@@ -115,18 +180,19 @@ impl Operate {
             .find(|s| s.e == cx.me())
             .and_then(|s| s.order_operate)
             == Some(self.item);
+        let station = self.station();
         for s in cx.others {
-            if s.e == cx.me() {
+            if s.e == cx.me() || !crate::sim::ai::conduct::fellow(cx.world, cx.me(), s.e) {
                 continue;
             }
             if s.controlled {
                 let sel = crate::sim::ai::body::Body::read(cx.world, s.e).and_then(|b| b.selected);
-                if sel == Some(self.item) {
+                if sel == Some(station) {
                     return true;
                 }
                 continue;
             }
-            if !s.operate_items.contains(&self.item) {
+            if !s.operate_items.contains(&station) {
                 continue;
             }
             let other_order = s.order_operate == Some(self.item);
@@ -139,14 +205,14 @@ impl Operate {
             if s.current_operate != Some(self.item) {
                 continue;
             }
-            let skill = if cx.world.get::<SteeringState>(self.item).is_some() {
-                "helm"
-            } else {
-                "electrical"
+            let level = |who| {
+                if cx.world.get::<SteeringState>(self.item).is_some() {
+                    crate::sim::info::skill_level(cx.world, who, "helm")
+                } else {
+                    component_success(cx.world, who, station)
+                }
             };
-            let mine = crate::sim::info::skill_level(cx.world, cx.me(), skill);
-            let theirs = crate::sim::info::skill_level(cx.world, s.e, skill);
-            if mine <= theirs {
+            if level(cx.me()) <= level(s.e) {
                 return true;
             }
         }
@@ -159,7 +225,8 @@ impl Operate {
             o.abandon = true;
             return 0.0;
         }
-        if crate::sim::ballast_flora::claimed_by_flora(cx.world, self.item) {
+        let station = self.station();
+        if crate::sim::ballast_flora::claimed_by_flora(cx.world, station) {
             return 0.0;
         }
         if !o.is_order
@@ -175,7 +242,27 @@ impl Operate {
             // A welding child: its parent decides.
             return o.priority.max(1.0);
         }
-        if cx.brain.is_unsafe(super::item_hull(cx.world, self.item)) {
+        if self.option == "blowup" && o.is_order {
+            return if items::condition_pct(cx.world, self.item) <= 0.0 {
+                0.0
+            } else {
+                o.rank(self.goes_first(cx.world))
+            };
+        }
+        let hull = super::item_hull(cx.world, station);
+        if cx.brain.is_unsafe(hull) {
+            if o.is_order
+                && cx.orders.current_order.as_deref() == Some(&o.identifier)
+                && cx.on_player_team()
+            {
+                let item = items::name_arg(cx.world, station);
+                cx.say(
+                    "dialogoperatetargetroomisunsafe",
+                    &[("item", item)],
+                    1.0,
+                    5.0,
+                );
+            }
             return 0.0;
         }
         if let Some(r) = cx.world.get::<ReactorState>(self.item) {
@@ -191,18 +278,21 @@ impl Operate {
         }
         if let Some(s) = cx.world.get::<SteeringState>(self.item)
             && !o.is_order
-            && s.autopilot()
+            && (s.autopilot() || captain_aboard(cx))
         {
             return 0.0;
         }
-        if super::item_hull(cx.world, self.item).is_none()
+        if hull.is_none()
+            || (!o.is_order && crate::sim::ai::conduct::sub_of(cx.world, station) != cx.body.sub)
             || items::ignored_by_ai(cx.world, self.item)
+            || items::ignored_by_ai(cx.world, station)
             || self.operated_by_another(cx)
         {
             return 0.0;
         }
         if o.is_order {
-            (o.devotion + o.order_priority * o.modifier).clamp(0.0, o.order_priority)
+            let most = o.rank(self.goes_first(cx.world));
+            (o.devotion + most * o.modifier).clamp(0.0, most)
         } else {
             (o.devotion + 60.0 * o.modifier).clamp(0.0, AUTONOMOUS_CEILING)
         }
@@ -224,18 +314,22 @@ impl Operate {
             o.abandon = true;
             return;
         }
+        let station = self.station();
+        crate::sim::characters::drag::release(cx.world, me);
         if self.selectable(cx.world) {
-            if can_reach(cx.world, me, self.item) && !cx.body.climbing {
-                if let Some(p) = items::world_pos(cx.world, self.item) {
+            if can_reach(cx.world, me, station) && !cx.body.climbing {
+                if !controls_pose(cx.world, station)
+                    && let Some(p) = items::world_pos(cx.world, station)
+                {
                     face(cx.world, me, cx.body.world[0], p[0]);
                 }
                 cx.brain.steering.reset();
-                if cx.body.selected != Some(self.item) {
-                    act::try_interact(cx.world, me, self.item, Force::Select);
+                if cx.body.selected != Some(station) && cx.body.secondary != Some(station) {
+                    act::try_interact(cx.world, me, station, Force::Select);
                 }
                 self.operate(o, cx);
             } else {
-                let item = self.item;
+                let item = station;
                 let uid = cx.uid();
                 o.try_add(&mut self.goto, || {
                     let ce = GoTo::item_close_enough(cx.world, item, 0.0);
@@ -273,11 +367,17 @@ impl Operate {
         let done = if cx.world.get::<ReactorState>(self.item).is_some() {
             self.reactor(o, cx)
         } else if cx.world.get::<SteeringState>(self.item).is_some() {
-            self.steering(cx)
+            self.steering(o, cx)
         } else if cx.world.get::<PumpState>(self.item).is_some() {
             self.pump(cx)
+        } else if let Some(p) = self.planter(cx.world) {
+            self.tend(cx, p)
         } else if self.component.is_some() {
             self.weld(cx)
+        } else if is_turret(cx.world, self.item) {
+            self.gun(o, cx)
+        } else if let Some(b) = battery(cx.world, self.item) {
+            self.charge(cx, b)
         } else {
             false
         };
@@ -296,7 +396,7 @@ impl Operate {
         let shutdown = self.option == "shutdown" || self.option == "blowup";
         // Step 2: upkeep by a skilled enough operator, behind the 0.2 s
         // timer.
-        let s = component_success(cx.world, cx.me(), self.item).min(1.0);
+        let s = devices::reactor_success(cx.world, self.item, cx.me());
         if !shutdown && s > REFUEL_SKILL {
             self.timer -= cx.dt;
             if self.timer > 0.0 {
@@ -307,26 +407,41 @@ impl Operate {
                 return false;
             }
         }
-        let Some(mut r) = cx.world.get_mut::<ReactorState>(self.item) else {
-            return false;
+        // Step 3: leave it to a player of the bot's team, unless ordered.
+        let me = cx.me();
+        if !self.override_control
+            && cx
+                .world
+                .get::<ReactorState>(self.item)
+                .is_none_or(|r| r.last_user_was_player)
+        {
+            return true;
+        }
+        let taken = cx.on_player_team()
+            && cx
+                .world
+                .resource::<EntityOrder>()
+                .characters
+                .iter()
+                .any(|&c| {
+                    c != me
+                        && cx
+                            .world
+                            .get::<crate::sim::interaction::Interactor>(c)
+                            .is_some_and(|i| i.selected == Some(self.item))
+                });
+        if self.override_control && taken {
+            cx.say("DialogReactorTaken", &[], 0.0, 10.0);
+        }
+        // Steps 4 and 5.
+        let job = match self.option.as_str() {
+            "shutdown" => ReactorJob::ShutDown,
+            "blowup" => ReactorJob::BlowUp,
+            _ => ReactorJob::PowerUp,
         };
-        // Step 3: leave it to a player of the bot's team.
-        if !self.override_control && r.last_user_was_player {
-            return true;
-        }
-        r.last_user_was_player = false;
-        if self.option == "shutdown" {
-            r.power_on = false;
-            r.target_fission_rate = 0.0;
-            r.target_turbine_output = 0.0;
-            return true;
-        }
-        r.power_on = true;
-        if self.override_control || !r.auto_temp {
-            r.auto_temp = true;
-        }
+        let done = devices::operate_reactor(cx.world, self.item, me, job, self.override_control);
         self.timer = AI_INTERVAL;
-        false
+        done
     }
 
     /// §5.3 step 2: repair first, refuel, drop a rod when there is too much
@@ -405,22 +520,86 @@ impl Operate {
         false
     }
 
-    /// Steering (§5.4): autopilot on; maintain position with override.
-    fn steering(&mut self, cx: &mut Cx<'_>) -> bool {
-        let Some(id) = cx.world.get::<GameId>(self.item).map(|g| g.0) else {
+    /// Steering (§5.4): autopilot on; with override the ordered
+    /// destination. Never done. (Step 5, the sonar report, is not
+    /// implemented.)
+    fn steering(&mut self, o: &mut Objective, cx: &mut Cx<'_>) -> bool {
+        let (me, item) = (cx.me(), self.item);
+        let player_team = matches!(
+            crate::sim::info::team_of(cx.world, me),
+            Team::Team1 | Team::Team2
+        );
+        let Some(user) = cx.world.get::<SteeringState>(item).map(|s| s.user) else {
             return false;
         };
-        let _ = id;
-        if let Some(mut s) = cx.world.get_mut::<SteeringState>(self.item) {
-            s.user = Some(cx.body.e);
-            if !s.autopilot() {
-                s.set_autopilot(true);
+        // Step 1.
+        if self.override_control
+            && player_team
+            && let Some(u) = user.filter(|&u| u != me)
+            && crate::sim::ai::body::Body::read(cx.world, u).and_then(|b| b.selected) == Some(item)
+        {
+            cx.say("DialogSteeringTaken", &[], 0.0, 10.0);
+        }
+        if let Some(mut s) = cx.world.get_mut::<SteeringState>(item) {
+            s.user = Some(me);
+        }
+        // Step 2.
+        if items::condition_pct(cx.world, item) <= 0.0 {
+            if super::tasks::repair_success(cx.world, me, item) > REPAIR_FIRST {
+                let uid = cx.uid();
+                o.add_sub(
+                    Objective::new(
+                        uid,
+                        "repairitem",
+                        Kind::RepairItem(Box::new(super::tasks::RepairItem::new(item, true))),
+                    ),
+                    false,
+                );
+                return false;
             }
-            if self.override_control && self.option == "maintainposition" {
-                s.maintain_pos = true;
+            cx.say("DialogNavTerminalIsBroken", &[], 0.0, 30.0);
+        }
+        // Step 3.
+        if let Some(mut s) = cx.world.get_mut::<SteeringState>(item) {
+            s.set_autopilot(true);
+        }
+        devices::refresh_steering(cx.world, item);
+        devices::steering_skill_gain(cx.world, item);
+        // Step 4.
+        let in_connection = cx
+            .world
+            .get_resource::<crate::sim::level::LevelRoute>()
+            .is_none_or(|r| r.connection);
+        let option = self.option.to_ascii_lowercase();
+        let departure = matches!(
+            option.as_str(),
+            "navigateback" | "navigatetodestination" | "navigatetactical"
+        );
+        if departure && in_connection {
+            devices::undock_for_departure(cx.world, item);
+        }
+        if self.override_control
+            && let Some(mut s) = cx.world.get_mut::<SteeringState>(item)
+        {
+            match option.as_str() {
+                "maintainposition" => s.set_maintain_position(),
+                "navigateback" if in_connection => s.set_level_destination(Destination::LevelStart),
+                "navigatetodestination" if in_connection => {
+                    s.set_level_destination(Destination::LevelEnd);
+                }
+                "navigatetactical" if in_connection => s.set_tactical_destination(None),
+                _ => {}
             }
         }
-        crate::sim::machines::devices::refresh_steering(cx.world, self.item);
+        devices::refresh_steering(cx.world, item);
+        // Step 6.
+        let spire = cx
+            .world
+            .get::<SteeringState>(item)
+            .is_some_and(|s| !s.maintain_pos() && s.nav.ice_spire_warning);
+        if spire && player_team {
+            cx.say("dialogicespirespottedsonar", &[], 0.0, 60.0);
+        }
         false
     }
 
@@ -448,6 +627,19 @@ impl Operate {
             d.set_active(active);
         }
         true
+    }
+
+    /// The planter the tool in hand is used on.
+    fn planter(&self, world: &World) -> Option<Entity> {
+        self.component?;
+        self.target
+            .filter(|&t| world.get::<crate::sim::gardening::Planter>(t).is_some())
+    }
+
+    /// Moves the hand that swings a tool; returns the phase.
+    pub(super) fn swing(&mut self, dt: f32) -> f32 {
+        self.sweep += 5.0 * dt;
+        self.sweep
     }
 
     /// Repair tool on a leak (§5.8).
@@ -505,8 +697,7 @@ impl Operate {
             }
         }
         if dist <= reach || cx.body.climbing {
-            self.sweep += 5.0 * cx.dt;
-            let ang = self.sweep.sin() / 2.0;
+            let ang = self.swing(cx.dt).sin() / 2.0;
             let off = dist / 2.0;
             let target = [t[0] + off * ang.sin(), t[1] + off * ang.sin() * 0.5];
             aim_at(cx.world, me, target, true);
@@ -550,20 +741,79 @@ impl Operate {
         true
     }
 
+    /// Battery (§5.6): sets the recharge speed the option asks for.
+    fn charge(&mut self, cx: &mut Cx<'_>, device: usize) -> bool {
+        let wanted = match self.option.as_str() {
+            "" | "charge" => Some(CHARGE_RATIO),
+            other => other.trim().parse::<f32>().ok(),
+        };
+        let mut net = cx.world.resource_mut::<PowerNet>();
+        let Some(Role::Battery(b)) = net.devices_mut().get_mut(device).map(|d| &mut d.role) else {
+            return true;
+        };
+        if self.override_control {
+            b.tuned = false;
+        }
+        if b.tuned {
+            return true;
+        }
+        let most = b.max_recharge_speed();
+        let line = match wanted {
+            Some(r) if (b.recharge_speed() - most * r).abs() > 0.05 => {
+                b.set_recharge_speed(most * r);
+                "DialogChargeBatteries"
+            }
+            None if b.recharge_speed() > 0.0 => {
+                b.set_recharge_speed(0.0);
+                "DialogStopChargingBatteries"
+            }
+            _ => return true,
+        };
+        let rate = (b.recharge_speed() / most * 100.0) as i32;
+        if cx.on_player_team() {
+            let name = items::name_arg(cx.world, self.item);
+            cx.say(
+                line,
+                &[("itemname", name), ("rate", rate.to_string())],
+                1.0,
+                10.0,
+            );
+        }
+        true
+    }
+
+    /// No longer the current objective.
+    pub fn deselected(&mut self, o: &mut Objective, cx: &mut Cx<'_>) {
+        self.drop_ammunition(o, cx);
+    }
+
     /// Child callbacks.
     pub fn on_child_done(
         &mut self,
         o: &mut Objective,
-        _cx: &mut Cx<'_>,
+        cx: &mut Cx<'_>,
         child: &Objective,
         done: bool,
     ) -> bool {
         let uid = Some(child.uid);
+        if uid == self.loading.child {
+            self.loaded(cx, done);
+            return true;
+        }
         if uid == self.goto || uid == self.get_item {
             if uid == self.goto {
                 self.goto = None;
             } else {
                 self.get_item = None;
+                if cx.on_player_team() {
+                    match items::left_aboard(cx.world, cx.me(), "reactorfuel") {
+                        Some(0) => cx.say("DialogOutOfFuelRods", &[], 0.0, 30.0),
+                        Some(n) if n < LOW_ON_RODS => {
+                            cx.say("DialogLowOnFuelRods", &[], 0.0, 30.0);
+                        }
+                        _ => {}
+                    }
+                }
             }
             if !done {
                 o.abandon = true;
@@ -593,6 +843,73 @@ pub fn component_success(world: &World, me: Entity, item: Entity) -> f32 {
     (mean + 100.0) / 200.0
 }
 
+/// The item is a turret.
+pub fn is_turret(world: &World, item: Entity) -> bool {
+    world
+        .get::<crate::sim::weapons::Weapon>(item)
+        .is_some_and(|w| w.turret.is_some())
+}
+
+/// The device index of an item's battery.
+pub fn battery(world: &World, item: Entity) -> Option<usize> {
+    let net = world.get_resource::<PowerNet>()?;
+    let i = net.item_index(world.get::<GameId>(item)?.0)?;
+    net.items()[i]
+        .devices
+        .iter()
+        .copied()
+        .find(|&d| matches!(net.devices()[d].role, Role::Battery(_)))
+}
+
+/// How fast a battery recharges, as a fraction of the fastest.
+pub fn recharge_ratio(world: &World, item: Entity) -> f32 {
+    let Some((net, d)) = world.get_resource::<PowerNet>().zip(battery(world, item)) else {
+        return 0.0;
+    };
+    match &net.devices()[d].role {
+        Role::Battery(b) if b.max_recharge_speed() > 0.0 => {
+            b.recharge_speed() / b.max_recharge_speed()
+        }
+        _ => 0.0,
+    }
+}
+
+/// The controller an item is operated from (§5.1): a linked one, else a
+/// wired one, with one of `tags` (any without); of several wired ones the
+/// one that focuses on the item.
+pub fn find_controller(world: &World, item: Entity, tags: &[String]) -> Option<Entity> {
+    use crate::sim::interaction::ItemInteract;
+    let fits = |e: Entity| tags.is_empty() || tags.iter().any(|t| items::has_tag(world, e, t));
+    let ii = world.get::<ItemInteract>(item)?;
+    let linked = ii.links.iter().copied().find(|&l| {
+        fits(l)
+            && world
+                .get::<ItemInteract>(l)
+                .is_some_and(|x| x.first_controller().is_some())
+    });
+    if linked.is_some() {
+        return linked;
+    }
+    let wired: Vec<Entity> = act::connected_controllers(world, item)
+        .into_iter()
+        .map(|(e, _)| e)
+        .filter(|&e| fits(e))
+        .collect();
+    let focus = |e: &&Entity| {
+        wired.len() > 1
+            && crate::sim::interaction::controller::focus_target(world, **e) == Some(item)
+    };
+    wired.iter().find(focus).or(wired.first()).copied()
+}
+
+/// The controller moves its user's limbs.
+fn controls_pose(world: &World, item: Entity) -> bool {
+    world
+        .get::<crate::sim::interaction::ItemInteract>(item)
+        .and_then(|i| i.def.first_controller())
+        .is_some_and(|c| c.controls_pose())
+}
+
 /// The reactor's grid load (kW).
 fn reactor_load(world: &World, item: Entity, component: usize) -> f32 {
     let Some(id) = world.get::<GameId>(item).map(|g| g.0) else {
@@ -602,7 +919,7 @@ fn reactor_load(world: &World, item: Entity, component: usize) -> f32 {
         .get_resource::<PowerNet>()
         .and_then(|n| n.device_of(id, component))
         .map_or(0.0, |d| match &d.role {
-            crate::sim::power::Role::Reactor(r) => r.load,
+            Role::Reactor(r) => r.load,
             _ => 0.0,
         })
 }
@@ -658,10 +975,16 @@ pub fn leak_fixed(world: &World, gap: Entity, wall: Option<Entity>) -> bool {
         .is_none_or(|w| w.sections.iter().all(|s| s.damage < 0.1))
 }
 
-/// The pump is "ready" for the option (`ai-objectives.md` §6).
+/// The pump (§6) or battery (§7) is "ready" for the option.
 pub fn pump_ready(world: &World, pump: Entity, option: &str) -> bool {
     let Some(p) = world.get::<PumpState>(pump) else {
-        return true;
+        // A battery: whether it charges as fast as wanted.
+        let ratio = recharge_ratio(world, pump);
+        return match option {
+            "charge" => ratio >= CHARGE_RATIO,
+            "stopcharging" => ratio <= 0.0,
+            _ => true,
+        };
     };
     let active = world
         .get::<GameId>(pump)

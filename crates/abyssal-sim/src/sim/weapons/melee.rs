@@ -13,7 +13,9 @@
 
 use std::f32::consts::{FRAC_PI_4, PI};
 
+use crate::sim::info::stat_value;
 use abyssal_content::status_effects::ActionType;
+use abyssal_content::talents::stats::StatType;
 use abyssal_core::random::range_f32;
 use abyssal_physics::{BodyHandle, Vec2};
 use bevy_ecs::prelude::{Entity, World};
@@ -161,11 +163,13 @@ pub(crate) fn use_weapon(world: &mut World, user: Entity, item: Entity) -> bool 
             }
         }
     }
+    let faster = (1.0 + stat_value(world, user, StatType::MeleeAttackSpeed.key()))
+        * (1.0 + super::quality_modifier(world, item, "strikingspeedmultiplier"));
     if let Some(mut w) = world.get_mut::<Weapon>(item)
         && let Some(m) = w.melee.as_mut()
     {
         m.user = Some(user);
-        m.reload_timer = def.reload;
+        m.reload_timer = def.reload / faster;
         m.swinging = true;
         m.hit_characters.clear();
         m.hit_structures.clear();
@@ -347,7 +351,8 @@ fn handle_impact(world: &mut World, e: Entity, imp: &MeleeImpact) {
     if let Some(a) = attack.as_ref() {
         let hit = Hit {
             attack: a,
-            multiplier: 1.0,
+            multiplier: (1.0 + stat_value(world, user, StatType::MeleeAttackMultiplier.key()))
+                * (1.0 + super::quality_modifier(world, e, "strikingpowermultiplier")),
             attacker: Some(user),
             source: Some(e),
             penetration: 0.0,

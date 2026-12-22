@@ -10,6 +10,7 @@
 //! member); `docs/specs/save-format.md` §5.9.4 (inventories), §5.9.5
 //! (health); `docs/specs/character-health.md` §17.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_content::characters::CharacterPrefabs;
@@ -18,11 +19,20 @@ use abyssal_content::jobs::info::{
     InfoHead, InfoIdCounter, Job, JobChoice, NewInfo, Skill, has_specifier_tags,
 };
 use abyssal_content::jobs::{CharacterInfo, CrewContent, JobPrefab};
+use abyssal_content::prefabs::inventory::slot;
+use abyssal_content::prefabs::{ItemPrefab, MapPrefabs};
+use abyssal_content::talents::TalentContent;
+use abyssal_content::talents::record::{MAX_POINTS, TalentRecord};
+use abyssal_content::talents::stats::{StatChange, StatType};
 use abyssal_core::random::{GameRng, MtRandom, range_i32};
 use abyssal_formats::save::session as saved;
 use abyssal_sim::sim::characters::health::saved::SavedAffliction;
 use abyssal_sim::sim::inventory::PutOptions;
+use abyssal_sim::submarine::Version;
 use abyssal_sim::{EntityId, Simulation};
+use abyssal_xml::RawElement;
+
+use crate::campaign::capture;
 
 /// A new character info (`character-info.md` §5) without a simulation:
 /// every draw on `rng`.
@@ -138,7 +148,98 @@ pub fn info_from_record(
         team: abyssal_content::jobs::Team::None,
         start_items_given: rec.start_items_given,
         experience: rec.experience_points.max(0),
-        additional_talent_points: rec.additional_talent_points.clamp(0, 100),
+        additional_talent_points: rec.additional_talent_points.clamp(0, MAX_POINTS),
+        talents: talents_from_record(rec, &crew.talents),
+    }
+}
+
+/// The talents and permanent stats of a saved record
+/// (`talents/02-trees-and-unlocking.md` §9.1): the stats first, because the
+/// migrations of the talents change them.
+fn talents_from_record(rec: &saved::CharacterInfo, content: &TalentContent) -> TalentRecord {
+    let mut out = TalentRecord {
+        refund_points: rec.refund_points.min(MAX_POINTS),
+        reset_count: rec.talent_reset_count.clamp(0, MAX_POINTS),
+        missions_since_death: rec.missions_completed_since_death,
+        ..TalentRecord::default()
+    };
+    for s in &rec.saved_stats.stats {
+        // An unknown type stays in the record and is written back.
+        let Some(stat) = StatType::parse(&s.stat_type) else {
+            continue;
+        };
+        let change = StatChange {
+            remove_on_death: s.remove_on_death,
+            ..StatChange::add(s.value)
+        };
+        out.saved.change(stat, &s.identifier, change);
+    }
+    let version = rec.talents.version.map(|v| v.to_string());
+    for t in &rec.talents.talents {
+        out.load_talent(content, &t.identifier, t.resettable, version.as_deref());
+    }
+    out
+}
+
+/// Writes talents and permanent stats into a record
+/// (`save-format.md` §5.9.1, §5.9.3), in the order the character has them.
+/// What did not change keeps its source form.
+pub fn talents_to_record(info: &CharacterInfo, rec: &mut saved::CharacterInfo) {
+    let t = &info.talents;
+    rec.talent_reset_count = t.reset_count;
+    rec.refund_points = t.refund_points;
+    rec.missions_completed_since_death = t.missions_since_death;
+    let mut old = std::mem::take(&mut rec.talents.talents);
+    for id in t.unlocked.iter() {
+        let same = old
+            .iter()
+            .position(|o| o.identifier.eq_ignore_ascii_case(id));
+        let mut talent = match same {
+            Some(k) => old.remove(k),
+            None => saved::Talent {
+                identifier: id.to_owned(),
+                ..Default::default()
+            },
+        };
+        talent.resettable = t.resettable.contains(id);
+        rec.talents.talents.push(talent);
+    }
+    let mut old = std::mem::take(&mut rec.saved_stats.stats);
+    let mut stats = Vec::new();
+    for (stat, s) in t.saved.iter().filter(|(_, s)| s.value != 0.0) {
+        let same = old.iter().position(|o| {
+            o.stat_type.eq_ignore_ascii_case(stat.name())
+                && o.identifier.eq_ignore_ascii_case(&s.identifier)
+        });
+        let mut out = match same {
+            Some(k) => old.remove(k),
+            None => saved::SavedStat {
+                stat_type: stat.name().to_owned(),
+                identifier: s.identifier.clone(),
+                ..Default::default()
+            },
+        };
+        out.value = s.value;
+        out.remove_on_death = s.remove_on_death;
+        stats.push(out);
+    }
+    // Stat types this version does not know.
+    stats.extend(
+        old.into_iter()
+            .filter(|o| StatType::parse(&o.stat_type).is_none()),
+    );
+    rec.saved_stats.stats = stats;
+    // In another order the places in the source no longer hold.
+    let place = |s: Option<usize>| s.unwrap_or(usize::MAX);
+    if !rec.talents.talents.is_sorted_by_key(|x| place(x.slot)) {
+        for x in &mut rec.talents.talents {
+            x.slot = None;
+        }
+    }
+    if !rec.saved_stats.stats.is_sorted_by_key(|x| place(x.slot)) {
+        for x in &mut rec.saved_stats.stats {
+            x.slot = None;
+        }
     }
 }
 
@@ -279,7 +380,7 @@ pub fn record_from_info(
             .collect(),
         ..saved::Job::default()
     });
-    saved::CharacterInfo {
+    let mut rec = saved::CharacterInfo {
         name: info.name.clone(),
         original_name: info.original_name.clone(),
         species_name: info.species.clone(),
@@ -293,7 +394,9 @@ pub fn record_from_info(
         job,
         crew_list_index,
         ..saved::CharacterInfo::default()
-    }
+    };
+    talents_to_record(info, &mut rec);
+    rec
 }
 
 /// The saved afflictions of a `<health>` record, whole body first, in
@@ -327,134 +430,165 @@ pub fn severed_joints(h: &saved::Health) -> String {
         .join(",")
 }
 
+/// The document a saved inventory is in.
+#[derive(Clone, Copy)]
+pub struct SavedFrom<'a> {
+    /// Item prefabs.
+    pub prefabs: &'a MapPrefabs,
+    /// The version that wrote it.
+    pub version: Version,
+}
+
 /// Restores a saved inventory into a spawned character (`save-format.md`
-/// §5.9.4): every item is created as a new entity of its prefab at the
-/// character (its saved id discarded), its saved `condition` applied, and
-/// put into its first saved slot (else anywhere); nested `inventory`
-/// elements fill the item's containers the same way. Unknown prefabs are
-/// skipped. Returns the problems.
-///
-/// Partial: only the prefab, the condition and the slots are restored, not
-/// the other saved component state of the items (needs the runtime item
-/// loader); prosthetic-slot items are not placed first.
+/// §5.9.4): every item is created as a new entity at the character (its
+/// saved id discarded) with the state its element has, and put into its
+/// saved slot (else anywhere); nested `inventory` elements fill the item's
+/// containers the same way. Prostheses go first: other items may need them.
+/// Unknown prefabs are skipped. Returns the problems.
 pub fn restore_inventory(
     sim: &mut Simulation,
     character: EntityId,
     inventory: &saved::Inventory,
+    from: SavedFrom<'_>,
     sub: Option<usize>,
     at: [f32; 2],
-    sources: &mut std::collections::HashMap<EntityId, abyssal_xml::RawElement>,
+    sources: &mut HashMap<EntityId, RawElement>,
 ) -> Vec<String> {
-    let mut issues = Vec::new();
     let Some(inv) = sim
         .inventories()
         .and_then(|s| s.character_inventory(character))
     else {
-        issues.push(format!("character {} has no inventory", character.0));
-        return issues;
+        return vec![format!("character {} has no inventory", character.0)];
     };
-    for item in &inventory.items {
-        let Some(id) = create_saved_item(sim, item, sub, at, &mut issues, sources) else {
+    let mut work = Restore {
+        sim,
+        from,
+        sub,
+        at,
+        sources,
+        issues: Vec::new(),
+    };
+    let first = |i: &&saved::InventoryItem| {
+        let prefab = from.prefabs.item(i.identifier());
+        prefab
+            .and_then(|p| from.prefabs.items.get(p))
+            .is_some_and(is_prosthesis)
+    };
+    let (prostheses, others): (Vec<_>, Vec<_>) = inventory.items.iter().partition(first);
+    let fitted = prostheses.len();
+    for (k, item) in prostheses.into_iter().chain(others).enumerate() {
+        if k == fitted {
+            work.sim.fit_loaded_prostheses(character);
+        }
+        let Some(id) = work.create(item) else {
             continue;
         };
-        let placed = item
-            .slots
-            .iter()
-            .filter_map(|&s| usize::try_from(s).ok())
-            .take(1)
-            .any(|slot| sim.put_item_at(inv, slot, id, PutOptions::plain(None)))
-            || sim.put_in_character(character, id, None, None);
+        let placed = first_slot(item)
+            .is_some_and(|slot| work.sim.put_item_at(inv, slot, id, PutOptions::plain(None)))
+            || work.sim.put_in_character(character, id, None, None);
         if !placed {
-            issues.push(format!(
+            work.issues.push(format!(
                 "saved item \"{}\" did not fit into character {}",
                 item.identifier(),
                 character.0
             ));
         }
-        fill_containers(sim, id, item, sub, at, &mut issues, sources);
+        work.fill(id, item);
     }
-    issues
+    work.issues
 }
 
-fn create_saved_item(
-    sim: &mut Simulation,
-    item: &saved::InventoryItem,
-    sub: Option<usize>,
-    at: [f32; 2],
-    issues: &mut Vec<String>,
-    sources: &mut std::collections::HashMap<EntityId, abyssal_xml::RawElement>,
-) -> Option<EntityId> {
-    let identifier = item.identifier();
-    let Some(id) = sim.spawn_item_at(identifier, at, sub) else {
-        issues.push(format!(
-            "saved item \"{identifier}\": unknown prefab, skipped"
-        ));
-        return None;
-    };
-    let Some(el) = item.element() else {
-        return Some(id);
-    };
-    // `submarine-format.md` §3.3 step 14: `conditionpercentage`, else the
-    // legacy absolute `condition`.
-    let max = sim.item_draw_state(id).map_or(100.0, |d| d.condition.1);
-    let pct = el
-        .attr("conditionpercentage")
-        .and_then(abyssal_xml::format::parse_float_any);
-    let condition = match pct {
-        Some(p) => Some(p / 100.0 * max),
-        None => el
-            .attr("condition")
-            .and_then(abyssal_xml::format::parse_float_any)
-            .map(|c| c.clamp(0.0, max)),
-    };
-    if let Some(c) = condition {
-        sim.set_item_condition(id, c);
-    }
-    let card = el.child("IdCard").map(abyssal_xml::RawElement::to_element);
-    sim.apply_saved_item_state(id, el.attr("tags"), card.as_ref());
-    sources.insert(id, el.clone());
-    Some(id)
+fn is_prosthesis(prefab: &ItemPrefab) -> bool {
+    let mut slots = prefab
+        .inventory
+        .pickables
+        .iter()
+        .flat_map(|p| &p.combinations);
+    slots.any(|s| s & slot::PROSTHETICS != 0)
 }
 
-fn fill_containers(
-    sim: &mut Simulation,
-    container: EntityId,
-    item: &saved::InventoryItem,
+fn first_slot(item: &saved::InventoryItem) -> Option<usize> {
+    item.slots.iter().find_map(|&s| usize::try_from(s).ok())
+}
+
+struct Restore<'a> {
+    sim: &'a mut Simulation,
+    from: SavedFrom<'a>,
     sub: Option<usize>,
     at: [f32; 2],
-    issues: &mut Vec<String>,
-    sources: &mut std::collections::HashMap<EntityId, abyssal_xml::RawElement>,
-) {
-    let owned: Vec<_> = sim
-        .inventories()
-        .map(|s| s.owned_by(container).to_vec())
-        .unwrap_or_default();
-    for (k, inner) in item.inventories.iter().enumerate() {
-        let Some(&inv) = owned.get(k) else {
-            issues.push(format!(
-                "saved item \"{}\" has no container {k}",
-                item.identifier()
-            ));
-            continue;
+    sources: &'a mut HashMap<EntityId, RawElement>,
+    issues: Vec<String>,
+}
+
+impl Restore<'_> {
+    fn create(&mut self, item: &saved::InventoryItem) -> Option<EntityId> {
+        let identifier = item.identifier();
+        let id = match item.element() {
+            Some(el) => {
+                let mut el = el.clone();
+                let age = abyssal_sim::legacy::Age::saved(self.from.version);
+                capture::update_old_item(&mut el, self.from.prefabs, age);
+                let plain = el.to_element();
+                let made = self.sim.spawn_saved_item(
+                    self.from.prefabs,
+                    &plain,
+                    self.from.version,
+                    self.at,
+                    self.sub,
+                );
+                if let Some(id) = made {
+                    self.sources.insert(id, el);
+                }
+                made
+            }
+            None => self.sim.spawn_item_at(identifier, self.at, self.sub),
         };
-        for child in &inner.items {
-            let Some(id) = create_saved_item(sim, child, sub, at, issues, sources) else {
+        if id.is_none() {
+            self.issues.push(format!(
+                "saved item \"{identifier}\": unknown prefab, skipped"
+            ));
+        }
+        id
+    }
+
+    /// Puts the contents of an item back into it.
+    fn fill(&mut self, container: EntityId, item: &saved::InventoryItem) {
+        let owned: Vec<_> = self
+            .sim
+            .inventories()
+            .map(|s| s.owned_by(container).to_vec())
+            .unwrap_or_default();
+        for (k, inner) in item.inventories.iter().enumerate() {
+            let Some(&inv) = owned.get(k) else {
+                self.issues.push(format!(
+                    "saved item \"{}\" has no container {k}",
+                    item.identifier()
+                ));
                 continue;
             };
-            let placed = child
-                .slots
-                .iter()
-                .filter_map(|&s| usize::try_from(s).ok())
-                .take(1)
-                .any(|slot| sim.put_item_at(inv, slot, id, PutOptions::plain(None)))
-                || sim.put_in_container(container, k, id, None);
-            if !placed {
-                issues.push(format!(
-                    "saved item \"{}\" did not fit into its container",
-                    child.identifier()
-                ));
+            for child in &inner.items {
+                let Some(id) = self.create(child) else {
+                    continue;
+                };
+                // What was in there may be used up by now.
+                let options = PutOptions {
+                    ignore_condition: true,
+                    ..PutOptions::plain(None)
+                };
+                let placed = first_slot(child)
+                    .is_some_and(|slot| self.sim.put_item_at(inv, slot, id, options))
+                    || self.sim.put_in_container(container, k, id, None);
+                if !placed {
+                    self.issues.push(format!(
+                        "saved item \"{}\" did not fit into its container",
+                        child.identifier()
+                    ));
+                }
+                self.fill(id, child);
             }
-            fill_containers(sim, id, child, sub, at, issues, sources);
+        }
+        if let Some(el) = self.sources.get(&container).map(RawElement::to_element) {
+            self.sim.finish_saved_item(container, &el);
         }
     }
 }

@@ -116,6 +116,14 @@ impl Terminal {
         }
     }
 
+    /// `ShowMessage`, written by status effects: another line; reading it
+    /// gives the last one (§25.1).
+    pub(crate) fn show(&mut self, text: &str) {
+        if !text.is_empty() {
+            self.push(text.to_owned());
+        }
+    }
+
     fn push(&mut self, text: String) {
         self.history.push(TerminalLine {
             text,
@@ -277,6 +285,32 @@ pub struct UiElement {
     pub get_value_interval: f32,
 }
 
+impl UiElement {
+    /// It sends its signal and applies its effects in every update.
+    pub(crate) fn runs_always(&self) -> bool {
+        self.continuous
+            || self
+                .property
+                .as_deref()
+                .is_some_and(|p| p.eq_ignore_ascii_case("voltage"))
+    }
+}
+
+fn kind_of(el: &Element) -> Option<ElementKind> {
+    Some(match el.name.to_ascii_lowercase().as_str() {
+        "button" => ElementKind::Button,
+        "textbox" => ElementKind::TextBox,
+        "numberinput" | "integerinput" => ElementKind::NumberInput,
+        "tickbox" => ElementKind::TickBox,
+        _ => return None,
+    })
+}
+
+/// The child of a custom interface is one of its elements.
+pub(crate) fn is_element(el: &Element) -> bool {
+    kind_of(el).is_some()
+}
+
 /// Custom interface (§25.3).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CustomInterface {
@@ -292,13 +326,7 @@ impl CustomInterface {
             .children
             .iter()
             .filter_map(|c| {
-                let kind = match c.name.to_ascii_lowercase().as_str() {
-                    "button" => ElementKind::Button,
-                    "textbox" => ElementKind::TextBox,
-                    "numberinput" | "integerinput" => ElementKind::NumberInput,
-                    "tickbox" => ElementKind::TickBox,
-                    _ => return None,
-                };
+                let kind = kind_of(c)?;
                 let property = c.attr("propertyname").map(str::to_owned);
                 Some(UiElement {
                     kind,
@@ -381,11 +409,7 @@ impl CustomInterface {
 
     pub(crate) fn update(&mut self, _dt: f32, outs: &mut Outs) {
         for e in &self.elements {
-            let voltage = e
-                .property
-                .as_deref()
-                .is_some_and(|p| p.eq_ignore_ascii_case("voltage"));
-            if !(e.continuous || voltage) || e.signal.is_empty() {
+            if !e.runs_always() || e.signal.is_empty() {
                 continue;
             }
             if let Some(c) = &e.connection {

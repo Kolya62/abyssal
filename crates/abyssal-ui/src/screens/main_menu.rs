@@ -9,9 +9,10 @@ use crate::color::Color;
 use crate::draw::UiDrawList;
 use crate::paint;
 use crate::rect::Anchor;
+use crate::screens::credits::Credits;
 use crate::screens::support::SupportBlock;
 use crate::screens::tutorials::TutorialInfo;
-use crate::screens::xml_layout::{XmlContext, load_children};
+use crate::screens::xml_layout::XmlContext;
 use crate::style::{State, UiSprite};
 use crate::text::Alignment;
 use crate::ui::{Layout, NodeId, ScaleMode, StyleRef, Ui, UiEvent};
@@ -38,13 +39,6 @@ struct TutorialsPanel {
     description: NodeId,
     start: NodeId,
     entries: Vec<TutorialInfo>,
-}
-
-/// The Credits panel's scrolling list.
-#[derive(Debug)]
-struct Credits {
-    list: NodeId,
-    speed: f32,
 }
 
 /// Texts the menu shows.
@@ -408,8 +402,7 @@ impl MainMenu {
             match panel {
                 Panel::Settings => settings_frame = frame,
                 Panel::Credits => {
-                    let (list, speed) = Self::build_credits(ui, frame, ultrawide, data);
-                    credits = Some(Credits { list, speed });
+                    credits = Some(Self::build_credits(ui, frame, ultrawide, data));
                     credits_close = ui.button(
                         Some(frame),
                         Layout::rel(0.1, 0.05)
@@ -489,12 +482,7 @@ impl MainMenu {
 
     /// Credits (`main-menu.md` §5.7): a darkening blocker, a glow and a
     /// style-less list filled from `Credits.xml` that scrolls by itself.
-    fn build_credits(
-        ui: &mut Ui,
-        frame: NodeId,
-        ultrawide: bool,
-        data: &MenuData<'_>,
-    ) -> (NodeId, f32) {
+    fn build_credits(ui: &mut Ui, frame: NodeId, ultrawide: bool, data: &MenuData<'_>) -> Credits {
         let full_w = ui.screen().0 as f32 / ui.ui_rect().w.max(1) as f32;
         let mut blocker = Layout::rel(full_w, 1.0).anchor(Anchor::Center);
         if !ultrawide {
@@ -513,27 +501,7 @@ impl MainMenu {
         );
         ui.set_color(glow, Color::rgba(0, 0, 0, 204));
         ui.set_focusable(glow, false);
-        let list = ui.list_box(Some(glow), Layout::rel(1.0, 1.0), StyleRef::None);
-        ui.hide_list_scroll_bar(list);
-        ui.set_list_selectable(list, false);
-        let mut speed = 100.0;
-        if let Some(root) = data.credits {
-            speed = root
-                .attr("scrollspeed")
-                .and_then(|v| abyssal_xml::values::parse_f32(v).ok())
-                .unwrap_or(100.0);
-            let spacing = root
-                .attr("spacing")
-                .and_then(|v| abyssal_xml::values::parse_i32(v).ok())
-                .unwrap_or(0);
-            ui.set_list_spacing(list, spacing);
-            let content = ui.list_content(list);
-            load_children(ui, content, root, &data.xml);
-            for item in ui.children(content) {
-                ui.set_focusable(item, false);
-            }
-        }
-        (list, speed)
+        Credits::build(ui, glow, data.credits, &data.xml)
     }
 
     /// Tutorials (`main-menu.md` §5.5, `tutorials.md`).
@@ -702,14 +670,10 @@ impl MainMenu {
         if self.panel == Panel::Credits
             && let Some(c) = &self.credits
         {
-            // Scroll at `scrollspeed` px/s and start over at the end (§5.7).
-            let (pos, hidden) = ui.list_scroll(c.list);
-            if hidden > 0 {
-                let mut next = pos + c.speed * dt / hidden as f32;
-                if next >= 1.0 {
-                    next = 0.0;
-                }
-                ui.set_list_scroll(c.list, next);
+            // It starts over at the end (§5.7).
+            c.advance(ui, dt);
+            if c.finished(ui) {
+                c.restart(ui);
             }
         }
         if let Some(t) = &mut self.tutorials {
@@ -786,7 +750,7 @@ impl MainMenu {
     /// Restarts the credits from the top (`main-menu.md` §5.2).
     fn restart_credits(&self, ui: &mut Ui) {
         if let Some(c) = &self.credits {
-            ui.set_list_scroll(c.list, 0.0);
+            c.restart(ui);
         }
     }
 

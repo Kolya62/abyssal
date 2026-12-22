@@ -10,7 +10,7 @@
 //! Rules: `docs/specs/world-rendering.md` §4.5 step 4 (halo), §8.3 (gap
 //! glow).
 
-use abyssal_core::perlin::noise01;
+use abyssal_core::perlin::noise_map;
 use abyssal_render::world::{SceneSprite, WorldSprite};
 use abyssal_sim::EntityId;
 use abyssal_sim::sim::Simulation;
@@ -30,9 +30,9 @@ const HALO_BASE: f32 = 0.3;
 const GLOW_MIN_VALUE: f32 = 0.4;
 const GLOW_SCALE: [f32; 2] = [0.5, 2.0];
 const GLOW_COLOR: [f32; 2] = [0.5, 1.0];
-/// Abyssal's reading (UNVERIFIED, the spec names no noise input): the
-/// glow's noise advances this many units per second from the gap's phase.
-const GLOW_NOISE_SPEED: f32 = 0.5;
+/// How fast the glow's brightness, size and rotation walk through the
+/// noise map (per second).
+const GLOW_NOISE_SPEED: [f32; 3] = [0.05, 0.01, 0.001];
 
 /// A whole texture of the scene: index and size in texels.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -98,17 +98,17 @@ pub fn raise_value(rgb: [f32; 3], min: f32) -> [f32; 3] {
     }
 }
 
-/// The gap glow's colour: the ambient with its value raised to 0.4, all
-/// channels (alpha too) × `lerp(0.5, 1, n)`.
+/// The gap glow's colour: the ambient with its value raised to 0.4, its
+/// alpha `lerp(0.5, 1, n)`.
 pub fn gap_glow_color(ambient: [f32; 4], n: f32) -> [f32; 4] {
     let [r, g, b] = raise_value([ambient[0], ambient[1], ambient[2]], GLOW_MIN_VALUE);
     let k = lerp(GLOW_COLOR[0], GLOW_COLOR[1], n);
-    [r * k, g * k, b * k, ambient[3] * k]
+    [r, g, b, k]
 }
 
 /// The gap glow sprite over a gap rect (x, top, width, height, drawn
-/// frame): the gap size × `lerp(0.5, 2, n[0])`, turned by `n[1] · 2π`,
-/// coloured with `n[2]`.
+/// frame), coloured with `n[0]`: a square as large as the gap's longer
+/// side × `lerp(0.5, 2, n[1])`, turned by `n[2] · 2π`.
 pub fn gap_glow_sprite(
     texture: WholeTexture,
     rect: [f32; 4],
@@ -116,21 +116,21 @@ pub fn gap_glow_sprite(
     ambient: [f32; 4],
 ) -> SceneSprite {
     let [x, top, w, h] = rect;
-    let s = lerp(GLOW_SCALE[0], GLOW_SCALE[1], n[0]);
+    let side = w.max(h) * lerp(GLOW_SCALE[0], GLOW_SCALE[1], n[1]);
     centred(
         texture,
         [x + w / 2.0, top - h / 2.0],
-        [w * s, h * s],
-        n[1] * std::f32::consts::TAU,
-        gap_glow_color(ambient, n[2]),
+        [side; 2],
+        n[2] * std::f32::consts::TAU,
+        gap_glow_color(ambient, n[0]),
     )
 }
 
-/// The three noise values of a gap's glow at time `t` (s): Perlin noise
-/// along the gap's own phase (its unsynced draw, `hull-water.md` §11), one sample per use (size, rotation, colour).
+/// The three noise values of a gap's glow at time `t` (s), for its
+/// brightness, size and rotation: the cached map along the gap's own phase
+/// (its unsynced draw, `hull-water.md` §11).
 pub fn glow_noise(phase: f32, t: f32) -> [f32; 3] {
-    let u = f64::from(phase * 255.0 + t * GLOW_NOISE_SPEED);
-    [0.0, 1.0, 2.0].map(|z| noise01(u, u / 2.0, z) as f32)
+    GLOW_NOISE_SPEED.map(|speed| noise_map().sample(t * speed, phase))
 }
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
@@ -258,7 +258,7 @@ mod tests {
         );
         assert_eq!(c[3], 1.0);
         let dim = gap_glow_color(ambient, 0.0);
-        assert!((dim[2] - 0.2).abs() < 1e-6 && (dim[3] - 0.5).abs() < 1e-6);
+        assert!((dim[2] - 0.4).abs() < 1e-6 && (dim[3] - 0.5).abs() < 1e-6);
         // Already bright enough: unchanged; black: grey.
         assert_eq!(raise_value([0.5, 0.1, 0.0], 0.4), [0.5, 0.1, 0.0]);
         assert_eq!(raise_value([0.0; 3], 0.4), [0.4; 3]);
@@ -267,13 +267,16 @@ mod tests {
     #[test]
     fn gap_glow_sprite_covers_the_gap() {
         let ambient = [0.0, 0.0, 0.0, 1.0];
-        let s = gap_glow_sprite(TEX, [100.0, 50.0, 40.0, 120.0], [0.0, 0.25, 1.0], ambient);
+        let s = gap_glow_sprite(TEX, [100.0, 50.0, 40.0, 120.0], [1.0, 0.0, 0.25], ambient);
         assert_eq!(s.sprite.pivot, [120.0, -10.0], "centre of the gap");
-        assert_eq!(s.sprite.size, [20.0, 60.0], "× 0.5 at noise 0");
-        assert_eq!(s.sprite.offset, [-10.0, -30.0]);
+        assert_eq!(
+            s.sprite.size, [60.0; 2],
+            "a square, × 0.5 the longer side at noise 0"
+        );
+        assert_eq!(s.sprite.offset, [-30.0; 2]);
         assert!((s.sprite.rotation - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
-        let big = gap_glow_sprite(TEX, [0.0, 0.0, 40.0, 120.0], [1.0, 0.0, 0.0], ambient);
-        assert_eq!(big.sprite.size, [80.0, 240.0], "× 2 at noise 1");
+        let big = gap_glow_sprite(TEX, [0.0, 0.0, 40.0, 120.0], [0.0, 1.0, 0.0], ambient);
+        assert_eq!(big.sprite.size, [240.0; 2], "× 2 at noise 1");
     }
 
     /// A hull over a 200-health shell wall (hand-written fixture).

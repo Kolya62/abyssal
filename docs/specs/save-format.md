@@ -465,6 +465,19 @@ controllers' save ids. Those ids are drawn at random each time a controller is c
 and are not stored, so after reloading from disk no controller matches (derived).
 Legacy element name: `pets` (§9.3).
 
+#### 5.8.1 Creatures the player knows (not in the save)
+
+Which species were met is not part of a campaign: `creature_metrics.xml` in the game's working
+folder has a root `CreatureMetrics` with `UnlockAll` (bool) and three comma lists of species
+identifiers in lower case: `Unlocked` (character editor), `Encountered`, `Killed`. Whoever was
+killed counts as met, whoever was met as unlocked. A species is met when a gunner of the crew
+sees it, or it and somebody of the player's team hurt each other; humans never count. Species met
+for the first time in this round are remembered apart until the round ends; the gunner's words
+depend on both (`ai-objectives.md` §5.5). Written when the game closes and when a session ends.
+
+Abyssal never writes into the install: it has a file of the same name and form beside its settings,
+which starts as a copy of the original's, and writes it when a new species comes in.
+
 ### 5.9 `crew`
 
 One `Character` element per crew member (§5.9.1), in the crew list's order. Only
@@ -578,6 +591,9 @@ job override are copied back to the real job.
   skipped by the original.
 - Version for legacy item upgrades: items read from the session document use the
   session root's `version` (default `0.0.0.0`), not the submarine's (§9.4).
+- Abyssal reads the whole element like an item of a submarine (`submarine-format.md` §3.3): quality,
+  channel, charge, label, memory, marks, circuit box (connected once its contents are in it), …;
+  and writes it back from the element it came from with the state of now (§4.9 step 3b there).
 
 #### 5.9.5 `health`
 
@@ -625,9 +641,18 @@ An order that has no identifier, or a priority < 1, or whose target will not be
 reachable next round and that cannot be generalised, is not written, and the following
 orders get their priority raised by one per skipped order. A target counts as
 reachable next round when it is inside the main submarine or a docked linked
-submarine, and the campaign did not switch submarines this round. Ids refer to the
-runtime ids of the submarine written in the **same** save (§6.4). Reading orders is
-part of `crew-and-orders.md`.
+submarine, and the campaign did not switch submarines this round (the switch is carried out
+before the crew is written, §8.2 step 4). `linkedsubindex` counts all `LinkedSubmarine`
+placeholders of the main submarine in entity id order, loaded or not. Ids refer to the
+runtime ids of the submarine written in the **same** save (§6.4).
+
+Read, when the character spawns, in document order: an unknown order is dropped and the ones after
+it move up by one. The id is looked up in the remap of the submarine the order names. No such
+submarine here: the order is given without a target if it can do without one, else dropped (those
+after it move up); a position or wall section order is always dropped then. The submarine is here,
+but the entity is not: dropped, nobody moves up. No id at all: no target. The orders are then given
+like new ones, silently and without asking whether the giver is heard. A giver is found by its
+character-info identifier among the living characters.
 
 ### 5.10 `Metadata` (campaign data, reputation, upgrade levels)
 
@@ -1137,28 +1162,43 @@ history and the save's content match what the original would have produced.
 `crates/abyssal-formats/src/save/` (`write.rs` container writer, backups and atomic
 replace; `session/` the document model; `archive.rs` whole saves) and
 `crates/abyssal-xml/src/lossless.rs` (byte-exact XML), `format.rs` (value text paths).
-Done: §3 writer, §4, §5 (map opaque), §8.4 index rule, §9.3, §12.1–§12.7, §12.9; tests
+Done: §3 writer, §4, §5 (the `map` element is `abyssal-world`'s `map/save.rs`; its `missions`
+are typed records since 2026-12-22, `missions.md` §8), §8.4 index rule, §9.3, §12.1–§12.7, §12.9; tests
 C1–C4, D1–D7, R1–R4, R6, F1–F3, U1, U2. Not yet:
 
-- §12.7 regeneration of the current submarine (2026-12-21): done as the lossless edit of
+- §12.7 regeneration of the current submarine: done as the lossless edit of
   `submarine-format.md` §4.9 (`abyssal-world/src/campaign/capture.rs`), also for triggers
-  2 and 4. §12.8: the id map of the regenerated sub is the one the crew inventories use;
-  orders (the only other references) are not written yet, and `Character/@hull` is
-  removed (write-only). Test R5 still open (needs the original's output for comparison).
+  2 and 4; §4.10 there compares every element. §12.8: orders and `Character/@hull` use the id maps
+  of the regenerated documents, one for each submarine. Test R5 still open (needs the original's output for comparison).
 - §12.10: trigger 1 (on-load save) is written by the round build; trigger 2 (round end
   with success, after the map effects and world steps) and trigger 4 (save and quit)
   capture the live round (crew health, inventories with their item elements, skills,
   experience, last controlled; dead crew leave the crew) and write through the save
-  writer thread with a backup. Trigger 3 (campaign end) is not reached yet. Still
-  missing: orders, creatures captured from the round (the loaded element is kept), and a
-  call to `Session::stamp_versions` once the loaded data went through the migrating
-  loaders (§12.6). Tests: `tests/campaign_rounds.rs` (round-end save loads; load → ticks
+  writer thread with a backup, trigger 3 (campaign end) likewise (`campaign/ending.rs`). Orders
+  (`campaign/orders.rs`), `hull` and `crewlistindex` are captured since 2026-12-22; creatures by
+  `campaign/creatures.rs`. The root keeps the version it was loaded with: members on the bench
+  still have items nobody has brought up to date, and the original's upgrades set values, so doing
+  them twice does no harm. Tests: `tests/campaign_rounds.rs` (round-end save loads; load → ticks
   → save and quit → load keeps crew, skills, inventories, wallet), install test
   `round_install::the_users_campaign_continues_into_the_next_round` (a copy of the user's
   save).
 - §8.4 hidden attribute on Windows (needs a Windows file-attribute call).
 - §16 item 1 (legacy `Data/Saves`): the writer takes any path; choosing the save folder
   path belongs to the hook.
+
+### 12.12 What a round changes in the session document
+
+| Element | What the original writes from the round | Abyssal |
+|---|---|---|
+| root, campaign element | §5.1, §5.2 | state (session, `campaign-map.md`, `store.md`, `events.md`) |
+| `Character` | name, experience, points, talents, stats, skills, `startitemsgiven`, `crewlistindex`, `lastcontrolled`, `hull` | state |
+| | salary, personality, head, `npcsetid`, `lastrewarddistribution`, `permanentlydead`, … | kept (cannot change in single player) |
+| `inventory` | every item with all its components | state; unknown items kept (§12.2) |
+| `health` | afflictions, severed joints | state |
+| `orders` | current orders | state; kept while the order definitions are not loaded |
+| `creatures` | §5.8 | state; `controllerid` is 0 (no controller matches after loading, §5.8) |
+| dead crew | removed | removed |
+| `activeorders` | not written | dropped |
 
 ## 13. Test plan
 

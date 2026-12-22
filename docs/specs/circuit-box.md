@@ -898,6 +898,8 @@ Implemented from this spec (2026-12-21):
   internal wires as wire items with `DropOnConnect` false, removing wires (§6.3), labels
   (§7.1: add, edit, resize clamp, remove), pin renames (§7.2: 32-character rejection, blank
   removes; overrides become the panel's display overrides), locks (§3).
+  Boxes created during a round (bought, fabricated, out of an inventory) have the component too;
+  one out of an inventory connects its circuit when its contents are back (2026-12-22).
 - **Decisions (§17):** the "Filter" label is Abyssal's i18n key `circuitbox-filter` in
   every language; a component-to-component wire is refused with
   `CircuitBoxError::ContainerFull` when the wire container cannot take the wire item.

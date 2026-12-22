@@ -12,10 +12,8 @@
 use bevy_ecs::prelude::Entity;
 
 use super::get_item::{GetItem, ItemPriority};
-use super::goto::{EndFilter, GoTo, GoToTarget};
 use crate::sim::ai::gear::{self, GearKind};
 use crate::sim::ai::items;
-use crate::sim::ai::nav::can_reach;
 use crate::sim::ai::objective::{Cx, Kind, Objective};
 use crate::sim::inventory::Inventories;
 use crate::sim::{EntityOrder, SubIndex};
@@ -26,7 +24,6 @@ use abyssal_content::prefabs::inventory::slot;
 const GEAR_LINE_INTERVAL: f32 = 30.0;
 const TANK_LINE_INTERVAL: f32 = 30.0;
 const LOW_TANK_COUNT: usize = 10;
-const MOVE_CLOSE_ENOUGH: f32 = 100.0;
 
 /// Find diving gear state.
 #[derive(Debug, Clone, PartialEq)]
@@ -229,6 +226,9 @@ impl FindDivingGear {
         } else {
             gear::MIN_OXYGEN
         };
+        // Outpost dwellers get a tank out of nothing in an emergency.
+        g.spawn_if_missing = crate::sim::info::team_of(cx.world, cx.me())
+            == abyssal_content::jobs::Team::FriendlyNpc;
         g.min_condition = level;
         g.min_pct = level;
         let uid = cx.uid();
@@ -282,13 +282,15 @@ impl FindDivingGear {
     /// The tank count lines (§12): none left, or fewer than 10 in the
     /// main sub.
     fn tank_lines(&self, cx: &mut Cx<'_>) {
-        if !Self::player_crew(cx) {
+        // Only the main submarine's stock is worth a word.
+        let main = crate::sim::events::actions::main_sub(cx.world);
+        if !Self::player_crew(cx) || cx.body.sub != main {
             return;
         }
         let n = count_tanks(cx);
         if n == 0 {
             cx.say("DialogOutOfOxygenTanks", &[], 0.0, 0.0);
-        } else if n < LOW_TANK_COUNT && cx.body.sub == Some(0) {
+        } else if n < LOW_TANK_COUNT {
             cx.say("DialogLowOnOxygenTanks", &[], 0.0, 0.0);
         }
     }
@@ -351,94 +353,5 @@ fn stow_masks(cx: &mut Cx<'_>, target: Option<Entity>) {
                 crate::sim::inventory::PutOptions::default(),
             );
         });
-    }
-}
-
-/// Move item (§13, specific item into a container): walk to the container
-/// and put the item in.
-#[derive(Debug, Clone, PartialEq)]
-pub struct MoveItem {
-    /// The item.
-    pub item: Entity,
-    /// The container item.
-    pub container: Entity,
-    /// Re-equip the unequipped items on completion (§7.4 suit stowing).
-    pub reequip: bool,
-    done: bool,
-    goto: Option<u64>,
-}
-
-impl MoveItem {
-    /// A move of `item` into `container`.
-    pub fn new(item: Entity, container: Entity, reequip: bool) -> Self {
-        Self {
-            item,
-            container,
-            reequip,
-            done: false,
-            goto: None,
-        }
-    }
-
-    /// Reset.
-    pub fn reset(&mut self) {
-        self.goto = None;
-    }
-
-    /// Completed: the item is in the container.
-    pub fn completed(&self, cx: &Cx<'_>) -> bool {
-        self.done || items::contained(cx.world, self.container).contains(&self.item)
-    }
-
-    /// Act.
-    pub fn act(&mut self, o: &mut Objective, cx: &mut Cx<'_>) {
-        let me = cx.me();
-        if !items::owns(cx.world, me, self.item) {
-            o.abandon = true;
-            return;
-        }
-        if cx.world.get::<crate::sim::GameId>(self.container).is_none() {
-            o.abandon = true;
-            return;
-        }
-        if can_reach(cx.world, me, self.container) {
-            cx.brain.steering.reset();
-            if items::contain(cx.world, me, self.container, self.item) {
-                self.done = true;
-                o.completed = true;
-            } else {
-                if cx.body.sub.is_some() {
-                    items::drop_item(cx.world, me, self.item);
-                }
-                o.abandon = true;
-            }
-            return;
-        }
-        let uid = cx.uid();
-        let container = self.container;
-        o.try_add(&mut self.goto, || {
-            let mut g = GoTo::new(GoToTarget::Entity(container), MOVE_CLOSE_ENOUGH);
-            g.end_filter = EndFilter::NearItem(container);
-            g.priority = Some(0.0);
-            Some(Objective::new(uid, "goto", Kind::GoTo(Box::new(g))))
-        });
-    }
-
-    /// An abandoned go-to abandons the move.
-    pub fn on_child_done(
-        &mut self,
-        o: &mut Objective,
-        _cx: &mut Cx<'_>,
-        child: &Objective,
-        done: bool,
-    ) -> bool {
-        if Some(child.uid) != self.goto {
-            return false;
-        }
-        self.goto = None;
-        if !done {
-            o.abandon = true;
-        }
-        true
     }
 }

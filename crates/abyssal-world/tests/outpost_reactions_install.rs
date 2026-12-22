@@ -213,3 +213,171 @@ fn shooting_the_merchant_brings_the_guards() {
         "a guard goes for the player"
     );
 }
+
+/// The notice board (`npc-interactions.md` §6.6, §7.3): the outpost's
+/// flyers can only be used while an event waits for that; using them opens
+/// the job offer.
+#[test]
+#[ignore = "needs ABYSSAL_GAME_DIR"]
+fn the_notice_board_offers_a_job() {
+    use abyssal_sim::sim::events::{EventUi, Target};
+    use abyssal_sim::sim::interaction::{InteractionInput, KeyState};
+    let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+    let content = content();
+    let sub = CaseInsensitiveResolver::new()
+        .resolve(&install.root.join("Content/Submarines/Humpback.sub"))
+        .expect("Humpback")
+        .path;
+    let scratch = Scratch::new("outpost-notice-board");
+    let setup = NewCampaignSetup {
+        sub,
+        save_path: scratch.0.join("New campaign.save"),
+        seed: "abyssal".to_owned(),
+        settings: abyssal_config::CampaignSettings::default(),
+        appearance: Vec::new(),
+        crew: vec![("captain".to_owned(), "Ann".to_owned())],
+    };
+    let mut session = GameSession::new_campaign(setup, &content, 1).expect("session");
+    let city = session
+        .map
+        .locations
+        .iter()
+        .position(|l| l.location_type.eq_ignore_ascii_case("city") && l.level.is_some())
+        .expect("a city");
+    session.map.current_location = Some(city);
+    session.map.selected_connection = None;
+    let mut round =
+        start_campaign_round(&content, session, &JobContext::detached()).expect("round");
+    let sim = &mut round.sim;
+    eprintln!("active events:");
+    for line in sim.event_debug() {
+        eprintln!("  {line}");
+    }
+    let me = sim.controlled().expect("a controlled character");
+    sim.start_event("missionevent_clownoutbreak")
+        .expect("event");
+    for _ in 0..30 {
+        sim.tick();
+    }
+    let boards = sim.event_targets("missionevent_clownoutbreak", "potentialflyers");
+    eprintln!("{} usable boards", boards.len());
+    let index = |t: &Target| match t {
+        Target::Item(e) => sim.world().get::<abyssal_sim::sim::GameId>(*e).map(|g| g.0),
+        _ => None,
+    };
+    let board = boards.iter().find_map(index).expect("a board in a city");
+    assert!(sim.item_examinable(board));
+    let (r, _) = sim.item_interaction_rects(board).expect("rect");
+    let centre = [r[0] + r[2] / 2.0, r[1] - r[3] / 2.0];
+    assert!(sim.set_character_input(
+        me,
+        Some(abyssal_sim::sim::characters::MovementInput::default())
+    ));
+    sim.teleport_character(me, centre);
+    let _ = sim.take_event_ui();
+    let mut opened = false;
+    for t in 0..180 {
+        sim.set_character_cursor(me, Some(centre));
+        let mut input = InteractionInput::default();
+        if t == 120 {
+            assert_eq!(
+                sim.interaction(me).and_then(|v| v.focused_item),
+                Some(board),
+                "the board is focused"
+            );
+            input.use_key = KeyState {
+                held: true,
+                hit: true,
+            };
+        }
+        sim.set_interaction_input(me, input);
+        sim.tick();
+        let ui = sim.take_event_ui();
+        if t >= 120 {
+            opened |= ui.iter().any(|u| matches!(u, EventUi::Conversation { .. }));
+        } else {
+            assert!(!sim.event_snapshot().conversation_open, "not before use");
+        }
+    }
+    assert!(opened, "using the board opens the offer");
+    assert!(!sim.item_examinable(board), "the offer is taken");
+}
+
+/// Idle NPCs walk about the whole outpost, also between its floors
+/// (`ai-human.md` §13.2–§13.3).
+#[test]
+#[ignore = "needs ABYSSAL_GAME_DIR"]
+fn idle_npcs_use_the_ladders() {
+    let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+    let content = content();
+    let sub = CaseInsensitiveResolver::new()
+        .resolve(&install.root.join("Content/Submarines/Humpback.sub"))
+        .expect("Humpback")
+        .path;
+    let scratch = Scratch::new("outpost-idle");
+    let setup = NewCampaignSetup {
+        sub,
+        save_path: scratch.0.join("New campaign.save"),
+        seed: "abyssal".to_owned(),
+        settings: abyssal_config::CampaignSettings::default(),
+        appearance: Vec::new(),
+        crew: vec![("captain".to_owned(), "Ann".to_owned())],
+    };
+    let mut session = GameSession::new_campaign(setup, &content, 1).expect("session");
+    let city = session
+        .map
+        .locations
+        .iter()
+        .position(|l| l.location_type.eq_ignore_ascii_case("city") && l.level.is_some())
+        .expect("a city");
+    session.map.current_location = Some(city);
+    session.map.selected_connection = None;
+    let mut round =
+        start_campaign_round(&content, session, &JobContext::detached()).expect("round");
+    let npcs: Vec<_> = round.info.npcs.clone();
+    let entity = |sim: &abyssal_sim::Simulation, id| {
+        sim.world()
+            .resource::<abyssal_sim::sim::EntityIndex>()
+            .get(id)
+    };
+    let mut climbed = std::collections::BTreeSet::new();
+    let mut rooms: std::collections::BTreeMap<u16, std::collections::HashSet<_>> =
+        std::collections::BTreeMap::new();
+    let minutes = 4;
+    for t in 0..60 * 60 * minutes {
+        round.sim.tick();
+        if t % 15 != 0 {
+            continue;
+        }
+        for (id, _) in &npcs {
+            let Some(e) = entity(&round.sim, *id) else {
+                continue;
+            };
+            let w = round.sim.world();
+            if let Some(rd) = w.get::<abyssal_sim::sim::characters::Ragdoll>(e) {
+                if rd.anim.state.climbing() {
+                    climbed.insert(id.0);
+                }
+                rooms.entry(id.0).or_default().extend(rd.hull);
+            }
+        }
+    }
+    let moved = rooms.values().filter(|r| r.len() > 1).count();
+    eprintln!(
+        "{} NPCs in {minutes} min: {moved} changed rooms, {} used a ladder",
+        npcs.len(),
+        climbed.len()
+    );
+    for (id, prefab) in &npcs {
+        eprintln!(
+            "  {prefab:<28} rooms {:>2} {}",
+            rooms.get(&id.0).map_or(0, |r| r.len()),
+            if climbed.contains(&id.0) {
+                "ladder"
+            } else {
+                ""
+            }
+        );
+    }
+    assert!(!climbed.is_empty(), "nobody used a ladder");
+}

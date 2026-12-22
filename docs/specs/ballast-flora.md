@@ -1442,8 +1442,8 @@ Implemented from this spec only:
   item sprites in `prefabs/item.rs` (`infected_sprite`, `damaged_infected_sprite`).
   `MapPrefabs::ballast_flora`.
 - **Simulation** (`crates/abyssal-sim/src/sim/ballast_flora/`): spore attempt (§3.2, as
-  `Simulation::attempt_ballast_flora_infection`, the hook for level spore triggers, which
-  do not exist yet), infecting a pump, console infect and growth warp (§3.3–§3.4), root
+  `Simulation::attempt_ballast_flora_infection`, called by the spore clouds'
+  triggers, `level-objects.md` §5.4), infecting a pump, console infect and growth warp (§3.3–§3.4), root
   (§4), the per-tick update as the first step of the root hull's update (§5;
   `water::update_hulls` became an exclusive system that runs the flora before its hull),
   the state machine with the nested-enter discard (§6), growth with edge-ray collision,
@@ -1476,8 +1476,7 @@ Tests: `abyssal-content` unit tests (§25 item 1); `abyssal-sim/tests/ballast_fl
 minutes of growth, breakthrough, claims and drain).
 
 Deviations and gaps:
-- The talent stat `BallastFloraDamageMultiplier` is 0 (no talents yet); karma (§20) and
-  the network (§19) are not done (no multiplayer); client hints (§14) are not shown.
+- Karma (§20) and the network (§19) are not done (no multiplayer); client hints (§14) are not shown.
 - `showballastflorasprite` exists as `Simulation::toggle_infected_sprites` but has no
   console command (debug-build command).
 - The infected-item overlay uses the prefab's sprite colour and depth (the instance's

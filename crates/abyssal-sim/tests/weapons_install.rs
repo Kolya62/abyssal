@@ -1024,3 +1024,129 @@ fn humpback_two_handed_guns_are_held_in_both_hands_and_fire() {
     }
     assert!(problems.is_empty(), "{problems:#?}");
 }
+
+/// Launches a vanilla projectile inside the submarine as a weapon with
+/// `impulse` would.
+fn launch(
+    h: &mut Humpback,
+    identifier: &str,
+    at: [f32; 2],
+    angle: f32,
+    impulse: f32,
+    user: Option<EntityId>,
+) -> EntityId {
+    use abyssal_sim::sim::EntityIndex;
+    use abyssal_sim::sim::weapons::{projectile, to_space};
+    let id = h.sim.spawn_item_at(identifier, at, Some(0)).expect("item");
+    let entity = |sim: &Simulation, id| sim.world().resource::<EntityIndex>().get(id);
+    let e = entity(&h.sim, id).expect("item");
+    let user = user.and_then(|u| entity(&h.sim, u));
+    let position = to_space(h.sim.world(), Some(0), at);
+    assert!(projectile::internal_launch(
+        h.sim.world_mut(),
+        e,
+        &projectile::Launch {
+            user,
+            launcher: None,
+            space: Some(0),
+            position,
+            rotation: angle,
+            ignored: Vec::new(),
+            damage_multiplier: 1.0,
+            extra_impulse: impulse,
+        },
+    ));
+    id
+}
+
+/// Parity audit X1, X4, X5, X20: a vanilla flak bolt bursts next to a
+/// monster, not at its start, and its 22 pieces of shrapnel fly on in a cone
+/// around the bolt's direction.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn vanilla_flak_bursts_next_to_a_monster() {
+    let mut h = humpback();
+    let [left, bottom, width] = h.widest_hull();
+    let crawler = h.spawn("Crawler", [left + 120.0, bottom + 80.0], false);
+    for _ in 0..30 {
+        h.sim.tick();
+    }
+    let target = h.collider(crawler);
+    let o = h.origin();
+    let start = [o[0] + left + width - 100.0, target[1] + 20.0];
+    eprintln!("crawler at {target:?}, bolt from {start:?}");
+    assert!(start[0] - target[0] > 500.0, "a long room");
+    h.sim.take_weapon_events();
+    // To the left, as a flak cannon fires (launch impulse 70).
+    launch(&mut h, "flakbolt", start, std::f32::consts::PI, 70.0, None);
+    let mut burst = None;
+    let mut shrapnel = Vec::new();
+    for t in 0..30 {
+        h.sim.tick();
+        for e in h.sim.take_weapon_events() {
+            match e {
+                WeaponEvent::Exploded(x) if burst.is_none() => burst = Some((t, x.position)),
+                WeaponEvent::Launched { angle, .. } if t > 0 => shrapnel.push(angle),
+                _ => {}
+            }
+        }
+        if !shrapnel.is_empty() {
+            break;
+        }
+    }
+    let (tick, at) = burst.expect("the bolt bursts");
+    eprintln!("burst in tick {tick} at {at:?}, shrapnel {shrapnel:?}");
+    let d = at[0] - target[0];
+    // Within the sensor's 325 px and the crawler's own size, less what the
+    // bolt flies on in the next ticks (about 100 px each).
+    assert!((0.0..480.0).contains(&d), "{d} px from the crawler");
+    assert_eq!(shrapnel.len(), 22);
+    for a in shrapnel {
+        let off = (a.abs() - std::f32::consts::PI).abs().to_degrees();
+        assert!(off <= 121.0, "{off}°");
+    }
+}
+
+/// Parity audit X10: a vanilla spear slows what it sticks in.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn vanilla_spear_drags_on_its_target() {
+    let mut h = humpback();
+    let [left, bottom, width] = h.widest_hull();
+    let victim = h.spawn("Human", [left + width * 0.5, bottom + 100.0], false);
+    for _ in 0..60 {
+        h.sim.tick();
+    }
+    let at = h.collider(victim);
+    let spear = launch(
+        &mut h,
+        "spear",
+        [at[0] - 250.0, at[1] + 10.0],
+        0.0,
+        20.0,
+        None,
+    );
+    let drag = h
+        .sim
+        .affliction_prefabs()
+        .and_then(|r| r.index("drag"))
+        .expect("drag");
+    let mut most = 0.0f32;
+    for _ in 0..60 {
+        h.sim.tick();
+        let s = h.sim.character_health(victim).map_or(0.0, |hc| {
+            hc.afflictions()
+                .filter(|(a, _)| a.prefab == drag)
+                .map(|(a, _)| a.strength)
+                .sum::<f32>()
+        });
+        most = most.max(s);
+    }
+    let mass = h.sim.character(victim).map_or(0.0, |(_, rd)| rd.mass);
+    eprintln!("drag {most} on {mass} kg");
+    assert!(
+        h.sim.projectiles().iter().any(|p| p.0 == spear),
+        "the spear is still there"
+    );
+    assert!(most > 0.0, "the victim is not slowed");
+}

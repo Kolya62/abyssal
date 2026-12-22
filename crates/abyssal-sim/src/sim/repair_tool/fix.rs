@@ -9,6 +9,8 @@
 
 use abyssal_content::prefabs::interaction::ComponentRole;
 use abyssal_content::status_effects::{ActionType, TargetFlags as F};
+use abyssal_content::talents::program::Trigger;
+use abyssal_content::talents::stats::StatType;
 use abyssal_physics::{BodyHandle, Vec2, World as Solver};
 use bevy_ecs::prelude::{Entity, World};
 
@@ -61,7 +63,11 @@ pub enum Owner {
     Submarine,
     /// A ballast flora branch body (its user data).
     FloraBranch(u64),
-    /// No known owner (level geometry, unknown bodies).
+    /// Level rock, or an extra wall of the level with its index.
+    Level(Option<usize>),
+    /// A level object (its index).
+    LevelObject(usize),
+    /// No known owner.
     Unknown,
 }
 
@@ -75,7 +81,7 @@ impl Owner {
             Self::Character(_) => Kind::Character,
             Self::Submarine => Kind::Submarine,
             Self::FloraBranch(_) => Kind::FloraBranch,
-            Self::Unknown => return None,
+            Self::Level(_) | Self::LevelObject(_) | Self::Unknown => return None,
         })
     }
 }
@@ -92,6 +98,11 @@ pub fn owner_of(world: &World, solver: &Solver, body: BodyHandle) -> Owner {
     {
         return Owner::FloraBranch(data);
     }
+    if let Some(data) = solver.body(body).map(|b| b.user_data)
+        && let Some(object) = crate::sim::level_triggers::object_of(data)
+    {
+        return Owner::LevelObject(object);
+    }
     let Some(&fx) = solver.body(body).and_then(|b| b.fixtures().first()) else {
         return Owner::Unknown;
     };
@@ -101,6 +112,8 @@ pub fn owner_of(world: &World, solver: &Solver, body: BodyHandle) -> Owner {
         Contacted::Limb(c, i) => Owner::Limb(c, i),
         Contacted::Collider(c) => Owner::Character(c),
         Contacted::Submarine(_) => Owner::Submarine,
+        Contacted::Level(wall) => Owner::Level(wall),
+        Contacted::LevelObject(o) => Owner::LevelObject(o),
         Contacted::Other => Owner::Unknown,
     }
 }
@@ -139,8 +152,23 @@ pub(crate) fn fix_body(
             );
             false
         }
-        // §7.2 level walls and objects: hooks.
-        Owner::Submarine | Owner::Unknown => false,
+        // §7.2: level walls and objects.
+        Owner::Level(Some(wall)) => {
+            let destructible = world
+                .get_resource::<crate::sim::level::LevelState>()
+                .and_then(|l| l.runtime.as_ref())
+                .is_some_and(|r| r.is_destructible(wall));
+            if destructible {
+                let amount = -ctx.def.level_wall_fix_amount * ctx.dt;
+                crate::sim::sub_level::hit_level_wall(world, wall, picked_world, amount);
+            }
+            destructible
+        }
+        // Matches original behaviour: the whole amount in every call.
+        Owner::LevelObject(o) => {
+            crate::sim::level_triggers::hit(world, o, -ctx.def.level_wall_fix_amount)
+        }
+        Owner::Level(None) | Owner::Submarine | Owner::Unknown => false,
     }
 }
 
@@ -202,15 +230,24 @@ fn fix_wall(world: &mut World, ctx: &Ctx<'_>, wall: Entity, picked: [f32; 2]) ->
         request_progress(world, r);
     }
     hit_event(world, ctx, HitTarget::Structure, picked);
-    // §7.1 step 7: stats are 0 (talents do not exist), quality level 0.
+    // §7.1 step 7.
     let amount = ctx.def.structure_fix_amount;
-    let fix = if ctx.user.is_some() {
-        let stat = 0.0;
-        let quality = if amount >= 0.0 {
-            ctx.defs.quality_stat("repairtoolstructurerepairmultiplier")
+    let fix = if let Some(user) = ctx.user {
+        let stat = if amount >= 0.0 {
+            StatType::RepairToolStructureRepairMultiplier
         } else {
-            ctx.defs.quality_stat("repairtoolstructuredamagemultiplier")
-        } * item_quality(world, ctx.item);
+            StatType::RepairToolStructureDamageMultiplier
+        };
+        let stat = crate::sim::info::stat_value(world, user, stat.key());
+        let quality = weapons::quality_modifier(
+            world,
+            ctx.item,
+            if amount >= 0.0 {
+                "repairtoolstructurerepairmultiplier"
+            } else {
+                "repairtoolstructuredamagemultiplier"
+            },
+        );
         amount * (1.0 + stat) * (1.0 + quality)
     } else {
         amount
@@ -231,6 +268,9 @@ fn fix_wall(world: &mut World, ctx: &Ctx<'_>, wall: Entity, picked: [f32; 2]) ->
         && let Some(uid) = user_id
     {
         event(world, RepairToolEvent::RepairedOutsideLeak { user: uid });
+        if let Some(user) = ctx.user {
+            crate::sim::talents::raise_plain(world, user, Trigger::OnRepairedOutsideLeak);
+        }
     }
     let neighbours = world
         .get::<WallState>(wall)
@@ -240,11 +280,6 @@ fn fix_wall(world: &mut World, ctx: &Ctx<'_>, wall: Entity, picked: [f32; 2]) ->
         crate::sim::walls::add_damage(world, wall, n, -fix * ctx.dos, None, false);
     }
     true
-}
-
-/// The item's quality level (not modelled yet: 0).
-fn item_quality(_world: &World, _item: Entity) -> f32 {
-    0.0
 }
 
 /// §7.3: a character's collider (`limb` = None) or one of its limbs.
@@ -333,14 +368,27 @@ fn push(world: &mut World, body: BodyHandle, space: Option<usize>, tool: [f32; 2
     }
 }
 
-/// §7.4: doors, damageable items (level resources are a hook).
+/// §7.4: level resources, doors, damageable items.
 fn fix_item(world: &mut World, ctx: &Ctx<'_>, item: Entity, picked: [f32; 2]) -> bool {
     if !ctx.def.hit_items || !interactable(world, ctx.user, item) {
         return false;
     }
     let weld_before = world.get::<DoorState>(item).map_or(0.0, |d| d.stuck);
     let condition_before = world.get::<ItemCondition>(item).map_or(0.0, |c| c.value);
-    // Step 3 (level resources) is a hook: no level resources exist yet.
+    // Step 3: a level resource on its wall comes loose bit by bit.
+    let quality = weapons::quality_modifier(world, ctx.item, "repairtooldeattachtimemultiplier");
+    let stat = StatType::RepairToolDeattachTimeMultiplier.key();
+    let stat = ctx
+        .user
+        .map_or(0.0, |u| crate::sim::info::stat_value(world, u, stat));
+    let amount = ctx.dt * ctx.def.deattach_speed * (1.0 + stat) * (1.0 + quality);
+    if let Some(cut) = crate::sim::level_items::cut(world, item, ctx.item, ctx.user, amount) {
+        cut_bar(world, ctx, item, cut.progress);
+        if let Some(p) = world.get::<ItemRef>(item).map(|r| r.prefab) {
+            hit_event(world, ctx, HitTarget::Item(p), picked);
+        }
+        return true;
+    }
     let prefab = world.get::<ItemRef>(item).map(|r| r.prefab);
     let damaged = prefab
         .and_then(|p| world.get_resource::<WeaponLibrary>()?.facts.get(p))
@@ -375,6 +423,20 @@ fn fix_item(world: &mut World, ctx: &Ctx<'_>, item: Entity, picked: [f32; 2]) ->
             && let Some(id) = world.get::<GameId>(item).map(|g| g.0)
         {
             let user = ctx.user.and_then(|u| weapons::gid(world, u));
+            if let (Some(offender), Some(sub)) = (
+                ctx.user,
+                world.get::<crate::sim::SubIndex>(item).map(|s| s.0),
+            ) {
+                crate::sim::ai::vandalism::report(
+                    world,
+                    crate::sim::ai::vandalism::StructureHit {
+                        sub,
+                        wall: false,
+                        damage: amount,
+                        offender,
+                    },
+                );
+            }
             event(
                 world,
                 RepairToolEvent::DoorDamaged {
@@ -395,12 +457,12 @@ fn item_body(world: &World, item: Entity) -> Option<(BodyHandle, Option<usize>)>
     }
     let id = world.get::<GameId>(item)?.0;
     let physics = world.get_resource::<Physics>()?;
-    let sub = physics.0.item_submarine(id)?;
+    let space = physics.0.item_submarine(id);
     physics
         .0
         .dynamic_items()
         .any(|d| d == id)
-        .then(|| physics.0.body(id).map(|b| (b, Some(sub))))?
+        .then(|| physics.0.body(id).map(|b| (b, space)))?
 }
 
 /// Interactable for the user (`interaction.md` §3.2); no user → yes.
@@ -456,6 +518,20 @@ fn item_bar(world: &mut World, ctx: &Ctx<'_>, item: Entity) {
     let mut r = ProgressRequest::new(uid, ProgressKey::Entity(id), position, value);
     r.text = fell.then(|| "progressbar.cutting".to_owned());
     r.size = BAR_SIZE;
+    request_progress(world, r);
+}
+
+/// §9.3: the bar of a level resource that is being cut, keyed by the tool.
+fn cut_bar(world: &mut World, ctx: &Ctx<'_>, item: Entity, progress: f32) {
+    let (Some(uid), Some(tool)) = (
+        ctx.user.and_then(|u| weapons::gid(world, u)),
+        weapons::gid(world, ctx.item),
+    ) else {
+        return;
+    };
+    let position = crate::sim::effects::item_world_position(world, item);
+    let mut r = ProgressRequest::new(uid, ProgressKey::Entity(tool), position, progress);
+    r.text = Some("progressbar.deattaching".to_owned());
     request_progress(world, r);
 }
 

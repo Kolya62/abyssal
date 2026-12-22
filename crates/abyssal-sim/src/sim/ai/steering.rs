@@ -6,10 +6,8 @@
 //! (path, target, timers, remembered door).
 //!
 //! Rules: docs/specs/ai-pathfinding.md §6 (outdoor manager), §7 (indoor
-//! state and timers). Path planning and following live in [`super::nav`].
-//! Obstacle avoidance ray casts (§6.4) are not implemented yet: bots only
-//! swim outside on their way back through a hole, where a straight seek is
-//! used.
+//! state and timers). Path planning and following live in [`super::nav`],
+//! the ray casts of obstacle avoidance (§6.4) in [`super::rays`].
 
 use abyssal_physics::{BodyHandle, Vec2};
 use bevy_ecs::prelude::Entity;
@@ -22,6 +20,35 @@ pub const INDOOR_STEP: f32 = 1.0 / 60.0;
 const WANDER_DISTANCE: f32 = 2.5;
 const WANDER_RADIUS: f32 = 0.3;
 const WANDER_ANGLE_STEP: f32 = 1.5;
+/// Distance from the level's sides where the wander turns back (px).
+const EDGE_MARGIN: f32 = 5000.0;
+
+/// State of the obstacle avoidance (§6.4).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Avoid {
+    /// Simulation time of the last casts (s).
+    pub cast_at: f64,
+    /// The last casts met an obstacle.
+    pub hit: bool,
+    /// The last hit point (solver space, m).
+    pub point: Vec2,
+    /// The direction the casts asked for.
+    pub desired: Vec2,
+    /// The smoothed direction in use.
+    pub dir: Vec2,
+}
+
+impl Default for Avoid {
+    fn default() -> Self {
+        Self {
+            cast_at: f64::NEG_INFINITY,
+            hit: false,
+            point: Vec2::ZERO,
+            desired: Vec2::ZERO,
+            dir: Vec2::ZERO,
+        }
+    }
+}
 
 /// Both steering managers of a controller; `indoor` says which is current.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +59,8 @@ pub struct Steering {
     pub wander_angle: f32,
     /// Last seek direction.
     pub last_seek: Option<Vec2>,
+    /// Obstacle avoidance.
+    pub avoid: Avoid,
     /// The indoor manager is current.
     pub indoor: bool,
     /// The current path.
@@ -64,6 +93,7 @@ impl Steering {
             acc: Vec2::ZERO,
             wander_angle,
             last_seek: None,
+            avoid: Avoid::default(),
             indoor: true,
             path: None,
             target: None,
@@ -125,9 +155,15 @@ impl Steering {
         }
     }
 
-    /// Wander (§6.3) without the level-edge term (no level yet). `host` =
-    /// the host's current steering, `draw` = an unsynced U(0, 1) draw.
+    /// Wander (§6.3) without the level-edge term. `host` = the host's
+    /// current steering, `draw` = an unsynced U(0, 1) draw.
     pub fn wander(&mut self, host: Vec2, weight: f32, draw: f32) {
+        self.wander_inside(host, weight, draw, None);
+    }
+
+    /// Wander (§6.3); `level` = the host's world x and the level's width
+    /// (px): beyond the sides the wander leans back.
+    pub fn wander_inside(&mut self, host: Vec2, weight: f32, draw: f32, level: Option<(f32, f32)>) {
         let mut centre = if host.length_squared() > 0.0 {
             host
         } else {
@@ -138,6 +174,13 @@ impl Steering {
         let disp = Vec2::new(self.wander_angle.cos(), self.wander_angle.sin());
         self.wander_angle += draw * WANDER_ANGLE_STEP - WANDER_ANGLE_STEP / 2.0;
         let mut new = centre + WANDER_RADIUS * disp;
+        if let Some((x, width)) = level {
+            if x < -EDGE_MARGIN {
+                new.x += (-EDGE_MARGIN - x) * weight / EDGE_MARGIN;
+            } else if x > width - EDGE_MARGIN {
+                new.x -= (x - (width - EDGE_MARGIN)) * weight / EDGE_MARGIN;
+            }
+        }
         if (new + host).length() > weight {
             new.normalize();
             new = weight * new;

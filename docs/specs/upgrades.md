@@ -631,6 +631,29 @@ the swappable parameter overrides were applied (unless a previous swap state is 
 restored), so the new item's originals are its own post-override values. Then the normal
 final re-application runs.
 
+**What the exchanged item is made of** (added 2026-12-22, from the item loader):
+
+- Item properties come from the new prefab, except sprite depth and colour, rotation, flips,
+  `AllowSwapping`, links, available swaps, the condition percentage and the deconstruction
+  mark, which are the old item's. Scale = new prefab scale × (old scale ÷ old prefab scale);
+  size = the new sprite at that scale.
+- Place: the `origin` point of the old item (from the sprite's top left, scaled, turned with
+  the item) and that of the new one coincide; without swap data on both, the top left corner
+  stays.
+- Components of the same name are matched in order. Only properties that always use instance
+  values and those marked for transfer (the turret's targeting, tint and turning settings) are
+  taken over, plus wires and contained items. Required items are the new prefab's. Lights are
+  matched only when both items have the same number of them.
+- `<PreviousSwapState identifier>` elements remember the editable component properties of the
+  kinds an item was before, without what upgrades did to them. One for the current kind is
+  written while a swap is pending. If there is one for the new kind it is applied first, and
+  the parameter overrides of the submarine type are skipped.
+- `spawnwithid` of the new item's swap data is put into its container when the swap was bought
+  just now (`PurchasedNewSwap`, cleared afterwards).
+- When saving, items connected to one with a pending swap get their own: linked items with the
+  tag of a `<SwapConnectedItem>`, and, except for turret ammunition sources, items with it that
+  its wires lead to.
+
 ## 14. Edge cases
 
 | Case | Behaviour |
@@ -845,9 +868,11 @@ Deviations and gaps:
   the original throws).
 - Decorative sprites of upgrades (§10) are listed by `upgrades::decorative_sprites` but the
   scene builder does not draw them yet (vanilla has none).
-- Phase-5 hooks not implemented: the store, purchases, pending upgrades, round-start
-  application, sanity check, item swaps (§13.4), the network reader (§11), `maxupgrades`,
-  the perk and talent sources, the wall-module statics (§4.4).
+- The store, purchases, pending upgrades, the round-start application with its sanity check and
+  item swaps (§13) are implemented since 2026-12-22 (`abyssal-world/src/services/refit/`,
+  `campaign-ui/03-upgrades-shipyard.md` status).
+- Not implemented: the network reader (§11), `maxupgrades`, the perk and talent sources, the
+  wall-module statics (§4.4).
 
 Spec answers to the implementer's questions (2026-12-21), with the code changes they need:
 

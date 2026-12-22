@@ -231,6 +231,19 @@ impl Targets {
         }
     }
 
+    /// Everything that explicitly targets `from` targets `to` as well.
+    pub(super) fn inherit(&mut self, from: Entity, to: Target) {
+        let tags: Vec<String> = self
+            .explicit
+            .iter()
+            .filter(|(_, l)| l.iter().any(|t| t.entity() == Some(from)))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for tag in tags {
+            self.add(&tag, to);
+        }
+    }
+
     /// Removes an explicit target.
     pub fn remove(&mut self, tag: &str, t: Target) {
         let k = key(tag);

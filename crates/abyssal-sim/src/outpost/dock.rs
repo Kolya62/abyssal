@@ -247,7 +247,6 @@ pub fn place_sub_at_outpost(
     dock: bool,
 ) -> Placement {
     let o = outpost.submarine;
-    let start = world.submarines[sub].position;
     // Step 2.
     let spawn = world.submarines[o].entities.iter().find(|e| {
         matches!(&e.kind, EntityKind::WayPoint(w) if w.spawn.split(',').any(|s| s.trim() == "Submarine"))
@@ -255,7 +254,7 @@ pub fn place_sub_at_outpost(
     if let Some(wp) = spawn {
         let c = wp.rect.center();
         let p = world.submarines[o].position;
-        move_with_docked(world, sub, [p[0] + c[0], p[1] + c[1]], start);
+        move_with_docked(world, sub, [p[0] + c[0], p[1] + c[1]]);
         return Placement::SpawnPoint;
     }
     // Step 3.
@@ -263,7 +262,7 @@ pub fn place_sub_at_outpost(
     let sd = docked_borders(world, prefabs, sub);
     let op = world.submarines[o].position;
     let below = [op[0], op[1] - (od.h / 2 + sd.h / 2) as f32];
-    move_with_docked(world, sub, below, start);
+    move_with_docked(world, sub, below);
     let ports = vertical_ports(world, prefabs);
     let mut outpost_port: Option<&Port> = None;
     let mut sub_port: Option<&Port> = None;
@@ -303,12 +302,12 @@ pub fn place_sub_at_outpost(
     let target = |port: [f32; 2], d: f32| [port[0] - sp_local[0], port[1] - sp_local[1] - d];
     if !dock {
         let t = target(target_port_pos, unscaled);
-        move_with_docked(world, sub, [t[0], t[1] - 100.0], start);
+        move_with_docked(world, sub, [t[0], t[1] - 100.0]);
         return Placement::Below;
     }
     // §16.3: the docking-port extension.
     let placed = target(target_port_pos, unscaled);
-    move_with_docked(world, sub, placed, start);
+    move_with_docked(world, sub, placed);
     if let Some((ext_main, ext_main_pos)) = add_extension(
         world,
         prefabs,
@@ -322,15 +321,14 @@ pub fn place_sub_at_outpost(
         target_port_id = ext_main;
     }
     let t = target(target_port_pos, sp_offset);
-    move_with_docked(world, sub, t, start);
+    move_with_docked(world, sub, t);
     world.submarines[sub].docked_at_load = Some((target_port_id, sp_id));
     Placement::Docked(sp_id, target_port_id)
 }
 
 /// Moves sub `sub` to `to` and the subs docked to it at load by the same
-/// amount (§16.2 step 7); `start` is unused history (the move is relative
-/// to the current position).
-fn move_with_docked(world: &mut World, sub: usize, to: [f32; 2], _start: [f32; 2]) {
+/// amount (§16.2 step 7).
+pub fn move_with_docked(world: &mut World, sub: usize, to: [f32; 2]) {
     let from = world.submarines[sub].position;
     let d = [to[0] - from[0], to[1] - from[1]];
     let ports: Vec<EntityId> = world.submarines[sub]
@@ -341,7 +339,7 @@ fn move_with_docked(world: &mut World, sub: usize, to: [f32; 2], _start: [f32; 2
     world.submarines[sub].position = to;
     for (j, other) in world.submarines.iter_mut().enumerate() {
         if j != sub
-            && (other.parent == Some(sub)
+            && ((other.parent == Some(sub) && !other.left_here)
                 || other
                     .docked_at_load
                     .is_some_and(|(p, _)| ports.contains(&p)))

@@ -14,7 +14,8 @@ use abyssal_content::prefabs::inventory::{ContainerUpgrade, InventoryDef, ItemCo
 use abyssal_xml::Element;
 
 use super::{Facts, InvId, Inventories, PutOptions};
-use crate::submarine::{Version, parse_version};
+use crate::legacy::Age;
+use crate::submarine::Version;
 use crate::{EntityId, EntityKind, MapEntity};
 
 /// What happened to the saved container contents of one submarine.
@@ -106,13 +107,11 @@ impl Facts for RecordFacts<'_> {
     }
 }
 
-/// The legacy upgrades of a container that apply to a submarine saved by
-/// `version` (`submarine-format.md` §8.3; campaign-save-only upgrades never
-/// apply to submarine files).
-pub fn upgrades_for(def: &ItemContainerDef, version: Version) -> Vec<&ContainerUpgrade> {
-    def.upgrades
-        .iter()
-        .filter(|u| !u.campaign_only && parse_version(&u.game_version).is_some_and(|x| version < x))
+/// The legacy upgrades of a container that apply to one of this age
+/// (`submarine-format.md` §8.3).
+pub fn upgrades_for(def: &ItemContainerDef, age: Age) -> Vec<&ContainerUpgrade> {
+    let list = def.upgrades.iter();
+    list.filter(|u| age.is_before(&u.game_version, u.campaign_only))
         .collect()
 }
 
@@ -123,7 +122,7 @@ pub fn create_containers(
     item: EntityId,
     def: &InventoryDef,
     components: &[Option<Element>],
-    version: Version,
+    age: Age,
 ) -> Vec<InvId> {
     def.containers
         .iter()
@@ -134,7 +133,7 @@ pub fn create_containers(
                 .and_then(|e| e.attr("extrastacksize"))
                 .and_then(|v| abyssal_xml::values::parse_i32(v).ok())
                 .unwrap_or(c.extra_stack_size);
-            let inv = store.create_container(item, k, c, &upgrades_for(c, version), extra);
+            let inv = store.create_container(item, k, c, &upgrades_for(c, age), extra);
             // Saved, editable instance values (§2.1).
             if let Some(saved) = saved
                 && let Some(state) = store.inv_mut(inv).container_mut()
@@ -252,7 +251,7 @@ pub fn fill_records(
                 e.id,
                 &prefab.inventory,
                 &item.components,
-                version,
+                version.into(),
             );
             report.containers += invs.len();
             created.push((i, invs));
@@ -320,7 +319,10 @@ pub fn build_store(records: &crate::World, prefabs: &MapPrefabs) -> Inventories 
                 e.id,
                 &prefab.inventory,
                 &item.components,
-                sub.game_version,
+                Age {
+                    document: sub.game_version,
+                    save: records.save_version,
+                },
             );
             created.push((item, invs));
         }

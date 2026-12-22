@@ -921,7 +921,8 @@ impl ModsPage {
                 Some(0) => {
                     let name = ui.text_box_text(text_box);
                     if name.is_empty() {
-                        ui.flash(text_box, Some(Color::rgba(255, 0, 0, 255)));
+                        let red = ui.resources().styles.color("Red");
+                        ui.flash(text_box, red);
                         self.save_dialog = Some((mb, text_box));
                     } else {
                         let (core, regular) = self.pending(ui);
@@ -975,7 +976,8 @@ impl ModsPage {
                         dialog.buttons.iter().find(|(b, _, _)| *b == id).copied()
                 {
                     ui.set_enabled(button, false);
-                    ui.flash(row, Some(Color::rgba(0, 255, 0, 255)));
+                    let green = ui.resources().styles.color("Green");
+                    ui.flash(row, green);
                     if let Some(entry) = self
                         .entries
                         .iter()
@@ -983,7 +985,7 @@ impl ModsPage {
                         .map(|(e, _)| *e)
                     {
                         ui.move_list_item(entry, self.enabled);
-                        ui.flash(entry, Some(Color::rgba(0, 255, 0, 255)));
+                        ui.flash(entry, green);
                     }
                 }
             }

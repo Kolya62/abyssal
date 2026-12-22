@@ -6,7 +6,7 @@
 //! items exist).
 //! Rules: `docs/specs/circuit-box.md` §1, §2.1, §9.2.
 
-use abyssal_content::prefabs::MapPrefabs;
+use abyssal_content::prefabs::{ItemPrefab, MapPrefabs};
 use abyssal_xml::Element;
 use bevy_ecs::prelude::{Entity, World};
 
@@ -52,6 +52,68 @@ pub(super) fn pins(
     (inputs, outputs)
 }
 
+fn box_component(prefab: &ItemPrefab) -> Option<usize> {
+    let mut all = prefab.components.iter();
+    all.position(|c| c.name.eq_ignore_ascii_case("circuitbox"))
+}
+
+/// Gives an item with a circuit box component an empty box.
+pub(super) fn create(
+    world: &mut World,
+    ent: Entity,
+    id: EntityId,
+    prefab: &ItemPrefab,
+    saved: Option<&Element>,
+) {
+    let Some(k) = box_component(prefab) else {
+        return;
+    };
+    let containers = prefab.inventory.containers.len();
+    if containers == 0 {
+        tracing::error!(
+            "{}: a circuit box needs at least one item container",
+            prefab.identifier
+        );
+    }
+    let locked = saved
+        .and_then(|el| el.attr("locked"))
+        .or_else(|| prefab.components[k].element.attr("locked"))
+        .is_some_and(abyssal_xml::values::parse_serialized_bool);
+    let (inputs, outputs) = pins(world, id, world.get::<PanelState>(ent));
+    world.entity_mut(ent).insert(CircuitBox {
+        component: k,
+        locked,
+        temp_locked: false,
+        inputs,
+        outputs,
+        input_node: IoNode {
+            position: limits::INPUT_NODE,
+            overrides: Vec::new(),
+        },
+        output_node: IoNode {
+            position: limits::OUTPUT_NODE,
+            overrides: Vec::new(),
+        },
+        components: Vec::new(),
+        wires: Vec::new(),
+        labels: Vec::new(),
+        component_container: 0,
+        wire_container: usize::from(containers > 1),
+    });
+}
+
+/// Fills a box that came out of a save on its own, when its items are in it
+/// (§9.2).
+pub(crate) fn load_saved(world: &mut World, id: EntityId, el: &Element) {
+    let Some(ent) = entity(world, id) else {
+        return;
+    };
+    if world.get::<CircuitBox>(ent).is_some() {
+        load_element(world, ent, id, el);
+        rebuild_links(world);
+    }
+}
+
 /// Builds every circuit box of the loaded submarines.
 pub(crate) fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
     let mut boxes: Vec<(Entity, EntityId, Option<Element>)> = Vec::new();
@@ -63,49 +125,14 @@ pub(crate) fn build(world: &mut World, records: &crate::World, prefabs: &MapPref
             let Some(prefab) = prefabs.items.get(it.prefab) else {
                 continue;
             };
-            let Some(k) = prefab
-                .components
-                .iter()
-                .position(|c| c.name.eq_ignore_ascii_case("circuitbox"))
-            else {
-                continue;
-            };
             let Some(ent) = entity(world, e.id) else {
                 continue;
             };
-            let containers = prefab.inventory.containers.len();
-            if containers == 0 {
-                tracing::error!(
-                    "{}: a circuit box needs at least one item container",
-                    prefab.identifier
-                );
-            }
+            let Some(k) = box_component(prefab) else {
+                continue;
+            };
             let saved = it.components.get(k).and_then(Option::as_ref);
-            let locked = saved
-                .and_then(|el| el.attr("locked"))
-                .or_else(|| prefab.components[k].element.attr("locked"))
-                .is_some_and(abyssal_xml::values::parse_serialized_bool);
-            let (inputs, outputs) = pins(world, e.id, world.get::<PanelState>(ent));
-            world.entity_mut(ent).insert(CircuitBox {
-                component: k,
-                locked,
-                temp_locked: false,
-                inputs,
-                outputs,
-                input_node: IoNode {
-                    position: limits::INPUT_NODE,
-                    overrides: Vec::new(),
-                },
-                output_node: IoNode {
-                    position: limits::OUTPUT_NODE,
-                    overrides: Vec::new(),
-                },
-                components: Vec::new(),
-                wires: Vec::new(),
-                labels: Vec::new(),
-                component_container: 0,
-                wire_container: usize::from(containers > 1),
-            });
+            create(world, ent, e.id, prefab, saved);
             boxes.push((ent, e.id, saved.cloned()));
         }
     }

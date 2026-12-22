@@ -14,7 +14,7 @@
 //! Only a translation: submarine bodies have fixed rotation (`physics.md`
 //! §3.3), so a sub never turns relative to its loaded orientation.
 
-use super::{Occluder, WorldLight, WorldScene, WorldSprite};
+use super::{Casters, Occluder, WorldLight, WorldScene, WorldSprite};
 
 /// The submarine of the scene's non-sprite elements: load index + 1, 0 =
 /// none (drawn where built). Each list follows the order of its
@@ -23,14 +23,19 @@ use super::{Occluder, WorldLight, WorldScene, WorldSprite};
 pub struct SubTags {
     /// Per [`WorldScene::lights`] entry.
     pub lights: Vec<u32>,
-    /// Per [`WorldScene::occluders`] entry.
-    pub occluders: Vec<u32>,
-    /// Per [`WorldScene::door_shadows`] entry.
-    pub door_shadows: Vec<u32>,
-    /// Per [`WorldScene::los_segments`] entry.
-    pub los_segments: Vec<u32>,
     /// Per [`WorldScene::hulls`] entry.
     pub hulls: Vec<u32>,
+}
+
+/// The submarine of the elements of [`Casters`], as [`SubTags`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CasterTags {
+    /// Per [`Casters::occluders`] entry.
+    pub occluders: Vec<u32>,
+    /// Per [`Casters::door_shadows`] entry.
+    pub door_shadows: Vec<u32>,
+    /// Per [`Casters::los_segments`] entry.
+    pub los_segments: Vec<u32>,
 }
 
 fn tag_at(tags: &[u32], i: usize) -> u32 {
@@ -43,6 +48,13 @@ impl SubTags {
         tag_at(&self.lights, i)
     }
 
+    /// The tag of hull `i`.
+    pub fn hull(&self, i: usize) -> u32 {
+        tag_at(&self.hulls, i)
+    }
+}
+
+impl CasterTags {
     /// The tag of occluder `i`.
     pub fn occluder(&self, i: usize) -> u32 {
         tag_at(&self.occluders, i)
@@ -56,11 +68,6 @@ impl SubTags {
     /// The tag of LOS segment `i`.
     pub fn los_segment(&self, i: usize) -> u32 {
         tag_at(&self.los_segments, i)
-    }
-
-    /// The tag of hull `i`.
-    pub fn hull(&self, i: usize) -> u32 {
-        tag_at(&self.hulls, i)
     }
 }
 
@@ -104,47 +111,48 @@ pub fn placed_lights(scene: &WorldScene, offsets: &[[f32; 2]]) -> Vec<WorldLight
 }
 
 /// Static shadow casters plus the closed parts of the doors at these open
-/// amounts (one per [`WorldScene::door_shadows`] entry), each at its
+/// amounts (one per [`Casters::door_shadows`] entry), each at its
 /// submarine's offset.
 pub fn placed_occluders(
-    scene: &WorldScene,
+    casters: &Casters,
     door_open: &[f32],
     offsets: &[[f32; 2]],
 ) -> Vec<Occluder> {
     let shift = |o: Occluder, by: [f32; 2]| Occluder {
         corners: o.corners.map(|c| add(c, by)),
     };
-    let mut out: Vec<Occluder> = scene
+    let mut out: Vec<Occluder> = casters
         .occluders
         .iter()
         .enumerate()
-        .map(|(i, o)| shift(*o, sub_offset(offsets, scene.subs.occluder(i))))
+        .map(|(i, o)| shift(*o, sub_offset(offsets, casters.subs.occluder(i))))
         .collect();
-    for (i, (d, &open)) in scene.door_shadows.iter().zip(door_open).enumerate() {
-        let by = sub_offset(offsets, scene.subs.door(i));
+    for (i, (d, &open)) in casters.door_shadows.iter().zip(door_open).enumerate() {
+        let by = sub_offset(offsets, casters.subs.door(i));
         out.extend(d.occluders(open).into_iter().map(|o| shift(o, by)));
     }
     out
 }
 
-/// The LOS segments of this frame: the scene's segments with every door's
+/// The LOS segments of this frame: the casters' segments with every door's
 /// segment cut to its closed part at `door_open` (one amount per
-/// [`WorldScene::door_shadows`] entry; missing = as built), each at its
+/// [`Casters::door_shadows`] entry; missing = as built), each at its
 /// submarine's offset.
 pub fn placed_los_segments(
-    scene: &WorldScene,
+    casters: &Casters,
     door_open: &[f32],
     offsets: &[[f32; 2]],
 ) -> Vec<[f32; 4]> {
-    let mut doors: Vec<Option<(usize, &super::DoorShadow)>> = vec![None; scene.los_segments.len()];
-    for (i, d) in scene.door_shadows.iter().enumerate() {
+    let mut doors: Vec<Option<(usize, &super::DoorShadow)>> =
+        vec![None; casters.los_segments.len()];
+    for (i, d) in casters.door_shadows.iter().enumerate() {
         if let Some(slot) = d.los.and_then(|s| doors.get_mut(s as usize)) {
             *slot = Some((i, d));
         }
     }
-    let mut out = Vec::with_capacity(scene.los_segments.len());
-    for (k, (&s, door)) in scene.los_segments.iter().zip(&doors).enumerate() {
-        let [dx, dy] = sub_offset(offsets, scene.subs.los_segment(k));
+    let mut out = Vec::with_capacity(casters.los_segments.len());
+    for (k, (&s, door)) in casters.los_segments.iter().zip(&doors).enumerate() {
+        let [dx, dy] = sub_offset(offsets, casters.subs.los_segment(k));
         let parts = match door {
             Some((i, d)) => d.los_segments(s, door_open.get(*i).copied().unwrap_or(d.open)),
             None => vec![s],
@@ -172,7 +180,7 @@ pub(crate) fn moved_subs(applied: &[[f32; 2]], now: &[[f32; 2]], tolerance: f32)
 
 /// Bounding box (min x, min y, max x, max y) of each submarine's shadow
 /// casters (occluders and door rects) as built, indexed by load index.
-pub(crate) fn caster_bounds(scene: &WorldScene) -> Vec<Option<[f32; 4]>> {
+pub(crate) fn caster_bounds(casters: &Casters) -> Vec<Option<[f32; 4]>> {
     let mut out: Vec<Option<[f32; 4]>> = Vec::new();
     let mut grow = |tag: u32, p: [f32; 2]| {
         let Some(i) = tag.checked_sub(1).map(|i| i as usize) else {
@@ -189,23 +197,23 @@ pub(crate) fn caster_bounds(scene: &WorldScene) -> Vec<Option<[f32; 4]>> {
             b[3].max(p[1]),
         ];
     };
-    for (i, o) in scene.occluders.iter().enumerate() {
+    for (i, o) in casters.occluders.iter().enumerate() {
         for c in o.corners {
-            grow(scene.subs.occluder(i), c);
+            grow(casters.subs.occluder(i), c);
         }
     }
-    for (i, d) in scene.door_shadows.iter().enumerate() {
+    for (i, d) in casters.door_shadows.iter().enumerate() {
         let [x, top, w, h] = d.rect;
-        grow(scene.subs.door(i), [x, top]);
-        grow(scene.subs.door(i), [x + w, top - h]);
+        grow(casters.subs.door(i), [x, top]);
+        grow(casters.subs.door(i), [x + w, top - h]);
     }
     out
 }
 
-/// True if a light's square reaches a box.
+/// True if a box may count as an occluder of a light.
 pub(crate) fn light_reaches(light: &WorldLight, b: [f32; 4]) -> bool {
     let [x, y] = light.position;
-    let r = light.range;
+    let r = super::light_volume::texture_range(light);
     b[2] >= x - r && b[0] <= x + r && b[3] >= y - r && b[1] <= y + r
 }
 
@@ -216,6 +224,8 @@ pub(crate) fn shifted_box(b: [f32; 4], o: [f32; 2]) -> [f32; 4] {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::super::{DoorShadow, SceneSprite, WorldScene};
     use super::*;
 
@@ -243,21 +253,26 @@ mod tests {
     fn scene() -> WorldScene {
         WorldScene {
             lights: vec![light([0.0, 0.0]), light([500.0, 0.0]), light([9.0, 9.0])],
-            occluders: vec![square(0.0, 0.0), square(500.0, 0.0)],
-            door_shadows: vec![DoorShadow {
-                rect: [600.0, 100.0, 20.0, 100.0],
-                horizontal: false,
-                open: 0.0,
-                los: Some(1),
-                leaf: 100.0,
-                window: None,
-            }],
-            los_segments: vec![[0.0, 0.0, 0.0, 100.0], [610.0, 0.0, 610.0, 100.0]],
+            casters: Arc::new(Casters {
+                occluders: vec![square(0.0, 0.0), square(500.0, 0.0)],
+                door_shadows: vec![DoorShadow {
+                    rect: [600.0, 100.0, 20.0, 100.0],
+                    horizontal: false,
+                    open: 0.0,
+                    los: Some(1),
+                    shadow_scale: [1.0; 2],
+                    mirrored: false,
+                    window: None,
+                }],
+                los_segments: vec![[0.0, 0.0, 0.0, 100.0], [610.0, 0.0, 610.0, 100.0]],
+                subs: CasterTags {
+                    occluders: vec![1, 2],
+                    door_shadows: vec![2],
+                    los_segments: vec![1, 2],
+                },
+            }),
             subs: SubTags {
                 lights: vec![1, 2],
-                occluders: vec![1, 2],
-                door_shadows: vec![2],
-                los_segments: vec![1, 2],
                 hulls: vec![],
             },
             ..WorldScene::default()
@@ -307,18 +322,18 @@ mod tests {
         assert_eq!(lights[0].position, [0.0, 0.0]);
         assert_eq!(lights[1].position, [600.0, -50.0]);
         assert_eq!(lights[2].position, [9.0, 9.0], "untagged light stays");
-        let occluders = placed_occluders(&scene, &[0.0], &OFFSETS);
+        let occluders = placed_occluders(&scene.casters, &[0.0], &OFFSETS);
         assert_eq!(occluders.len(), 3, "two walls and the closed door");
         assert_eq!(occluders[0].corners[0], [0.0, 0.0]);
         assert_eq!(occluders[1].corners[0], [600.0, -50.0]);
         assert_eq!(occluders[2].corners[0], [700.0, 50.0], "door moves too");
-        assert_eq!(placed_occluders(&scene, &[1.0], &OFFSETS).len(), 2);
-        let los = placed_los_segments(&scene, &[0.0], &OFFSETS);
+        assert_eq!(placed_occluders(&scene.casters, &[1.0], &OFFSETS).len(), 2);
+        let los = placed_los_segments(&scene.casters, &[0.0], &OFFSETS);
         assert_eq!(los[0], [0.0, 0.0, 0.0, 100.0]);
         assert_eq!(los[1], [710.0, -50.0, 710.0, 50.0]);
         assert_eq!(
-            placed_los_segments(&scene, &[0.0], &[]),
-            super::super::los_segments_now(&scene, &[0.0]),
+            placed_los_segments(&scene.casters, &[0.0], &[]),
+            super::super::los_segments_now(&scene.casters, &[0.0]),
             "no offsets: as built"
         );
     }
@@ -335,7 +350,7 @@ mod tests {
 
     #[test]
     fn caster_bounds_per_sub() {
-        let b = caster_bounds(&scene());
+        let b = caster_bounds(&scene().casters);
         assert_eq!(b.len(), 2);
         assert_eq!(b[0], Some([0.0, -10.0, 10.0, 0.0]));
         assert_eq!(b[1], Some([500.0, -10.0, 620.0, 100.0]));

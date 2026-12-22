@@ -330,12 +330,105 @@ pub struct LimbParams {
     pub health_index: i32,
     /// `blinkfrequency`.
     pub blink_frequency: f32,
+    /// The other `blink…` attributes.
+    pub blink: BlinkParams,
     /// The limb element, for the attributes and children other specs own.
     pub element: Element,
 }
 
+/// How a limb blinks (`animation.md` §3.8.1).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BlinkParams {
+    /// `blinkdurationin`, s.
+    pub duration_in: f32,
+    /// `blinkdurationout`, s.
+    pub duration_out: f32,
+    /// `blinkholdtime`, s.
+    pub hold_time: f32,
+    /// `blinkrotationin`, degrees.
+    pub rotation_in: f32,
+    /// `blinkrotationout`, degrees.
+    pub rotation_out: f32,
+    /// `blinkforce`.
+    pub force: f32,
+    /// `onlyblinkinwater`.
+    pub only_in_water: bool,
+    /// `blinktextureoffsetin` and `blinktextureoffsetout`: the sprite's
+    /// origin, with `usetextureoffsetforblinking`.
+    pub texture_offsets: Option<[[f32; 2]; 2]>,
+    /// `blinktransitionin`.
+    pub transition_in: Easing,
+    /// `blinktransitionout`.
+    pub transition_out: Easing,
+}
+
+impl BlinkParams {
+    fn read(r: &mut Reader<'_>) -> Self {
+        let offsets = ["blinktextureoffsetin", "blinktextureoffsetout"];
+        Self {
+            duration_in: r.f32("blinkdurationin", 0.2),
+            duration_out: r.f32("blinkdurationout", 0.5),
+            hold_time: r.f32("blinkholdtime", 0.0),
+            rotation_in: r.f32("blinkrotationin", 0.0),
+            rotation_out: r.f32("blinkrotationout", 45.0),
+            force: r.f32("blinkforce", 50.0),
+            only_in_water: r.bool("onlyblinkinwater", false),
+            texture_offsets: r
+                .bool("usetextureoffsetforblinking", false)
+                .then(|| offsets.map(|n| r.vec2(n, [0.5; 2]))),
+            transition_in: r.enumeration("blinktransitionin", Easing::Linear),
+            transition_out: r.enumeration("blinktransitionout", Easing::Linear),
+        }
+    }
+}
+
+/// A curve from 0 to 1 (`TransitionMode` of the original's data).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Easing {
+    /// Even.
+    #[default]
+    Linear,
+    /// Slow at both ends.
+    Smooth,
+    /// Slower still at both ends.
+    Smoother,
+    /// A quarter of a cosine: slow start.
+    EaseIn,
+    /// A quarter of a sine: slow end.
+    EaseOut,
+    /// The square.
+    Exponential,
+}
+
+impl XmlEnum for Easing {
+    const NAMES: &'static [(&'static str, Self)] = &[
+        ("Linear", Self::Linear),
+        ("Smooth", Self::Smooth),
+        ("Smoother", Self::Smoother),
+        ("EaseIn", Self::EaseIn),
+        ("EaseOut", Self::EaseOut),
+        ("Exponential", Self::Exponential),
+    ];
+    const KIND: &'static str = "transition mode";
+}
+
+impl Easing {
+    /// The curve at `t` (0…1).
+    pub fn at(self, t: f32) -> f32 {
+        use std::f32::consts::FRAC_PI_2;
+        match self {
+            Self::Linear => t,
+            Self::Smooth => t * t * (3.0 - 2.0 * t),
+            Self::Smoother => t * t * t * (t * (6.0 * t - 15.0) + 10.0),
+            Self::EaseIn => 1.0 - (t * FRAC_PI_2).cos(),
+            Self::EaseOut => (t * FRAC_PI_2).sin(),
+            Self::Exponential => t * t,
+        }
+    }
+}
+
 impl LimbParams {
-    fn read(el: &Element, index: usize, errors: &mut Vec<String>) -> Self {
+    pub(super) fn read(el: &Element, index: usize, errors: &mut Vec<String>) -> Self {
         let mut r = Reader::new(el, format!("limb #{index}"), errors);
         Self {
             id: r.i32("id", -1),
@@ -373,6 +466,7 @@ impl LimbParams {
             severed_fade_out_time: r.f32("severedfadeouttime", 10.0),
             health_index: r.i32("healthindex", 0),
             blink_frequency: r.f32("blinkfrequency", 0.0),
+            blink: BlinkParams::read(&mut r),
             element: r.element().clone(),
         }
     }
@@ -442,7 +536,7 @@ pub struct JointParams {
 }
 
 impl JointParams {
-    fn read(el: &Element, index: usize, errors: &mut Vec<String>) -> Self {
+    pub(super) fn read(el: &Element, index: usize, errors: &mut Vec<String>) -> Self {
         let mut r = Reader::new(el, format!("joint {index}"), errors);
         Self {
             name: r.string("name", ""),

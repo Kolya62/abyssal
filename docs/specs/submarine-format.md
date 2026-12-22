@@ -503,8 +503,13 @@ Loading:
    orientation and a compatible forced direction. The child is moved so the ports touch
    at the docked distance and they dock and lock. If the parent port is already taken,
    the child is placed below the parent instead.
+   A shuttle that was bought back looks for the port in `originallinkedto` when `linkedto`
+   names none. While the campaign's bought-back flag is set, every linked sub that finds its
+   port is also made whole: walls mended, hulls dry with full oxygen, ballast flora gone.
 5. Without any docking port: `posrelativetomainsub` is applied later, or an error
-   "Something went wrong when loading a linked submarine…" if nothing is known.
+   "Something went wrong when loading a linked submarine…" if nothing is known. One with a
+   `worldpos` stays there; every other one keeps its place beside the main sub when that is
+   placed in the level.
 
 Observed: 9 linked subs, none with `ID`; Remora, Kastrull, TutorialOutpost, two
 beacon stations, NewIapetus, H&H DAVDisproportionateEscalation (`linkedto="147,171"`),
@@ -669,12 +674,15 @@ lossless edit of the document the round loaded:
    spaces never overlap. The original writes runtime ids instead; both load to the same
    entities because the loader remaps every id (§4.2). The id map (runtime → written) is the
    one every other reference of the same save uses (`save-format.md` §6.4).
-2. **Which items are written**: every live item whose submarine is the main submarine (for an
+2. **Which items are written**: every live item whose submarine is that of the document (for an
    item inside containers: its root container's submarine), except items anywhere inside a
    character inventory (crew, creatures, NPCs; they are written into the session document)
    and removed items. Items of the document that are no longer written are dropped with their
    elements. Non-item entities (structures, hulls, gaps, waypoints, linked-submarine
-   placeholders and their contents) are copied unchanged.
+   placeholders) are kept, with the state of step 3c.
+   **Each linked submarine that is loaded is a document of its own** (its `LinkedSubmarine`
+   element): all steps apply to it with its own ids, coordinates and version. One that is not
+   loaded (left in another level) keeps its element with everything in it.
 3. **Kept items**: the source element with these values regenerated from live state:
    `conditionpercentage` (live condition ÷ max condition × 100, float text G; `condition`
    removed), `rect` x and y for free items with a physics body (live position, the source
@@ -683,7 +691,10 @@ lossless edit of the document the round loaded:
    child (live contents, slots joined with `,`, stacked items with `;`, written ids; created
    when the element is missing and the container holds items), and the `IdCard` element's
    properties when the item has one.
-4. **New items** get a fresh element with the original's attribute order but only the values
+4. **New items** that have an element elsewhere (carried over from the main submarine to a
+   shuttle or back, or taken out of somebody's inventory) are written from that element: without
+   `linked`, `i` and nested `inventory` children, with the new id and place, then like step 3.
+   Others get a fresh element with the original's attribute order but only the values
    that matter for loading: `name`, `identifier`, `ID`, `markedfordeconstruction="False"`,
    `rect` (live position, prefab size), `tags` when the instance tags differ from the
    prefab's, one `ItemContainer` element with `contained` per container component (in
@@ -694,12 +705,85 @@ lossless edit of the document the round loaded:
 5. **Order**: the document's elements in source order (dropped ones removed), new items
    appended at the end in runtime id order. The header keeps the source attributes except
    `gameversion` (`save-format.md` §12.6: the higher of the target version and the loaded
-   one).
-6. Not regenerated yet (kept from the source): hull water and oxygen, door and light states,
-   wiring changes, component states other than those of step 3, `lowfuel`, `checkval`,
-   `cargocapacity`, linked submarines' contents. The original rewrites them from live state;
-   loading either file gives the same entities, with these values as they were at the round
-   start.
+   one), `lowfuel` (the condition of all `reactorfuel` items aboard and in docked player
+   submarines adds up to less than 200), `cargocapacity` (slots of the cargo containers of the
+   submarine and the docked ones of its type, plus the `cargocapacity` the linked elements were
+   loaded with) and `initialsuppliesspawned` (true once the placer ran). Before anything else,
+   values that a newer version overrules (§8.3 item 1) are changed in the document: its version
+   is raised, so the original would not do it any more.
+   **3b. Component state.** For each component element of an item (matched to the component as
+   the loader does, §3.3.2) the state a round changes is compared with what loading the element
+   would give (attribute, else the prefab's, else the property's default) and written only when it
+   differs, so an untouched submarine keeps its text. State is: `Door` IsOpen, Stuck, IsStuck;
+   `LightComponent` IsOn, LightColor; `Pump` FlowPercentage, IsOn, Disabled; `PowerDistributor`
+   its `PowerGroup` children (a group without a name of its own is written without one, and none
+   are written while all are as new); `PowerContainer`
+   Charge, RechargeSpeed; `RelayComponent` IsOn; `Reactor` PowerOn, AutoTemp, LastUserWasPlayer,
+   Temperature, fission and turbine rates with their targets, CorrectTurbineOutput; `Steering`
+   AutoPilot and the three destination flags; `Sonar` UseMineralScanner; `MemoryComponent` Value;
+   `ItemLabel` Text, TextColor; `WifiComponent` Channel, channelmemory; `CustomInterface`
+   ElementStates, Signals; `Terminal` history; what signals set: Output and FalseOutput of the
+   gates, comparisons, signal checks and regular expressions, TargetSignal, Modulus, Exponent,
+   Delay, Frequency, OutputType, SelectedConnection; `ItemContainer` AlwaysContainedItemsSpawned of
+   containers that fill once; `Fabricator` AmountToFabricate, IsActive and the item being
+   made; `Deconstructor` mode, IsActive; `Quality` level; `Holdable` Attached; `ConnectionPanel` Locked,
+   links, disconnectedwires; `Wire` nodes; `CircuitBox` contents; `Planter` water, fertilizer,
+   salinity and the wanted water; `Growable` health and the properties of the plant, with its vines
+   as children (`growables.md` §19; these replace the vines the element had); `GeneticMaterial`
+   taint and drawback. `IsActive` of lights and pumps
+   repeats IsOn and is applied after it: corrected where the element has it, never added. Tuning
+   values (MaxFlow, Capacity, …) are never written: they read back with upgrades applied.
+   Components without an element get one only when the prefab alone would load a wrong state.
+   The same is done for the elements of items inside character inventories, where no wire leads
+   anywhere. The item itself: `OrderedToBeIgnored` and `markedfordeconstruction` as the crew was
+   ordered.
+   **3c. Other entities.** `Hull`: water and Oxygen (differences below one unit are rounding),
+   `backgroundsections` (the painted cells), `decal` children, `BallastFloraBehavior` (item ids mapped, claims of items outside the document
+   dropped); `Structure`: `section` children of damaged or ignored sections.
+   **3d. Linked submarines.** For each loaded one, in placeholder order: left behind by the
+   main submarine (`round-flow.md` §7.4) → `location` = the level's seed and `worldpos` = its
+   position (X turned over in a mirrored level); otherwise both are removed and
+   `posrelativetomainsub` = its offset from the main submarine. `purchasedlostshuttle` goes in
+   both cases. One that was not loaded keeps its element unchanged.
+   **3e. Property of an outpost.** Items that belong to an outpost of this level carry
+   `AllowStealing` (false unless everybody may take them) and `OriginalLocationSeed` (the level's
+   seed). When a round in an outpost level starts, items aboard or in inventories with
+   `AllowStealing="False"` and the seed of this level are illegitimate again
+   (`reputation.md` §4.3).
+6. `checkval` (a random number that only multiplayer compares) and `description` are kept.
+
+### 4.10 What the original writes, and what Abyssal does with it
+
+"Kept": the source text stays. "State": written from the running round when it differs (§4.9).
+"—": cannot change in a single-player round.
+
+| Element | Attributes and children | Abyssal |
+|---|---|---|
+| root, `LinkedSubmarine` | `gameversion`, `lowfuel`, `cargocapacity`, `initialsuppliesspawned` | state (step 5) |
+| | `noitems` | state when the crew changes the submarine and takes its things along |
+| | `checkval`, `description`, `dimensions`, everything else | kept |
+| | `previewimage` | kept (the original drops it) |
+| `LinkedSubmarine` | `location`, `worldpos`, `posrelativetomainsub`, `purchasedlostshuttle` | state (step 3d) |
+| | `pos`, `linkedto`, `originallinkedto`, `originalmyport`, `filepath` | kept |
+| | contents | state, like the main submarine |
+| `Structure` | `section` (damage, OrderedToBeIgnored) | state |
+| | everything else, `Upgrade` | kept; upgrades and exchanges by `upgrades.md` §13 |
+| `Hull` | `water`, `Oxygen`, `backgroundsections`, `decal`, `BallastFloraBehavior` | state |
+| | `originalambientlight`, `AmbientLight`, `RoomName`, … | kept |
+| `Gap`, `WayPoint` | all | kept |
+| `Item` | `ID`, `rect`, `tags`, `conditionpercentage`, `OrderedToBeIgnored`, `markedfordeconstruction`, `AllowStealing`, `OriginalLocationSeed`, `pendingswap`, `PurchasedNewSwap` | state |
+| | `rotation`, `Scale`, flips, `Layer`, `healthmultiplier`, `availableswaps`, `SonarLabel`, `ProstheticSwappableIndex`, … | kept |
+| | `MaxRepairConditionMultiplier`; `DescriptionTag`, `SpriteColor`, `SpriteDepth`, `NonInteractable`, `InvulnerableToDamage` when a status effect set them | state |
+| | `HasBeenInstantiatedOnce`, `OnInsertedEffectsApplied` | kept; absent on new items (one vanilla use: none) |
+| | `itemstats`, `Upgrade`, `previousswapstate` | state, kept, kept |
+| component elements | the state of step 3b | state |
+| | tuning values, `requireditem` children, `Msg`, `GuiFrameOffset`, `LockGuiFramePosition` (Abyssal remembers moved windows for the session only) | kept |
+| | `Controller` limb positions and `PermanentSaveId` | kept; nobody sits in a machine after loading |
+| | `DockingPort` `WasDocked` | kept |
+| | `Wearable` `variant` | kept; vanilla items have one variant |
+| | `SwappableProsthetic` mode | kept (the component has no behaviour yet) |
+| | properties changed by hand in the wiring interface (`InGameEditable`) | Abyssal has no such interface yet; what signals change is state |
+| unknown elements and attributes | | kept |
 
 ## 5. Load sequence
 
@@ -1027,7 +1111,10 @@ version — out of scope).
    current value (int, float, vector, point), `+` adds; `refreshrect="true"` resets
    non-resizable axes to the prefab size; `unlockrecipe(s)` unlocks recipes in the
    campaign. With `campaignsaveonly="true"` the comparison uses the campaign save's
-   version instead of V. Elements without `gameversion` are ignored (error if they have
+   version instead of V. A container child of the upgrade replaces the containables entry by
+   entry, and from then on that list holds for every slot, those of sub-containers too;
+   `<ClearSubContainerRestrictions>` gives the last slots, as many as there are main ones, the
+   container's stack size and takes their icons. Elements without `gameversion` are ignored (error if they have
    content). Unknown properties → warning (client only). Observed in vanilla items: 44
    files, e.g. `0.10.0.0 scale="*0.5"` (101×), `0.10.0.0 scale="0.5"` (100×),
    `1.15.2.0 lightcolor=…`, `1.15.5.0 VulnerableToEMP="false"`,
@@ -1141,8 +1228,13 @@ instance `tags`, `ItemContainer@contained`, `IdCard` properties; header `gamever
 loaded submarine records its id offset (`Submarine::id_offset`) so the writer rebuilds the
 loader's remap; waypoints read `exitpointsize` (`WayPoint::exit_point_size`). Tests:
 `campaign::tests::an_unchanged_submarine_regenerates_byte_for_byte`,
-`regeneration_updates_drops_and_adds_items`, `tests/campaign_rounds.rs`. Not regenerated yet:
-step 6 of §4.9.
+`regeneration_updates_drops_and_adds_items`, `tests/campaign_rounds.rs`. Since 2026-12-22 also the
+linked submarines with everything in them, items that change the submarine, items in inventories,
+the header values, the marks of the crew and of outposts, and old values (§4.10 is the whole list):
+`campaign/{capture,live,orders,origins,header}.rs`, `abyssal-sim` `sim/{live_save,saved_items}.rs`,
+`sim/crew/saved.rs`, `legacy.rs`; tests `campaign/capture_tests.rs`, `abyssal-sim/tests/saved_state.rs`,
+`tests/live_save_install.rs`, `tests/shuttle_save_install.rs`. A docked shuttle's port gets the wire
+between the ports as a link of its own item, like in the original.
 
 Implemented (`crates/abyssal-formats/src/sub_file.rs`, `crates/abyssal-sim/src/ids.rs`,
 `entities.rs`, `submarine.rs`; ignored tests `abyssal-sim/tests/real_subs.rs`):
@@ -1158,7 +1250,9 @@ Implemented (`crates/abyssal-formats/src/sub_file.rs`, `crates/abyssal-sim/src/i
 - §5 recentring, §6.1 links, §6.3 container contents, door → gap open state, §6.5
   layers hidden by default, §8.1 lookups incl. structure → item conversion, §8.2 abort
   cases (duplicate ids, structure without `name`, bad `gameversion`), §8.3 items 1
-  (scale and `lightcolor` upgrades only), 3 (texture offsets) and 6.
+  (`crates/abyssal-sim/src/legacy.rs`: every value the element has; `campaignsaveonly` for containers,
+  recipes and carried items, not for plain values of a submarine's entities, which vanilla does not
+  have; install test `an_old_campaign_keeps_what_it_could_do`), 3 (texture offsets) and 6.
 - Connection panels (§3.3.3): each item keeps its prefab connections (name, direction,
   power flag, max wires) with the saved links matched by index, `w` remapped and kept
   only when it names a wire item, `i` kept (0/1, else "free end"); item `Tags`

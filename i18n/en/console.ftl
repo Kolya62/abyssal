@@ -120,3 +120,23 @@ console-ballastflora-no-pump = No ballast pump without ballast flora to infect.
 console-ballastflora-unknown = There is no ballast flora "{ $name }".
 console-ballastflora-growthwarp = Ballast flora growth warp: the next { $amount } branches grow on consecutive ticks.
 console-ballastflora-usage = Usage: ballastflora infect [identifier] | ballastflora growthwarp [amount]
+
+# Talents and experience (docs/specs/talents/06-ui.md §7).
+console-talent-unknown = Couldn't find the talent "{ $name }".
+console-talent-given = { $name } now has the talent "{ $talent }".
+console-talent-job-unknown = Couldn't find the job "{ $name }".
+console-talent-no-tree = The job "{ $name }" has no talents.
+console-experience-missing = Give an amount of experience.
+console-experience-no-info = This character can't gain experience.
+console-experience-bad = "{ $value }" is not a whole number.
+console-experience-given = { $name }: { $amount } experience given
+console-garden-number = Give a number.
+console-garden-delay = Plants try to grow every { $value } s.
+console-garden-speed = Plants grow { $value } times as fast.
+console-garden-health = Health of { $count } plants set to { $value } %.
+console-tainted-no-gene = There is no genetic material under the cursor.
+console-tainted-on = The genetic material is tainted now.
+console-tainted-off = The genetic material is clean now.
+console-campaign-teleport-on = Teleporting on the campaign map is on. Double-click a location to go there; hold Alt to load it at once.
+console-campaign-teleport-off = Teleporting on the campaign map is off.
+console-no-campaign = There is no campaign.

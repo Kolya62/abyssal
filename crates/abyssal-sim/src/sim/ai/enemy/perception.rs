@@ -7,11 +7,9 @@
 //! Rules: docs/specs/ai-enemy.md §5 (perception), §6 (target selection),
 //! §6.8 (memory), §6.9 (ignore list), §12.5 (being chased).
 //!
-//! Not implemented (no data or systems yet): affliction-tag entries
-//! (§6.1 rule 5), pet relations (§6.1 rules 2–4, §17), mission-spawned
-//! exclusions, the "ignored by enemy AI" ability, unattackable subs
-//! (§6.10), outpost levels and the level line-of-sight checks (no levels),
-//! the allowed zone (no level: everything is allowed).
+//! Not implemented (no data or systems yet): the force-disable targeting
+//! timer (§6.1 rules 4 and 7), mission-spawned exclusions, unattackable
+//! subs (§6.10), the allowed zone (§13.6).
 
 use abyssal_content::characters::CanEnterSubmarine;
 use abyssal_content::characters::ai::{AiState, AttackPattern, TargetParams};
@@ -173,7 +171,7 @@ pub fn perceiving_range(world: &World, en: &Enemy, t: Entity) -> f32 {
     }
 }
 
-fn player_sub(world: &World, sub: usize) -> bool {
+pub(super) fn player_sub(world: &World, sub: usize) -> bool {
     world
         .get_resource::<SubInfo>()
         .and_then(|s| s.subs.get(sub))
@@ -302,10 +300,60 @@ fn highest(en: &Enemy, f: impl Fn(&TargetParams) -> bool) -> Option<&TargetParam
     best
 }
 
+/// The entry of the highest priority for a tag of one of the character's
+/// active afflictions (§6.1 rule 5).
+fn affliction_entry<'a>(world: &World, en: &'a Enemy, t: Entity) -> Option<&'a TargetParams> {
+    use crate::sim::characters::health::{AfflictionRegistry, Healths};
+    let id = world.get::<Character>(t)?.id;
+    let health = world.get_resource::<Healths>()?.0.get(&id)?;
+    let reg = &world.get_resource::<AfflictionRegistry>()?.0;
+    let tags: Vec<&str> = health
+        .afflictions()
+        .filter_map(|(a, _)| a.active(&reg.prefabs[a.prefab]))
+        .map(|e| e.tag.as_str())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if tags.is_empty() {
+        return None;
+    }
+    highest(en, |p| tags.iter().any(|t| t.eq_ignore_ascii_case(&p.tag)))
+}
+
+/// Recent damage `t` did to this creature.
+fn damage_done_by(en: &Enemy, t: Entity) -> f32 {
+    en.attackers
+        .iter()
+        .rev()
+        .find(|a| a.0 == t)
+        .map_or(0.0, |a| a.1)
+}
+
 fn character_tag(world: &World, en: &Enemy, me: Entity, t: Entity) -> Option<String> {
     let ch = world.get::<Character>(t)?;
     if !ch.alive {
         return Some("dead".to_owned());
+    }
+    // Pets know their owner and who means them or the owner harm.
+    if let Some(pet) = &en.pet_state {
+        if crate::sim::pets::provoked_by(world, me, en, t) {
+            return Some("hostile".to_owned());
+        }
+        if pet.owner == Some(t) {
+            return Some("owner".to_owned());
+        }
+        let teams = [me, t].map(|c| crate::sim::info::team_of(world, c));
+        let stranger = !crate::sim::ai::hulls::teams_friendly(teams[0], teams[1])
+            && !world.get::<Ragdoll>(t).is_some_and(Ragdoll::hands_locked);
+        if stranger || crate::sim::pets::fights_owner(world, pet.owner, t) {
+            return Some("hostile".to_owned());
+        }
+    }
+    // Tags of active afflictions come before the species (a husk infection),
+    // unless the character has done this one more harm than it puts up with.
+    if let Some(p) = affliction_entry(world, en, t)
+        && p.threshold >= damage_done_by(en, t)
+    {
+        return Some(p.tag.clone());
     }
     let other = world.get_resource::<EnemyAis>().and_then(|a| a.0.get(&t));
     let (group, tags) = match other {
@@ -325,10 +373,7 @@ fn character_tag(world: &World, en: &Enemy, me: Entity, t: Entity) -> Option<Str
     if o.pet && (en.pet || has("pet")) {
         return Some("pet".to_owned());
     }
-    let husk = world
-        .get::<Character>(t)
-        .is_some_and(|c| c.species.to_lowercase().contains("husk"));
-    if husk && has("husk") {
+    if o.husk && has("husk") {
         return Some("husk".to_owned());
     }
     let same = o.species.eq_ignore_ascii_case(&en.species)
@@ -336,7 +381,6 @@ fn character_tag(world: &World, en: &Enemy, me: Entity, t: Entity) -> Option<Str
     if same {
         return None;
     }
-    let _ = me;
     let a = o.params.combat_strength;
     let b = en.params.combat_strength;
     Some(
@@ -367,7 +411,13 @@ fn group_size(world: &World, me: Entity, pos: [f32; 2], radius: f32) -> i32 {
         .count() as i32
 }
 
-fn conditionals_pass(world: &World, list: &[abyssal_xml::Element], me: Entity, t: Entity) -> bool {
+fn conditionals_pass(
+    world: &World,
+    list: &[abyssal_xml::Element],
+    me: Entity,
+    t: Entity,
+    only_self: bool,
+) -> bool {
     if list.is_empty() {
         return true;
     }
@@ -382,6 +432,9 @@ fn conditionals_pass(world: &World, list: &[abyssal_xml::Element], me: Entity, t
     for el in list {
         let mut errors = Vec::new();
         for c in se::parse_conditional(el, &mut errors) {
+            if only_self && !c.target_self {
+                continue;
+            }
             let subject = if c.target_self { me } else { t };
             if !se::matches(&env, &c, target(subject)) {
                 return false;
@@ -392,14 +445,16 @@ fn conditionals_pass(world: &World, list: &[abyssal_xml::Element], me: Entity, t
 }
 
 /// Character conditionals of an attack: target ones on `t`, self ones on
-/// `me`.
+/// `me`; `only_self` leaves the target ones out (targets that are no
+/// characters).
 pub fn attack_conditionals_pass(
     world: &World,
     list: &[abyssal_xml::Element],
     me: Entity,
     t: Entity,
+    only_self: bool,
 ) -> bool {
-    conditionals_pass(world, list, me, t)
+    conditionals_pass(world, list, me, t, only_self)
 }
 
 /// What the AI judges about the creature itself in a target update.
@@ -446,9 +501,12 @@ fn passes_filters(
             .unwrap_or_default()
     };
     let tsub = sub_of(world, t);
-    // 2. Outposts (no outpost levels yet).
-    let main_outpost = facts(0).outpost;
-    if !main_outpost && tsub.is_some_and(|s| facts(s).outpost) {
+    // 2. Outposts are targets in outpost levels only.
+    let outposts = facts(0).outpost
+        || world
+            .get_resource::<crate::sim::npcs::NpcState>()
+            .is_some_and(|s| s.outpost_level);
+    if !outposts && tsub.is_some_and(|s| facts(s).outpost) {
         return false;
     }
     // 3. Debug restrictions.
@@ -462,6 +520,10 @@ fn passes_filters(
     }
     match kind {
         Kind::Character => {
+            // Feigning death (a talent).
+            if crate::sim::characters::drag::ability_flag(world, t, "ignoredbyenemyai") {
+                return false;
+            }
             // 4.
             if en.params.targets.is_empty() && friendly(world, me.e, t) {
                 return false;
@@ -621,7 +683,7 @@ fn choose_entry(
             {
                 continue;
             }
-            if !conditionals_pass(world, &p.conditionals, me.e, t) {
+            if !conditionals_pass(world, &p.conditionals, me.e, t, false) {
                 continue;
             }
             if p.ignore_if_not_in_same_sub && (tsub != me.body.sub || t_inside != me.inside) {
@@ -817,6 +879,47 @@ pub fn candidates(world: &World) -> Vec<Entity> {
     out
 }
 
+fn outpost_level(world: &World) -> bool {
+    world
+        .get_resource::<crate::sim::npcs::NpcState>()
+        .is_some_and(|s| s.outpost_level)
+}
+
+/// In an outpost level with enemies in the outpost and none in the
+/// player's submarine the outpost comes first (§6.4).
+fn outpost_first(world: &World, me: Entity) -> bool {
+    if !outpost_level(world) {
+        return false;
+    }
+    let Some(subs) = world.get_resource::<SubInfo>() else {
+        return false;
+    };
+    let (mut outpost, mut player) = (false, false);
+    for &c in &world.resource::<EntityOrder>().characters {
+        if c == me || friendly(world, me, c) {
+            continue;
+        }
+        let facts = sub_of(world, c).and_then(|s| subs.subs.get(s));
+        outpost |= facts.is_some_and(|f| f.outpost);
+        player |= facts.is_some_and(|f| f.player);
+    }
+    outpost && !player
+}
+
+/// Rock between two points outside (§6.6).
+fn behind_rock(world: &World, from: [f32; 2], to: [f32; 2]) -> bool {
+    let spaces = crate::sim::interaction::reach::Spaces::capture(world);
+    crate::sim::ai::rays::cast(
+        world,
+        spaces.to_solver(from, None),
+        spaces.to_solver(to, None),
+        crate::physics::category::LEVEL,
+        crate::sim::ai::rays::Hulls::Ignored,
+        None,
+    )
+    .is_some()
+}
+
 /// The target update (§6).
 pub fn update_targets(world: &mut World, e: Entity, body: &Body, en: &mut Enemy) {
     let settings = world
@@ -836,6 +939,7 @@ pub fn update_targets(world: &mut World, e: Entity, body: &Body, en: &mut Enemy)
             || (can_enter == CanEnterSubmarine::Partial && en.params.aggressive_boarding),
     };
     let share = sharing(world, e, en);
+    let outpost_first = outpost_first(world, e);
     let mut best: Option<(Entity, usize, f32)> = None;
     let mut close_found = false;
     let mut drop_selected = false;
@@ -852,9 +956,17 @@ pub fn update_targets(world: &mut World, e: Entity, body: &Body, en: &mut Enemy)
             continue;
         };
         let entry = &en.params.targets[ei];
-        let Some(modv) = modifier(world, &me, en, t, entry, &share) else {
+        let Some(mut modv) = modifier(world, &me, en, t, entry, &share) else {
             continue;
         };
+        let kind = kind_of(world, t);
+        let tsub = sub_of(world, t);
+        let facts = tsub
+            .and_then(|s| world.get_resource::<SubInfo>()?.subs.get(s).copied())
+            .unwrap_or_default();
+        if outpost_first && kind != Some(Kind::Character) && tsub.is_some() && !facts.outpost {
+            modv *= 0.1;
+        }
         let Some(pos) = world_pos(world, t) else {
             continue;
         };
@@ -875,15 +987,19 @@ pub fn update_targets(world: &mut World, e: Entity, body: &Body, en: &mut Enemy)
         if entry.max_perception_distance > 0.0 && d > entry.max_perception_distance {
             continue;
         }
-        if en.state == AiState::PlayDead {
-            if kind_of(world, t) != Some(Kind::Character) {
-                continue;
-            }
-        } else {
-            let check = en.selected != Some(t) || matches!(en.state, AiState::Hiding);
-            if !can_perceive(world, body, en, t, Some(d), check) {
-                continue;
-            }
+        // Playing dead it reacts only to characters, and only to those it
+        // notices with its dulled senses.
+        if en.state == AiState::PlayDead && kind != Some(Kind::Character) {
+            continue;
+        }
+        let check =
+            en.selected != Some(t) || matches!(en.state, AiState::PlayDead | AiState::Hiding);
+        let forced = en.params.enforce_aggressive_behavior_for_missions
+            && outpost_level(world)
+            && facts.outpost
+            && matches!(kind, Some(Kind::Hull | Kind::Wall));
+        if !forced && !can_perceive(world, body, en, t, Some(d), check) {
+            continue;
         }
         if en.selected == Some(t) {
             if body.sub.is_none()
@@ -893,7 +1009,8 @@ pub fn update_targets(world: &mut World, e: Entity, body: &Body, en: &mut Enemy)
                 drop_selected = true;
                 continue;
             }
-            d *= STICKINESS;
+            // The value, not the distance: a monster stays with its target.
+            modv *= STICKINESS;
         }
         let chased = world
             .resource::<EntityOrder>()
@@ -919,7 +1036,6 @@ pub fn update_targets(world: &mut World, e: Entity, body: &Body, en: &mut Enemy)
             existing.unwrap_or(10.0).max(10.0)
         };
         touched.push((t, pos));
-        let tsub = sub_of(world, t);
         let ruin = |s: usize| {
             world
                 .get_resource::<SubInfo>()
@@ -935,7 +1051,6 @@ pub fn update_targets(world: &mut World, e: Entity, body: &Body, en: &mut Enemy)
                 d *= (excess / 100.0).clamp(2.0, 3.0);
             }
         }
-        let kind = kind_of(world, t);
         if body.sub.is_none()
             && kind != Some(Kind::Character)
             && tsub.is_some()
@@ -957,6 +1072,15 @@ pub fn update_targets(world: &mut World, e: Entity, body: &Body, en: &mut Enemy)
         if kind == Some(Kind::Character) && body.hull.is_some() && hull_of(world, t) == body.hull {
             d /= 2.0;
         }
+        // Not outside its own zone, unless it chases the target already.
+        let chasing =
+            entry.state == AiState::Attack && en.state == AiState::Attack && en.selected == Some(t);
+        if !matches!(entry.state, AiState::Escape | AiState::Avoid)
+            && !chasing
+            && !super::bounds::may_target(world, en, body, t, pos)
+        {
+            continue;
+        }
         let value = modv * memory / d.sqrt();
         // §6.7.
         if best.is_some_and(|(_, _, b)| value <= b) {
@@ -965,7 +1089,11 @@ pub fn update_targets(world: &mut World, e: Entity, body: &Body, en: &mut Enemy)
         if kind == Some(Kind::Item)
             && let Some(owner) = character_behind(world, t)
         {
-            if owner == e || en.ignored.contains(&owner) || friendly(world, e, owner) {
+            if owner == e
+                || en.ignored.contains(&owner)
+                || friendly(world, e, owner)
+                || crate::sim::characters::drag::ability_flag(world, owner, "ignoredbyenemyai")
+            {
                 continue;
             }
             let owner_tags = tags_of(world, en, e, owner);
@@ -986,7 +1114,10 @@ pub fn update_targets(world: &mut World, e: Entity, body: &Body, en: &mut Enemy)
                     || (matches!(
                         entry.state,
                         AiState::Follow | AiState::GoTo | AiState::Protect
-                    ) && !(body.can_climb || body.can_interact || en.params.can_open_doors));
+                    ) && !(body.can_climb
+                        && body.can_interact
+                        && en.params.can_open_doors
+                        && en.use_pathfinding));
                 if restricted && thull.is_none_or(|h| !en.visible.contains(&h)) {
                     continue;
                 }
@@ -994,19 +1125,24 @@ pub fn update_targets(world: &mut World, e: Entity, body: &Body, en: &mut Enemy)
             let t_inside = thull.is_some();
             let me_inside = body.hull.is_some();
             if tsub != body.sub || t_inside != me_inside {
-                if let (Some(a), Some(b)) = (tsub, body.sub)
-                    && a != b
-                {
-                    continue;
-                }
-                if tsub.is_some() && tsub != body.sub {
+                if tsub.is_some() {
+                    // Another submarine: only one docked to this one.
+                    if body.sub.is_some()
+                        && !crate::sim::ai::conduct::subs_connected(world, tsub, body.sub)
+                    {
+                        continue;
+                    }
+                    // Quirk: halved only after it has won.
                     value *= 0.5;
-                } else if !t_inside && me_inside && en.selected != Some(t) {
+                } else if me_inside && en.selected != Some(t) {
                     continue;
                 }
-                if value <= best.map_or(f32::MIN, |b| b.2) {
-                    continue;
-                }
+            } else if tsub.is_none()
+                && body.sub.is_none()
+                && d > (en.sizes.length * 10.0).clamp(1000.0, 5000.0)
+                && behind_rock(world, body.world, pos)
+            {
+                continue;
             }
         }
         if d0 < en.sizes.length {

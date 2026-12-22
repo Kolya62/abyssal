@@ -8,28 +8,33 @@
 //! Rules: `docs/specs/machine-interfaces.md`, `docs/specs/fabricators.md`
 //! §8–§9.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use abyssal_config::Settings;
+use abyssal_content::prefabs::gardening::SEAWATER;
 use abyssal_content::prefabs::{ItemPrefab, MapPrefabs};
 use abyssal_content::round_sound::RoundSound;
 use abyssal_l10n::TextStore;
 use abyssal_platform::CaseInsensitiveResolver;
+use abyssal_sim::sim::Destination;
 use abyssal_sim::sim::fabricators::FabState as SimFabState;
+use abyssal_sim::sim::gardening::{Plant, SeedChoice, Work};
+use abyssal_sim::sim::genetics::Mixing;
 use abyssal_sim::sim::inventory::InvId;
 use abyssal_sim::sim::power::{PoweredKind, Role};
 use abyssal_sim::{EntityId, Simulation};
-use abyssal_ui::hud::inventory::{HudTexts, Icon, InvKey};
+use abyssal_ui::hud::inventory::{HudTexts, Icon, InvKey, ItemId};
 use abyssal_ui::hud::machines::{
     BatteryModel, Blueprint, CustomElement, CustomElementKind, CustomModel, DeconstructorModel,
     EngineModel, FabState, FabricatorModel, FinderEntry, FrameTexts, GuiFrameDef, HudProps,
-    MachineAction, MachineHud, MachineInput, MachineKeys, MachineModel, MachineOutput,
+    LevelEnd, MachineAction, MachineHud, MachineInput, MachineKeys, MachineModel, MachineOutput,
     MonitorDevice, MonitorDoor, MonitorGap, MonitorHull, MonitorModel, PanelKind, PanelModel,
-    PreviewEntry, PumpModel, ReactorAction, ReactorModel, ReactorSprites, RecipeState, RecipeView,
-    RequirementView, SonarAction, SonarContact, SonarModel, SonarPingView, SonarSprites,
-    SteeringAction, SteeringModel, SteeringView, TerminalModel, TransferModel,
+    PlanterModel, PlanterPlant, PlanterSalt, PlanterSupply, PreviewEntry, PumpModel, ReactorAction,
+    ReactorModel, ReactorSprites, RecipeState, RecipeView, RequirementView, SonarAction,
+    SonarContact, SonarEcho, SonarLine, SonarModel, SonarPingView, SonarSprites, SteeringAction,
+    SteeringDestination, SteeringModel, SteeringView, TerminalModel, TransferModel,
 };
 use abyssal_ui::{Color, InputEvent, MouseButton, Rect, UiDrawList, UiResources};
 
@@ -62,6 +67,20 @@ struct InputState {
     held: Vec<String>,
     middle: bool,
     delete: bool,
+}
+
+// Matches original behaviour: salt below this does not count (`growables.md`
+// §15.2).
+const FAINT_SALT: f32 = 0.1;
+
+/// The name of what grows from a seed.
+pub(super) fn plant_name(plant: &Plant, seed: &ItemPrefab, texts: &dyn HudTexts) -> String {
+    plant
+        .def
+        .plant_name
+        .as_ref()
+        .and_then(|k| texts.text(k))
+        .unwrap_or_else(|| super::inventory::item_name(seed, texts))
 }
 
 /// Cached interface data of one fabricator (built when it opens).
@@ -103,11 +122,17 @@ pub struct MachineView {
     input: InputState,
     keys: [String; 6],
     model: Option<MachineModel>,
+    /// `InventoryUIAtlas.png`, once looked for.
+    slot_atlas: Option<Option<Arc<Path>>>,
+    /// The first item the player drags.
+    dragged: Option<ItemId>,
     fab: Option<FabCache>,
     reactor_sprites: HashMap<usize, ReactorSprites>,
     boost_sounds: HashMap<usize, [Option<RoundSound>; 2]>,
     /// Item sounds to play: (sound, world position).
     sounds: Vec<(RoundSound, [f32; 2])>,
+    /// The navigation terminal whose docking button was pressed.
+    dock: Option<EntityId>,
     /// Item finder suggestion names (built once).
     finder_entries: Option<Vec<String>>,
     /// Wall clock of the status monitor's stale reset.
@@ -130,8 +155,21 @@ pub struct MachineView {
     panel_items: Vec<EntityId>,
     /// The last tick the sonar read explosions for.
     sonar_tick: u64,
+    /// How far each sonar's passive ring had come, 0 to 1 (`sonar.md` §9).
+    passive_ring: HashMap<EntityId, f32>,
+    /// Outposts whose walls every sonar shows.
+    structures_on_sonar: HashSet<usize>,
     /// The round's generated level (the sonar's level lines).
     level: Option<Arc<abyssal_world::level::Level>>,
+    /// The level's start and end locations.
+    ends: [LocationEnd; 2],
+    /// Name of every submarine, and whether it is a linked one.
+    sub_names: Vec<(String, bool)>,
+    /// Cached path distances of the sonar's markers.
+    marker_distances: HashMap<MarkerKey, CachedDistance>,
+    /// The sonar's display offset in docking mode (world px,
+    /// `machine-interfaces.md` §7.1).
+    display_offset: [f32; 2],
     /// Connection panel and circuit box state (`wiring.md`,
     /// `circuit-box.md`).
     wiring: wiring::WiringUi,
@@ -144,6 +182,47 @@ pub struct MachineView {
     resources: UiResources,
     /// The screen size.
     screen: (u32, u32),
+}
+
+/// A start or end location on the sonar and the nav terminal.
+#[derive(Debug, Clone, Default)]
+struct LocationEnd {
+    /// Display name (`None`: no location).
+    name: Option<String>,
+    /// Its outpost (submarine index).
+    outpost: Option<usize>,
+    /// The outpost is only an entrance.
+    entrance: bool,
+}
+
+/// What a sonar marker marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum MarkerKey {
+    /// The start (0) or end (1) location.
+    Location(usize),
+    /// A mission marker, by its own number.
+    Mission(u64),
+    /// A submarine.
+    Submarine(usize),
+}
+
+/// A marker distance (`sonar-level-content.md` §8.8).
+#[derive(Debug, Clone, Copy)]
+struct CachedDistance {
+    from: [f32; 2],
+    to: [f32; 2],
+    /// Path length (px); `None`: no path.
+    length: Option<f32>,
+    /// Game time from which it may be refreshed.
+    deadline: f64,
+}
+
+impl CachedDistance {
+    /// Both the deadline has passed and an end moved more than 500 px.
+    fn stale(&self, from: [f32; 2], to: [f32; 2], now: f64) -> bool {
+        let moved = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) > 500.0;
+        now >= self.deadline && (moved(self.from, from) || moved(self.to, to))
+    }
 }
 
 /// The interfaces of one equipped item (`character-hud.md` §13.8).
@@ -199,10 +278,13 @@ impl MachineView {
             input: InputState::default(),
             keys,
             model: None,
+            slot_atlas: None,
+            dragged: None,
             fab: None,
             reactor_sprites: HashMap::new(),
             boost_sounds: HashMap::new(),
             sounds: Vec::new(),
+            dock: None,
             finder_entries: None,
             started: std::time::Instant::now(),
             scene: None,
@@ -213,7 +295,13 @@ impl MachineView {
             steering_sprites: HashMap::new(),
             panel_items: Vec::new(),
             sonar_tick: 0,
+            passive_ring: HashMap::new(),
+            structures_on_sonar: HashSet::new(),
             level: None,
+            ends: Default::default(),
+            sub_names: Vec::new(),
+            marker_distances: HashMap::new(),
+            display_offset: [0.0; 2],
             wiring: wiring::WiringUi::new(own.tr("circuitbox-filter")),
             repair: repair::RepairClient::default(),
             equipped: Vec::new(),
@@ -222,9 +310,49 @@ impl MachineView {
         })
     }
 
-    /// Sets the round's generated level (the sonar draws its walls).
-    pub fn set_level(&mut self, level: Option<Arc<abyssal_world::level::Level>>) {
-        self.level = level;
+    /// Sets the round's level: the sonar draws its walls and markers, the
+    /// nav terminal names its start and end locations (`session`'s current
+    /// and selected location, fixed at the round's start).
+    /// `structures_on_sonar`: outposts whose walls every ping shows.
+    pub fn set_round(
+        &mut self,
+        round: &abyssal_world::round::RoundLevel,
+        session: Option<&abyssal_world::session::GameSession>,
+        records: &abyssal_sim::World,
+        structures_on_sonar: HashSet<usize>,
+    ) {
+        self.level.clone_from(&round.level);
+        self.structures_on_sonar = structures_on_sonar;
+        self.marker_distances.clear();
+        self.sub_names = records
+            .submarines
+            .iter()
+            .map(|s| (s.name.clone(), s.parent.is_some()))
+            .collect();
+        let names = match session {
+            Some(s) => [s.map.current_location, s.map.selected_location]
+                .map(|i| Some(s.map.locations.get(i?)?.display_name.clone())),
+            // Abyssal choice for the `play --level` test round, which has no
+            // locations: the literal names of the original's tips.
+            None if round.generated() => ["Start", "End"].map(|n| Some(n.to_owned())),
+            None => [None, None],
+        };
+        let outposts = [round.start_outpost, round.end_outpost];
+        for (k, (name, outpost)) in names.into_iter().zip(outposts).enumerate() {
+            // A connection level gets only the entrance module, a pre-built
+            // file with the entrance tag (`sonar-level-content.md` §8.2).
+            let entrance = outpost.is_some_and(|o| {
+                round
+                    .generated_outposts
+                    .iter()
+                    .any(|g| g.submarine == o && g.prebuilt.is_some())
+            });
+            self.ends[k] = LocationEnd {
+                name,
+                outpost,
+                entrance,
+            };
+        }
     }
 
     /// Feeds one window event.
@@ -303,9 +431,30 @@ impl MachineView {
         self.hud.is_open()
     }
 
+    /// What the first interface shows (tests).
+    #[cfg(test)]
+    pub(crate) fn shown(&self) -> Option<PanelKind> {
+        let m = self.model.as_ref()?;
+        m.panels.first().map(|p| p.kind.clone())
+    }
+
+    /// The seed slot of an open planter interface (`growables.md` §15.3).
+    pub fn seed_slot(&self) -> Option<(ItemId, Rect)> {
+        self.hud.seed_slot()
+    }
+
+    /// The first item the player drags, for the next update.
+    pub fn set_dragged(&mut self, item: Option<ItemId>) {
+        self.dragged = item;
+    }
+
     /// Containers drawn inside the interfaces.
     pub fn embedded(&self) -> Vec<(InvKey, Rect)> {
-        self.hud.embedded()
+        let mut out = self.hud.embedded();
+        for e in &self.equipped {
+            out.extend(e.hud.embedded());
+        }
+        out
     }
 
     /// The open frames.
@@ -315,6 +464,13 @@ impl MachineView {
             out.extend(e.hud.frames());
         }
         out
+    }
+
+    /// The navigation terminal whose docking button was pressed since the
+    /// last call; the campaign may ask before it docks (`machine-interfaces.md`
+    /// §6.5).
+    pub fn take_dock(&mut self) -> Option<EntityId> {
+        self.dock.take()
     }
 
     /// Item sounds the interfaces triggered (boost sounds).
@@ -434,7 +590,17 @@ impl MachineView {
             return out;
         };
         for item in items {
-            let model = self.equipped_model(sim, item, viewer, prefabs, hud_area, dt);
+            // A remote control shows what it works
+            // (`misc-item-components.md` §14.4).
+            let model = match sim.remote_target(item, viewer) {
+                Some(target) => {
+                    let shown = std::mem::take(&mut self.panel_items);
+                    let model = self.item_model(sim, viewer, target, prefabs, hud_area, dt);
+                    self.panel_items = shown;
+                    model
+                }
+                None => self.equipped_model(sim, item, viewer, prefabs, hud_area, dt),
+            };
             let Some(model) = model else {
                 self.equipped.retain(|e| e.item != item);
                 continue;
@@ -503,7 +669,7 @@ impl MachineView {
             };
             let props = HudProps::parse(&def.element, None);
             let kind = match def.name.to_ascii_lowercase().as_str() {
-                "sonar" => self.sonar_model(sim, item, k, pi, &def.element, None),
+                "sonar" => self.sonar_model(sim, prefabs, item, k, pi, &def.element, None),
                 "terminal" => self.terminal_model(sim, item, k, &def.element),
                 "custominterface" => custom_model(sim, item, k),
                 "minimap" => self.monitor_model(sim, item, viewer, prefabs, dt),
@@ -554,6 +720,9 @@ impl MachineView {
         inventory: &mut super::inventory::InventoryView,
     ) {
         let slots = |inv: InvKey| inventory.embedded_slots(inv);
+        for e in &mut self.equipped {
+            e.hud.draw_overlays(list, e.model.as_ref(), &slots);
+        }
         self.hud.draw_overlays(list, self.model.as_ref(), &slots);
         for (inv, slot, color) in self.hud.take_highlights() {
             inventory.hud_mut().flash_slot(
@@ -699,7 +868,6 @@ impl MachineView {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
     fn build_model(
         &mut self,
         sim: &mut Simulation,
@@ -710,6 +878,20 @@ impl MachineView {
     ) -> Option<MachineModel> {
         let controlled = controlled?;
         let selected = sim.interaction(controlled)?.selected?;
+        self.item_model(sim, controlled, selected, prefabs, hud_area, dt)
+    }
+
+    /// The interfaces of the item `selected` for a character.
+    #[allow(clippy::too_many_lines)]
+    fn item_model(
+        &mut self,
+        sim: &mut Simulation,
+        controlled: EntityId,
+        selected: EntityId,
+        prefabs: &MapPrefabs,
+        hud_area: Rect,
+        dt: f32,
+    ) -> Option<MachineModel> {
         let pidx = prefab_index(sim, selected)?;
         let prefab = prefabs.items.get(pidx)?;
         // The connection panel in use (screwdriver, priority 10) is the only
@@ -833,7 +1015,8 @@ impl MachineView {
             let kind = match def.name.to_ascii_lowercase().as_str() {
                 "reactor" => self.reactor_model(sim, item, k, pi, &def.element),
                 "fabricator" => self.fabricator_model(sim, item, controlled, prefabs, dt),
-                "deconstructor" => self.deconstructor_model(sim, item, prefabs),
+                "deconstructor" => self.deconstructor_model(sim, item, controlled, prefabs),
+                "planter" => self.planter_model(sim, item, prefabs),
                 "pump" => pump_model(sim, item, k),
                 "engine" => engine_model(sim, item, k),
                 "powertransfer" | "relaycomponent" => transfer_model(
@@ -846,7 +1029,10 @@ impl MachineView {
                 "terminal" => self.terminal_model(sim, item, k, &def.element),
                 "custominterface" => custom_model(sim, item, k),
                 "minimap" => self.monitor_model(sim, item, controlled, prefabs, dt),
-                "steering" => self.steering_model(sim, item, k),
+                "steering" => {
+                    follow_docking_target(sim, item, k, dt);
+                    self.steering_model(sim, item, k)
+                }
                 "circuitbox" => self.circuit_box_kind(sim, prefabs, controlled, item),
                 "sonar" => {
                     let steering = prefabs.items.get(pi).and_then(|p| {
@@ -858,7 +1044,7 @@ impl MachineView {
                     });
                     let steering =
                         steering.map(|(sk, e)| (sk + n * LINKED_COMPONENT_STRIDE, sk, e));
-                    self.sonar_model(sim, item, k, pi, &def.element, steering)
+                    self.sonar_model(sim, prefabs, item, k, pi, &def.element, steering)
                 }
                 _ => None,
             };
@@ -1075,7 +1261,7 @@ impl MachineView {
                     can: s.can,
                     degree: s.degree,
                     time: s.time,
-                    unlocked: false,
+                    unlocked: !s.missing_recipe,
                     sold_out: s.sold_out,
                 })
                 .collect();
@@ -1285,10 +1471,188 @@ impl MachineView {
         }
     }
 
+    /// A planter for its interface (`growables.md` §15.2).
+    fn planter_model(
+        &mut self,
+        sim: &mut Simulation,
+        item: EntityId,
+        prefabs: &MapPrefabs,
+    ) -> Option<PanelKind> {
+        let v = sim.planter_view(item)?;
+        let soil = sim.planter_soil(item)?;
+        let mut m = PlanterModel {
+            powered: v.powered,
+            busy: v.busy,
+            forbidden: v.forbidden,
+            slot: self.small_slot(),
+            seed_dragged: self
+                .dragged
+                .is_some_and(|d| matches!(sim.seed_choice(item, EntityId(d)), SeedChoice::Fits(_))),
+            ..PlanterModel::default()
+        };
+        {
+            let p = sim.planter(item)?;
+            let [water, fertilizer] = p.levels();
+            m.levels = [water, fertilizer, p.salinity() / SEAWATER];
+            m.can_empty = p.has_contents();
+            m.target = p.def.show_target.then(|| p.target_water());
+        }
+        if soil.salinity < FAINT_SALT {
+            m.salt = PlanterSalt::None;
+        }
+        let Some(seed) = v.seed else {
+            return Some(PanelKind::Planter(Box::new(m)));
+        };
+        let prefab = prefab_index(sim, seed).and_then(|p| prefabs.items.get(p))?;
+        let (icon, icon_color) = self.item_icon(prefab);
+        let plant = sim.plant(seed)?;
+        let c = plant.condition(&soil);
+        let p = &plant.props;
+        let supply = |low: bool, high: bool| match (low, high) {
+            (true, _) => PlanterSupply::Low,
+            (_, true) => PlanterSupply::High,
+            _ => PlanterSupply::Fine,
+        };
+        m.water = supply(soil.water < p.too_dry, soil.water > p.overwater);
+        m.fertilizer = supply(
+            soil.fertilizer < p.underfertilized,
+            soil.fertilizer > p.overfertilized,
+        );
+        if m.salt != PlanterSalt::None {
+            m.salt = match c.salt {
+                s if s > 0.0 => PlanterSalt::Good,
+                s if s < 0.0 => PlanterSalt::Bad,
+                _ => PlanterSalt::Neutral,
+            };
+        }
+        m.plant = Some(PlanterPlant {
+            name: plant_name(plant, prefab, &self.texts),
+            icon,
+            icon_color,
+            description: super::inventory::description(prefab, &self.texts),
+            decayed: plant.decayed,
+            grown: plant.grown,
+            vines: plant.vines.len(),
+            vine_fraction: plant.vine_fraction(),
+            health: plant.vitality(),
+            optimal: c.optimal,
+            light: supply(c.dark != 0.0, c.bright != 0.0),
+        });
+        Some(PanelKind::Planter(Box::new(m)))
+    }
+
+    /// The small slot of the inventory atlas.
+    fn small_slot(&mut self) -> Option<Icon> {
+        let atlas = self.slot_atlas.get_or_insert_with(|| {
+            CaseInsensitiveResolver::new()
+                .resolve(&self.install_root.join("Content/UI/InventoryUIAtlas.png"))
+                .map(|r| Arc::from(r.path.as_path()))
+        });
+        Some(Icon {
+            texture: atlas.clone()?,
+            source: abyssal_ui::hud::inventory::SMALL_SLOT,
+            origin: [0.5; 2],
+        })
+    }
+
+    /// Button and info text of an idle deconstructor, and whether the
+    /// button can be pressed (`fabricators.md` §9.4, `genetics.md` §7).
+    fn station_texts(
+        &self,
+        sim: &Simulation,
+        d: &abyssal_sim::sim::fabricators::DeconstructorState,
+        items: &[EntityId],
+        me: &ItemPrefab,
+        controlled: EntityId,
+        prefabs: &MapPrefabs,
+    ) -> (String, String, bool) {
+        let words = |k: &str| match k {
+            "" => String::new(),
+            k => self.texts.text(k).unwrap_or_else(|| k.to_owned()),
+        };
+        let prefab = |i: EntityId| prefab_index(sim, i).and_then(|p| prefabs.items.get(p));
+        let asked = |list: &[String], i: EntityId| {
+            prefab(i).is_some_and(|p| {
+                list.iter().any(|r| {
+                    r.eq_ignore_ascii_case(&p.identifier)
+                        || p.tags.iter().any(|t| t.eq_ignore_ascii_case(r))
+                })
+            })
+        };
+        let pairs = || {
+            items.iter().flat_map(|&i| {
+                prefab(i)
+                    .and_then(|p| p.deconstruct.as_ref())
+                    .into_iter()
+                    .flat_map(|dc| &dc.outputs)
+                    .filter(|o| o.valid_for(&me.identifier, &me.tags))
+                    .map(move |o| (i, o))
+            })
+        };
+        // Two genes have something to say about it themselves.
+        let genes = |i: EntityId, button: &mut String, info: &mut String| {
+            let [a, b] = items else { return };
+            let other = if *a == i { *b } else { *a };
+            let Some((mixing, risk)) = sim.gene_mixing(i, other, Some(controlled)) else {
+                return;
+            };
+            match mixing {
+                Mixing::Nothing => *info = words("researchstation.novalidcombination"),
+                Mixing::Refined => {
+                    *button = words("researchstation.refine");
+                    *info = words("researchstation.refine.infotext")
+                        .replace("[taintedprobability]", &((risk * 100.0) as i32).to_string());
+                }
+                Mixing::Combined => {
+                    *button = words("researchstation.combine");
+                    *info = words("researchstation.combine.infotext");
+                }
+            }
+        };
+        let mut found = false;
+        for (i, o) in pairs() {
+            let fits = o.required_other_item.is_empty()
+                || items.iter().any(|&x| {
+                    x != i
+                        && asked(&o.required_other_item, x)
+                        && sim
+                            .gene_mixing(i, x, None)
+                            .is_none_or(|(m, _)| m != Mixing::Nothing)
+                });
+            if !fits {
+                continue;
+            }
+            found = true;
+            if let Some(b) = o.activate_button_text.as_deref().filter(|b| !b.is_empty()) {
+                let mut button = words(b);
+                let mut info = words(o.info_text.as_deref().unwrap_or_default());
+                genes(i, &mut button, &mut info);
+                return (button, info, true);
+            }
+        }
+        let mut button = words(&d.button_text);
+        let mut info = words(&d.info_text);
+        if !found {
+            for (i, o) in pairs() {
+                info.clear();
+                if let (Some(first), Some(key)) = (
+                    o.required_other_item.first(),
+                    o.info_text_on_other_item_missing.as_deref(),
+                ) {
+                    let name = words(&format!("entityname.{first}"));
+                    info = words(key).replace("[itemname]", &name);
+                }
+                genes(i, &mut button, &mut info);
+            }
+        }
+        (button, info, found || !items.is_empty())
+    }
+
     fn deconstructor_model(
         &mut self,
         sim: &Simulation,
         item: EntityId,
+        controlled: EntityId,
         prefabs: &MapPrefabs,
     ) -> Option<PanelKind> {
         let d = sim.deconstructor(item)?.clone();
@@ -1357,7 +1721,7 @@ impl MachineView {
                 amount,
                 icon,
                 color,
-                tooltip: super::inventory::item_name(p, &self.texts),
+                tooltip: super::inventory::prefab_tooltip(p, &self.texts),
             });
         }
         if random {
@@ -1369,13 +1733,8 @@ impl MachineView {
                 tooltip: text(self, "deconstructor.unknownitemsoutput"),
             });
         }
-        let info_text = if d.info_text.is_empty() {
-            String::new()
-        } else {
-            self.texts
-                .text(&d.info_text)
-                .unwrap_or_else(|| d.info_text.clone())
-        };
+        let (button_text, info_text, button_enabled) =
+            self.station_texts(sim, &d, &items, me, controlled, prefabs);
         let powered = sim
             .component_power(item, d.component)
             .is_none_or(|p| p.voltage >= p.min_voltage);
@@ -1389,8 +1748,8 @@ impl MachineView {
             simultaneous: d.simultaneous,
             non_deconstructable_slot,
             occupied,
-            button_text: text(self, &d.button_text),
-            button_enabled: !items.is_empty(),
+            button_text,
+            button_enabled,
             info_text,
             info_area_width: d.info_area_width,
             show_output: d.show_output,
@@ -1539,6 +1898,227 @@ impl MachineView {
         }
     }
 
+    /// The path distance shown for a marker at `to` beyond the sonar's
+    /// `range`, from the cache or searched (`sonar-level-content.md` §8.8).
+    fn marker_distance(
+        &mut self,
+        sim: &mut Simulation,
+        key: MarkerKey,
+        from: [f32; 2],
+        to: [f32; 2],
+        range: f32,
+    ) -> Option<f32> {
+        let straight = (to[0] - from[0]).hypot(to[1] - from[1]);
+        if straight <= range {
+            return None;
+        }
+        let now = sim.ticks() as f64 / 60.0;
+        let cached = self
+            .marker_distances
+            .get(&key)
+            .filter(|c| !c.stale(from, to, now));
+        let c = match cached {
+            Some(c) => *c,
+            None => {
+                let length = sim.waypoint_distance(from, to);
+                // The original draws U(1, 5) s, U(4, 7) s without a path.
+                let u = (now * 0.618).fract();
+                let wait = if length.is_some() {
+                    1.0 + 4.0 * u
+                } else {
+                    4.0 + 3.0 * u
+                };
+                let c = CachedDistance {
+                    from,
+                    to,
+                    length,
+                    deadline: now + wait,
+                };
+                self.marker_distances.insert(key, c);
+                c
+            }
+        };
+        Some(c.length.unwrap_or(straight))
+    }
+
+    /// The icon `wanted` of a sonar element (`sonar-level-content.md`
+    /// §8.7).
+    fn marker_icon(&mut self, sonar: &abyssal_xml::Element, wanted: &str) -> Option<Icon> {
+        let el = sonar.children.iter().find(|c| {
+            c.is("icon")
+                && c.attr("identifier")
+                    .is_some_and(|i| i.eq_ignore_ascii_case(wanted))
+        })?;
+        self.element_sprite(el)
+    }
+
+    /// The missions' markers (`sonar-level-content.md` §8.5).
+    fn mission_markers(
+        &mut self,
+        sim: &mut Simulation,
+        sonar: &abyssal_xml::Element,
+        centre: [f32; 2],
+        range: f32,
+    ) -> Vec<abyssal_ui::hud::machines::SonarMarker> {
+        let markers = sim.mission_markers().to_vec();
+        let mut out = Vec::with_capacity(markers.len());
+        for m in markers {
+            out.push(abyssal_ui::hud::machines::SonarMarker {
+                icon: self.marker_icon(sonar, &m.icon),
+                position: m.position,
+                inner_rim: !m.cave,
+                label_on_hover: false,
+                path_distance: self.marker_distance(
+                    sim,
+                    MarkerKey::Mission(m.key),
+                    centre,
+                    m.position,
+                    range,
+                ),
+                label: m.label,
+            });
+        }
+        out
+    }
+
+    /// The mineral scanner's markers (`sonar-level-content.md` §8.6).
+    fn mineral_markers(
+        &mut self,
+        sim: &Simulation,
+        prefabs: &MapPrefabs,
+        sonar: &abyssal_xml::Element,
+        so: &abyssal_sim::sim::SonarState,
+        centre: [f32; 2],
+    ) -> Vec<abyssal_ui::hud::machines::SonarMarker> {
+        // The display's y points down.
+        let sector = so
+            .current_ping
+            .and_then(|i| so.pings.get(i))
+            .filter(|p| p.directional)
+            .map(|p| [p.direction[0], -p.direction[1]]);
+        let icon = self.marker_icon(sonar, "mineral");
+        sim.mineral_clusters()
+            .into_iter()
+            .filter(|c| {
+                let d = [c.centre[0] - centre[0], c.centre[1] - centre[1]];
+                let far = d[0].hypot(d[1]);
+                far <= so.range()
+                    && sector.is_none_or(|s| {
+                        // Matches original behaviour: half the sector of a
+                        // directional ping is 15°.
+                        far <= 0.0
+                            || (d[0] * s[0] + d[1] * s[1]) / far >= 15.0f32.to_radians().cos()
+                    })
+            })
+            .filter_map(|c| {
+                let state = sim.item_draw_state(*c.items.first()?)?;
+                Some(abyssal_ui::hud::machines::SonarMarker {
+                    label: super::inventory::item_name(
+                        prefabs.items.get(state.prefab)?,
+                        &self.texts,
+                    ),
+                    icon: icon.clone(),
+                    position: c.centre,
+                    inner_rim: true,
+                    label_on_hover: true,
+                    path_distance: None,
+                })
+            })
+            .collect()
+    }
+
+    /// The markers of other submarines (`machine-interfaces.md` §7.8) for a
+    /// sonar in submarine `own` that belongs to `group`.
+    fn submarine_markers(
+        &mut self,
+        sim: &mut Simulation,
+        sonar: &abyssal_xml::Element,
+        own: Option<usize>,
+        group: &[usize],
+        centre: [f32; 2],
+        range: f32,
+    ) -> Vec<abyssal_ui::hud::machines::SonarMarker> {
+        let mut out = Vec::new();
+        for s in sim.sonar_marked_subs(own, group) {
+            let (Some(position), Some((name, linked))) = (
+                sim.physics().submarine_world_position(s),
+                self.sub_names.get(s).cloned(),
+            ) else {
+                continue;
+            };
+            out.push(abyssal_ui::hud::machines::SonarMarker {
+                label: name,
+                // Linked submarines are shuttles (the file's `Shuttle` tag is
+                // not loaded).
+                icon: self.marker_icon(sonar, if linked { "shuttle" } else { "submarine" }),
+                position,
+                inner_rim: true,
+                label_on_hover: false,
+                path_distance: self.marker_distance(
+                    sim,
+                    MarkerKey::Submarine(s),
+                    centre,
+                    position,
+                    range,
+                ),
+            });
+        }
+        out
+    }
+
+    /// The start and end location markers (`sonar-level-content.md` §8.2)
+    /// of a sonar with range `range` centred at `centre`.
+    fn location_markers(
+        &mut self,
+        sim: &mut Simulation,
+        sonar: &abyssal_xml::Element,
+        centre: [f32; 2],
+        range: f32,
+    ) -> Vec<abyssal_ui::hud::machines::SonarMarker> {
+        let Some(route) = sim.level_route() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (k, exit) in [route.start_exit, route.end_exit].into_iter().enumerate() {
+            let end = self.ends[k].clone();
+            let Some(name) = end.name.filter(|_| k == 0 || route.connection) else {
+                continue;
+            };
+            let mut position = exit;
+            let port = sim
+                .docking_ports()
+                .into_iter()
+                .find(|p| p.sub.is_some() && p.sub == end.outpost && !p.docked);
+            if let Some(p) = port.and_then(|p| sim.item_world_position(p.id)) {
+                position[0] = p[0];
+            }
+            let label = if route.connection && end.entrance {
+                self.texts
+                    .text("sonarlabel.outpostentrance")
+                    .map_or_else(|| name.clone(), |t| t.replace("[locationname]", &name))
+            } else {
+                name
+            };
+            let wanted = if end.outpost.is_some() {
+                "outpost"
+            } else {
+                "location"
+            };
+            let icon = self.marker_icon(sonar, wanted);
+            let key = MarkerKey::Location(k);
+            let path_distance = self.marker_distance(sim, key, centre, position, range);
+            out.push(abyssal_ui::hud::machines::SonarMarker {
+                label,
+                icon,
+                position,
+                inner_rim: false,
+                label_on_hover: false,
+                path_distance,
+            });
+        }
+        out
+    }
+
     /// The steering component (§6.3–§6.4).
     fn steering_model(&mut self, sim: &Simulation, item: EntityId, k: usize) -> Option<PanelKind> {
         let st = sim.steering(item)?;
@@ -1546,11 +2126,13 @@ impl MachineView {
         let (descent, velocity, depth) = sub_motion(sim, item);
         Some(PanelKind::Steering(Box::new(SteeringModel {
             powered,
+            disabled: sim.component_flag(item, "disablecontrols"),
             autopilot: st.autopilot(),
-            maintain_pos: st.maintain_pos,
-            level_selected: [st.level_start_selected, st.level_end_selected],
-            // No level: no start or end location.
-            level_names: [None, None],
+            maintain_pos: st.maintain_pos(),
+            level_selected: [st.level_start_selected(), st.level_end_selected()],
+            level_names: [self.ends[0].name.clone(), self.ends[1].name.clone()],
+            outpost_level: sim.level_route().is_some_and(|r| !r.connection),
+            zoom: sim.sonar(item).map_or(1.0, |s| s.zoom()),
             status: [descent, velocity, depth],
             ..docking_model(sim, item)
         })))
@@ -1558,16 +2140,19 @@ impl MachineView {
 
     /// The sonar component (§7, §8), with the steering view of the same
     /// item on a nav terminal.
+    #[allow(clippy::too_many_arguments)]
     fn sonar_model(
         &mut self,
-        sim: &Simulation,
+        sim: &mut Simulation,
+        prefabs: &MapPrefabs,
         item: EntityId,
         k: usize,
         prefab: usize,
         el: &abyssal_xml::Element,
         steering_el: Option<(usize, usize, &abyssal_xml::Element)>,
     ) -> Option<PanelKind> {
-        let so = sim.sonar(item)?;
+        let so = sim.sonar(item)?.clone();
+        let range = so.range();
         if !self.sonar_sprites.contains_key(&prefab) {
             let s = self.sonar_sprites(el);
             self.sonar_sprites.insert(prefab, s);
@@ -1578,9 +2163,14 @@ impl MachineView {
             .resource::<abyssal_sim::sim::EntityIndex>()
             .get(item)?;
         let sub = world.get::<abyssal_sim::sim::SubIndex>(e).map(|s| s.0);
-        let sub_pos = sub
+        // With transducers the display belongs to their submarine (a
+        // drone's terminal in the mother ship shows the drone's
+        // surroundings).
+        let shown = sim.sonar_frame(item)?;
+        let steered = steered_sub(sim, item);
+        let sub_pos = steered
             .and_then(|s| sim.physics().submarine_world_position(s))
-            .unwrap_or([0.0; 2]);
+            .unwrap_or(shown.centre);
         let signal = if so.use_transducers {
             so.transducers
                 .iter()
@@ -1602,18 +2192,60 @@ impl MachineView {
         // with a body (handheld) centres on the item; inside a hull it
         // shows only that room, outside every sub's outline and the
         // level.
-        let handheld = sim.item_draw_state(item).is_some_and(|s| s.has_body);
-        let centre = if handheld {
-            sim.item_world_position(item).unwrap_or(sub_pos)
+        let centre = shown.centre;
+        // §13.5: a sonar that feels walls shows nothing but the room it is
+        // in.
+        let in_room = so.detect_submarine_walls && sim.item_hull_rect(item).is_some();
+        // §7.1: in docking mode the view glides to the middle of the two
+        // ports.
+        let in_sub = sub.is_some() && !so.detect_submarine_walls;
+        let docking = steering_el.and_then(|_| sim.docking_approach(item));
+        let centre = if in_sub {
+            let focus = docking.map_or([0.0; 2], |d| {
+                [
+                    (d.source[0] + d.target[0]) / 2.0 - centre[0],
+                    (d.source[1] + d.target[1]) / 2.0 - centre[1],
+                ]
+            });
+            let o = &mut self.display_offset;
+            for k in 0..2 {
+                o[k] += (focus[k] - o[k]) * 0.1;
+            }
+            [centre[0] + o[0], centre[1] + o[1]]
         } else {
-            sub_pos
+            centre
         };
-        let room = if handheld {
-            sim.item_hull_rect(item)
-        } else {
-            None
+        let mut markers = Vec::new();
+        if signal > 0.5 {
+            markers = self.location_markers(sim, el, centre, range);
+            markers.extend(self.mission_markers(sim, el, centre, range));
+            let scans = so.has_mineral_scanner && so.use_mineral_scanner && so.active;
+            if scans && (in_sub || !in_room) && has_power(sim, item, k) {
+                markers.extend(self.mineral_markers(sim, prefabs, el, &so, centre));
+            }
+            markers.extend(self.submarine_markers(sim, el, sub, &shown.group, centre, range));
+        }
+        let ports = match sub.filter(|_| in_sub) {
+            Some(own) => sim.sonar_ports(own),
+            None => Vec::new(),
         };
-        let outside = handheld && room.is_none();
+        let ports = ports
+            .into_iter()
+            .map(|p| abyssal_ui::hud::machines::SonarPortView {
+                position: p.position,
+                size: p.size,
+                horizontal: p.horizontal,
+            })
+            .collect();
+        let docking = docking
+            .filter(|_| in_sub)
+            .map(|d| abyssal_ui::hud::machines::DockingView {
+                source: d.source,
+                target: d.target,
+                tolerance: d.tolerance,
+                threshold: d.threshold,
+            });
+        let sim = &*sim;
         let sub_outline = |s: usize| {
             let o = sim.physics().submarine_world_position(s)?;
             Some(
@@ -1623,31 +2255,17 @@ impl MachineView {
                     .collect::<Vec<[f32; 2]>>(),
             )
         };
-        // The connected subs' outlines (§7.4 step 6) when the sonar does
-        // not detect sub walls.
-        let outlines = match sub {
-            _ if handheld => match room {
-                Some([x, y, w, h]) => vec![vec![[x, y], [x + w, y], [x + w, y - h], [x, y - h]]],
-                None => (0..sim.physics().submarine_count())
-                    .filter_map(sub_outline)
-                    .collect(),
-            },
-            Some(s) if !so.detect_submarine_walls => sim
-                .submarine_outline(s)
-                .map(|o| {
-                    vec![
-                        o.iter()
-                            .map(|p| [p[0] * 100.0 + sub_pos[0], p[1] * 100.0 + sub_pos[1]])
-                            .collect(),
-                    ]
-                })
-                .unwrap_or_default(),
-            _ => Vec::new(),
+        // The connected subs' outlines (§7.4 step 6) when the sonar is in a
+        // submarine and does not detect sub walls.
+        let outlines = if in_sub {
+            shown.group.iter().filter_map(|&s| sub_outline(s)).collect()
+        } else {
+            Vec::new()
         };
         let contacts = sim
             .sonar_sources()
             .into_iter()
-            .filter(|_| room.is_none())
+            .filter(|_| !in_room)
             .map(|c| SonarContact {
                 position: c.position,
                 offset: c.offset,
@@ -1686,7 +2304,7 @@ impl MachineView {
             }
             // `sonar-level-content.md` §9: deeper than both crush depths
             // − 500 m in a level.
-            let pressure = sub.and_then(|s| {
+            let pressure = steered.and_then(|s| {
                 let level = sim.level()?;
                 let crush = *sim
                     .world()
@@ -1704,7 +2322,13 @@ impl MachineView {
                 powered: has_power(sim, item, sk),
                 pressure,
                 autopilot: st.autopilot(),
-                maintain: st.position.filter(|_| st.maintain_pos),
+                maintain: st.position.filter(|_| st.maintain_pos()),
+                destination: match st.destination() {
+                    Destination::Maintain => None,
+                    Destination::LevelStart => Some((LevelEnd::Start, self.ends[0].name.clone())),
+                    Destination::LevelEnd => Some((LevelEnd::End, self.ends[1].name.clone())),
+                },
+                ice_spire: st.nav.ice_spire_warning,
                 input: st.steering_input(),
                 target_velocity: st.target_velocity(),
                 sub_position: sub_pos,
@@ -1716,36 +2340,82 @@ impl MachineView {
                 component: panel_k,
             })
         });
-        // `sonar-level-content.md` §4.1 step 3: the level's lines for the
-        // active pings (not for a sonar that detects sub walls, which
-        // stays inside its hull).
-        let level_lines = match &self.level {
-            Some(level) if !pings.is_empty() && (!so.detect_submarine_walls || outside) => {
-                let live = |i: usize| {
-                    let wall = level.extra_walls.get(i)?;
-                    if wall.body.is_static {
-                        return None;
-                    }
-                    let t = sim.level_body_transform(wall.body_id?)?;
-                    Some((
-                        abyssal_world::level::Vec2::new(t.position[0], t.position[1]),
-                        !t.enabled,
-                    ))
-                };
-                let q = abyssal_world::level::Vec2::new(centre[0], centre[1]);
-                abyssal_world::level::sonar::sonar_lines(level, q, so.range() / so.zoom(), &live)
-                    .into_iter()
-                    .map(|l| abyssal_ui::hud::machines::SonarLevelLine {
-                        a: l.a,
-                        b: l.b,
-                        line_step: l.line_step,
-                        z_step: l.z_step,
-                        destructible: l.destructible,
-                    })
-                    .collect()
-            }
-            _ => Vec::new(),
+        let level = self.level.as_ref().filter(|_| !in_room);
+        let lines = if pings.is_empty() {
+            Vec::new()
+        } else {
+            let walls = &self.structures_on_sonar;
+            sonar_echoes(sim, level, walls, item, centre, so.range() / so.zoom())
         };
+        // What the ring of the passive sonar passes in this frame (§7.5).
+        let ring = (now as f64 * abyssal_sim::sim::STEP).rem_euclid(1.0) as f32;
+        let heard_before = self.passive_ring.insert(item, ring).unwrap_or(ring);
+        let pinging = so.active && so.current_ping.is_some();
+        let noises = if pinging || signal <= 0.0 {
+            Vec::new()
+        } else {
+            let walls = &self.structures_on_sonar;
+            sim.sonar_noises()
+                .into_iter()
+                .filter(|n| {
+                    let d = (n.position[0] - centre[0]).hypot(n.position[1] - centre[1]);
+                    d <= n.range * std::f32::consts::SQRT_2
+                        && d > heard_before * range
+                        && d <= ring * range
+                })
+                .map(|n| abyssal_ui::hud::machines::SonarNoiseView {
+                    position: n.position,
+                    range: n.range,
+                    sector: n.sector,
+                    lines: sonar_echoes(sim, level, walls, item, n.position, range),
+                })
+                .collect()
+        };
+        let objects = sim.sonar_objects(centre, range);
+        let jammers = if pings.is_empty() {
+            Vec::new()
+        } else {
+            let by_objects = objects.iter().filter(|o| o.disruption > 0.0).map(|o| {
+                abyssal_ui::hud::machines::SonarJammerView {
+                    position: o.position,
+                    strength: o.disruption,
+                    mask: o.disruption,
+                    limited: false,
+                }
+            });
+            let others = sim.sonar_jammers(centre, range).into_iter().map(|j| {
+                abyssal_ui::hud::machines::SonarJammerView {
+                    position: j.position,
+                    strength: j.strength,
+                    mask: j.mask,
+                    limited: true,
+                }
+            });
+            by_objects.chain(others).collect()
+        };
+        let currents = objects
+            .iter()
+            .flat_map(|o| &o.currents)
+            .map(|c| abyssal_ui::hud::machines::SonarCurrentView {
+                position: c.position,
+                radius: c.radius,
+                flow: c.flow,
+                falloff: c.falloff,
+                spores: c.spores,
+            })
+            .collect();
+        let drift = sim.level().map_or(0.0, |l| {
+            0.001 * ((-centre[0]).max(0.0) - (centre[0] - l.width).max(0.0))
+        });
+        let distant = sim
+            .distant_creatures()
+            .into_iter()
+            .map(|c| abyssal_ui::hud::machines::SonarDistantView {
+                position: c.position,
+                mass: c.mass,
+                range: c.range,
+            })
+            .collect();
         Some(PanelKind::Sonar(Box::new(SonarModel {
             powered: has_power(sim, item, k),
             active: so.active,
@@ -1761,9 +2431,21 @@ impl MachineView {
             outlines,
             contacts,
             sprites,
+            ports,
+            docking,
+            markers,
             steering,
             explosions,
-            level_lines,
+            lines,
+            noises,
+            jammers,
+            currents,
+            drift,
+            distant,
+            right_layout: el
+                .attr("rightlayout")
+                .and_then(|v| abyssal_xml::values::parse_bool(v).ok())
+                .unwrap_or(false),
         })))
     }
 
@@ -1951,6 +2633,15 @@ impl MachineView {
             MachineAction::Deconstruct(item, active) => {
                 sim.set_deconstructor_active(EntityId(item), active, Some(controlled));
             }
+            MachineAction::Uproot(item) => {
+                sim.start_planter_work(controlled, EntityId(item), Work::PlantOrUproot);
+            }
+            MachineAction::EmptyPlanter(item) => {
+                sim.start_planter_work(controlled, EntityId(item), Work::Empty);
+            }
+            MachineAction::PlanterTarget(item, percent) => {
+                sim.set_planter_target(EntityId(item), percent);
+            }
             MachineAction::PumpToggle(item) => {
                 let id = EntityId(item);
                 if let Some((comp, active)) = pump_component(sim, id) {
@@ -2066,29 +2757,17 @@ impl MachineView {
             SteeringAction::Autopilot(on) => {
                 sim.set_autopilot(item, on);
             }
-            SteeringAction::MaintainPos(on) => {
-                if on {
-                    sim.set_autopilot(item, true);
-                    if let Some(mut s) = sim.steering_mut(item) {
-                        s.maintain_pos = true;
-                        s.level_start_selected = false;
-                        s.level_end_selected = false;
-                        if let Some(p) = sub_pos {
-                            s.position = Some(p);
-                        }
-                    }
-                } else {
-                    // Turning the last option off turns the autopilot off.
-                    let others = sim
-                        .steering(item)
-                        .is_some_and(|s| s.level_start_selected || s.level_end_selected);
-                    if others {
-                        if let Some(mut s) = sim.steering_mut(item) {
-                            s.maintain_pos = false;
-                        }
-                    } else {
-                        sim.set_autopilot(item, false);
-                    }
+            SteeringAction::Destination(d) => {
+                let d = match d {
+                    SteeringDestination::Maintain => Destination::Maintain,
+                    SteeringDestination::Level(LevelEnd::Start) => Destination::LevelStart,
+                    SteeringDestination::Level(LevelEnd::End) => Destination::LevelEnd,
+                };
+                sim.select_destination(item, d, Some(controlled));
+            }
+            SteeringAction::Nudge(delta) => {
+                if let (Some(p), Some(mut s)) = (sub_pos, sim.steering_mut(item)) {
+                    s.nudge(delta, p);
                 }
             }
             SteeringAction::Input(v) => {
@@ -2099,14 +2778,12 @@ impl MachineView {
             }
             SteeringAction::Position(p) => {
                 if let Some(mut s) = sim.steering_mut(item) {
-                    s.maintain_pos = true;
                     s.position = Some(p);
                     s.user = user;
                 }
             }
-            SteeringAction::ToggleDocking => {
-                sim.press_docking_button(item, Some(controlled));
-            }
+            // The campaign may ask first (`view/campaign.rs`).
+            SteeringAction::ToggleDocking => self.dock = Some(item),
             SteeringAction::Keys(delta, set_user) => {
                 if let Some(mut s) = sim.steering_mut(item) {
                     let cur = s.steering_input();
@@ -2395,16 +3072,90 @@ fn has_power(sim: &Simulation, id: EntityId, k: usize) -> bool {
     net.device_of(id, k).is_none_or(|d| net.has_power(d))
 }
 
+/// The submarine a nav terminal steers: its own, or its transducers'.
+fn steered_sub(sim: &Simulation, item: EntityId) -> Option<usize> {
+    sim.steering(item)?.controlled_sub
+}
+
+/// What a ping of sonar `item` from `source` with range `range` can meet
+/// (`sonar-level-content.md` §4.1 steps 1 to 3): submarines, those in
+/// `structures` with all their walls, then the level's edges.
+fn sonar_echoes(
+    sim: &Simulation,
+    level: Option<&Arc<abyssal_world::level::Level>>,
+    structures: &HashSet<usize>,
+    item: EntityId,
+    source: [f32; 2],
+    range: f32,
+) -> Vec<SonarLine> {
+    use abyssal_sim::sim::sonar_view::EchoKind;
+    let walls = |s: &abyssal_sim::sim::sonar_view::StructureEcho| SonarLine {
+        a: s.a,
+        b: s.b,
+        line_step: 50.0,
+        z_step: 5.0,
+        strength: Some(2.0),
+        ..SonarLine::default()
+    };
+    // The room a sonar is in keeps to a noise's sector, other walls do not.
+    let in_room = sim
+        .sonar(item)
+        .is_some_and(|s| s.detect_submarine_walls && sim.item_hull_rect(item).is_some());
+    let submarines = sim
+        .structure_echoes(item, source, range, structures)
+        .into_iter()
+        .map(|s| match s.kind {
+            EchoKind::Outline => SonarLine {
+                line_step: 200.0,
+                z_step: 2.0,
+                strength: Some(1.0),
+                blur: if s.own { 500.0 } else { 0.0 },
+                ..walls(&s)
+            },
+            EchoKind::Wall => SonarLine {
+                everywhere: !in_room,
+                ..walls(&s)
+            },
+            EchoKind::Door => SonarLine {
+                echo: SonarEcho::Door,
+                everywhere: true,
+                ..walls(&s)
+            },
+        });
+    let rock = level.into_iter().flat_map(|level| {
+        let live = |i: usize| {
+            let wall = level.extra_walls.get(i)?;
+            if wall.body.is_static {
+                return None;
+            }
+            let t = sim.level_body_transform(wall.body_id?)?;
+            Some((
+                abyssal_world::level::Vec2::new(t.position[0], t.position[1]),
+                !t.enabled,
+            ))
+        };
+        let q = abyssal_world::level::Vec2::new(source[0], source[1]);
+        abyssal_world::level::sonar::sonar_lines(level, q, range, &live)
+    });
+    let rock = rock.map(|l| SonarLine {
+        a: l.a,
+        b: l.b,
+        line_step: l.line_step,
+        z_step: l.z_step,
+        echo: if l.destructible {
+            SonarEcho::Destructible
+        } else {
+            SonarEcho::Plain
+        },
+        ..SonarLine::default()
+    });
+    submarines.chain(rock).collect()
+}
+
 /// The status box values (§6.4): descent velocity and velocity (km/h) and
-/// depth (m, no level: −world y ÷ 100) of the item's sub.
+/// real-world depth (m; −world y ÷ 100 without a level) of the item's sub.
 fn sub_motion(sim: &Simulation, item: EntityId) -> (f32, f32, f32) {
-    let world = sim.world();
-    let Some(sub) = world
-        .resource::<abyssal_sim::sim::EntityIndex>()
-        .get(item)
-        .and_then(|e| world.get::<abyssal_sim::sim::SubIndex>(e))
-        .map(|s| s.0)
-    else {
+    let Some(sub) = steered_sub(sim, item) else {
         return (0.0, 0.0, -1000.0);
     };
     let v = sim.physics().submarine_velocity(sub);
@@ -2412,8 +3163,30 @@ fn sub_motion(sim: &Simulation, item: EntityId) -> (f32, f32, f32) {
         .physics()
         .submarine_world_position(sub)
         .unwrap_or([0.0; 2]);
+    let depth = sim.submarine_depth(sub).unwrap_or(-p[1] / 100.0);
     // Sim velocity is in m/s.
-    (-v.y * 3.6, v.x * 3.6, -p[1] / 100.0)
+    (-v.y * 3.6, v.x * 3.6, depth)
+}
+
+/// In docking mode the autopilot's position to maintain moves with the
+/// target submarine while the terminal's interface is open
+/// (`engine-steering.md` §11).
+fn follow_docking_target(sim: &mut Simulation, item: EntityId, k: usize, dt: f32) {
+    let holding = sim
+        .steering(item)
+        .is_some_and(|s| s.autopilot() && s.position.is_some());
+    if !holding || !has_power(sim, item, k) {
+        return;
+    }
+    let Some(target) = sim.docking_assist(item).target_sub else {
+        return;
+    };
+    let v = sim.physics().submarine_velocity(target);
+    if let Some(mut s) = sim.steering_mut(item)
+        && let Some(p) = &mut s.position
+    {
+        *p = [p[0] + v.x * 100.0 * dt, p[1] + v.y * 100.0 * dt];
+    }
 }
 
 /// The docking box state of a nav terminal (`machine-interfaces.md` §6.4,

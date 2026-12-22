@@ -5,8 +5,8 @@
 //! sounds and the music player.
 //! Rules: `docs/specs/audio.md` §3 (volumes), §4 (UI sounds), §5 (music),
 //! §6 (devices); `docs/specs/world-audio.md` §14 (game screen music: the
-//! type chosen by the caller, `default` memory, slot 1 without a level,
-//! intensity layers in slots 3–5, muting by world sounds).
+//! type and the noise loop chosen by `view/music.rs`, `default` memory,
+//! intensity layers in slots 3–5, muting by world sounds, overrides).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -50,12 +50,45 @@ pub struct SoundContent {
 }
 
 /// The game screen's music state (`world-audio.md` §14.1).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct GameMusic {
     /// Music type chosen by the in-game rules.
     pub kind: String,
     /// Intensity 0…100.
     pub intensity: f32,
+    /// Type of the biome's noise loop (§14.2), if one plays here.
+    pub noise: Option<String>,
+}
+
+/// The types and intensity ranges of the loaded clips.
+#[derive(Debug, Clone, Default)]
+pub struct MusicTypes(Vec<(String, [f32; 2])>);
+
+impl MusicTypes {
+    /// From type (lower case) and intensity range pairs.
+    pub fn new(clips: impl IntoIterator<Item = (String, [f32; 2])>) -> Self {
+        Self(clips.into_iter().collect())
+    }
+
+    /// Some clip has this type.
+    pub fn has(&self, kind: &str) -> bool {
+        self.0.iter().any(|(k, _)| k == kind)
+    }
+
+    /// Some clip of this type fits the intensity.
+    pub fn suits(&self, kind: &str, intensity: f32) -> bool {
+        self.0
+            .iter()
+            .any(|(k, r)| k == kind && (r[0]..=r[1]).contains(&intensity))
+    }
+}
+
+/// Music forced by an event of the game (§14.1), for some seconds or until
+/// it is taken back.
+#[derive(Debug, Clone, PartialEq)]
+struct Override {
+    kind: String,
+    left: Option<f32>,
 }
 
 /// Re-evaluation period of the music choice (§5.3).
@@ -99,16 +132,23 @@ struct MusicPlayer {
     previous_default: Option<usize>,
     /// A world sound mutes the music (`world-audio.md` §14.4).
     muted: bool,
+    /// Beats every other type (§14.1).
+    forced: Option<Override>,
+    /// The game screen was reached: menus play `default` (§5.2).
+    played: bool,
 }
 
 impl MusicPlayer {
-    /// The music type and intensity: the game screen's, else the menus'
-    /// (§5.2 rules 2–4; no editor or lobby exists yet, so `menu`).
+    /// The music type and intensity: a forced one, the game screen's, else
+    /// the menus' (§5.2 rules 1–4; no editor or lobby exists yet).
     fn music_type(&self) -> (String, f32) {
-        match &self.game {
-            Some(g) => (g.kind.clone(), g.intensity),
-            None => ("menu".to_owned(), 0.0),
-        }
+        let (kind, intensity) = match &self.game {
+            Some(g) => (g.kind.as_str(), g.intensity),
+            None if self.played => ("default", 0.0),
+            None => ("menu", 0.0),
+        };
+        let kind = self.forced.as_ref().map_or(kind, |f| &f.kind);
+        (kind.to_owned(), intensity)
     }
 
     /// Clips of a type whose intensity range contains `intensity`.
@@ -167,6 +207,23 @@ impl MusicPlayer {
         self.slots[slot].target = Some(pool[fastrand::usize(..pool.len())]);
     }
 
+    /// Slot 1 (`world-audio.md` §14.2): the biome's loop, kept while it
+    /// fits.
+    fn choose_noise(&mut self, intensity: f32) {
+        let suitable = self
+            .game
+            .as_ref()
+            .and_then(|g| g.noise.clone())
+            .map(|kind| self.suitable(&kind, intensity))
+            .unwrap_or_default();
+        let s = &mut self.slots[NOISE];
+        if suitable.is_empty() {
+            s.target = None;
+        } else if s.target.is_none() || !s.current.is_some_and(|c| suitable.contains(&c)) {
+            s.target = Some(suitable[fastrand::usize(..suitable.len())]);
+        }
+    }
+
     /// Slots 3–5 (`world-audio.md` §14.3): intensity layers at the current
     /// intensity (or the main track's forced one) unless it mutes them.
     fn choose_layers(&mut self, intensity: f32) {
@@ -206,8 +263,7 @@ impl MusicPlayer {
         }
         self.choose(MAIN, &kind, intensity);
         self.choose(AMBIENCE, &format!("{kind}ambience"), intensity);
-        // Slot 1 needs a level (biome noise loop, §14.2): none yet.
-        self.slots[NOISE].target = None;
+        self.choose_noise(intensity);
         self.choose_layers(intensity);
         let extra = self.slots[MAIN]
             .target
@@ -311,6 +367,12 @@ impl MusicPlayer {
 
     /// One fixed 60 Hz step (§5.3, §5.5).
     fn step(&mut self, engine: Option<&AudioEngine>) {
+        if let Some(left) = self.forced.as_mut().and_then(|f| f.left.as_mut()) {
+            *left -= STEP;
+            if *left <= 0.0 {
+                self.forced = None;
+            }
+        }
         self.timer -= STEP;
         if self.timer <= 0.0 {
             self.evaluate();
@@ -561,7 +623,46 @@ impl SoundSystem {
     /// (`world-audio.md` §14.1). A change of type is noticed at the next
     /// re-evaluation (§5.3).
     pub fn set_game_music(&mut self, game: Option<GameMusic>) {
+        self.music.played |= game.is_some();
         self.music.game = game;
+    }
+
+    /// Forces a music type for `seconds` (`None`: for good), as the end of a
+    /// round does (§14.1). Heard from the next re-evaluation on.
+    pub fn force_music(&mut self, kind: &str, seconds: Option<f32>) {
+        self.music.forced = Some(Override {
+            kind: kind.to_owned(),
+            left: seconds,
+        });
+    }
+
+    /// Ends the forced music type.
+    pub fn release_music(&mut self) {
+        self.music.forced = None;
+    }
+
+    /// The music type changed for a reason that should be heard at once:
+    /// re-evaluates on the next step (§5.3).
+    pub fn refresh_music(&mut self) {
+        self.music.timer = 0.0;
+    }
+
+    /// What the loaded clips can play.
+    pub fn music_types(&self) -> MusicTypes {
+        MusicTypes::new(
+            self.music
+                .clips
+                .iter()
+                .map(|c| (c.clip.kind.clone(), c.clip.intensity)),
+        )
+    }
+
+    /// The world is gone: its sounds end, the music plays on.
+    pub fn leave_world(&mut self) {
+        self.music.muted = false;
+        if let Some(e) = &self.engine {
+            e.fade_out_world();
+        }
     }
 
     /// Whether a playing world sound mutes the music (§14.4).
@@ -573,5 +674,79 @@ impl SoundSystem {
     pub fn set_content(&mut self, content: SoundContent) {
         self.ui = content.gui;
         self.music.set_clips(content.music, self.engine.as_ref());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clip(kind: &str, range: [f32; 2]) -> MusicEntry {
+        let clip = MusicClip {
+            identifier: format!("{kind}{}", range[0]),
+            kind: kind.to_owned(),
+            intensity: range,
+            ..MusicClip::default()
+        };
+        MusicEntry {
+            clip,
+            path: PathBuf::from(kind),
+        }
+    }
+
+    fn player() -> MusicPlayer {
+        let all = [0.0, 100.0];
+        MusicPlayer {
+            clips: vec![
+                clip("menu", all),
+                clip("default", all),
+                clip("coldcaverns", all),
+                clip("intensity", all),
+                clip("intensity", [50.0, 65.0]),
+                clip("endround", all),
+            ],
+            ..MusicPlayer::default()
+        }
+    }
+
+    fn targets(p: &mut MusicPlayer) -> [Option<usize>; 6] {
+        p.evaluate();
+        std::array::from_fn(|i| p.slots[i].target)
+    }
+
+    /// The noise loop, the layers of the current intensity, and the forced
+    /// type of the end of a round, which gives way after its time.
+    #[test]
+    fn a_round_plays_loop_layers_and_the_end() {
+        let mut p = player();
+        assert_eq!(targets(&mut p)[..2], [Some(0), None], "menu");
+        p.played = true;
+        assert_eq!(targets(&mut p)[0], Some(1), "menus after a round");
+        p.game = Some(GameMusic {
+            kind: "default".to_owned(),
+            intensity: 0.0,
+            noise: Some("coldcaverns".to_owned()),
+        });
+        assert_eq!(
+            targets(&mut p)[..5],
+            [Some(1), Some(2), None, Some(3), None]
+        );
+        if let Some(g) = &mut p.game {
+            g.intensity = 55.0;
+            g.noise = None;
+        }
+        assert_eq!(
+            targets(&mut p)[..5],
+            [Some(1), None, None, Some(3), Some(4)]
+        );
+        p.forced = Some(Override {
+            kind: "endround".to_owned(),
+            left: Some(1.0),
+        });
+        assert_eq!(targets(&mut p)[0], Some(5));
+        for _ in 0..61 {
+            p.step(None);
+        }
+        assert_eq!(targets(&mut p)[0], Some(1));
     }
 }

@@ -1346,7 +1346,7 @@ Interface, client visuals and the fix animation (2026-12-21, from this spec only
 
 Deviations and gaps of this part:
 - Broken sprites use c ÷ M (`view/items/draw.rs` `condition_percent`), not c ÷ (M ÷ m);
-  equal while `m` = 1 (no talents yet).
+  equal while `m` = 1 (they differ with the talent stat `MaxRepairConditionMultiplierMechanical`).
 - Fake broken (psychosis) is not modelled (no psychosis yet).
 - Broken-item icons: every loaded submarine counts as the character's team's (no teams or
   wrecks yet); render culling is the view rectangle.
@@ -1457,8 +1457,8 @@ Stand-ins and hooks:
   `Simulation::set_repair_stats` / `set_character_skill`); absent = every skill and stat 0,
   not a traitor. Skill gain, achievements and talents are `RepairEvent::Completed` /
   `Sabotaged` with the skills that gain (`SkillSettings.xml` values not read yet).
-- Not modelled: campaign multipliers (§1.1, §2.5 `RepairFailMultiplier`), `Quality`,
-  impacts (§5.6: instance impact properties are not loaded), network events (§10: state
+- Impacts (§5.6): `sim/item_impacts.rs` (2026-12-22), with the instance's saved properties.
+- Not modelled: campaign multipliers (§1.1, §2.5 `RepairFailMultiplier`), `Quality`, network events (§10: state
   changes are reported as `RepairEvent`s). AI (§12) is in `sim/ai`; interface and client
   visuals (§8–§9): see the section above.
 - Pump and oxygen generator draw use condition ÷ M for the repair threshold

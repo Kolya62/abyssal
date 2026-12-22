@@ -121,7 +121,8 @@ limb's and the non-limb ones, in the health's enumeration order) aggregated per 
   trunc16(heal cost adjustment of the raw price);
 - each further occurrence (another limb): S += trunc16(strength); price +=
   trunc16(heal cost adjustment of trunc(base heal cost + heal cost multiplier × strength))
-  (note: here the float strength is used, not its ceiling).
+  (note: here the float strength is used, not its ceiling). The entry then moves to the
+  **end** of the list, so the list is in the order of last occurrence (corrected 2026-12-22).
 
 Prefab data: `basehealcost` (default 0), `healcostmultiplier` (default 1).
 16-bit casts are unchecked: at a location without an outpost every adjustment yields the
@@ -312,6 +313,19 @@ trunc(200 + 40 × 2.5) = 300 → 300 mk.
   first row's number.
 - **U11** The clinic timer runs while the tab is closed (§6). Check: open the clinic with a
   pending heal for a bot, close it, let the bot die, reopen: the entry must be gone.
+
+## Implementation status (Abyssal, 2026-12-22)
+
+Implemented: the tab, crew list, treatment list, pending heals, treat all and everyone, healing,
+its refusal while a crew member fights, prices with the location's multiplier, sounds.
+
+- Rules: `crates/abyssal-world/src/services/clinic.rs`; screen:
+  `crates/abyssal-ui/src/screens/medical_clinic/`; client: `crates/abyssal/src/view/services/clinic.rs`.
+
+Whoever started the fight does not count (2026-12-22, `Simulation::is_instigator`; install test
+`a_fight_closes_the_clinic_but_not_for_the_attacked`).
+
+Not done: the heal price stats of talents (read as 0).
 
 ## Ledger notes (applied 2026-12-21)
 

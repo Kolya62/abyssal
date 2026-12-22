@@ -12,7 +12,7 @@ use abyssal_content::characters::appearance::HeadLooks;
 use abyssal_content::jobs::info::{JobChoice, NewInfo, has_specifier_tags};
 use abyssal_content::jobs::{CharacterInfo, JobPrefab, Team};
 use abyssal_core::random::{GameRng, range_i32, shuffle};
-use bevy_ecs::prelude::{Resource, World};
+use bevy_ecs::prelude::{Mut, Resource, World};
 
 use super::idcard::{IdCard, add_spawn_point_tags, cards_of, init_card};
 use super::{Crew, Info, InfoLibrary, SubAccess, SyncedRng, entity_of, game_id};
@@ -376,6 +376,39 @@ impl Simulation {
         }
     }
 
+    /// Makes a bought ID card its buyer's (`store.md` §5.7): job and access
+    /// tags of a spawn point of its job in the main submarine. Items that
+    /// are no ID cards are left alone.
+    pub fn initialize_bought_card(&mut self, card: EntityId, owner: EntityId, main_sub: usize) {
+        let world = self.world_mut();
+        let (Some(e), Some(c)) = (entity_of(world, card), entity_of(world, owner)) else {
+            return;
+        };
+        let def = world.get::<crate::sim::ItemRef>(e).and_then(|r| {
+            let library = world.get_resource::<InfoLibrary>()?;
+            library.id_cards.get(r.prefab)?.clone()
+        });
+        let Some(def) = def else { return };
+        let points: Vec<SpawnPoint> = self
+            .waypoints()
+            .iter()
+            .filter(|p| p.sub == main_sub)
+            .cloned()
+            .collect();
+        let job = self
+            .character_info(owner)
+            .and_then(|i| Some(i.job.as_ref()?.identifier().to_owned()));
+        let world = self.world_mut();
+        let chosen = world.resource_scope(|world, mut unsynced: Mut<Unsynced>| {
+            let mut synced = world.resource_mut::<SyncedRng>();
+            let own = |p: &SpawnPoint| p.job.clone();
+            select_crew_points(&points, &[job], &own, &mut unsynced.0, &mut synced.0)
+        });
+        let point = chosen.first().copied().flatten().map(|k| &points[k]);
+        world.entity_mut(e).insert(IdCard::from_element(&def));
+        init_card(world, e, c, point);
+    }
+
     /// Initialises a spawned crew member (§10.4): job items at the point
     /// unless given before, every ID card unbound from submarines, spawn
     /// point tags, start items given.
@@ -456,7 +489,7 @@ impl Simulation {
         };
         let chosen = {
             let world = self.world_mut();
-            world.resource_scope(|world, mut unsynced: bevy_ecs::prelude::Mut<Unsynced>| {
+            world.resource_scope(|world, mut unsynced: Mut<Unsynced>| {
                 let mut synced = world.resource_mut::<SyncedRng>();
                 select_crew_points(&points, &jobs, &point_job, &mut unsynced.0, &mut synced.0)
             })

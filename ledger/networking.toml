@@ -261,7 +261,7 @@ status = "todo"
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/EntitySpawner.cs"
 status = "studying"
 source = "reference"
-notes = "Single FIFO spawn/remove queue drained at the end of the map entity stage, authority only. (spec: docs/specs/game-loop.md §3.7)"
+notes = "Single FIFO spawn/remove queue drained at the end of the map entity stage, authority only. (spec: docs/specs/game-loop.md §3.7) Abyssal 2026-12-22: spawn into a full inventory drops the item where its owner is (sim/weapons/spawn.rs)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/FileTransfer/FileTransfer.cs"

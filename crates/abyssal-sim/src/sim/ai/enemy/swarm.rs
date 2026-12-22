@@ -44,21 +44,23 @@ pub fn steering(
         }
     }
     let mut out = Vec2::ZERO;
+    // Matches original behaviour: the push is the distance itself, the pull
+    // a tenth of the excess, both in metres.
     if let Some((p, d)) = closest
         && d < min_dist
     {
-        let mut v = Vec2::new(own[0] - p[0], own[1] - p[1]);
-        if v.length_squared() <= 0.0 {
-            v = Vec2::new(1.0, 0.0);
-        }
-        v.normalize();
-        out += v;
+        let v = Vec2::new((own[0] - p[0]) * 0.01, (own[1] - p[1]) * 0.01);
+        out += if v.length_squared() < 0.0001 {
+            Vec2::new(-1.0, 0.0)
+        } else {
+            v
+        };
     } else {
         let dc = (centre[0] - own[0]).hypot(centre[1] - own[1]);
         if dc > max_dist {
             let mut v = Vec2::new(centre[0] - own[0], centre[1] - own[1]);
             v.normalize();
-            out += ((dc - max_dist) / 10.0) * v;
+            out += ((dc - max_dist) * 0.01 / 10.0) * v;
         }
     }
     if cohesion > 0.0 {

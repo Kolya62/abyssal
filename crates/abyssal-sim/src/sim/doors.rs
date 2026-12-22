@@ -10,16 +10,17 @@
 //! Broken doors (§7.1–§7.3) follow the item condition: at 0 the body turns
 //! into a sensor and the gap opens; repaired above 50 % they close again.
 //!
-//! Not yet: pushing characters out of the doorway (§9), the other-submarine
-//! check (§10), interaction and `activate_out` (§5.3), jamming (§6.3).
+//! What stands in the doorway (§9, §10): [`super::door_push`].
 
 use abyssal_content::prefabs::MapPrefabs;
 use abyssal_xml::{Element, values};
 use bevy_ecs::prelude::{Component, Entity, World};
+use bevy_ecs::world::EntityRef;
 
+use super::interaction::{InteractionEvent, emit};
 use super::signals::Signal;
 use super::water::GapState;
-use super::{EntityIndex, GameId, Physics};
+use super::{DoorSnapshot, EntityIndex, GameId, Physics};
 use crate::entities::{EntityKind, Item, MapEntity};
 
 /// One tick in seconds (`f32` view of [`super::STEP`]).
@@ -30,6 +31,7 @@ const DEFAULT_SPEED: f32 = 3.0;
 const DEFAULT_TOGGLE_COOLDOWN: f32 = 1.0;
 const STUCK_REDUCTION_ON_OPEN: f32 = 30.0;
 const WELDED_AT: f32 = 99.0;
+const WINDOW_MARGIN: f32 = 10.0;
 
 /// State of a door item (doors.md §2).
 #[derive(Component, Debug, Clone, PartialEq)]
@@ -66,14 +68,38 @@ pub struct DoorState {
     /// The character that last toggled the door (§5.4; `None` = a circuit
     /// or nobody).
     pub last_user: Option<Entity>,
+    /// Width and height of the leaf sprite (px, scaled).
+    pub leaf: [f32; 2],
+    /// Seconds since the door was last seen broken.
+    pub since_broken: f32,
+    /// `BotsShouldKeepOpen`: bots leave it open behind them (§6 of
+    /// `ai-pathfinding.md`; their closing rule asks for it).
+    pub bots_keep_open: bool,
+    /// Window (x, y, w, h from the top left corner; unscaled), if any.
+    pub window: Option<[f32; 4]>,
+    /// Until the next sound of a pushed limb (s).
+    pub damage_sound_cooldown: f32,
     /// Body state last applied to the physics scene.
     body_enabled: bool,
 }
 
 impl DoorState {
+    /// A point (px, in the space of the door's rectangle: left, top, width)
+    /// lies on the window (doors.md §11). Hatches never let anybody look
+    /// through (quirk).
+    pub fn on_window(&self, left_top: [f32; 2], width: f32, p: [f32; 2]) -> bool {
+        self.window.filter(|_| !self.horizontal).is_some_and(|w| {
+            // Matches original behaviour: the window is not scaled.
+            let y = left_top[1] + w[1];
+            (y..=y + w[3]).contains(&p[1])
+                && (left_top[0] - WINDOW_MARGIN..=left_top[0] + width + WINDOW_MARGIN)
+                    .contains(&p[0])
+        })
+    }
+
     /// State after loading (§3, §17): prefab values, then the saved element's
     /// attributes in file order through the property setters.
-    pub fn from_record(item: &Item, prefabs: &MapPrefabs) -> Option<Self> {
+    pub fn from_record(item: &Item, scale: f32, prefabs: &MapPrefabs) -> Option<Self> {
         let prefab = prefabs.items.get(item.prefab)?;
         let door = prefab.door.as_ref()?;
         let prefab_element = prefab.components.get(door.component).map(|c| &c.element);
@@ -98,6 +124,15 @@ impl DoorState {
             condition: item.condition,
             gap: None,
             last_user: None,
+            leaf: door.sprite.as_ref().map_or([0.0; 2], |s| {
+                [0, 1].map(|k| s.source[k + 2] * s.size[k] * scale)
+            }),
+            since_broken: f32::INFINITY,
+            bots_keep_open: prefab_element
+                .and_then(|e| e.attr("botsshouldkeepopen"))
+                .is_some_and(|v| values::parse_bool(v.trim()).unwrap_or(false)),
+            window: door.window.filter(|w| *w != [0.0; 4]),
+            damage_sound_cooldown: 0.0,
             body_enabled: true,
         };
         if let Some(Some(saved)) = item.components.get(door.component) {
@@ -119,6 +154,10 @@ impl DoorState {
                         if let Some(v) = number() {
                             state.set_stuck(v);
                         }
+                    }
+                    "botsshouldkeepopen" => {
+                        state.bots_keep_open =
+                            values::parse_bool(value).unwrap_or(state.bots_keep_open);
                     }
                     "isstuck" => {
                         if let Ok(v) = values::parse_bool(value) {
@@ -210,6 +249,29 @@ impl DoorState {
     }
 }
 
+/// What the client draws of one door.
+pub(super) fn snapshot(item: EntityRef<'_>) -> Option<DoorSnapshot> {
+    let d = item.get::<DoorState>()?;
+    let condition = item.get::<super::ItemCondition>()?;
+    let threshold = item
+        .get::<super::repair::ItemRepair>()
+        .and_then(|r| {
+            let of = r.units.iter().map(|u| u.def.repair_threshold);
+            of.reduce(f32::min)
+        })
+        .map_or(condition.max, |t| t / 100.0 * condition.max);
+    Some(DoorSnapshot {
+        id: item.get::<GameId>()?.0,
+        amount: d.amount,
+        open: d.open,
+        broken: d.broken,
+        horizontal: d.horizontal,
+        stuck: d.stuck,
+        condition: condition.ratio(),
+        health: condition.value / threshold,
+    })
+}
+
 /// Finds each door's linked gap: the first gap in the item's links (§3.4).
 pub fn link_doors(world: &mut World, entities: &[(Entity, &MapEntity)]) {
     let links: Vec<(Entity, Option<Entity>)> = {
@@ -253,7 +315,7 @@ pub(crate) fn update_door(world: &mut World, e: Entity) -> Option<bool> {
     let repair_multiplier = world
         .get::<super::repair::Durability>(e)
         .map_or(1.0, |d| d.repair_multiplier);
-    let (gap, amount, body) = {
+    let (gap, amount, body, closing) = {
         let mut door = world.get_mut::<DoorState>(e)?;
         // The item condition is authoritative (`game-loop.md` §3.4).
         if let Some(c) = condition {
@@ -271,7 +333,10 @@ pub(crate) fn update_door(world: &mut World, e: Entity) -> Option<bool> {
             return None;
         }
         door.cooldown_timer -= dt;
+        door.damage_sound_cooldown -= dt;
+        door.since_broken += dt;
         if door.broken {
+            door.since_broken = 0.0;
             // §7.3: repaired above 50 % (strictly) clears the flag and
             // enables the body; the update stops for this tick.
             if door.condition * repair_multiplier.max(1.0) > 50.0 {
@@ -281,6 +346,7 @@ pub(crate) fn update_door(world: &mut World, e: Entity) -> Option<bool> {
                     .resource_mut::<Physics>()
                     .0
                     .set_door_physics(id, enabled, false, enabled);
+                super::door_push::push_characters(world, e);
             }
             return None;
         }
@@ -298,7 +364,7 @@ pub(crate) fn update_door(world: &mut World, e: Entity) -> Option<bool> {
                 body = Some(enabled);
             }
         }
-        (door.gap, door.amount, body)
+        (door.gap, door.amount, body, closing)
     };
     if let Some(g) = gap
         && let Some(mut gap) = world.get_mut::<GapState>(g)
@@ -313,6 +379,9 @@ pub(crate) fn update_door(world: &mut World, e: Entity) -> Option<bool> {
         if !enabled && world.get::<DoorState>(e).is_some_and(|d| d.horizontal) {
             refresh_floors_above(world, e);
         }
+    }
+    if closing {
+        super::door_push::while_closing(world, e);
     }
     world.get::<DoorState>(e).map(|d| d.open)
 }
@@ -389,19 +458,37 @@ pub(crate) fn door_signal(world: &mut World, e: Entity, name: &str, signal: &Sig
                 return;
             }
             if door.cooldown_timer > 0.0 && signal.sender != door.last_user {
-                // Failure (§5.4): no state change.
+                // Failure (§5.4): no state change, the door rattles.
+                let character = signal.sender;
+                emit(world, InteractionEvent::DoorFailed { item: e, character });
                 return;
             }
             door.cooldown_timer = door.toggle_cooldown;
             door.last_user = signal.sender;
             let target = !door.open;
-            door.set_state(target);
+            move_door(world, e, target);
         }
-        "set_state" => {
-            door.set_state(signal.is_true());
-        }
+        "set_state" => move_door(world, e, signal.is_true()),
         _ => {}
     }
+}
+
+/// Set state (§5.1): a door that changes ends the crowbar work on it and
+/// reports the change.
+fn move_door(world: &mut World, e: Entity, open: bool) {
+    if !world
+        .get_mut::<DoorState>(e)
+        .is_some_and(|mut d| d.set_state(open))
+    {
+        return;
+    }
+    super::interaction::picking::cancel_item(world, e);
+    let changed = InteractionEvent::DoorToggled {
+        item: e,
+        open,
+        forced: false,
+    };
+    emit(world, changed);
 }
 
 #[cfg(test)]
@@ -425,6 +512,11 @@ mod tests {
             condition: 100.0,
             gap: None,
             last_user: None,
+            leaf: [24.0, 136.0],
+            since_broken: f32::INFINITY,
+            bots_keep_open: false,
+            window: None,
+            damage_sound_cooldown: 0.0,
             body_enabled: true,
         }
     }

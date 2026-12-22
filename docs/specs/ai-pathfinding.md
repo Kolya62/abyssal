@@ -1200,6 +1200,10 @@ None.
 
 ## Implementation status (2026-12-21)
 
+**Submarine path finder (2026-12-22)**: §3.1's second kind of graph (nodes without a sub, nodes
+outside the hulls of static subs) is `sim/machines/autopilot.rs` `submarine_graph`, derived from
+the shared graph on first use; the autopilot and the sonar's marker distances search it.
+
 **Door access (2026-12-22, user report: bots walked into ID-card doors at outposts and kept
 pressing them):** §7.3 is now as written: the door check asks for access **with the button
 filter first** and only then presses (before, Abyssal pressed and asked for access only when the
@@ -1217,11 +1221,27 @@ order; it only breaks ties, §3.1): sub-less nodes at their world position, outp
 in the outpost's frame, links to ruin/outpost entrance waypoints, and the obstructed
 connections of `level-generation.md` §21.5 (§2.8). `Graph::build` indexes ids with a map.
 So bots that are outside already path along tunnels and into outposts through these nodes;
-inside, the go-to's node filter keeps them on hull nodes unless they may go outside. Not
-yet: the §8.2 obstacle check and its "use level waypoints" node filter, §8.3 entering
-through holes, the blocked cave nodes of §3.3, docking obstruction, the outdoor steering
-avoidance (§6.4) — so a bot outside may pick level nodes where the original would use the
-sub's outdoor ring.
+inside, the go-to's node filter keeps them on hull nodes unless they may go outside.
+
+**Parity audit S2 (2026-12-22**, `docs/audits/2026-12-22-parity-submarine.md` D1 and §10**)**:
+`sim/ai/docking.rs` (§2.8 door link and obstruction by a docked submarine, also copied into the
+submarine path finder), `sim/ai/rays.rs` (§6.4 avoidance and the visibility rays),
+`sim/ai/outside.rs` (§8.2 obstacle check, choice of the steering outside, level-node filter),
+`sim/ai/objectives/swim.rs` (§8.3 entering through a hole, scooters), `sim/ai/graph.rs` (§2.2
+open floor gaps and stairs, §3.3 cave nodes), `sim/ai/nav.rs` (§4.8 button side, visibility and
+motion sensors, breakable doors, air rules; §7.1 skip-ahead and hidden old path; §7.2 stairs;
+§7.3 closing rules; §7.6 next room). Tests: `docking_links_the_waypoints_of_the_hatches`
+(`tests/docking.rs`), `a_bot_outside_comes_back_in`, `a_door_is_not_closed_on_a_friend`,
+`an_open_floor_gap_closes_its_waypoint`, `a_button_on_the_far_side_opens_no_way`,
+`bots_are_not_caught_in_their_doors` (with the push of closing doors, `doors.md` §9;
+`tests/outpost_npcs.rs`), `a_monster_swims_round_a_rock`
+(`tests/enemy_ai.rs`), `stairs_are_left_at_the_right_end` (`sim/ai/tests.rs`).
+Approximations: a cave node counts as inside a wall when its point lies in a solid level body
+(the original asks the cells); the hulls of outdoor nodes are refreshed when submarines dock or
+undock, because docking makes and removes hulls. Quirks kept: the two rays of §6.4 compare their
+sides with different directions, and its last seek direction is cleared only at the end of the
+step; the "ruins only" exception of the hole search is always true, so holes are looked for only
+without a valid path.
 
 Code: `sim/ai/graph.rs` (graph from the `.sub`: path nodes, hulls, stairs probe,
 `ladders`/`gap` links remapped by the loader, door of the gap), `sim/ai/pathfinder.rs`
@@ -1240,9 +1260,5 @@ the current speed, clamp to the temporary limit, × speed multiplier) after the 
 accumulator clamp; a length clamp to the speed alone is wrong for steering shorter than 1
 or between 1 and the speed (§6.2, §7.5 step 4).
 
-Not yet: obstacle avoidance ray casts (§6.4), obstructed connections and docking
-(§2.8), blocked cave nodes (§3.3), floor-gap traversability (§2.2), the swimming
-skip-ahead (§7.1 step 3.1), bots outside (§8), the button side and motion-sensor
-rules of the door access penalty (§4.8 uses the access without the button filter),
-level waypoints. The indoor wander's wall rays are done (2026-12-21: bodies remembered
+The indoor wander's wall rays are done (2026-12-21: bodies remembered
 every 1 s, distances measured every update).

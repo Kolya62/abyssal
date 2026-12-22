@@ -5,7 +5,7 @@ items (`<Fabricate>`, `<Deconstruct>`), the `Fabricator` and `Deconstructor` ite
 components (state, ingredients, timing, power, outputs, saving, network), the vanilla
 devices built on them (fabricator, medical fabricator, deconstructor, research station,
 vending machine, Home & Harbor workstations) and the code-built contents of their two
-interfaces. Talents and recipe unlocks are phase 5: they appear here only as hooks
+interfaces. Talents and recipe unlocks are in `talents/`: they appear here only as hooks
 (§10).
 
 Written in our own words; no code copied. "Derived" = follows from reading the
@@ -838,8 +838,11 @@ while powered and active. Broken → not updated (no progress, stays active).
 
 ### 4.12 Save and network
 
-Nothing beyond the generic saveable properties is saved (progress and activity are lost
-on reload; the input keeps its items).
+Nothing beyond the generic saveable properties is saved. `IsActive` of powered components is one
+of them: a deconstructor that was running runs again after loading, without a user and with its
+input unlocked, and starts the item from the beginning, because the progress is not saved. The
+input keeps its items; `unidentifiedbiologicalmaterial` in it goes at the first update, because
+nobody is in the machine any more (§4.9).
 
 - **Client → server**: requested active state (bool). Server: always answers with an
   event; with access → activate (§4.3) with the client's character.
@@ -1164,7 +1167,8 @@ Rebuilt when the input's contents change: for each input item: a prefab with
 `chooserandom` adds a "?" entry (once); otherwise each output valid for this
 deconstructor whose condition window contains the item's fraction adds `amount` to its
 identifier's count. Existing entries no longer present are removed; new ones are
-created: frame 0.1×1 with the prefab's tooltip, icon (square, smallest basis, centred,
+created: frame 0.1×1 with the prefab's tooltip (its name in `TextColorBright`, below it the
+description), icon (square, smallest basis, centred,
 inventory icon or sprite with its colour) and a count text (0.5×0.5 bottom-right, normal
 font, shadow, white) showing `campaignstore.quantity` with `[amount]`; the "?" entry is a
 `GUIFrameListBox` square with "?" in the large font and tooltip
@@ -1197,7 +1201,7 @@ container window without `allowuioverlap`: the linked window moves to offset
 
 ## 10. Hooks to other systems
 
-- **Talents (phase 5)**: ability effects `OnItemFabricatedIngredients` (e.g. remove a
+- **Talents** (`talents/`; implemented 2026-12-22): ability effects `OnItemFabricatedIngredients` (e.g. remove a
   random ingredient), `OnItemFabricatedAmount`, `OnAllyItemFabricatedAmount`,
   `OnItemFabricationSkillGain`, `OnItemDeconstructed`, `OnItemDeconstructedByAlly`,
   `OnItemDeconstructedMaterial`, `OnItemDeconstructedInventory`,
@@ -1216,7 +1220,7 @@ container window without `allowuioverlap`: the linked window moves to offset
   recipes and the deconstruct button, inventory highlight.
 - **AI**: deconstruct objectives (put items in, activate), order `deconstructthis`
   (`inventory-hud.md` §5.6).
-- **Genetic material**: combine/refine and the deconstructor texts (genetic spec).
+- **Genetic material**: combine/refine and the deconstructor texts (`genetics.md`).
 - **Server log, analytics, hints**: text only; Abyssal keeps the server log lines.
 
 ---
@@ -1446,6 +1450,13 @@ load order, which matches some run of the original.)
 
 ## Implementation status (Abyssal)
 
+Saves (§3.16, §4.12) and people in a deconstructor (§4.9), 2026-12-22: `fabricators::resume`,
+`sim/occupant.rs` (the linked item, its picture, time and effects; the 0.1 s before the end run in
+`occupant::update`), tests `tests/saved_state.rs`, `tests/occupants.rs`, `abyssal-world/tests/occupant_install.rs`.
+The time in outposts (§2.1) is used now. Difference: for the
+0.1 s between the end of the item and the end of the person the original keeps them in the machine
+and may make the item once more; Abyssal lets go of them. Nothing of it remains either way.
+
 Code:
 - Content (`crates/abyssal-content/src/prefabs/recipes.rs`): `<Fabricate>` recipes (§1.1–§1.5:
   defaults, `count` alias, merge-and-append of repeated requirements, identifier-before-tag
@@ -1525,7 +1536,15 @@ Code changes required by this revision:
   holds two items of different condition and slot 1 has room for one → the
   lower-condition one moves.
 
-Not yet: the research station's genetic hooks, characters inside the deconstructor
+The research station (2026-12-22): genes are mixed as `genetics.md` §3 says, pairs whose other item
+is missing or already used up make nothing, and the panel shows the button and info texts of §9.4.
+The simultaneous mode of §4.5 works on every input at once, without the 1 s rule.
+
+Combining into the output slot (2026-12-22, `combine_into_output`: spawned outputs and a person's
+belongings); `timeinoutposts` and the `OnDeconstructing`/`OnDeconstructed` effects were there already.
+Tests `half_used_outputs_are_combined`, `outposts_take_things_apart_slower`.
+
+Not yet: characters inside the deconstructor
 (`LinkedControllerCharacterComponent`), `movetoslot`, the side-by-side linked window
 placement (§9.4 select), fabricator save/resume, network bodies, the 1 s linked-inventory
 ingredient highlight of §8.5 step 2 (the output highlight and refused-start flash exist),

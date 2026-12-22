@@ -241,7 +241,7 @@ pub(super) struct Look {
 }
 
 impl Look {
-    fn from_choice(art: &CrewArt, choice: HeadChoice) -> Self {
+    pub(super) fn from_choice(art: &CrewArt, choice: HeadChoice) -> Self {
         let head = InfoHead::new(&art.looks, choice);
         Self {
             preset: choice.preset,
@@ -1084,7 +1084,7 @@ impl CrewPage {
 
 /// A typed name as the member's name (§6.3): trimmed, line breaks → spaces,
 /// at most 32 characters, control characters → `?`.
-pub(super) fn sanitize_name(text: &str) -> String {
+pub(crate) fn sanitize_name(text: &str) -> String {
     text.trim()
         .replace("\r\n", " ")
         .replace(['\n', '\r'], " ")

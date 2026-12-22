@@ -1148,6 +1148,23 @@ impl StoreScreen {
         self.ui.update(0.0);
     }
 
+    /// Texts of the rows that are wider than their place (`AGENTS.md` §5):
+    /// the layout tests expect none.
+    pub fn layout_problems(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for r in &self.built.row_parts {
+            let texts = r.texts.iter().flatten().chain([&r.price]);
+            for &id in texts.chain(r.old_price.as_ref()) {
+                let (w, rect) = (self.ui.text_width(id), self.ui.rect(id));
+                let frame = self.ui.rect(r.frame);
+                if w > rect.w as f32 + 1.0 || rect.x < frame.x || rect.right() > frame.right() {
+                    out.push(format!("{w} px of text in {rect:?} of {frame:?}"));
+                }
+            }
+        }
+        out
+    }
+
     fn row_height(&self) -> i32 {
         (ROW_HEIGHT * self.ui.scale().y_scale) as i32
     }

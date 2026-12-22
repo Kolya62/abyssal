@@ -11,16 +11,22 @@
 
 use std::sync::Arc;
 
+use abyssal_content::jobs::Team;
 use abyssal_content::orders::OrderPrefab;
 use bevy_ecs::prelude::Entity;
 
 use super::objective::{self, Cx, Kind, Objective, Tag};
+use super::objectives::escape::Escape;
 use super::objectives::get_item::GetItem;
+use super::objectives::go_back::GoBack;
 use super::objectives::goto::{GoTo, GoToTarget};
 use super::objectives::idle::Idle;
+use super::objectives::loading::Task;
 use super::objectives::loops::{LoopKind, LoopObj};
 use super::objectives::operate::Operate;
+use super::objectives::prepare::{Prepare, Wish};
 use super::objectives::safety::FindSafety;
+use super::objectives::watch::InspectNoises;
 use crate::sim::crew::{Order, OrderTarget};
 
 // Matches original behaviour: the priority scale (ai-human.md §11.2).
@@ -214,6 +220,7 @@ impl Manager {
         });
         self.objectives.clear();
         self.failed = false;
+        cx.brain.objectives_failed = false;
         let uid = cx.uid();
         self.add(Objective::new(
             uid,
@@ -247,17 +254,20 @@ impl Manager {
             .get_resource::<crate::sim::crew::CrewState>()
             .map(|c| c.prefabs.clone());
         let mut count = 2;
+        let (at_outpost, off_duty) = outpost_duty(cx);
         if let (Some(job), Some(prefabs)) = (job, prefabs) {
             for a in &job.autonomous_objectives {
-                // Not an outpost level: "ignore at non-outpost" entries
-                // (refuelitems) are skipped.
-                if a.ignore_at_non_outpost {
+                // Outpost-only work (refuelling, hunting thieves).
+                if a.ignore_at_non_outpost && !at_outpost {
                     continue;
                 }
                 let Some(prefab) = prefabs.get(&a.identifier) else {
                     tracing::error!("autonomous objective: unknown order \"{}\"", a.identifier);
                     continue;
                 };
+                if off_duty && (a.ignore_at_outpost || prefab.ignore_at_outpost) {
+                    continue;
+                }
                 let mut order = Order::new(prefab.clone());
                 order.option = a.option.clone();
                 order.giver = Some(cx.id());
@@ -314,7 +324,8 @@ impl Manager {
             self.add(o);
         }
         if self.wait > 0.0 {
-            self.wait -= dt;
+            // Orders, flight and fights end the pause at once.
+            self.set_wait(self.wait - dt, cx);
             return;
         }
         let mut i = 0;
@@ -339,6 +350,7 @@ impl Manager {
             objective::update(o, cx, c, false);
             i += 1;
         }
+        cx.brain.objectives_failed = self.failed;
         self.select(cx);
     }
 
@@ -367,7 +379,7 @@ impl Manager {
     }
 
     /// Selects the current objective (§11.7).
-    pub fn select(&mut self, _cx: &mut Cx<'_>) {
+    pub fn select(&mut self, cx: &mut Cx<'_>) {
         let first = self.objectives.first().map(|o| (o.uid, o.priority));
         let order = self.current_order_objective().map(|o| (o.uid, o.priority));
         let new = match (order, first) {
@@ -380,10 +392,7 @@ impl Manager {
             return;
         }
         if let Some(old) = self.current_mut() {
-            old.devotion = 0.0;
-            if let Kind::Idle(i) = &mut old.kind {
-                i.deselected();
-            }
+            objective::deselect(old, cx);
         }
         self.current = new;
         if let Some(c) = self.current_mut() {
@@ -405,6 +414,23 @@ impl Manager {
         if let Some(c) = self.current_mut() {
             objective::try_complete(c, cx);
         }
+        // Searching for something: stroll meanwhile.
+        if std::mem::take(&mut cx.brain.wander)
+            && let Some(o) = self
+                .objectives
+                .iter_mut()
+                .find(|o| matches!(o.kind, Kind::Idle(_)))
+        {
+            objective::take_kind(o, |k, _| {
+                if let Kind::Idle(i) = k {
+                    i.wander(cx);
+                }
+            });
+        }
+        if std::mem::take(&mut cx.brain.recreate) {
+            self.create_autonomous(cx);
+            self.sort(cx);
+        }
     }
 
     /// The wait timer setter (§11.8): kept only when waiting is allowed.
@@ -423,8 +449,21 @@ impl Manager {
                 .body
                 .hull
                 .and_then(|h| cx.world.get::<crate::sim::water::HullState>(h))
-                .is_some_and(|h| h.is_wet_room);
+                .is_some_and(crate::sim::water::HullState::is_passage);
         self.wait = if allowed { value } else { 0.0 };
+    }
+
+    /// An idle bot stands still for a while (`ai-objectives.md` §13.6);
+    /// false when it has something to do.
+    pub fn stand_and_watch(&mut self, seconds: f32) -> bool {
+        let Some(c) = self.current_mut() else {
+            return false;
+        };
+        let Kind::Idle(i) = &mut c.kind else {
+            return false;
+        };
+        i.stand_and_watch(seconds);
+        true
     }
 
     /// Controller reset (single player: the player leaves the character):
@@ -496,7 +535,6 @@ impl Manager {
                 }
                 None => {
                     tracing::warn!("order {}: no objective", order.identifier());
-                    reply = Some("DialogNegative");
                 }
             }
         }
@@ -504,15 +542,15 @@ impl Manager {
             self.create_autonomous(cx);
         }
         self.sort(cx);
-        reply
+        reply.filter(|_| cx.on_player_team())
     }
 
-    /// Orders whose objective was abandoned dismiss themselves (§11.9
-    /// self-dismissal); returns them.
+    /// Orders whose objective was abandoned, or is over for good, dismiss
+    /// themselves (§11.9 self-dismissal); returns them.
     pub fn take_abandoned_orders(&mut self) -> Vec<Order> {
         let mut out = Vec::new();
         self.orders.retain(|(o, obj)| {
-            let gone = obj.abandon || (obj.completed && !matches!(obj.kind, Kind::GoTo(_)));
+            let gone = obj.abandon || (obj.completed && obj.dismiss_when_done);
             if gone {
                 out.push(o.clone());
             }
@@ -546,10 +584,14 @@ fn autonomous_target(cx: &mut Cx<'_>, prefab: &OrderPrefab) -> Option<Entity> {
 pub fn matching_items(cx: &Cx<'_>, prefab: &OrderPrefab) -> Vec<Entity> {
     let items = cx.world.resource::<crate::sim::EntityOrder>().items.clone();
     let world = &*cx.world;
+    let team = crate::sim::info::team_of(world, cx.me());
     items
         .into_iter()
         .filter(|&i| {
-            if world.get::<crate::sim::SubIndex>(i).map(|s| s.0) != cx.body.sub {
+            let sub = world.get::<crate::sim::SubIndex>(i).map(|s| s.0);
+            if !super::conduct::subs_connected(world, cx.body.sub, sub)
+                || sub.is_none_or(|s| super::conduct::sub_team(world, s) != team)
+            {
                 return false;
             }
             let ty = prefab
@@ -563,6 +605,15 @@ pub fn matching_items(cx: &Cx<'_>, prefab: &OrderPrefab) -> Vec<Entity> {
                 }
                 Some("steering") => world.get::<crate::sim::SteeringState>(i).is_some(),
                 Some("pump") => world.get::<crate::sim::PumpState>(i).is_some(),
+                Some("turret") => {
+                    super::objectives::operate::is_turret(world, i)
+                        && super::objectives::operate::find_controller(
+                            world,
+                            i,
+                            &prefab.controller_tags,
+                        )
+                        .is_some_and(|c| super::nav::interactable(world, cx.me(), c))
+                }
                 Some(_) => false,
             };
             let tags_ok = prefab.target_items.is_empty()
@@ -588,6 +639,22 @@ pub fn order_objective(cx: &mut Cx<'_>, order: &Order, modifier: f32) -> Option<
                 .and_then(|g| super::items::entity_of(cx.world, g))?;
             let ce = cx.rand(80.0, 100.0);
             let mut g = GoTo::new(GoToTarget::Entity(giver), ce);
+            // Followers spread out (`ai-human.md` §15.1).
+            let team = crate::sim::info::team_of(cx.world, cx.me());
+            let followers = cx
+                .others
+                .iter()
+                .filter(|s| {
+                    s.follows == Some(giver)
+                        && !s.controlled
+                        && crate::sim::info::team_of(cx.world, s.e) == team
+                })
+                .count();
+            g.close_mult = (1.0 + followers as f32 * cx.rand(0.8, 1.0)).min(4.0);
+            g.extra_swimming = 100.0;
+            g.extra_outside = 100.0;
+            g.ignore_if_dead = true;
+            g.mimic = matches!(team, Team::Team1 | Team::Team2);
             g.repeat = true;
             g.follow = true;
             g.allow_outside = true;
@@ -618,8 +685,81 @@ pub fn order_objective(cx: &mut Cx<'_>, order: &Order, modifier: f32) -> Option<
             })))
         }
         "extinguishfires" => Kind::Loop(Box::new(LoopObj::new(LoopKind::Extinguish))),
+        "rescue" => Kind::Loop(Box::new(LoopObj::new(LoopKind::Rescue))),
+        "chargebatteries" => Kind::Loop(Box::new(LoopObj::new(LoopKind::ChargeBatteries {
+            stop: !order.option.eq_ignore_ascii_case("charge"),
+        }))),
+        "setchargepct" => {
+            let battery =
+                target.filter(|&t| super::objectives::operate::battery(cx.world, t).is_some())?;
+            let mut op = Operate::new(battery, &order.option);
+            op.override_control = true;
+            Kind::Operate(Box::new(op))
+        }
+        "cleanupitems" => {
+            // A container's contents, else the item itself.
+            let first = target
+                .map(|t| {
+                    if super::items::has_tag(cx.world, t, "allowcleanup")
+                        && !super::items::in_container(cx.world, t)
+                    {
+                        super::items::contained(cx.world, t)
+                    } else {
+                        vec![t]
+                    }
+                })
+                .unwrap_or_default();
+            Kind::Loop(Box::new(LoopObj::new(LoopKind::Cleanup { first })))
+        }
+        "loaditems" | "refuelitems" => {
+            let task = Task::new(targets_for(&order.prefab, &order.option), &order.option);
+            let only = target.filter(|&t| cx.world.get::<crate::sim::ItemRef>(t).is_some());
+            if task.containers.is_empty() && only.is_none() {
+                return None;
+            }
+            Kind::Loop(Box::new(LoopObj::new(LoopKind::Load { task, only })))
+        }
+        "deconstructitems" => Kind::Loop(Box::new(LoopObj::new(LoopKind::Deconstruct {
+            checked: false,
+        }))),
+        "gardening" => {
+            match target.filter(|&t| cx.world.get::<crate::sim::gardening::Planter>(t).is_some()) {
+                Some(p) if super::nav::interactable(cx.world, cx.me(), p) => {
+                    super::objectives::gardening::Tend::kind(p, true)
+                }
+                Some(_) => return None,
+                None => Kind::Loop(Box::new(LoopObj::new(LoopKind::Gardening))),
+            }
+        }
+        "findthieves" => Kind::Loop(Box::new(LoopObj::new(LoopKind::FindThieves { look: 0.0 }))),
+        "inspectnoises" => {
+            let delay = cx.rand(0.0, 1.0);
+            Kind::Noises(Box::new(InspectNoises::new(delay)))
+        }
+        "exploreoutside" => Kind::Trip(Box::default()),
+        id @ ("prepareforexpedition" | "prepareforboarding") => {
+            Kind::Prepare(Box::new(Prepare::new(Wish::Set {
+                required: order.prefab.require_items.clone(),
+                wanted: targets_for(&order.prefab, &order.option),
+                stay_ready: id == "prepareforexpedition",
+            })))
+        }
+        "findweapon" => {
+            let pointed =
+                target.filter(|&t| super::objectives::stowing::can_be_picked(cx.world, t));
+            let wish = match pointed {
+                Some(i) => Wish::Item(i),
+                None if order.prefab.require_items.is_empty() => {
+                    Wish::Weapon(targets_for(&order.prefab, &order.option))
+                }
+                None => Wish::Weapon(order.prefab.require_items.clone()),
+            };
+            Kind::Prepare(Box::new(Prepare::new(wish)))
+        }
         "fightintruders" | "assaultenemy" => {
-            Kind::Loop(Box::new(LoopObj::new(LoopKind::FightIntruders)))
+            Kind::Loop(Box::new(LoopObj::new(LoopKind::FightIntruders {
+                anywhere: order.identifier() == "assaultenemy",
+            })))
         }
         "pumpwater" => match target.filter(|&t| cx.world.get::<crate::sim::PumpState>(t).is_some())
         {
@@ -637,19 +777,36 @@ pub fn order_objective(cx: &mut Cx<'_>, order: &Order, modifier: f32) -> Option<
         },
         "steer" | "operatereactor" => {
             let item = target?;
+            if order.identifier() == "steer" {
+                // `engine-steering.md` §12: whatever the option.
+                crate::sim::machines::devices::hold_own_sub(cx.world, item);
+            }
             if !super::nav::interactable(cx.world, cx.me(), item) {
                 return None;
             }
             let mut op = Operate::new(item, &order.option);
             op.repeat = true;
             op.override_control = order.giver.is_some_and(|g| Some(g) != Some(cx.id()));
-            if order.identifier() == "steer"
-                && op.override_control
-                && let Some(mut s) = cx.world.get_mut::<crate::sim::SteeringState>(item)
-            {
-                s.maintain_pos = true;
-            }
             Kind::Operate(Box::new(op))
+        }
+        "operateweapons" => {
+            let turret = target.filter(|&t| super::objectives::operate::is_turret(cx.world, t))?;
+            if !super::nav::interactable(cx.world, cx.me(), turret) {
+                return None;
+            }
+            let mut op =
+                super::objectives::gunnery::man(cx, turret, &order.prefab.controller_tags)?;
+            op.option.clone_from(&order.option);
+            op.override_control = order.giver.is_some_and(|g| Some(g) != Some(cx.id()));
+            Kind::Operate(Box::new(op))
+        }
+        "escapehandcuffs" => Kind::Escape(Box::new(Escape::new(true, false))),
+        "return" => {
+            let giver = order
+                .giver
+                .and_then(|g| super::items::entity_of(cx.world, g))
+                .unwrap_or(cx.me());
+            Kind::Return(Box::new(GoBack::new(cx, giver, None, None)))
         }
         "getitem" => {
             let item = target?;
@@ -661,7 +818,25 @@ pub fn order_objective(cx: &mut Cx<'_>, order: &Order, modifier: f32) -> Option<
     let mut o = Objective::new(uid, order.identifier(), kind);
     o.option = order.option.clone();
     o.modifier = modifier;
+    o.dismiss_when_done = match order.identifier() {
+        "return" | "findweapon" | "getitem" => true,
+        "pumpwater" => matches!(o.kind, Kind::Operate(_)),
+        _ => false,
+    };
     Some(o)
+}
+
+/// The tags an order's option points at: its own list, else the order's.
+fn targets_for(prefab: &OrderPrefab, option: &str) -> Vec<String> {
+    let k = prefab
+        .options
+        .iter()
+        .position(|o| o.eq_ignore_ascii_case(option));
+    match k.and_then(|k| prefab.option_target_items.get(k)) {
+        Some(list) => list.clone(),
+        None if prefab.option_target_items.is_empty() => prefab.target_items.clone(),
+        None => prefab.option_target_items.concat(),
+    }
 }
 
 /// Prefab helper for tests.
@@ -670,4 +845,30 @@ pub fn prefab_named(
     id: &str,
 ) -> Option<Arc<OrderPrefab>> {
     prefabs.get(id).cloned()
+}
+
+/// Whether the level is a friendly outpost, and whether the crew leaves its
+/// sub's work alone there: it is not of the outpost, and nothing but
+/// outposts is docked to the main sub (`ai-human.md` §11.4).
+fn outpost_duty(cx: &Cx<'_>) -> (bool, bool) {
+    let at_outpost = cx
+        .world
+        .get_resource::<crate::sim::repair::RepairConfig>()
+        .is_some_and(|r| r.friendly_outpost);
+    if !at_outpost || crate::sim::info::team_of(cx.world, cx.me()) == Team::FriendlyNpc {
+        return (at_outpost, false);
+    }
+    let outpost = |s: usize| {
+        cx.world
+            .get_resource::<crate::sim::info::SubAccess>()
+            .and_then(|a| a.0.get(s))
+            .is_some_and(|i| i.outpost)
+    };
+    let docked = crate::sim::events::actions::main_sub(cx.world).map(|m| {
+        cx.world
+            .get_resource::<crate::sim::docking::DockedSubs>()
+            .map(|d| d.docked_to(m))
+            .unwrap_or_default()
+    });
+    (true, docked.is_some_and(|d| d.into_iter().all(outpost)))
 }

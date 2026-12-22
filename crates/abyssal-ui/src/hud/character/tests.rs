@@ -240,6 +240,7 @@ fn health_key_state_machine() {
         position: [0.0; 2],
         name: "Other".into(),
         name_color: Color::WHITE,
+        can_play: false,
         can_grab: false,
         can_heal: true,
         title: None,
@@ -325,6 +326,7 @@ fn crosshair_is_placed_with_the_drawn_frame() {
             position: [camera_x, 200.0],
             zoom: 1.3,
             screen: [1920.0, 1080.0],
+            ..HudCamera::default()
         };
         let barrel = camera.to_world([mouse[0] - 300.0, mouse[1] + 80.0]);
         let target = camera.to_world(aimed);
@@ -381,4 +383,101 @@ fn crosshair_is_placed_with_the_drawn_frame() {
             "not concentric with the cursor: {q:?}"
         );
     }
+}
+
+/// `level-rendering.md` §20 item 7: marks in the world follow a view that
+/// turns.
+#[test]
+fn a_turned_view_turns_the_marks() {
+    let camera = HudCamera {
+        position: [100.0, 50.0],
+        zoom: 2.0,
+        rotation: std::f32::consts::FRAC_PI_2,
+        ..HudCamera::default()
+    };
+    // Right of the centre is below it when turned a quarter clockwise.
+    let s = camera.to_screen([110.0, 50.0]);
+    assert!(
+        (s[0] - 960.0).abs() < 1e-3 && (s[1] - 560.0).abs() < 1e-3,
+        "{s:?}"
+    );
+    let back = camera.to_world(s);
+    assert!((back[0] - 110.0).abs() < 1e-3 && (back[1] - 50.0).abs() < 1e-3);
+}
+
+struct NoTexts;
+
+impl HudTexts for NoTexts {
+    fn text(&self, _: &str) -> Option<String> {
+        None
+    }
+}
+
+/// The prosthesis panel (§7.3 item 7): its tick box, what it hides, and who
+/// may see it.
+#[test]
+fn the_prosthesis_panel_is_ticked_on_and_off() {
+    use abyssal_content::prefabs::inventory::slot;
+    let Some(mut ui) = ui() else { return };
+    let mut hud = CharacterHud::new(1920, 1080, 1.0, 1.0, 46);
+    let mut own = health(Vec::new());
+    let icon = crate::hud::inventory::Icon {
+        texture: Arc::from(std::path::Path::new("x.png")),
+        source: [0.0, 0.0, 126.0, 374.0],
+        origin: [0.5, 0.5],
+    };
+    own.limbs[2].sprite = Some(icon);
+    own.limbs[2].area = [80.0, 180.0, 30.0, 40.0];
+    own.prosthetic_limbs = vec![(slot::RIGHT_HAND_PROSTHETIC, 2), (slot::HEAD, 99)];
+    own.panel_access = true;
+    let mut model = model_with(own);
+    assert_eq!(hud.health_key(&model), HealthKey::OpenedOwn);
+    assert!(hud.health_panel(&model).is_none());
+    // The quick action opens it with a flash half a second later.
+    hud.open_panel(1, 1);
+    let idle = CharHudInput {
+        dt: 0.3,
+        ..CharHudInput::default()
+    };
+    hud.update(&mut ui, &model, &idle);
+    assert!(hud.window().is_some_and(|w| w.panel && !w.flashing()));
+    hud.update(&mut ui, &model, &idle);
+    let w = hud.window().expect("open");
+    assert!(w.flashing());
+    // No limb is chosen meanwhile.
+    assert_eq!((w.selected, w.hovered), (None, None));
+    let panel = hud.health_panel(&model).expect("a panel");
+    assert_eq!(panel.owner, 1);
+    let frame = hud.window_frame().expect("open");
+    assert_eq!(panel.limbs.len(), 1, "a limb health that is not there");
+    let limb = panel.limbs[0].1;
+    assert!(frame.contains([limb.x as f32, limb.y as f32]) && limb.w > 0);
+    // A click on the box: the press counts too.
+    let mut list = UiDrawList::new((1920, 1080));
+    hud.draw_health(&mut ui, &mut list, &model, &NoTexts);
+    let r = hud.window().and_then(|w| w.tick);
+    let r = r.expect("the tick box");
+    let mut click = CharHudInput {
+        mouse: [r.x as f32 + 1.0, r.y as f32],
+        primary_clicked: true,
+        dt: 0.01,
+        ..CharHudInput::default()
+    };
+    // Released there after a drag: nothing.
+    assert!(hud.update(&mut ui, &model, &click).actions.is_empty());
+    click.primary_down = true;
+    let out = hud.update(&mut ui, &model, &click);
+    assert_eq!(out.actions, [WindowAction::Panel]);
+    assert_eq!(out.sounds, [UiSound::TickBox]);
+    assert!(hud.health_panel(&model).is_none());
+    // Somebody who may not look into the pockets does not see it.
+    hud.update(&mut ui, &model, &click);
+    assert!(hud.health_panel(&model).is_some());
+    if let Some(o) = &mut model.own {
+        o.panel_access = false;
+    }
+    hud.update(&mut ui, &model, &idle);
+    assert!(hud.health_panel(&model).is_none());
+    hud.draw_health(&mut ui, &mut list, &model, &NoTexts);
+    assert!(hud.window().is_some_and(|w| w.tick.is_none()));
 }

@@ -36,6 +36,8 @@ Path abbreviations: `S/` = `Barotrauma/BarotraumaShared/SharedSource/`,
   effect application)
 - `S/Characters/Health/Afflictions/AfflictionBleeding.cs`
 - `S/Characters/Health/Afflictions/AfflictionHusk.cs`
+- `S/Characters/Animation/Ragdoll.cs` (appendages at spawn, adding and removing limbs)
+- `S/Characters/Character.cs` (a player's limb attack)
 - `S/Characters/Health/Afflictions/AfflictionPsychosis.cs`,
   `C/Characters/Health/AfflictionPsychosis.cs` (client hallucinations), with the parts
   they drive: `C/Map/Hull.cs` (drawn surface clamp and relaxation),
@@ -623,6 +625,55 @@ character is removed, or any affliction's active effect lists this identifier in
 Species name helpers: husked = `huskedspecies` or species + suffix; non-husked =
 `nonhuskedspecies` or species with the suffix removed.
 
+#### 7.2.1 Husk appendages
+
+A husk species' file may hold several `<HuskAppendage>` elements: `affliction` (the husk
+affliction it belongs to), `path` (a file with `<limb>` and `<joint>` elements as in a
+ragdoll file, limb ids of its own, joints whose `limb1` may name a limb of the host), and
+`onlyfromafflictions` (false).
+
+- **At spawn**: a character that is a husk and uses the appendage gets every appendage of
+  its own file that is not `onlyfromafflictions`, after its ragdoll is complete and before
+  its AI looks for attacks (`character-params.md` §4.4 step 5). Vanilla Humanhusk shares the
+  human ragdoll, which has no attack at all: its only attack sits on the first appendage
+  limb.
+- **By an infection** (step 4 above): the appendage of the husked species' file whose
+  `affliction` is this one. No prefab, no such element or no file → an error, nothing
+  attached. The file is read only then: a missing one is no load error (vanilla's Crawlerhusk names a
+  `Huskappendage.xml` that the install does not have); Abyssal reads it at load and warns.
+- **Attaching**: a character facing left turns right first. For each joint in file order
+  whose `limb2` is a limb of the file: the host limb is found by the affliction's
+  `<AttachLimb>` (`id`, else `name`, else `type`), else by the joint's `limb1`; severed limbs
+  do not count; none → this joint is skipped. A limb of the file is created once, at the
+  host limb's position and rotation, and appended to the character's limbs, so its id in the
+  file shifts by (number of limbs before the first one − that limb's id); both ends of a
+  joint shift with it. The mass of the character grows by the limb. Limbs and joints use the
+  scales of the host's ragdoll.
+- **Detaching**: the limbs of this appendage and every joint on them go; the ids of later
+  limbs move down.
+- A player with an attached appendage strikes with it: `character-health.md` has no part in
+  that; see §7.2.2.
+
+#### 7.2.2 Striking with a limb (player)
+
+While the Attack key is held and the player is not attached to a machine: a cooldown of the
+character (1 s, set when an attack has ended) must have run out. The point aimed at is the
+cursor; the first character or wall on the line from the character to it (own limbs left
+out; a wall of a submarine is looked for in its frame) becomes the target and the point.
+Among the character's limbs with an attack that are neither severed nor cooling down, fit the
+surroundings (`ai-enemy.md` §8.2.1), accept the target and pass their conditionals — attacks
+with a root force only when there are no others — the one closest to the cursor strikes
+(`ai-enemy.md` §9), with the distance to the nearest limb of a target character. Without a
+target the attack runs into nothing. Human limbs have no attacks, so only an appendage (or a
+gene) gives a human player one.
+
+#### 7.2.3 What the crew does
+
+The husk has no team, so everybody treats it as an enemy (`ai-human.md` §6.1 step 3: husks are
+friendly only to somebody disguised as one). The dead crew member is gone from the crew like
+any other casualty. A husk is an ordinary character of the enemy AI from the moment its 5 s
+stun ends.
+
 ### 7.3 Psychosis
 
 Shared behaviour = generic. **[client]**, only while the afflicted character is the
@@ -901,12 +952,14 @@ Implemented from this spec only (no reference source read):
   cap, needs-air switching, final damage and the on-death transformation check
   (§7.2), space herpes (§7.4), buff duration increase (§7.5).
 
-Hooks only (no executor yet): every status effect (effect, periodic, Always/InWater,
-OnDamaged, OnDeath; periodic timers still run and re-roll once per status effect),
-husk appendage attach/remove and transformation (reported as `HealthEvent`s), husk
-HUD messages and bot lines, speech impediment (a value on the container), psychosis
-client hallucinations (§7.3: generic class in the simulation), grain, screen effects,
-tints and limb overlays (§6), karma (flag only), achievements.
+Husks (§7.2–§7.2.3, 2026-12-22): appendages in `sim/characters/limbs.rs`, the transformation
+in `sim/husks.rs`, messages in `view/hud.rs` and `sim/effects/triggers.rs`, the player's strikes
+in `sim/ai/enemy/player.rs`. Psychosis (§7.3): `sim/psychosis.rs`, called by the view for the
+controlled character; the view shows what it says.
+
+A transformed husk keeps the "ignored by enemy AI" flag of the dead one (2026-12-22).
+
+Not yet: karma (flag only), achievements.
 
 Assumptions and gaps:
 

@@ -8,6 +8,7 @@
 //! Rules: docs/specs/ai-pathfinding.md §2.1–§2.3 (data, run-time state,
 //! links), §3.1 (graph construction).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use abyssal_physics::Vec2;
@@ -15,7 +16,8 @@ use bevy_ecs::prelude::{Entity, Resource, World};
 
 use super::pathfinder::{Graph, Node, RawWaypoint};
 use crate::sim::doors::DoorState;
-use crate::sim::water::HullState;
+use crate::sim::interaction::reach::Spaces;
+use crate::sim::water::{GapState, HullState};
 use crate::sim::{EntityIndex, EntityOrder, Physics, SubFrames};
 use crate::{EntityId, EntityKind};
 
@@ -23,14 +25,27 @@ use crate::{EntityId, EntityKind};
 const STAIRS_PROBE: f32 = 1.2;
 
 /// The waypoint graph shared by every character's path finder (§3.1: all
-/// path nodes that exist when the AI is created; vanilla subs do not
-/// change links at run time without docking).
+/// path nodes that exist when the AI is created; docking changes links and
+/// hulls at run time, [`super::docking`]).
 #[derive(Resource, Debug, Clone, Default)]
 pub struct WaypointGraph(pub Arc<Graph>);
 
 /// Spawn points (non-path waypoints) for idle and crew placement.
 #[derive(Resource, Debug, Clone, Default)]
 pub struct SpawnPoints(pub Vec<(EntityId, usize, [f32; 2])>);
+
+/// A staircase (§7.2 step 11).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Stairs {
+    /// It rises to the right.
+    pub right: bool,
+    /// Centre height (sub-local px).
+    pub y: f32,
+}
+
+/// The staircases of every submarine.
+#[derive(Resource, Debug, Default)]
+pub(crate) struct StairsIndex(pub HashMap<EntityId, Stairs>);
 
 /// Builds the graph resource. Call after doors, gaps and physics exist.
 pub fn build(world: &mut World, records: &crate::World) {
@@ -83,8 +98,8 @@ fn collect(world: &World, records: &crate::World) -> (Graph, Spawns) {
                     door,
                     ruin,
                     disabled: e.disabled,
-                    connections: Vec::new(),
-                    obstructed: Vec::new(),
+                    outer: hull.is_none(),
+                    ..Node::default()
                 },
                 links: e.links.clone(),
             });
@@ -113,15 +128,9 @@ fn collect(world: &World, records: &crate::World) -> (Graph, Spawns) {
                 id: w.id,
                 sub: w.submarine,
                 pos,
-                hull: None,
-                ladder: None,
-                stairs: None,
-                gap: None,
-                door: None,
-                ruin: false,
-                disabled: false,
-                connections: Vec::new(),
-                obstructed: Vec::new(),
+                outer: w.submarine.is_some(),
+                cave: w.cave,
+                ..Node::default()
             },
             links: w.links.clone(),
         });
@@ -129,7 +138,7 @@ fn collect(world: &World, records: &crate::World) -> (Graph, Spawns) {
     let mut graph = Graph::build(raw);
     // Obstructed connections (§2.8, `level-generation.md` §21.5).
     if let Some(level) = level {
-        let index: std::collections::HashMap<EntityId, usize> = graph
+        let index: HashMap<EntityId, usize> = graph
             .nodes
             .iter()
             .enumerate()
@@ -162,6 +171,76 @@ pub fn hull_at(world: &World, hulls: &[Entity], sub: usize, p: [f32; 2]) -> Opti
             .get::<HullState>(h)
             .is_some_and(|s| s.sub == sub && s.rect.contains(p))
     })
+}
+
+/// A cave node inside a hull of some submarine, or inside a level wall that
+/// still stands (§3.3; Abyssal asks the solver for a solid level fixture).
+pub fn blocked_cave_node(world: &World, spaces: &Spaces, n: &Node) -> bool {
+    let in_hull = world.resource::<EntityOrder>().hulls.iter().any(|&h| {
+        world.get::<HullState>(h).is_some_and(|s| {
+            let o = spaces.origin(s.sub);
+            s.rect.contains([n.pos[0] - o[0], n.pos[1] - o[1]])
+        })
+    });
+    in_hull
+        || super::rays::inside(
+            world,
+            spaces.to_solver(n.pos, None),
+            crate::physics::category::LEVEL,
+        )
+}
+
+/// Which floor gaps were fully open at the last look (§2.2).
+#[derive(Resource, Debug, Default)]
+pub(crate) struct FloorGaps(HashMap<Entity, bool>);
+
+/// Tells the waypoints above floor gaps without a door when these open
+/// fully or stop being fully open (§2.2). A gap seen for the first time
+/// tells nobody (quirk: openings that exist from the start).
+pub(crate) fn track_floor_gaps(world: &mut World) {
+    if !world.contains_resource::<WaypointGraph>() {
+        return;
+    }
+    let mut known = world.remove_resource::<FloorGaps>().unwrap_or_default();
+    let mut changes: Vec<(Entity, bool, GapState)> = Vec::new();
+    for &g in &world.resource::<EntityOrder>().gaps {
+        let Some(s) = world.get::<GapState>(g) else {
+            continue;
+        };
+        if s.horizontal {
+            continue;
+        }
+        let open = s.open >= 1.0;
+        let before = *known.0.entry(g).or_insert(open);
+        if before != open && !s.links.is_empty() {
+            changes.push((g, open, s.clone()));
+        }
+        known.0.insert(g, open);
+    }
+    world.insert_resource(known);
+    changes.retain(|(g, _, _)| door_of_gap(world, *g).is_none());
+    if changes.is_empty() {
+        return;
+    }
+    let Some(mut graph) = world.get_resource_mut::<WaypointGraph>() else {
+        return;
+    };
+    let graph = Arc::make_mut(&mut graph.0);
+    for (gap, open, s) in changes {
+        let above = |n: &Node| {
+            n.sub == Some(s.sub)
+                && n.hull.is_some_and(|h| s.links.contains(&h))
+                && n.pos[1] >= s.rect.y as f32
+                && n.pos[0] >= s.rect.x as f32
+                && n.pos[0] <= (s.rect.x + s.rect.w) as f32
+        };
+        for n in graph.nodes.iter_mut().filter(|n| above(n)) {
+            n.open_gaps.retain(|&x| x != gap);
+            if open {
+                n.open_gaps.push(gap);
+            }
+        }
+    }
 }
 
 /// The door whose gap is `gap`.

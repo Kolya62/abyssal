@@ -48,6 +48,8 @@ pub struct StructurePrefab {
     pub aliases: Vec<String>,
     /// Tags.
     pub tags: Vec<String>,
+    /// `subcategory`.
+    pub subcategory: String,
     /// Main sprite.
     pub sprite: Option<SpriteDef>,
     /// Background sprite (revealed through holes, drop shadows).
@@ -93,11 +95,19 @@ pub struct StructurePrefab {
     pub indestructible: bool,
     /// `indestructibleinoutposts` (default true, `wall-damage.md` §2).
     pub indestructible_in_outposts: bool,
+    /// `damagesound`: the sound of hits instead of the attack's own (empty:
+    /// none; `wall-damage.md` §4.2).
+    pub damage_sound: String,
+    /// `damageparticle` (default `shrapnel`, `wall-damage.md` §12).
+    pub damage_particle: String,
     /// `noaitarget`: walls of this prefab get no AI target (`ai-core.md`
     /// §4.1).
     pub no_ai_target: bool,
     /// `<Upgrade gameversion=…>` children, for legacy subs.
     pub upgrades: Vec<Element>,
+    /// `<light>` children: glow sprites tiled over the structure
+    /// (`world-rendering.md` §4.1).
+    pub lights: Vec<super::LightDef>,
 }
 
 impl StructurePrefab {
@@ -123,6 +133,7 @@ pub fn parse_structure(
     let mut background = None;
     let mut decoratives = Vec::new();
     let mut upgrades = Vec::new();
+    let mut lights = Vec::new();
     for child in &el.children {
         if child.is("sprite") {
             // The last <Sprite> wins.
@@ -146,6 +157,12 @@ pub fn parse_structure(
             decoratives.push(parse_decorative(child, ctx));
         } else if child.is("upgrade") {
             upgrades.push(child.clone());
+        } else if child.is("light") {
+            let mut light = super::item::parse_light(child, 0, ctx);
+            // Structures read these with their own default.
+            light.flicker_speed = f32_or(child, "flickerspeed", 0.0);
+            light.color = color_or(child, "lightcolor", [255; 4]);
+            lights.push(light);
         }
     }
     let size = if el.attr("size").is_some() {
@@ -191,6 +208,8 @@ pub fn parse_structure(
             .attr("stairdirection")
             .map_or(StairDirection::None, StairDirection::parse),
         stair_angle: f32_or(el, "stairangle", 45.0),
+        subcategory: crate::level_subs::subcategory(el.attr("category"), el.attr("subcategory"))
+            .to_owned(),
         cast_shadow: bool_or(el, "castshadow", false),
         resize: [
             bool_or(el, "resizehorizontal", false),
@@ -203,8 +222,15 @@ pub fn parse_structure(
         min_health,
         indestructible: bool_or(el, "indestructible", false),
         indestructible_in_outposts: bool_or(el, "indestructibleinoutposts", true),
+        damage_sound: str_or(el, "damagesound").trim().to_owned(),
+        damage_particle: el
+            .attr("damageparticle")
+            .unwrap_or("shrapnel")
+            .trim()
+            .to_owned(),
         no_ai_target: bool_or(el, "noaitarget", false),
         upgrades,
+        lights,
     }
 }
 

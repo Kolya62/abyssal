@@ -17,16 +17,22 @@
 //! empty in single player), because actions use [`Simulation`] methods
 //! (spawning, crew, health) that are not reachable from inside a system.
 //! Spawns of actions therefore happen during the event update instead of
-//! the end-of-tick spawn queue; ids are taken in the same order. Set
-//! selection for a level (§4) and monster events need the level and
-//! campaign and are not here yet (see the spec's status section).
+//! the end-of-tick spawn queue; ids are taken in the same order. The
+//! level arrives as an [`level::EventLevel`], the campaign's facts as a
+//! [`round_start::RoundEventInput`].
 
-mod actions;
+pub(crate) mod actions;
+mod campaign;
+mod combat;
 mod conversation;
+pub(crate) mod effect_events;
+pub mod level;
+mod monster;
 pub mod round_start;
 mod runner;
 pub mod selected;
 pub mod targets;
+mod things;
 pub mod world;
 
 #[cfg(test)]
@@ -36,9 +42,11 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use abyssal_content::events::actions::EventState;
-use abyssal_content::events::{EventContent, EventKind, EventPrefab};
+use abyssal_content::events::{EventContent, EventKind, EventPrefab, EventSet};
 use bevy_ecs::prelude::{Entity, Resource};
 
+pub use actions::{SpawnPointQuery, combine_data};
+pub use campaign::{CampaignFacts, CampaignRequest, MissionFact, MissionRequest};
 pub use targets::Target;
 
 use crate::EntityId;
@@ -234,14 +242,26 @@ pub enum MetaValue {
     Float(f32),
     /// `System.Int32`.
     Int(i32),
-    /// `System.String` (or `Identifier`).
+    /// `System.String`.
     Str(String),
+    /// A value no event check reads (`Barotrauma.Identifier`, unknown
+    /// types): the key exists, its text.
+    Other(String),
 }
 
-/// Campaign interaction offered by an NPC (talk/examine).
+/// Whether an event waits for the player to examine this item
+/// (`npc-interactions.md` §2.3, the item's interaction type `Examine`).
+pub fn item_examinable(world: &bevy_ecs::prelude::World, item: Entity) -> bool {
+    world
+        .get_resource::<EventManager>()
+        .is_some_and(|m| m.shared.interactions.iter().any(|i| i.npc == item))
+}
+
+/// Campaign interaction offered by an NPC (talk/examine) or an item
+/// (examine).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CampaignInteraction {
-    /// The NPC.
+    /// The NPC or item.
     pub npc: Entity,
     /// Talk (conversation) or examine (trigger).
     pub talk: bool,
@@ -263,6 +283,8 @@ pub(crate) struct Shared {
     pub outbox: Vec<EventUi>,
     pub campaign: bool,
     pub metadata: Vec<(String, MetaValue)>,
+    /// What checks read from the campaign.
+    pub facts: CampaignFacts,
     pub objectives: Vec<Objective>,
     /// Event log: (event id, state, entries (id, text, persistent)).
     pub log: Vec<LogRecord>,
@@ -296,6 +318,14 @@ pub(crate) struct Shared {
     pub time: f64,
     /// Fade-to-black of the open conversation.
     pub fade: bool,
+    /// Seed of the event instance being created (§4.2).
+    pub event_seed: i32,
+    /// Generator of the `MissionAction`s of the top-level action being
+    /// created (`event-actions.md` §8.2).
+    pub mission_generator: Option<abyssal_core::random::MtRandom>,
+    /// Generators of `MissionAction`s the campaign has given back, by
+    /// action key.
+    pub generators: Vec<(u32, abyssal_core::random::MtRandom)>,
 }
 
 impl Shared {
@@ -361,20 +391,96 @@ impl Shared {
     }
 }
 
-/// An event instance.
-pub(crate) enum ActiveEvent {
+/// What an event instance does.
+pub(crate) enum Run {
     /// A scripted event.
     Scripted(Box<ScriptedEvent>),
-    /// An event kind that cannot run without a level (monster, artifact,
-    /// malfunction): it does nothing and never finishes.
-    Inert(Arc<EventPrefab>),
+    /// Creatures (§10).
+    Monster(Box<monster::MonsterRun>),
+    /// An artifact to find (§10.9).
+    Artifact(things::ArtifactRun),
+    /// Failing devices (§10.10).
+    Malfunction(things::MalfunctionRun),
+}
+
+/// An event instance.
+pub(crate) struct ActiveEvent {
+    pub prefab: Arc<EventPrefab>,
+    pub run: Run,
+    /// The set it belongs to (§9.1); `None` before initialisation and for
+    /// events nobody chose from a set.
+    pub set: Option<Arc<EventSet>>,
+    /// Which places it may use (§4.5 step 2).
+    pub area: Option<level::AreaFilter>,
+    pub initialized: bool,
+    /// Finished (scripted events keep their own flag).
+    done: bool,
+    /// Its end was handled ([`EventManager::ended`]).
+    end_seen: bool,
+    /// The set is created anew when it finishes (§5.6).
+    pub recreates: Option<Arc<EventSet>>,
 }
 
 impl ActiveEvent {
-    fn prefab(&self) -> &Arc<EventPrefab> {
-        match self {
-            Self::Scripted(s) => &s.ctx.prefab,
-            Self::Inert(p) => p,
+    pub fn scripted(&self) -> Option<&ScriptedEvent> {
+        match &self.run {
+            Run::Scripted(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn scripted_mut(&mut self) -> Option<&mut ScriptedEvent> {
+        match &mut self.run {
+            Run::Scripted(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn finished(&self) -> bool {
+        self.scripted().map_or(self.done, |s| s.ctx.finished)
+    }
+
+    /// Initialise (§9.1) with the set it belongs to.
+    pub fn init(&mut self, sim: &mut Simulation, sh: &Shared, set: Option<&Arc<EventSet>>) {
+        self.initialized = true;
+        self.set = set.map(Arc::clone);
+        let reset = set.map_or(0.0, |s| s.reset_time);
+        match &mut self.run {
+            Run::Scripted(_) => {}
+            Run::Monster(m) => match &sh.spawn.characters {
+                Some(c) => m.init(sim, c, reset),
+                None => m.disallowed = true,
+            },
+            Run::Artifact(a) => a.init(sim, self.area),
+            Run::Malfunction(m) => m.init(sim),
+        }
+    }
+
+    fn update(&mut self, sim: &mut Simulation, sh: &mut Shared, dt: f32) {
+        match &mut self.run {
+            Run::Scripted(s) => {
+                s.update(sim, sh, dt);
+                if s.ctx.finished {
+                    sh.finished_uids.push(s.ctx.uid);
+                }
+            }
+            Run::Monster(m) => self.done = m.update(sim, self.area, dt),
+            Run::Artifact(a) => self.done = a.update(sim),
+            Run::Malfunction(m) => self.done = m.update(sim, dt),
+        }
+    }
+
+    fn describe(&self) -> String {
+        match &self.run {
+            Run::Scripted(s) => s.describe(),
+            Run::Monster(m) => format!(
+                "{} [{} × {}, {}]",
+                self.prefab.identifier,
+                m.monsters.len(),
+                m.species(),
+                m.describe()
+            ),
+            _ => self.prefab.identifier.clone(),
         }
     }
 }
@@ -385,12 +491,13 @@ pub struct EventManager {
     pub(crate) shared: Shared,
     pub(crate) active: Vec<ActiveEvent>,
     pub(crate) queued: VecDeque<ActiveEvent>,
-    /// Prefab identifiers whose finish was registered this round (§5.7).
-    finished: Vec<String>,
+    /// Prefabs whose finish was registered this round (§5.7), lower case,
+    /// with the set of the event.
+    pub(crate) finished: Vec<(String, Option<Arc<EventSet>>)>,
     /// Identifiers queued for the next round (saved, §13.2).
     pub next_round: VecDeque<String>,
     /// The round seed every instance gets (§4.2).
-    pub round_seed: u32,
+    pub round_seed: i32,
     /// Debug toggle (`eventmanager` console command).
     pub enabled: bool,
     next_uid: u64,
@@ -428,32 +535,76 @@ pub enum EventError {
     /// The prefab cannot be instantiated.
     #[error("event \"{0}\" cannot be created: {1}")]
     Invalid(String, &'static str),
+    /// No way out of the current location suits it (`events.md` §9.1).
+    #[error("event \"{0}\" has no destination here")]
+    NoDestination(String),
+}
+
+impl EventError {
+    /// Logs why an event did not start; an unsuitable place is no error.
+    fn report(&self, what: &str) {
+        match self {
+            Self::NoDestination(_) => tracing::info!("{what}: {self}"),
+            _ => tracing::error!("{what}: {self}"),
+        }
+    }
 }
 
 impl EventManager {
     fn new_instance(&mut self, prefab: &Arc<EventPrefab>) -> Result<ActiveEvent, EventError> {
-        match &prefab.kind {
+        let run = match &prefab.kind {
+            EventKind::Scripted(def) | EventKind::Traitor(def)
+                if !round_start::destination_ok(def, &self.round.input.ways) =>
+            {
+                return Err(EventError::NoDestination(prefab.identifier.clone()));
+            }
             EventKind::Scripted(def) | EventKind::Traitor(def) => {
                 self.next_uid += 1;
-                Ok(ActiveEvent::Scripted(Box::new(ScriptedEvent::new(
+                self.shared.event_seed = self.round_seed;
+                Run::Scripted(Box::new(ScriptedEvent::new(
                     Arc::clone(prefab),
                     Arc::clone(def),
                     self.next_uid,
                     &mut self.shared,
-                ))))
+                )))
             }
-            EventKind::Monster(_) | EventKind::Artifact { .. } | EventKind::Malfunction { .. } => {
-                tracing::warn!(
-                    "event {}: monster, artifact and malfunction events need a level; it does nothing",
-                    prefab.identifier
-                );
-                Ok(ActiveEvent::Inert(Arc::clone(prefab)))
+            EventKind::Monster(def) if def.species.is_empty() => {
+                return Err(EventError::Invalid(
+                    prefab.identifier.clone(),
+                    "it names no species",
+                ));
             }
-            EventKind::Unknown => Err(EventError::Invalid(
-                prefab.identifier.clone(),
-                "unknown event kind",
+            EventKind::Monster(def) => Run::Monster(Box::new(monster::MonsterRun::new(def))),
+            EventKind::Artifact { item } => Run::Artifact(things::ArtifactRun::new(item)),
+            EventKind::Malfunction {
+                min_items,
+                max_items,
+                decrease,
+                duration,
+                items,
+            } => Run::Malfunction(things::MalfunctionRun::new(
+                [*min_items, *max_items],
+                *decrease,
+                *duration,
+                items,
             )),
-        }
+            EventKind::Unknown => {
+                return Err(EventError::Invalid(
+                    prefab.identifier.clone(),
+                    "unknown event kind",
+                ));
+            }
+        };
+        Ok(ActiveEvent {
+            prefab: Arc::clone(prefab),
+            run,
+            set: None,
+            area: None,
+            initialized: false,
+            done: false,
+            end_seen: false,
+            recreates: None,
+        })
     }
 
     /// `FindEventPrefab` (§11.1): identifier first, else a weighted pick
@@ -501,28 +652,32 @@ pub(crate) fn update(sim: &mut Simulation, dt: f32) {
     if mgr.enabled {
         mgr.shared.time += f64::from(dt);
         update_objectives(&mut mgr.shared, dt);
-        // §5.1 steps 5–9: pending sets of the round start.
-        mgr.round_update(dt);
+        // §5.1 steps 2 and 5–9: the sets of the round.
+        mgr.round_update(sim, dt);
+        effect_events::take_up(sim, &mut mgr);
         let mut active = std::mem::take(&mut mgr.active);
         runner::dispatch_inputs(sim, &mut mgr.shared, &mut active);
         let mut i = 0;
         while i < active.len() {
-            match &mut active[i] {
-                ActiveEvent::Scripted(ev) if !ev.ctx.finished => {
-                    ev.update(sim, &mut mgr.shared, dt);
-                    if ev.ctx.finished {
-                        mgr.shared.finished_uids.push(ev.ctx.uid);
-                    }
+            let ev = &mut active[i];
+            if ev.finished() {
+                let id = ev.prefab.identifier.to_lowercase();
+                if !mgr.finished.iter().any(|(f, _)| *f == id) {
+                    mgr.finished.push((id, ev.set.clone()));
                 }
-                ActiveEvent::Scripted(_) => {
-                    let id = active[i].prefab().identifier.to_lowercase();
-                    if !mgr.finished.contains(&id) {
-                        mgr.finished.push(id);
-                    }
-                }
-                ActiveEvent::Inert(_) => {}
+            } else {
+                ev.update(sim, &mut mgr.shared, dt);
             }
             apply_requests(sim, &mut mgr, &mut active);
+            // Whoever finished now, also a cancelled one (§5.6).
+            for ev in &mut active {
+                if ev.finished() && !ev.end_seen {
+                    ev.end_seen = true;
+                    if let Some(set) = ev.recreates.take() {
+                        mgr.recreate(sim, &set);
+                    }
+                }
+            }
             i += 1;
         }
         // One queued event becomes active per tick, not initialised.
@@ -568,7 +723,7 @@ fn apply_requests(sim: &mut Simulation, mgr: &mut EventManager, active: &mut [Ac
         match mgr.find_prefab(sim, &identifier, &tag) {
             Some(p) => match mgr.new_instance(&p) {
                 Ok(e) => mgr.queued.push_back(e),
-                Err(e) => tracing::error!("TriggerEventAction: {e}"),
+                Err(e) => e.report("TriggerEventAction"),
             },
             None => tracing::error!(
                 "TriggerEventAction: no event prefab \"{identifier}\" (tag \"{tag}\")"
@@ -577,7 +732,7 @@ fn apply_requests(sim: &mut Simulation, mgr: &mut EventManager, active: &mut [Ac
     }
     for id in std::mem::take(&mut mgr.shared.cancel) {
         for e in active.iter_mut() {
-            if let ActiveEvent::Scripted(ev) = e
+            if let Some(ev) = e.scripted_mut()
                 && ev.ctx.prefab.identifier.eq_ignore_ascii_case(&id)
             {
                 ev.cancel(sim, &mut mgr.shared);
@@ -588,13 +743,19 @@ fn apply_requests(sim: &mut Simulation, mgr: &mut EventManager, active: &mut [Ac
     let spawned = std::mem::take(&mut mgr.shared.spawned);
     if !spawned.is_empty() {
         for e in active.iter_mut() {
-            if let ActiveEvent::Scripted(ev) = e {
+            if let Some(ev) = e.scripted_mut() {
                 for t in &spawned {
                     ev.ctx.targets.on_spawned(sim.world(), *t);
                 }
             }
         }
     }
+}
+
+/// A text of the game by its tag.
+pub(crate) fn text(world: &bevy_ecs::prelude::World, tag: &str) -> Option<String> {
+    let texts = world.get_resource::<EventManager>()?.shared.texts.clone()?;
+    texts(tag)
 }
 
 impl Simulation {
@@ -618,6 +779,12 @@ impl Simulation {
             m.shared.content = content;
             m.shared.texts = texts;
             m.shared.spawn = spawn;
+        }
+        let characters = self
+            .events()
+            .and_then(|m| m.shared.spawn.characters.clone());
+        if let Some(c) = characters {
+            self.set_character_content(c);
         }
     }
 
@@ -644,7 +811,8 @@ impl Simulation {
                 .prefab(identifier)
                 .cloned()
                 .ok_or_else(|| EventError::NotFound(identifier.to_owned()))?;
-            let e = mgr.new_instance(&prefab)?;
+            let mut e = mgr.new_instance(&prefab)?;
+            e.init(self, &mgr.shared, None);
             mgr.active.push(e);
             Ok(())
         })();
@@ -656,6 +824,20 @@ impl Simulation {
     pub fn set_events_enabled(&mut self, enabled: bool) {
         if let Some(mut m) = self.events_mut() {
             m.enabled = enabled;
+        }
+    }
+
+    /// Gives hulls their outpost module tags (module spawn points, module
+    /// triggers and `RequiredModuleTag`, `event-actions.md` §6–§7, §9.25).
+    pub fn set_outpost_module_tags<'a>(
+        &mut self,
+        tags: impl IntoIterator<Item = &'a (EntityId, Vec<String>)>,
+    ) {
+        if let Some(mut w) = self.world_mut().get_resource_mut::<world::EventWorld>() {
+            for (hull, t) in tags {
+                w.module_tags
+                    .insert(*hull, t.iter().map(|t| t.to_lowercase()).collect());
+            }
         }
     }
 
@@ -708,7 +890,7 @@ impl Simulation {
         };
         let mut active = std::mem::take(&mut mgr.active);
         for e in &mut active {
-            if let ActiveEvent::Scripted(ev) = e {
+            if let Some(ev) = e.scripted_mut() {
                 ev.round_end(self, &mut mgr.shared);
             }
         }
@@ -905,11 +1087,9 @@ impl Simulation {
             active: m
                 .active
                 .iter()
-                .map(|e| match e {
-                    ActiveEvent::Scripted(s) => {
-                        (s.ctx.prefab.identifier.clone(), s.index, s.ctx.finished)
-                    }
-                    ActiveEvent::Inert(p) => (p.identifier.clone(), -1, false),
+                .map(|e| {
+                    let index = e.scripted().map_or(-1, |s| s.index);
+                    (e.prefab.identifier.clone(), index, e.finished())
                 })
                 .collect(),
             tutorial_completed: m.shared.tutorial_completed,
@@ -922,13 +1102,7 @@ impl Simulation {
         let Some(m) = self.events() else {
             return Vec::new();
         };
-        m.active
-            .iter()
-            .map(|e| match e {
-                ActiveEvent::Scripted(s) => s.describe(),
-                ActiveEvent::Inert(p) => format!("{} (inert)", p.identifier),
-            })
-            .collect()
+        m.active.iter().map(ActiveEvent::describe).collect()
     }
 
     /// The targets of a tag in the first active event that resolves it
@@ -939,7 +1113,7 @@ impl Simulation {
         };
         let mut out = Vec::new();
         for e in &mut mgr.active {
-            if let ActiveEvent::Scripted(s) = e
+            if let Some(s) = e.scripted_mut()
                 && s.ctx.prefab.identifier.eq_ignore_ascii_case(event)
             {
                 out = s.ctx.targets.get(self.world(), tag);
@@ -952,12 +1126,11 @@ impl Simulation {
 
     /// The scripted state of an active event (`SetEventStateAction`).
     pub fn event_state(&self, event: &str) -> Option<EventState> {
-        self.events()?.active.iter().find_map(|e| match e {
-            ActiveEvent::Scripted(s) if s.ctx.prefab.identifier.eq_ignore_ascii_case(event) => {
-                Some(s.ctx.state)
-            }
-            _ => None,
-        })
+        self.events()?
+            .active
+            .iter()
+            .filter(|e| e.prefab.identifier.eq_ignore_ascii_case(event))
+            .find_map(|e| Some(e.scripted()?.ctx.state))
     }
 
     /// Whether a property name resolves on some loaded entity (install

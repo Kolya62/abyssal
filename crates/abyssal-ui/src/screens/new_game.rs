@@ -20,7 +20,9 @@ use abyssal_content::crew::{JobInfo, NamesFile, StartItemSet};
 use abyssal_formats::sub_info::SubInfo;
 
 use crew::CrewPage;
+pub(crate) use crew::sanitize_name;
 pub use crew::{CrewArt, CrewChoice};
+pub use portrait::HeadPainter;
 
 use crate::color::Color;
 use crate::rect::{Anchor, ScaleBasis};
@@ -119,6 +121,9 @@ pub enum NewGameAction {
     Confirm(StartConfirm),
     /// Start the campaign.
     Start(Box<StartRequest>),
+    /// Show the full-screen preview of this submarine
+    /// ([`NewGameData::subs`]).
+    Preview(usize),
 }
 
 /// Characters removed from save names (§4.2).
@@ -260,6 +265,32 @@ pub fn fill_specs(
     vanilla: bool,
     font: &'static str,
 ) {
+    fill_spec_rows(ui, content, t, sub, vanilla, font, None);
+    let spacer = ui.frame(Some(content), Layout::rel(1.0, 0.05), StyleRef::None);
+    ui.set_focusable(spacer, false);
+    let description = sub_description(t, sub);
+    if !description.is_empty() {
+        let header = t
+            .game_opt("SaveSubDialogDescription")
+            .unwrap_or_else(|| t.game("WorkshopItemDescription"));
+        let h = spec_text(ui, content, 1.0, &header, "Font", true);
+        ui.set_text_options(h, Some("Font"), true, Some(true));
+        ui.fit_text_height(h);
+        spec_text(ui, content, 1.0, &description, font, true);
+    }
+}
+
+/// The rows alone; `crush`: the crush depth after the cargo capacity
+/// (`campaign-ui/03-upgrades-shipyard.md` §8.6).
+pub(crate) fn fill_spec_rows(
+    ui: &mut Ui,
+    content: NodeId,
+    t: &dyn MenuTexts,
+    sub: &SubInfo,
+    vanilla: bool,
+    font: &'static str,
+    crush: Option<f32>,
+) {
     let mut rows: Vec<(String, String, bool)> = Vec::new();
     if sub.price > 0 {
         rows.push((
@@ -291,6 +322,14 @@ pub fn fill_specs(
         },
         true,
     ));
+    if let Some(k) = crush {
+        let depth = group_thousands(k.round() as i64);
+        rows.push((
+            t.game("CrushDepth"),
+            t.game("meterformat").replace("[meters]", &depth),
+            true,
+        ));
+    }
     if sub.crew_size[1] > 0 {
         rows.push((
             t.game("RecommendedCrewSize"),
@@ -330,18 +369,6 @@ pub fn fill_specs(
             ui.set_abs_size(l, [r.w, r.h.max(vh)]);
         }
     }
-    let spacer = ui.frame(Some(content), Layout::rel(1.0, 0.05), StyleRef::None);
-    ui.set_focusable(spacer, false);
-    let description = sub_description(t, sub);
-    if !description.is_empty() {
-        let header = t
-            .game_opt("SaveSubDialogDescription")
-            .unwrap_or_else(|| t.game("WorkshopItemDescription"));
-        let h = spec_text(ui, content, 1.0, &header, "Font", true);
-        ui.set_text_options(h, Some("Font"), true, Some(true));
-        ui.fit_text_height(h);
-        spec_text(ui, content, 1.0, &description, font, true);
-    }
 }
 
 /// Internal-name tie order (§4.4, §10.2): ordinal, i.e. UTF-16 code unit
@@ -380,6 +407,8 @@ pub struct NewGamePanel {
     entries: Vec<(NodeId, usize)>,
     selected: Option<usize>,
     preview: NodeId,
+    /// The image of the shown submarine: a click opens its preview.
+    preview_button: Option<NodeId>,
     balance: NodeId,
     settings_button: NodeId,
     next: NodeId,
@@ -608,6 +637,7 @@ impl NewGamePanel {
             entries: Vec::new(),
             selected: None,
             preview,
+            preview_button: None,
             balance,
             settings_button,
             next,
@@ -835,6 +865,7 @@ impl NewGamePanel {
         for child in ui.children(self.preview) {
             ui.remove(child);
         }
+        self.preview_button = None;
         let money = self.initial_money();
         if self.data.subs[index].info.price > money {
             self.set_page(ui, 0);
@@ -856,7 +887,7 @@ impl NewGamePanel {
     }
 
     /// The preview window (§4.6).
-    fn build_preview(&self, ui: &mut Ui, t: &dyn MenuTexts, index: usize) {
+    fn build_preview(&mut self, ui: &mut Ui, t: &dyn MenuTexts, index: usize) {
         let entry = &self.data.subs[index];
         let sub = &entry.info;
         let window = ui.frame(Some(self.preview), Layout::rel(1.0, 1.0), StyleRef::None);
@@ -882,6 +913,17 @@ impl NewGamePanel {
             preview.as_deref(),
             &t.game("SubPreviewImageNotFound"),
         );
+        ui.recompute();
+        let edge = (0.03 * ui.rect(image_button).h as f32) as i32;
+        let expand = ui.image(
+            Some(image_button),
+            Layout::rel(0.12, 0.12)
+                .basis(ScaleBasis::BothHeight)
+                .anchor(Anchor::BottomRight)
+                .offset(edge, edge),
+            StyleRef::Named("ExpandButton"),
+        );
+        ui.set_focusable(expand, false);
 
         let specs = ui.list_box(
             Some(window),
@@ -928,6 +970,12 @@ impl NewGamePanel {
             )),
         );
         fill_specs(ui, content, t, sub, entry.vanilla, font);
+        self.preview_button = Some(image_button);
+    }
+
+    /// The button that opens the preview of the shown submarine.
+    pub fn preview_button(&self) -> Option<NodeId> {
+        self.preview_button
     }
 
     // ---- page 1: crew (§6) -------------------------------------------------
@@ -1058,6 +1106,9 @@ impl NewGamePanel {
             match *event {
                 UiEvent::Clicked(id) if id == self.next => self.set_page(ui, 1),
                 UiEvent::Clicked(id) if id == self.back => self.set_page(ui, 0),
+                UiEvent::Clicked(id) if Some(id) == self.preview_button => {
+                    actions.extend(self.selected.map(NewGameAction::Preview));
+                }
                 UiEvent::Clicked(id) if id == self.settings_button => {
                     self.window = Some(SettingsWindow::open(
                         ui,

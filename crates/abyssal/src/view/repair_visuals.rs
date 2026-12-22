@@ -137,7 +137,7 @@ impl RepairVisuals {
         dt: f32,
     ) {
         let emitters = self.emitters(prefabs, r.prefab);
-        let in_range = emitters.iter().any(|e| emits_at(r.percent, e.min, e.max));
+        let in_range = emitters.iter().any(|e| emits_at(r.looks, e.min, e.max));
         if r.fixer.is_none() && !in_range {
             return;
         }
@@ -148,7 +148,7 @@ impl RepairVisuals {
             self.loops.push((r.id, position));
         }
         for (i, e) in emitters.iter().enumerate() {
-            if !emits_at(r.percent, e.min, e.max) {
+            if !emits_at(r.looks, e.min, e.max) {
                 continue;
             }
             let state = self.states.entry((r.id, i)).or_default();

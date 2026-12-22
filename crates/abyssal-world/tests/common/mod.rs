@@ -383,7 +383,10 @@ pub fn session() -> GameSession {
         info_ids: Default::default(),
         trade: Default::default(),
         next_round: None,
+        items_relocated: false,
         round_level: None,
         pending_summary: None,
+        services: Default::default(),
+        map_memory: Default::default(),
     }
 }

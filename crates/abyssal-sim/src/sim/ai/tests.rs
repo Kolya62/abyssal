@@ -30,9 +30,7 @@ fn node(id: u16, pos: [f32; 2], hull: Option<Entity>, ladder: Option<Entity>) ->
         gap: None,
         door: None,
         ruin: false,
-        disabled: false,
-        connections: Vec::new(),
-        obstructed: Vec::new(),
+        ..Node::default()
     }
 }
 
@@ -367,16 +365,16 @@ fn ai_movement_multiplies_then_clamps() {
     use super::controller::ai_movement;
     let walk = 1.7449;
     // A full step: 1.7449 × 1.7449 = 3.045, clamped to the walking speed.
-    let v = ai_movement(Vec2::new(walk, 0.0), walk, false, true, 1.0);
+    let v = ai_movement(Vec2::new(walk, 0.0), walk, false, true, [0.0, 1.0]);
     assert!((v.x - walk).abs() < 1e-4, "{v:?}");
     // A weak steering of 0.3 m/s moves at 0.3 × 1.7449 = 0.52 m/s.
-    let v = ai_movement(Vec2::new(0.3, 0.0), walk, false, true, 1.0);
+    let v = ai_movement(Vec2::new(0.3, 0.0), walk, false, true, [0.0, 1.0]);
     assert!((v.x - 0.523_47).abs() < 1e-4, "{v:?}");
     // In water the vector is normalised first: full speed.
-    let v = ai_movement(Vec2::new(0.0, 0.1), 2.0, true, true, 1.0);
+    let v = ai_movement(Vec2::new(0.0, 0.1), 2.0, true, true, [0.0, 1.0]);
     assert!((v.y - 2.0).abs() < 1e-5, "{v:?}");
     // The speed multiplier applies last.
-    let v = ai_movement(Vec2::new(0.3, 0.0), walk, false, true, 0.5);
+    let v = ai_movement(Vec2::new(0.3, 0.0), walk, false, true, [0.0, 0.5]);
     assert!((v.x - 0.261_735).abs() < 1e-4, "{v:?}");
 }
 
@@ -399,18 +397,7 @@ fn loop_target_intervals() {
 fn idle_low_rule_never_holds_a_due_timer() {
     use super::objectives::idle::Idle;
     use abyssal_content::jobs::IdleBehavior;
-    let mut i = Idle {
-        behavior: IdleBehavior::Active,
-        target: None,
-        timer: 0.0,
-        stand: 0.0,
-        walk: 0.0,
-        margin: 0.0,
-        searching: false,
-        candidates: Vec::new(),
-        stay_hull: None,
-        too_close: None,
-    };
+    let mut i = Idle::at_rest(IdleBehavior::Active);
     // A due timer (≤ the margin) is left alone: the search can start.
     i.apply_low();
     assert_eq!((i.timer, i.margin), (0.0, 0.0));
@@ -610,6 +597,64 @@ fn combat_mode_marks() {
     );
 }
 
+/// §6.5.1 steps 5–7: event combat behaviours and instigators.
+#[test]
+fn event_combat_modes() {
+    use super::conduct::EventCombat;
+    use super::objectives::combat::Mode;
+    use super::reactions::{Decision, ModeFacts, decide};
+    let fr = ModeFacts {
+        has_ai: true,
+        friendly: true,
+        connected: true,
+        damage: 50.0,
+        minor: 5.0,
+        major: 20.0,
+        ..ModeFacts::default()
+    };
+    let guard = ModeFacts {
+        security: true,
+        ..fr
+    };
+    let event = EventCombat {
+        instigator: true,
+        guard_reaction: Some(Mode::Arrest),
+        witness_reaction: None,
+    };
+    let mode = |mode| Decision {
+        mode,
+        ..Decision::default()
+    };
+    // 5. A witness with a behaviour follows it, security does not.
+    let with = |f: ModeFacts| ModeFacts {
+        witness_event: Some(event),
+        ..f
+    };
+    assert_eq!(decide(with(fr)), mode(None));
+    assert_eq!(decide(with(guard)).mode, Some(Mode::Offensive));
+    // 6. An instigator around: guards stay out of it, others follow the
+    // instigator's witness reaction, and it is no offence.
+    let near = |f: ModeFacts, reaction| ModeFacts {
+        instigator: Some(EventCombat {
+            witness_reaction: reaction,
+            ..event
+        }),
+        ..f
+    };
+    let d = decide(near(guard, Some(Mode::Retreat)));
+    assert!(d.mode.is_none() && d.fighting_enemy && !d.criminal);
+    let d = decide(near(fr, Some(Mode::Retreat)));
+    assert!(d.mode == Some(Mode::Retreat) && d.fighting_enemy);
+    // 7. A friendly NPC attacks: its event says how others react.
+    let by_npc = |f: ModeFacts| ModeFacts {
+        attacker_friendly_npc: true,
+        attacker_event: Some(event),
+        ..f
+    };
+    assert_eq!(decide(by_npc(guard)), mode(Some(Mode::Arrest)));
+    assert_eq!(decide(by_npc(fr)), mode(None));
+}
+
 #[test]
 fn heal_memory() {
     use super::reactions::AttackMemory;
@@ -627,4 +672,22 @@ fn heal_memory() {
     m.decay_heal(Some(medic));
     assert_eq!(m.heal_of(Some(medic)), 0.0);
     assert!(m.heal.is_empty());
+}
+
+/// `ai-pathfinding.md` §7.2 step 11 (audit N22): off the stairs at the end
+/// that leads toward the next ones.
+#[test]
+fn stairs_are_left_at_the_right_end() {
+    use super::graph::{Stairs, StairsIndex};
+    let mut world = World::new();
+    let (low, high) = (EntityId(1), EntityId(2));
+    let at = |right, y| Stairs { right, y };
+    world.insert_resource(StairsIndex(
+        [(low, at(true, 0.0)), (high, at(false, 200.0))].into(),
+    ));
+    // Up the right-hand stairs to the right; down the left-hand ones, which
+    // rise to the left, to the right as well.
+    assert_eq!(super::nav::leave_stairs(&world, low, high), Some(1.0));
+    assert_eq!(super::nav::leave_stairs(&world, high, low), Some(1.0));
+    assert_eq!(super::nav::leave_stairs(&world, low, EntityId(9)), None);
 }

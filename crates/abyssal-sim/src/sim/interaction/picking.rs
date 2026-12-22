@@ -8,6 +8,7 @@
 
 use abyssal_content::prefabs::interaction::ComponentRole;
 use abyssal_content::prefabs::inventory::PickableKind;
+use abyssal_content::talents::program::Trigger;
 use bevy_ecs::prelude::{Entity, World};
 
 use super::data::ItemInteract;
@@ -15,6 +16,7 @@ use super::reach::{self, Spaces};
 use super::{InteractionEvent, Interactor, TimedPick, act, emit};
 use crate::sim::characters::Character;
 use crate::sim::inventory::{Inventories, InventoryDefs, Kind, with_world_inventories};
+use crate::sim::talents::AbilityObject;
 use crate::sim::{GameId, ItemRef};
 
 /// One tick (s).
@@ -52,9 +54,6 @@ pub(crate) fn pick(
         return false;
     };
     let time = ii.components.get(k).map_or(0.0, |c| c.picking_time);
-    if time >= f32::MAX {
-        return false;
-    }
     let attachable = world
         .get::<ItemRef>(item)
         .and_then(|r| world.resource::<InventoryDefs>().0.get(r.prefab))
@@ -64,9 +63,32 @@ pub(crate) fn pick(
     if kind == PickableKind::Holdable && attachable && !ii.attached {
         return on_picked(world, e, item, k);
     }
-    // Talents and `addedpickingspeedmultiplier` are hooks (time unchanged).
+    // §7.4: a planter stays where it is while something grows in it.
+    if kind == PickableKind::Holdable
+        && attachable
+        && crate::sim::gardening::planter::occupied(world, item)
+    {
+        return false;
+    }
+    // The devices of an outpost and those with a locked panel stay.
+    if kind == PickableKind::Holdable
+        && attachable
+        && !crate::sim::outpost_rules::detachable(world, item)
+    {
+        return false;
+    }
+    // Cannot be picked by hand (`level-resources.md` §9.4).
+    if time >= f32::MAX {
+        return false;
+    }
+    // `addedpickingspeedmultiplier` is a hook.
     if time > 0.0 {
-        start(world, e, item, k, time);
+        let mut about = AbilityObject {
+            item_prefab: world.get::<ItemRef>(item).map(|r| r.prefab),
+            ..AbilityObject::value(time)
+        };
+        crate::sim::talents::raise(world, e, Trigger::OnItemPicked, &mut about);
+        start(world, e, item, k, about.value.unwrap_or(time));
         return false;
     }
     on_picked(world, e, item, k)
@@ -81,9 +103,16 @@ pub(crate) fn on_picked(world: &mut World, e: Entity, item: Entity, k: usize) ->
     ) else {
         return false;
     };
+    if world
+        .get::<crate::sim::gardening::Planter>(item)
+        .is_some_and(|p| p.def.component == k)
+    {
+        return crate::sim::gardening::planter::finish_work(world, e, item);
+    }
     let ok = with_world_inventories(world, |s, f| s.pick(f, cid, iid, k)).unwrap_or(false);
     if ok && let Some(mut ii) = world.get_mut::<ItemInteract>(item) {
         ii.attached = false;
+        crate::sim::level_items::detached(world, item);
     }
     ok
 }

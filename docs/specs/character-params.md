@@ -546,7 +546,7 @@ Waist, Jaw. "Leg parts" = LeftFoot, LeftLeg, LeftThigh, RightFoot, RightLeg, Rig
 | `minseverancedamagebelowzerovitality` | −1 | replaces the above while vitality < 0, only when ≥ 0 | Sim |
 | `canbeseveredalive` | true | may be cut off while alive (never the main limb; leg parts and waist of a walking character only with `allowseveringlegs`, `prosthetics.md` §1.2) | Sim |
 | `isamputable` | false | deliberate removal allowed; also lifts the limb-level alive block (`prosthetics.md` §2.1 step 4) | Sim |
-| `blinkfrequency` (0), `blinkdurationin`/`out`, `blinkholdtime`, `blinkrotationin`/`out`, `blinkforce`, `onlyblinkinwater`, blink texture fields | | blinking (UNVERIFIED physical effect, §11) | Vis |
+| `blinkfrequency` (0), `blinkdurationin`/`out`, `blinkholdtime`, `blinkrotationin`/`out`, `blinkforce`, `onlyblinkinwater`, blink texture fields | | blinking (`animation.md` §3.8.1) | Sim |
 | `name`, `notes`, `spriteorientation`, `mirrorvertically`, `mirrorhorizontally`, `inheritlimbdepth`, `inherithiding` | | | Vis/Meta |
 
 Limb children (names only): `sprite`, `damagedsprite`, `deformablesprite`,
@@ -805,8 +805,8 @@ of a spawned human, crawler and hammerhead to confirm §7.
 2. Shared-instance variant-scale edge case (§3.3) — test with a two-level variant mod.
 3. ~~Humanhusk ragdoll route~~ — resolved from the source (§4.4). Parity check: spawn a
    Humanhusk and read the ragdoll log line (expected: `Human/Ragdolls/HumanDefaultRagdoll.xml`).
-4. Whether blink rotation is applied physically (torque) or only to sprites — needed only
-   for mods with blinking limbs; check `Limb` blink code.
+4. ~~Whether blink rotation is applied physically~~ — resolved from the source: it is a
+   torque (`animation.md` §3.8.1).
 5. ~~Whether the client preload's errors fail a mod package~~ — resolved: the preload runs
    at round start, outside content loading, so its errors never refuse a package
    (§1.1 rule 8, §9).

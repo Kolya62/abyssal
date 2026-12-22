@@ -47,7 +47,7 @@ use abyssal_content::characters::params::CharacterParams;
 use bevy_ecs::prelude::{Component, Entity, Resource, World};
 
 pub use act::Force;
-pub use api::{InteractionView, Prompt};
+pub use api::{Holding, InteractionView, Prompt, Seat};
 pub use data::{ControllerUse, ItemInteract, Ladders};
 
 use super::characters::Character;
@@ -83,6 +83,8 @@ pub struct InteractionInput {
     pub health: KeyState,
     /// `DropItem`.
     pub drop_item: KeyState,
+    /// `Attack`.
+    pub attack: KeyState,
     /// `Select` and `Deselect` share a binding (§5 "same binding").
     pub select_deselect_same: bool,
     /// `Select` is bound like `Shoot` (§2.2 step 6).
@@ -193,6 +195,37 @@ impl Interactor {
     }
 }
 
+/// A red message about something that did not work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    /// Text tag, or the text itself.
+    pub text: String,
+    /// How it looks and sounds.
+    pub tone: Tone,
+}
+
+/// The looks and sound of a [`Notice`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tone {
+    /// Pure red, with the sound of messages.
+    #[default]
+    Plain,
+    /// The red of the interface style.
+    Styled,
+    /// Pure red, with the sound of an item that cannot be picked.
+    PickFail,
+}
+
+impl Notice {
+    /// A pure red message.
+    pub fn plain(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            tone: Tone::Plain,
+        }
+    }
+}
+
 /// A trigger point for status effects, sounds and UI (§6–§10).
 #[derive(Debug, Clone, PartialEq)]
 pub enum InteractionEvent {
@@ -263,6 +296,8 @@ pub enum InteractionEvent {
     DoorFailed {
         /// The door item.
         item: Entity,
+        /// Who tried.
+        character: Option<Entity>,
     },
     /// A door was toggled by a character: `OnOpen`/`OnClose` effects and
     /// the interaction sound (`doors.md` §5.1 steps 3, 5).
@@ -284,14 +319,14 @@ pub enum InteractionEvent {
         /// ⌊level × multiplier⌋.
         level: i32,
     },
-    /// A required item was missing (UI message hook, §3.8).
-    MissingItems {
-        /// The user.
+    /// Something did not work and the player reads why (§3.8, §6.1).
+    Refused {
+        /// Who tried.
         character: Entity,
         /// The item.
         item: Entity,
-        /// The failing rule's `msg`.
-        msg: String,
+        /// What to tell.
+        notice: Notice,
     },
     /// The character selected an item through its `Repairable` component
     /// (`Use` key with the required tools, §13): the repair system's start
@@ -349,8 +384,8 @@ pub struct InteractionEvents {
 /// completed crowbar forcing, `OnUse`/`OnSecondaryUse` of the component for
 /// [`InteractionEvent::Used`] (secondary use: use target = the user),
 /// `OnOpen`/`OnClose` of the door item for [`InteractionEvent::DoorToggled`].
-/// `OnActive` of controllers runs in the item loop's generic component
-/// pass, so [`InteractionEvent::ControllerActive`] is only reported.
+/// `OnActive` of a controller runs in its own update with its user, so
+/// [`InteractionEvent::ControllerActive`] is only reported.
 pub(crate) fn emit(world: &mut World, event: InteractionEvent) {
     use abyssal_content::status_effects::ActionType;
     match &event {
@@ -527,9 +562,28 @@ pub(crate) fn before_characters(world: &mut World) {
             act::interaction_update(world, e);
         }
     }
+    let spaces = reach::Spaces::capture(world);
+    for &e in &chars {
+        super::characters::use_item::plan_reach(world, e, &spaces);
+    }
     // The control step reads `CanRunWhileDragging` (`cpr-and-dragging.md`
     // §1, `animation.md` §4.1).
     super::characters::drag::refresh_run_flags(world);
+}
+
+/// The end of the control step lets locked hands go bit by bit
+/// (`cpr-and-dragging.md` §2.6); characters that cannot act do not get here.
+fn unlock_hands(world: &mut World, e: Entity) {
+    let Some(ch) = world.get::<Character>(e) else {
+        return;
+    };
+    let acts = ch.enabled
+        && world
+            .get::<super::characters::Ragdoll>(e)
+            .is_some_and(|rd| rd.hands_locked() && ch.can_move(rd));
+    if acts && let Some(mut rd) = world.get_mut::<super::characters::Ragdoll>(e) {
+        rd.write_lock_hands(false);
+    }
 }
 
 /// Character stage, after the body update (§15 steps 3–7): forced
@@ -549,6 +603,7 @@ pub(crate) fn after_characters(world: &mut World) {
         act::forced_deselection(world, e);
         usage::control_use(world, e);
         act::must_deselect(world, e);
+        unlock_hands(world, e);
         ladders::sync_grip(world, e);
         if let Some(mut st) = world.get_mut::<Interactor>(e) {
             // Hits are consumed by this tick.

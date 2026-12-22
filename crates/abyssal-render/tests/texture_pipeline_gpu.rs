@@ -147,6 +147,7 @@ fn scene_and_frame(dir: &Path) -> WorldFrame {
         camera: Camera {
             position: [0.0, 0.0],
             zoom: 1.0,
+            rotation: 0.0,
         },
         lighting: true,
         chromatic_aberration: false,
@@ -166,7 +167,10 @@ fn scene_and_frame(dir: &Path) -> WorldFrame {
         electrical_arcs: Vec::new(),
         debug_lines: Vec::new(),
         sub_offsets: Vec::new(),
+        sub_shades: Vec::new(),
         level: None,
+        water: Default::default(),
+        light: Default::default(),
     }
 }
 

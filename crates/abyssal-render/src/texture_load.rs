@@ -58,8 +58,10 @@ pub enum Texels {
         width: u32,
         /// Height in pixels.
         height: u32,
-        /// `width × height × 4` bytes.
+        /// `width × height × 4` bytes, then the smaller levels.
         data: Vec<u8>,
+        /// Levels in `data` (1: the full size only).
+        levels: u32,
     },
     /// Row-major BC7 blocks, straight alpha; both sides are multiples of 4.
     Bc7 {
@@ -67,8 +69,11 @@ pub enum Texels {
         width: u32,
         /// Height in pixels.
         height: u32,
-        /// `width × height` bytes (16 per 4×4 block).
+        /// `width × height` bytes (16 per 4×4 block), then the smaller
+        /// levels, each in whole blocks.
         blocks: Vec<u8>,
+        /// Levels in `blocks` (1: the full size only).
+        levels: u32,
     },
 }
 
@@ -90,6 +95,13 @@ impl Texels {
         }
     }
 
+    /// How many levels there are; more than one with mipmaps.
+    pub fn levels(&self) -> u32 {
+        match self {
+            Self::Rgba8 { levels, .. } | Self::Bc7 { levels, .. } => *levels,
+        }
+    }
+
     /// True for BC7 blocks.
     pub fn is_bc7(&self) -> bool {
         matches!(self, Self::Bc7 { .. })
@@ -102,10 +114,19 @@ impl Texels {
 pub struct TextureLoader {
     /// Compression wanted (setting) and possible (GPU).
     compress: bool,
+    /// Smaller levels are made too (`docs/adr/0026-anti-aliasing-and-mipmaps.md`).
+    mipmaps: bool,
     cache: Option<Arc<Bc7Cache>>,
 }
 
 impl TextureLoader {
+    /// The same loader with mipmaps on or off.
+    #[must_use]
+    pub fn with_mipmaps(mut self, mipmaps: bool) -> Self {
+        self.mipmaps = mipmaps;
+        self
+    }
+
     /// A loader that never compresses.
     pub fn uncompressed() -> Self {
         Self::default()
@@ -130,14 +151,18 @@ impl TextureLoader {
         if let Some(cache) = &cache {
             cache.start_sweep(CACHE_CAP_BYTES);
         }
-        Self { compress, cache }
+        Self {
+            compress,
+            mipmaps: false,
+            cache,
+        }
     }
 
     /// The same loader with compression switched (textures loaded later
     /// follow it; loaded ones stay as they are, like the original).
     pub fn set_compress(&mut self, compress: bool, gpu: &GpuContext, cache_dir: Option<PathBuf>) {
         if compress != self.compress {
-            *self = Self::new(gpu, compress, cache_dir);
+            *self = Self::new(gpu, compress, cache_dir).with_mipmaps(self.mipmaps);
         }
     }
 
@@ -149,10 +174,22 @@ impl TextureLoader {
     /// Reads and decodes `path` (any thread).
     pub fn read(&self, path: &Path) -> Result<Texels, TextureLoadError> {
         let bytes = std::fs::read(path)?;
-        let key = self.cache.as_ref().map(|_| Bc7Cache::key(&bytes));
+        let key = self
+            .cache
+            .as_ref()
+            .map(|_| Bc7Cache::key_of(&bytes, self.mipmaps));
         if let (Some(cache), Some(key)) = (&self.cache, &key)
             && let Some(texels) = cache.get(key)
         {
+            return Ok(texels);
+        }
+        // Compressed without mipmaps until the encoder has made them: the
+        // uncompressed levels take five times the graphics memory.
+        if self.mipmaps
+            && let (Some(cache), Some(key)) = (&self.cache, &key)
+            && let Some(texels) = cache.get(&Bc7Cache::key(&bytes))
+        {
+            cache.request(key.clone(), path.to_path_buf(), true);
             return Ok(texels);
         }
         let image = image::load_from_memory(&bytes)?.into_rgba8();
@@ -160,12 +197,21 @@ impl TextureLoader {
         if let (Some(cache), Some(key)) = (&self.cache, key)
             && bc7_size_ok(width, height)
         {
-            cache.request(key, path.to_path_buf());
+            cache.request(key, path.to_path_buf(), self.mipmaps);
+        }
+        let mut data = image.into_raw();
+        let mut levels = 1;
+        if self.mipmaps {
+            for level in crate::mips::smaller(width, height, &data) {
+                data.extend_from_slice(&level);
+                levels += 1;
+            }
         }
         Ok(Texels::Rgba8 {
             width,
             height,
-            data: image.into_raw(),
+            data,
+            levels,
         })
     }
 
@@ -190,6 +236,15 @@ impl TextureLoader {
 /// leaves textures uncompressed whose sides are not multiples of 4).
 pub fn bc7_size_ok(width: u32, height: u32) -> bool {
     width > 0 && height > 0 && width.is_multiple_of(4) && height.is_multiple_of(4)
+}
+
+/// Part of the cache key of entries with mipmaps: changes when the way they
+/// are made does.
+const MIPMAPS: &[u8] = b"; mipmaps v1";
+
+/// Bytes of the BC7 blocks of a level.
+pub(crate) fn level_blocks((width, height): (u32, u32)) -> usize {
+    width.div_ceil(4) as usize * height.div_ceil(4) as usize * BLOCK_BYTES
 }
 
 /// Encodes straight-alpha RGBA8 texels as BC7 blocks. `None` for sizes
@@ -226,6 +281,7 @@ const ENCODER_THREADS: usize = 2;
 struct EncodeJob {
     key: String,
     path: PathBuf,
+    mipmaps: bool,
 }
 
 /// Abyssal's BC7 cache: one file per texture content, named by the hash
@@ -256,10 +312,18 @@ impl Bc7Cache {
         }
     }
 
-    /// The cache key of a file with these bytes.
+    /// The cache key of a file with these bytes, without mipmaps.
     pub fn key(file: &[u8]) -> String {
+        Self::key_of(file, false)
+    }
+
+    /// The cache key of a file with these bytes.
+    pub fn key_of(file: &[u8], mipmaps: bool) -> String {
         let mut hash = Md5::new();
         hash.update(BC7_ENCODER.as_bytes());
+        if mipmaps {
+            hash.update(MIPMAPS);
+        }
         hash.update([0]);
         hash.update(file);
         hash.finalize()
@@ -293,11 +357,22 @@ impl Bc7Cache {
         }
         let width = u32::from_le_bytes(header[8..12].try_into().ok()?);
         let height = u32::from_le_bytes(header[12..16].try_into().ok()?);
-        let expected = (width as usize / 4) * (height as usize / 4) * BLOCK_BYTES;
-        (bc7_size_ok(width, height) && blocks.len() == expected).then(|| Texels::Bc7 {
+        if !bc7_size_ok(width, height) {
+            return None;
+        }
+        let sizes = crate::mips::sizes(width, height);
+        let one = level_blocks(sizes[0]);
+        let all: usize = sizes.iter().map(|&s| level_blocks(s)).sum();
+        let levels = match blocks.len() {
+            n if n == one => 1,
+            n if n == all => sizes.len() as u32,
+            _ => return None,
+        };
+        Some(Texels::Bc7 {
             width,
             height,
             blocks: blocks.to_vec(),
+            levels,
         })
     }
 
@@ -322,16 +397,31 @@ impl Bc7Cache {
     /// recomputed from the file as it is now, so a file that changed since
     /// it was queued is stored under its new content.
     pub fn encode_file(&self, path: &Path) -> Result<(), TextureLoadError> {
+        self.encode_file_with(path, false)
+    }
+
+    /// As [`Self::encode_file`], with the smaller levels when `mipmaps`.
+    pub fn encode_file_with(&self, path: &Path, mipmaps: bool) -> Result<(), TextureLoadError> {
         let bytes = std::fs::read(path)?;
-        let key = Self::key(&bytes);
+        let key = Self::key_of(&bytes, mipmaps);
         if self.path(&key).is_file() {
             return Ok(());
         }
         let image = image::load_from_memory(&bytes)?.into_rgba8();
         let (width, height) = image.dimensions();
-        if let Some(blocks) = encode_bc7_in(self.pool.as_ref(), width, height, image.as_raw()) {
-            self.put(&key, width, height, &blocks)?;
+        let pool = self.pool.as_ref();
+        let Some(mut blocks) = encode_bc7_in(pool, width, height, image.as_raw()) else {
+            return Ok(());
+        };
+        if mipmaps {
+            let sizes = crate::mips::sizes(width, height);
+            let levels = crate::mips::smaller(width, height, image.as_raw());
+            for (&(w, h), level) in sizes[1..].iter().zip(&levels) {
+                let (w, h, grown) = crate::mips::whole_blocks(w, h, level);
+                blocks.extend(encode_bc7_in(pool, w, h, &grown).unwrap_or_default());
+            }
         }
+        self.put(&key, width, height, &blocks)?;
         Ok(())
     }
 
@@ -392,10 +482,10 @@ impl Bc7Cache {
     }
 
     /// Queues `path` (whose content has `key`) for the encoder thread.
-    pub fn request(&self, key: String, path: PathBuf) {
+    pub fn request(&self, key: String, path: PathBuf, mipmaps: bool) {
         let queue = self.queue.get_or_init(|| self.start_encoder());
         if let Some(queue) = queue {
-            let _ = queue.send(EncodeJob { key, path });
+            let _ = queue.send(EncodeJob { key, path, mipmaps });
         }
     }
 
@@ -425,7 +515,7 @@ impl Bc7Cache {
                         continue;
                     }
                     let started = std::time::Instant::now();
-                    match worker.encode_file(&job.path) {
+                    match worker.encode_file_with(&job.path, job.mipmaps) {
                         Ok(()) => {
                             encoded += 1;
                             busy += started.elapsed();
@@ -511,7 +601,8 @@ mod tests {
             Some(Texels::Bc7 {
                 width: 8,
                 height: 12,
-                blocks
+                blocks,
+                levels: 1
             })
         );
         let _ = std::fs::remove_dir_all(dir);
@@ -596,6 +687,7 @@ mod tests {
         let png = write_png(&dir, "a.png", 16, 8);
         let cache = Bc7Cache::new(dir.join("cache"));
         let loader = TextureLoader {
+            mipmaps: false,
             compress: true,
             cache: Some(Arc::new(Bc7Cache::new(dir.join("cache")))),
         };
@@ -629,7 +721,8 @@ mod tests {
             Texels::Rgba8 {
                 width: 8,
                 height: 8,
-                data: pattern(8, 8)
+                data: pattern(8, 8),
+                levels: 1,
             },
             "a miss uploads exactly the decoded file"
         );
@@ -763,5 +856,41 @@ mod tests {
         let texels = (a.len() / 4) as f64;
         let db = |sum: f64, n: f64| 10.0 * (255.0 * 255.0 / (sum / n).max(1e-12)).log10();
         (db(all, texels * 4.0), db(premultiplied, texels * 3.0))
+    }
+
+    /// Mipmaps have entries of their own, and the levels come back in both
+    /// formats.
+    #[test]
+    fn mipmaps_are_cached_apart() {
+        let dir = temp_dir("mipmaps");
+        let png = dir.join("a.png");
+        image::RgbaImage::from_raw(24, 16, pattern(24, 16))
+            .expect("image")
+            .save(&png)
+            .expect("png");
+        let cache = Bc7Cache::new(dir.join("cache"));
+        cache.encode_file(&png).expect("plain");
+        // Until those with mipmaps are made, the plain ones serve.
+        let wanting = TextureLoader {
+            compress: true,
+            mipmaps: true,
+            cache: Some(Arc::new(Bc7Cache::new(dir.join("cache")))),
+        };
+        let now = wanting.read(&png).expect("read");
+        assert!(now.is_bc7() && now.levels() == 1);
+        cache.encode_file_with(&png, true).expect("mipmaps");
+        assert_eq!(wanting.read(&png).expect("read").levels(), 3);
+        let bytes = std::fs::read(&png).expect("read");
+        let plain = cache.get(&Bc7Cache::key_of(&bytes, false)).expect("hit");
+        let mips = cache.get(&Bc7Cache::key_of(&bytes, true)).expect("hit");
+        // 24 × 16, 12 × 8 and 6 × 4 (two blocks wide).
+        assert_eq!((plain.levels(), plain.bytes().len()), (1, 6 * 4 * 16));
+        assert_eq!((mips.levels(), mips.bytes().len()), (3, (24 + 6 + 2) * 16));
+        assert_eq!(mips.bytes()[..plain.bytes().len()], *plain.bytes());
+        let loader = TextureLoader::uncompressed().with_mipmaps(true);
+        let texels = loader.read(&png).expect("read");
+        assert_eq!(texels.levels(), 3);
+        assert_eq!(texels.bytes().len(), (24 * 16 + 12 * 8 + 6 * 4) * 4);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

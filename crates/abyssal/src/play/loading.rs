@@ -21,7 +21,7 @@ use abyssal_ui::screens::loading::{
     CloseInput, LoadingScreen, PointerState, StartupProgress, should_close,
 };
 use abyssal_ui::{InputEvent, Key, MouseButton, UiDrawList};
-use crossbeam_channel::{Receiver, Sender, TryRecvError};
+use crossbeam_channel::{Sender, TryRecvError};
 
 use super::Content;
 use super::render::Frame;
@@ -194,7 +194,7 @@ pub fn startup(
     settings_path: PathBuf,
     mut size: (u32, u32),
     rate_hz: super::GuiRate,
-    input: &Receiver<InputEvent>,
+    input: &super::input_queue::InputQueue,
     frames: &mut triple_buffer::Input<Frame>,
     options: StartupOptions,
     closing: &AtomicBool,
@@ -651,6 +651,9 @@ pub fn round(
         let now = Instant::now();
         let dt = now.duration_since(last);
         last = now;
+        if let Some(s) = &mut screens.sound {
+            s.update(dt.as_secs_f32());
+        }
         if screen.clock.frame(dt.as_secs_f64()) && ready {
             let close = should_close(
                 screen.state,
@@ -768,7 +771,7 @@ mod tests {
             std::env::temp_dir().join("abyssal-loading-test.toml"),
             (640, 360),
             crate::play::GuiRate::new(240),
-            &rx,
+            &crate::play::input_queue::InputQueue::new(rx),
             &mut frames,
             options,
             closing,

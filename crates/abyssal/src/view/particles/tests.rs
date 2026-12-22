@@ -523,7 +523,10 @@ fn draw_filter_table() {
     // Background ones are never drawn by these calls.
     let mut bg = b.clone();
     bg.draw_order = DrawOrder::Background;
-    assert!(CALLS.iter().all(|c| !accepts(c, &bg)));
+    // Only the level background call draws the background order.
+    let drawn: Vec<bool> = CALLS.iter().map(|c| accepts(c, &bg)).collect();
+    assert_eq!(drawn.iter().position(|d| *d), Some(8));
+    assert_eq!(drawn.iter().filter(|d| **d).count(), 1);
     // Additive air particles: scene and light map, all of them.
     let add = |f: &Filter, p| f.accepts(p, ParticleBlend::Additive, DrawTarget::BOTH);
     let hits: Vec<usize> = (0..8).filter(|&i| add(&CALLS[i], &b)).collect();

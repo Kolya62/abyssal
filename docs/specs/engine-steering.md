@@ -206,6 +206,13 @@ damage source := the engine item. Vanilla: lacerations 5, bleeding 10, target fo
   Thrust on the way: × lerp(0.5, 2, c ÷ M) (§4.2: 2.0 at 100 %, 1.6 at 80 %, 1.1 at
   40 %), power draw × lerp(1.5, 1, c ÷ M) below the 80 % threshold (§3).
 
+### 4.7 Particles **[client]**
+
+While the engine works (§4.1) and `DisablePropellerParticles` is off, at the propeller (§4.5): every
+`ParticleEmitter` of the component emits backwards (thrust direction + 180°) with the velocity × |f| ÷ 100, and
+60 `bubbles` per second appear with the velocity −thrust (length at most 5000) ÷ 5 × U(0.8, 1.1), hull guess = the
+item's hull. Code: `crates/abyssal/src/view/machine_particles.rs` (2026-12-22).
+
 ## 5. Engine signals
 
 | Input | Effect |
@@ -251,7 +258,7 @@ force, sets the user and sends a client event.
 | `LevelEndSelected` | bool | false | yes | Autopilot heads to the level end exit. |
 | `NeutralBallastLevel` | float | 0.5 | yes | Clamped 0…1. Ballast level when not steering vertically (also used by ballast neutralisation). |
 | `DockingAssistThreshold` | float | 1000 | yes | Docking-mode distance (px), client hook. |
-| powered fields | | | | vanilla nav terminals: 10 kW, min voltage 0.5. |
+| powered fields | | | | vanilla nav terminals: 10 kW, min voltage 0.5. Active from construction (a saved `IsActive` still applies). |
 
 Runtime: target velocity V (each component clamped −100…100; invalid values ignored,
 resetting V to 0 if V itself was invalid), steering input S (same clamp), position to
@@ -265,7 +272,9 @@ subs list, last `velocity_in` time, docking sources, "searched docking ports".
 
 No-op when the value does not change. Turning on: `MaintainPos` := true; if no position
 to maintain: refresh it (§7.3). Turning off: position to maintain := none,
-`MaintainPos` := false, both level flags := false.
+`MaintainPos` := false, both level flags := false. (These flag writes are the plain rule
+of the dedicated server; with an interface the destination group of §7.4 refuses to
+untick its selected box, so the flags keep the last destination.)
 
 ### 7.2 Controlled sub
 
@@ -284,6 +293,30 @@ if `MaintainPos` is set and a position exists, and (server) marks unsent changes
 
 On map load: if `MaintainPos`, refresh the position (the saved flags restore the mode;
 the position itself is not saved).
+
+### 7.4 Destination group (single player and clients)
+
+Wherever the interface exists (single player, clients) the three flags **are** the ticked
+state of the three radio boxes of `machine-interfaces.md` §6.3, which form one group:
+
+- Exactly one destination D ∈ {maintain, level start, level end} is selected at any time.
+  A terminal is created with **level end** selected; saved flags select their box when
+  they load.
+- Writing `true` to a flag selects its box and unticks the other. Writing `false` to the
+  selected flag does nothing; so turning the autopilot off keeps D (its box stays ticked,
+  disabled), and D is what the flags save.
+- Clicking the selected box changes nothing (the tick sound still plays). So a click can
+  never turn the autopilot off; only the mode switch does.
+- Selecting **maintain** from another destination: position := the controlled sub's
+  position (none without a controlled sub).
+- Selecting a **level** destination: position := none. The path is recomputed at once
+  only when the destination equals the level destination selected most recently before
+  (initially level end); otherwise the old path is followed until the recalculation
+  timer (§9.2 step 1, at most 5 s) runs out (quirk of the interface's bookkeeping;
+  reproduce). The timer is not reset by a recomputation outside §9.2 step 1.
+- Turning the autopilot on selects maintain (§7.1): coming from a level destination this
+  takes the sub's position; with maintain already selected, an existing position is kept
+  (e.g. the one of a map load with the autopilot off), else it is refreshed.
 
 ## 8. Steering update
 
@@ -332,7 +365,11 @@ dt-scaled); ice spire warning off; done. Otherwise path following (§9.2).
    controlled sub, timer := 1.
 5. If ray-cast timer ≤ 0 and a next node exists: d := (next node position − sub
    position) in sim units; if 0.001 < |d|² < 30² (within 30 m) and the node is
-   **visible** (§9.3): skip to the next node. Timer := 0.5.
+   **visible** (§9.3): skip to the next node. Timer := 0.5. Both the distance and the
+   visibility test use the node's **stored** position, which for a node that belongs to a
+   sub (the waypoint ring of an outpost) is sub-local, not a world position: such nodes
+   are in practice never skipped and are only passed by step 3 (quirk; steps 3 and 6 use
+   world positions).
 6. Desired velocity N := steering velocity(current node world position, slow-down 2) if
    a current node exists, else 0.
 7. Avoidance (§9.4) → new avoid strength W.
@@ -387,14 +424,64 @@ height h):
   position: refresh controlled sub and take its position (as §7.3, unsent changes);
   tactical off.
 
-### 9.6 Path (hook, path-finding spec)
+### 9.6 Path
 
-A path finder over all waypoints (outside subs) is created on first use. Target (sim
-units): the tactical target when navigating tactically, else the level end exit when
-`LevelEndSelected`, else the level start exit. Start: controlled sub position (item
-position without one). Node penalty: 0 for nodes without a tunnel, without a controlled
-sub, or on the main path; 1000 for side paths (prefer the main path). Nothing without a
-loaded level.
+Nothing without a loaded level (the existing path stays). The submarine path finder
+(`ai-pathfinding.md` §3.1: nodes without a sub, plus the nodes outside hulls of subs with
+a static body; no visibility checks, no minimum gap size, not "inside a submarine") is
+created on first use. Target: the tactical target when navigating tactically, else the
+level end exit when `LevelEndSelected`, else the level start exit. Start: controlled sub
+position (item position without one).
+
+Step penalty (m), decided by the node being **left**: 0 when it has no tunnel, there is no
+controlled sub, or its tunnel is the main path; otherwise 1000 (side paths and caves: the
+autopilot prefers the main path but can leave a side path it is on). (The original also
+has a rule that would forbid leaving the main path for another tunnel, but it can never
+apply: the main path case has already returned 0. So side paths are entered freely from
+the main path and only their own steps cost.)
+
+Consequence near outposts (derived; checked against a generated level, not against the
+running game): the nodes of an outpost's ring and of its links to the tunnels belong to
+the outpost, so as start candidates they count as nodes "in another sub" (× 10,
+`ai-pathfinding.md` §4.3 step 2) and never take the start shortcut. Below an outpost the
+recalculated path can therefore start at a farther tunnel node **behind** the sub, and the
+sub goes up and down for a while before it leaves.
+
+Ice spires (§9.4) push at rest from up to 5000 px and can outweigh N, so the autopilot can
+stop in front of them for good; the terminal's warning text says so (destroy the spire or
+steer by hand).
+
+An unreachable result replaces the path by an empty one: no current node, desired velocity
+0, so the sub only brakes and avoids walls.
+
+**Reaching the destination**: there is no arrival rule. When the last node has been
+passed (step 3 of §9.2, within 1000 px) there is no current node; N = 0 and V decays to
+the avoidance term. Every 5 s the path is recomputed from the sub's position: near the
+exit it again consists of the end node (or the last few), so the sub hovers around the
+end node, drifting between recomputations. The autopilot stays on; docking is the
+player's work (§11).
+
+### 9.7 The autopilot runs into the outpost at the end
+
+It follows from the rules above that the autopilot does not stop in front of an outpost, and
+that is the original's behaviour as far as its source tells:
+
+- Nothing brakes on the way. The wanted velocity (§9.4) stays at full length until the sub is
+  500 px from the current node, but a node is passed at 1000 px (§9.2 step 3). After the last
+  node N = 0, which only lets go of the engine; the drag of 0.01 v² takes seconds to matter.
+- The end node lies at the outpost's centre, so the way leads into its hull.
+- The avoidance of other submarines begins 20 % of the mean of both sizes away, that is
+  0.1 × (sum of the widths) or 0.1 × (sum of the heights).
+
+Measured with Humpback and a small end outpost (seed "abyssal"): avoidance begins 334 px away
+at 3.8 m/s and brakes with 0.24 m/s². Stopping needs v² ÷ 2a, more than 2000 px, so the hulls
+meet at about 3 m/s. With this brake an outpost would have to be some 20 000 px wide for the
+margin to be enough. The motion up to the contact agrees with the formulas of §4.2 and
+`physics.md` §6.4 to 0.001 m/s² in every tick (install test
+`humpback_meets_the_outpost_as_the_formulas_say`).
+
+**UNVERIFIED** in the running game: steer Humpback with "go to level end" into an end outpost
+and watch the speed at contact.
 
 ## 10. Steering signals
 
@@ -453,16 +540,28 @@ button (§14).
 - **Docking sources** (first update): docking ports linked to the item (editor links),
   then all docking ports reachable from the `toggle_docking` connection (not
   traversing backwards) whose sub exists and is not an outpost. Used by the AI (§12).
+  Reachable = along wires in both directions; into a circuit box from its input pin to what the
+  pin feeds, and out of it from a component wired to an output pin; through an item only from an
+  input to the output paired with it by name (`power_in` → `power_out`, `signal_in1…4` →
+  `signal_out1…4`, `signal_in`, `signal_in1`, `signal_in2` → `signal_out`); and between wifi
+  components in range. Kastrull's terminal reaches both of its hatches through circuit boxes only.
+  (`S/Items/Item.cs`)
 - **Docking assist** (client HUD only; hook): every 1 s the client re-collects the
   ports reachable from `toggle_docking` (ignoring inactive relays); every frame docking
   mode := a non-docked source port in
   the controlled sub and a non-docked target port of opposite direction and same
   orientation in another sub (not docked to it, not above the level) within
   `DockingAssistThreshold`; the closest pair becomes the active source/target. While in
-  docking mode with the autopilot on, the client shifts its position to maintain by the
-  target sub's velocity (px) × dt each frame. The sonar zooms in (sonar spec hook).
+  docking mode with the autopilot on, the client shifts its position to maintain (if there
+  is one) by the target sub's velocity (px) × dt each frame. Docking mode does not stop
+  path following. The sonar zooms in (sonar spec hook).
 
-## 12. AI and other callers (hooks)
+## 12. AI and other callers
+
+- Creating the objective of **any** `steer` order for a terminal first sets its position
+  to maintain := the terminal's own sub's position, whatever the option and even while the
+  autopilot is navigating (it then holds until step 4 of `ai-objectives.md` §5.4 sets the
+  destination and clears the position).
 
 - AI operation (AI spec): sets the user; repairs a broken terminal if skilled; turns the
   autopilot on; skill gain; option `maintainposition` (when ordered: set maintain
@@ -509,8 +608,7 @@ which only matters for UI placement (client hook).
   autopilot: as the server, plus clears "refresh pending". The user id is otherwise not
   applied.
 - HUD (client; state changes only): autopilot switch; maintain/start/end radio boxes
-  (turning maintain on takes the controlled sub position; turning the last option off
-  turns the autopilot off); clicking in the steering circle sets S := mouse offset (px,
+  (one group, §7.4); clicking in the steering circle sets S := mouse offset (px,
   y up; clamped per component to ±100) in manual mode, or the position to maintain :=
   sub position + offset ÷ display radius × sonar range ÷ zoom in maintain mode; keys:
   a := lerp(0.2, 1, `helm` ÷ 100); with the run key S += input × 200 dt; otherwise an
@@ -544,8 +642,9 @@ which only matters for UI placement (client hook).
   So `AutoPilot` = true always comes last; its setter forces `MaintainPos` := true and,
   having no position yet, refreshes one (§7.3); map load then refreshes it again
   (§7.3). Consequence: a sub saved while the autopilot was **navigating** to the level
-  start/end reloads **holding position** at its loaded position, with the level flag
-  still set (shown in the HUD) until someone picks a destination again. Reproduce.
+  start/end reloads **holding position** at its loaded position. With an interface the
+  group (§7.4) then shows maintain; only a dedicated server keeps the level flag set.
+  Reproduce.
 
 ## 16. Test plan
 
@@ -692,34 +791,50 @@ with submarine forces on; terminal → engine wiring, `velocity_x_out` `50`,
 Done: §2 attributes (`MaxForce`, `PropellerPos` with the item's flips applied,
 `Disable…`, `RotationAffectsThrustDirection`, prefab-only `AllowBackwardsThrust`,
 legacy rule for saved subs with a recorded version < 1.15); §3; §4.1–4.4, §4.6 broken
-decay and flips; §4.5 timer with a `PropellerDamage` hook event (propeller world
-position, scaled range) when the engine has a `propellerdamage` child; §5; §7, §7.1–7.3
+decay and flips; §4.5 with the blow itself (`machines/propeller.rs`, 2026-12-22, test
+`a_running_propeller_cuts`); §5; §7, §7.1–7.3
 (controlled sub from the first transducer, position refresh and pending refresh, map
 load); §8 steps 3–8; §9.1 maintain position; §10 outputs and `velocity_in`; §10.1
 formats.
 
-Not implemented (hooks or missing systems): character skills (an engine user reads as
-`helm` 0; steering users and "selected" items do not exist, so u = 0 and signals have
-no sender), talents, tinkering, upgrades, AI noise, sub flipping (never flipped),
-turret barrel rotation (θ = 0 for engines with a turret), path following and avoidance
-(§9.2–9.6: no level, so the autopilot without a position does nothing), AI ramming/
-tactical navigation, skill gain, enable-maintain-
-position helper (§12), network (§6, §14), saving.
+Not implemented (hooks or missing systems): character skills of an **engine** user (reads
+as `helm` 0), talents, tinkering, upgrades, AI noise, sub flipping (never flipped), turret
+barrel rotation (θ = 0 for engines with a turret), network (§6, §14).
 
 Assumptions:
-1. The throttle cap of §8 step 7 applies in autopilot mode also while `velocity_in`
-   overrides it.
-2. Without a level the real-world depth is −y ÷ 100 for the sub too (as stated for
+1. Without a level the real-world depth is −y ÷ 100 for the sub too (as stated for
    transducers).
-3. Steering is not made active at construction (the spec is silent; vanilla subs save
-   `IsActive="True"`). Engines are active from construction (§2).
-4. Engine forces are applied in the item stage and integrated by the same tick's
+2. Engine forces are applied in the item stage and integrated by the same tick's
    physics step (the physics stage runs after the items).
+
+**Autopilot (2026-12-22)**: §7.4 destination group, §8 steps 5–9 (user skill while the
+terminal or a linked item is selected, ramming, tactical fallback), §9.1–§9.6, §11 docking
+sources, §12 (bot pilot, skill gain, enable maintain position at the start of rounds that
+do not start docked, the order's position), the real-world depth in `current_position_y`.
+- Code: `sim/machines/autopilot.rs` (path graph, planning, following, visibility,
+  avoidance), `steering.rs` (destinations), `devices.rs` (update, skill gain, API:
+  `select_destination`, `enable_maintain_position`, `autopilot_path`, `waypoint_distance`,
+  `steering_saves`), `sim/level.rs` (`LevelRoute`, `NearCells`, `LevelRuntime::cells_near`)
+  filled by `abyssal-world/src/round/level.rs`.
+- Tests: unit tests in `autopilot.rs` (walls, spires, floating ice, other subs, main path
+  preference) and `steering.rs` (group, AI destinations, nudges); `abyssal-sim/tests/
+  autopilot.rs` (following, visibility, destinations, unreachable, override, round start);
+  install tests `abyssal-world/tests/autopilot_install.rs` (Humpback travels 591 of 598 m
+  and 880 of 921 m without touching the level's walls; it bumps the outposts at both ends
+  at 1–3 m/s, as the rules demand: §9.7) and `ai_install.rs` `ordered_pilot_sets_the_destination`.
+- Differences and gaps: a changed destination recomputes the path at the terminal's next
+  powered update, not at the click; the reachable-machines search of "enable maintain
+  position" does not pass circuit boxes or wifi; the autopilot flags are not written to saves
+  yet (`Simulation::steering_saves` has them, the save capture does not use it); link
+  changes from docking do not reach the graph (`ai-pathfinding.md` §3.2); the pilot does
+  not give the sonar report (`ai-objectives.md` §5.4 step 5).
+- Not compared with the running original: whether it also stops at the same ice spires and
+  hesitates below outposts (§9.6). Check: the same seed and sub in both.
 
 Docking (2026-12-21, with `docking-port.md` §24): the docking button sends `1` on
 `toggle_docking` with the pressing character as sender (`Simulation::press_docking_button`,
 §14); docking assist mode (§11) and the "docked → undock button" state come from
 `Simulation::docking_assist` (sources: ports reachable forward from `toggle_docking`; target
 ports of other subs, same orientation, opposite direction, within `DockingAssistThreshold`).
-Not yet: the AI docking sources list, maintain-position shifting by the target's velocity in
-docking mode, the docking box flashes and nudge buttons (`machine-interfaces.md` §6.4–§6.5).
+The position to maintain follows the target sub in docking mode and the nudge buttons work
+(2026-12-22). Not yet: the docking box flashes (`machine-interfaces.md` §6.4).

@@ -221,7 +221,8 @@ Pull joint anchors: setting anchor A or target B to a non-finite value or more t
 away (from the limb for A, from A for B) is refused silently. `MoveToPos(target, k,
 fromCentre)`: pull point = body centre or anchor A in world space; refused when more than
 100 m; impulse (k·(target − point) − 0.5·v)·mass at the point (`animation.md` §1.3).
-"Reset pull joints" disables them (optionally only some limbs) with B = A.
+"Reset pull joints" only disables them (optionally only some limbs); B stays
+(`animation.md` §1.5).
 
 ### 3.3 Per-tick limb update (from the ragdoll limb loop, §7.3)
 
@@ -309,7 +310,7 @@ global-list order. Steps for one ragdoll:
 8. **Outside-collision refresh**: inside a sub, for each gap of the hull leading outside
    that lies on the character's side (horizontal gap: character y within it and on the
    same side of the hull centre; vertical gap: character x within it and on the same
-   vertical side) refresh the gap's outside collider (gap spec hook).
+   vertical side) refresh the gap's outside barrier (`hull-water.md` §5.4).
 9. **Body at rest** (§9.4).
 10. Client splash sound timer −= dt.
 11. **Level barriers** (outside any sub, level loaded): collider above the top barrier →
@@ -833,10 +834,11 @@ set-submarine (default true), set-in-water (default false).
    hull: partial creatures never switch into sub space.
 7. With set-submarine:
    - **in → out** (new hull none or sub-less, old hull in a sub): wait (return) while an
-     open (> 0) room-to-room-capable gap of the old sub lies within 150 px orthogonally
+     open (≠ 0) gap of the old sub, between rooms or to the outside, lies within 150 px orthogonally
      (horizontal gap: y strictly inside it and |gap centre x − x| < 150; vertical gap: x
      strictly inside and |gap centre y − y| < 150; gaps in intact walls ignored), or any
-     non-severed limb is within (limb width + height in px) of a gap of the old hull.
+     non-severed limb is near an open gap of the old hull by the same rule with (limb width +
+     height in px) instead of 150.
      Otherwise clear network states and teleport by (+sub position, +sub velocity).
    - **out → in** (no old hull, new hull in a sub): teleport by (−sub position, −sub
      velocity).
@@ -1112,10 +1114,10 @@ hammerhead (`canentersubmarine` False) is pushed out and sinks in open water; no
 farthest limb 192/183/185/989 px from the collider vs reset 550/780/1200/3000; total limb
 masses 10.8/23.1/24.5/197.8 kg).
 
-Not implemented (hooks for later specs): network positions (§5 step 4), the gap
-outside-collision refresh (step 8), level barriers (step 11, no level yet), client
-visuals and sounds, body smoothing and draw offsets (§11; lerped and plain placements both
-reset the previous transform), latching (§9.7), knockback (§9.8), un-severing and
+Not implemented (hooks for later specs): network positions (§5 step 4),
+level barriers (step 11, no level yet), client
+visuals and sounds, network position smoothing (the draw offsets of lerped placements, §11, are
+`Limb::glide`, applied by `characters::drawn`), latching (§9.7), knockback (§9.8), un-severing and
 wearables (§3.4), status effects and attack cooldowns (§3.3), runtime limb add/remove and
 rebuilds (§2.1 steps 1–2, §2.10 except removing the whole character), dragging, ropes,
 items, the death timer and falling prone (animation). Severing from damage and status
@@ -1139,9 +1141,7 @@ Assumptions (verify with the probe):
 5. §7.1 "0.5 × collider max extent" = 0.5 × max(width + 2r, height + 2r).
 6. `floorY` is cached between throttled refreshes like the other floor state; §7.1 step 2
    works on a local copy.
-7. §12.1 in → out: "room-to-room-capable" = a gap with two linked hulls; the limb margin
-   is the distance from the limb position to the gap rect; every gap of the old hull
-   counts for the limb rule (open or not).
+7. (Removed: §12.1 in → out counts every open gap, for the collider and for the limbs.)
 8. Platform top and stair top/bottom (§6.2, §8.2) are the structure rect's edges
    (confirmed in the source; stair body geometry `physics.md` §3.4.1).
 9. §2.4 "taller" compares the box heights; one solver flag stands for both "physics

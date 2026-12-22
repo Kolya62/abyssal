@@ -19,11 +19,12 @@
 //! operations. Synced draws come from [`SyncedRng`], unsynced ones from
 //! [`Unsynced`].
 
-mod cargo;
+pub(crate) mod cargo;
 pub use cargo::CargoDelivery;
 mod placement;
-mod start_items;
-mod suitable;
+pub(crate) mod start_items;
+pub(crate) mod suitable;
+mod transfer;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -40,6 +41,8 @@ use crate::sim::info::SyncedRng;
 use crate::sim::{EntityIndex, GameId, Simulation};
 
 pub use placement::quality_weights;
+pub(crate) use placement::{create as create_synced, item_loaded};
+pub(crate) use start_items::CargoPoints;
 pub use suitable::SuitableSpawn;
 
 /// Submarine types the placer distinguishes (`submarine-format.md` §1.2).
@@ -147,8 +150,11 @@ pub struct SupplyPrefab {
     /// Fabricator, deconstructor or planter (never a suitable container,
     /// §9.2).
     pub machine: bool,
-    /// Height × scale (crate placement on a floor, §5.3).
+    /// Height × scale.
     pub height: f32,
+    /// Unscaled height (placement on a floor, §5.3: the original raises an
+    /// item by half of this whatever its scale).
+    pub sprite_height: f32,
 }
 
 /// Per-prefab placer data and the prefab lists of §7.2.
@@ -189,6 +195,7 @@ impl SupplyLibrary {
                 quality_condition: p.quality_condition,
                 machine,
                 height: p.size[1] * p.scale,
+                sprite_height: p.size[1],
             });
         }
         let mut with: Vec<usize> = (0..prefabs.items.len())
@@ -234,6 +241,21 @@ pub struct PlacedOrigin {
     /// the same module index (−1 if absent).
     pub container_index: i32,
 }
+
+/// The items a generated outpost was built with (§7.5 step 4.4).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OutpostModules {
+    /// Submarine index of the outpost.
+    pub sub: usize,
+    /// Taking things there is no theft.
+    pub allow_stealing: bool,
+    /// The module each item came with.
+    pub modules: HashMap<EntityId, usize>,
+}
+
+/// The generated outposts of the level.
+#[derive(Resource, Debug, Clone, Default)]
+pub struct OutpostItems(pub Vec<OutpostModules>);
 
 /// The game mode facts the element filters need (§6.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -412,7 +434,7 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
         })
         .collect();
     world.insert_resource(SupplySubs(subs));
-    world.insert_resource(start_items::CargoPoints::build(records));
+    world.insert_resource(CargoPoints::build(records));
 }
 
 /// The game id of an entity.
@@ -513,6 +535,36 @@ pub fn reseed_synced(world: &mut World, seed: i32) {
     }
 }
 
+/// [`Simulation::regenerate_loot`] inside a system.
+pub(crate) fn regenerate(
+    world: &mut World,
+    container: EntityId,
+    index: usize,
+    skip_probability: f32,
+    mode: SupplyMode,
+    level: Option<&SupplyLevel>,
+) -> Vec<EntityId> {
+    let Some(inv) = world
+        .get_resource::<crate::sim::inventory::Inventories>()
+        .and_then(|s| s.owned_by(container).get(index).copied())
+    else {
+        return Vec::new();
+    };
+    let Some(sub) =
+        entity(world, container).and_then(|e| world.get::<crate::sim::SubIndex>(e).map(|s| s.0))
+    else {
+        return Vec::new();
+    };
+    let ctx = PassContext { mode, level };
+    placement::pass(
+        world,
+        &[sub],
+        Some((container, inv)),
+        skip_probability,
+        &ctx,
+    )
+}
+
 impl Simulation {
     /// The round-start run of the automatic item placer
     /// (`initial-supplies.md` §4): start items and supplies for player
@@ -527,6 +579,12 @@ impl Simulation {
             started.elapsed().as_secs_f64() * 1000.0
         );
         report
+    }
+
+    /// Tells the placer which module an outpost's own items belong to;
+    /// before [`Self::place_initial_supplies`].
+    pub fn set_outpost_items(&mut self, outposts: Vec<OutpostModules>) {
+        self.world_mut().insert_resource(OutpostItems(outposts));
     }
 
     /// One placement pass over `subs` (§7) with a skip probability.
@@ -552,25 +610,13 @@ impl Simulation {
         mode: SupplyMode,
         level: Option<&SupplyLevel>,
     ) -> Vec<EntityId> {
-        let world = self.world_mut();
-        let Some(inv) = world
-            .get_resource::<crate::sim::inventory::Inventories>()
-            .and_then(|s| s.owned_by(container).get(index).copied())
-        else {
-            return Vec::new();
-        };
-        let Some(sub) = entity(world, container)
-            .and_then(|e| world.get::<crate::sim::SubIndex>(e).map(|s| s.0))
-        else {
-            return Vec::new();
-        };
-        let ctx = PassContext { mode, level };
-        placement::pass(
-            world,
-            &[sub],
-            Some((container, inv)),
+        regenerate(
+            self.world_mut(),
+            container,
+            index,
             skip_probability,
-            &ctx,
+            mode,
+            level,
         )
     }
 

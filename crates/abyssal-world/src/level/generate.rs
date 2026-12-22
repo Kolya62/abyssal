@@ -237,6 +237,7 @@ pub(super) fn new_level(input: &GenerationInput<'_>) -> Result<Level, LevelGenEr
         submarine_body_slots: Vec::new(),
         bottom_barrier: None,
         objects: Vec::new(),
+        contents: super::LevelContents::default(),
         checks,
         has_start_outpost: input.has_start_outpost,
         has_end_outpost: input.has_end_outpost,

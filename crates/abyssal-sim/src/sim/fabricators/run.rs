@@ -5,20 +5,28 @@
 //! their interfaces. Rules: `docs/specs/fabricators.md` §3.5–§3.13,
 //! §4.3–§4.10.
 
+use abyssal_content::prefabs::recipes::Recipe;
+use abyssal_content::status_effects::ActionType;
+use abyssal_content::talents::program::Trigger;
+use abyssal_content::talents::stats::{ItemStat, StatType};
 use bevy_ecs::prelude::{Entity, World};
 
 use super::logic::{self, Ingredient};
 use super::{
     DeconstructorState, FabState, FabricationEvent, FabricationEvents, FabricationLibrary,
-    FabricatorState, TableEntry,
+    FabricatorState, PrefabFacts, TableEntry,
 };
 use crate::EntityId;
+use crate::sim::characters::Character;
+use crate::sim::genetics::{self, Gene, Mixing};
 use crate::sim::inventory::{
     Facts, InvId, Inventories, InventoryDefs, PutOptions, with_world_inventories,
 };
 use crate::sim::machines::ItemLinks;
+use crate::sim::occupant;
 use crate::sim::power::PowerNet;
 use crate::sim::repair::{ItemRepair, RepairStats};
+use crate::sim::talents::{self, AbilityObject, SkillGain, item_stats};
 use crate::sim::weapons::spawn::{Place, remove_item, spawn_item};
 use crate::sim::{
     EntityIndex, EntityOrder, GameId, ItemCondition, ItemRef, Simulation, SubIndex, TickCount,
@@ -279,8 +287,7 @@ fn can_fabricate(
     else {
         return false;
     };
-    // Recipe unlocks are phase 5: nobody has them (§10).
-    if r.requires_recipe && character.is_some() {
+    if missing_recipe(world, r, character) {
         return false;
     }
     let traitor = character
@@ -300,9 +307,39 @@ fn can_fabricate(
     logic::ingredients_ok(&r.items, &entry.candidates, &available)
 }
 
+/// Nobody who counts knows how to make it (§3.7 rule 1): the user or
+/// anyone in the crew must have the recipe.
+fn missing_recipe(world: &World, r: &Recipe, character: Option<Entity>) -> bool {
+    let (true, Some(user)) = (r.requires_recipe, character) else {
+        return false;
+    };
+    let knows = |c: Entity| talents::has_recipe(world, c, &r.target);
+    !knows(user) && !talents::session_crew(world).into_iter().any(knows)
+}
+
+/// The bonus to the quality a user's talents give (§3.12 step 1), whole
+/// levels.
+fn quality_bonus(world: &World, user: Entity, target: &PrefabFacts) -> i32 {
+    let stat = StatType::IncreaseFabricationQuality;
+    let own = crate::sim::info::skills::stat_without_saved(world, user, stat.key());
+    let named = target
+        .tags
+        .iter()
+        .any(|t| t.eq_ignore_ascii_case(&target.identifier));
+    let extra = (!named).then_some(&target.identifier);
+    let sum: f32 = target
+        .tags
+        .iter()
+        .chain(extra)
+        .map(|t| talents::saved_stat(world, user, stat, t))
+        .sum();
+    (own + sum) as i32
+}
+
 /// Required time of a recipe for a user (§3.8).
 fn time_for(
     world: &World,
+    fab: Entity,
     s: &FabricatorState,
     entry: &TableEntry,
     user: Option<Entity>,
@@ -322,7 +359,16 @@ fn time_for(
         }
         None => logic::degree_of_success(&r.skills, s.skill_multiplier, None),
     };
-    (logic::required_time(r.required_time, s.speed, d, 0.0), d)
+    let speed = item_stats::multiplied(world, fab, ItemStat::FabricationSpeed, s.speed);
+    let faster: f32 = match (user, lib.prefabs.get(entry.prefab)) {
+        (Some(u), Some(p)) => p
+            .tags
+            .iter()
+            .map(|t| talents::saved_stat(world, u, StatType::FabricationSpeed, t))
+            .sum(),
+        _ => 0.0,
+    };
+    (logic::required_time(r.required_time, speed, d, faster), d)
 }
 
 /// Can the output probably take the target (§3.9 step 1)?
@@ -506,7 +552,7 @@ pub(super) fn start(world: &mut World, e: Entity, hash: u32, user: Option<Entity
     let (time, _) = {
         let s = world.get::<FabricatorState>(e).cloned();
         match s {
-            Some(s) => time_for(world, &s, &entry, user),
+            Some(s) => time_for(world, e, &s, &entry, user),
             None => (0.0, 0.0),
         }
     };
@@ -626,14 +672,34 @@ fn complete(world: &mut World, e: Entity) {
             consumed.push(c);
         }
     }
-    for c in &consumed {
-        if let Some(ce) = entity(world, *c) {
-            remove_item(world, ce);
-        }
+    // Talents may spare some of them (§3.11 step 5).
+    let mut used: Vec<Entity> = consumed.iter().filter_map(|c| entity(world, *c)).collect();
+    if let Some(user) = s.user {
+        let mut o = AbilityObject {
+            ingredients: Some(used),
+            ..AbilityObject::default()
+        };
+        talents::raise(world, user, Trigger::OnItemFabricatedIngredients, &mut o);
+        used = o.ingredients.unwrap_or_default();
+    }
+    for ce in used {
+        remove_item(world, ce);
     }
     // Steps 6–9: amount, limit, quality, spawns.
     let fitting = output_fitting(world, output, entry.prefab);
     let mut amount = recipe.amount.max(0);
+    let maker = s
+        .user
+        .filter(|&u| world.get::<crate::sim::info::Info>(u).is_some());
+    if let (None, Some(u)) = (recipe.quality, maker) {
+        let mut o = AbilityObject {
+            item_prefab: Some(entry.prefab),
+            ..AbilityObject::value(amount as f32)
+        };
+        talents::raise_for_crew(world, u, Trigger::OnAllyItemFabricatedAmount, &mut o);
+        talents::raise(world, u, Trigger::OnItemFabricatedAmount, &mut o);
+        amount = o.value.unwrap_or_default() as i32;
+    }
     let user_skills: Vec<(f32, f32)> = match s.user {
         Some(u) => recipe
             .skills
@@ -665,17 +731,19 @@ fn complete(world: &mut World, e: Entity) {
         (sub, [origin[0] + audio[0], origin[1] + audio[1]])
     };
     let user_id = s.user.and_then(|u| gid(world, u));
-    for i in 0..amount as usize {
-        let quality = match (recipe.quality, s.user) {
-            (Some(q), _) => q,
-            (None, Some(_)) => {
-                let (p1, p2) = logic::quality_chances(&user_skills);
-                let mut rng = world.resource_mut::<Unsynced>();
-                let mut roll = || abyssal_core::random::range_i32(&mut rng.0, 0, 100);
-                logic::roll_quality(0, p1, p2, stackable, &mut roll)
-            }
-            (None, None) => 0,
-        };
+    // One roll for everything the recipe makes (§3.12).
+    let quality = match (recipe.quality, s.user) {
+        (Some(q), _) => q,
+        (None, Some(u)) if target.has_quality => {
+            let base = quality_bonus(world, u, &target);
+            let (p1, p2) = logic::quality_chances(&user_skills);
+            let mut rng = world.resource_mut::<Unsynced>();
+            let mut roll = || abyssal_core::random::range_i32(&mut rng.0, 0, 100);
+            logic::roll_quality(base, p1, p2, stackable, &mut roll)
+        }
+        _ => 0,
+    };
+    for i in 0..amount.max(0) as usize {
         let place = if i < fitting {
             Place::Container(id, 1)
         } else {
@@ -724,7 +792,15 @@ fn complete(world: &mut World, e: Entity) {
             lib.skill_gain_per_level * lib.single_round_multiplier
         };
         for sk in &recipe.skills {
-            let amount = sk.level as f32 * per;
+            let mut o = AbilityObject {
+                skill: Some(SkillGain {
+                    skill: sk.identifier.clone(),
+                    from_ability: false,
+                }),
+                ..AbilityObject::value(sk.level as f32 * per)
+            };
+            talents::raise(world, ue, Trigger::OnItemFabricationSkillGain, &mut o);
+            let amount = o.value.unwrap_or_default();
             if world.contains_resource::<crate::sim::info::Crew>() {
                 crate::sim::info::skills::apply_skill_gain(
                     world,
@@ -896,6 +972,11 @@ fn move_output_to_links(world: &mut World, e: Entity, output: Option<InvId>) {
     }
 }
 
+/// A character switches a deconstructor on.
+pub(crate) fn start_deconstructor(world: &mut World, machine: Entity, user: Entity) {
+    set_deconstructor_active(world, machine, true, Some(user));
+}
+
 /// Activation (§4.3).
 pub(super) fn set_deconstructor_active(
     world: &mut World,
@@ -918,10 +999,14 @@ pub(super) fn set_deconstructor_active(
     let Some(component) = world.get::<DeconstructorState>(e).map(|s| s.component) else {
         return;
     };
+    let user_speed = user.map_or(1.0, |u| {
+        let stat = StatType::DeconstructorSpeedMultiplier.key();
+        1.0 + crate::sim::info::stat_value(world, u, stat)
+    });
     if let Some(mut s) = world.get_mut::<DeconstructorState>(e) {
         s.user = user;
         s.active = active;
-        s.user_speed = 1.0;
+        s.user_speed = user_speed;
         if !active {
             s.timer = 0.0;
             s.progress = 0.0;
@@ -966,7 +1051,8 @@ pub(crate) fn update_deconstructor(world: &mut World, e: Entity) {
     marks_in_use(world, e);
     let factor = if pc <= 0.0 { 1.0 } else { voltage }.min(logic::MAX_VOLTAGE_FACTOR);
     let timer = s.timer + STEP * factor;
-    let speed = s.speed * s.user_speed;
+    let speed =
+        item_stats::multiplied(world, e, ItemStat::DeconstructorSpeed, s.speed) * s.user_speed;
     let (identifier, tags) = {
         let lib = world.resource::<FabricationLibrary>();
         prefab_of(world, id)
@@ -975,23 +1061,34 @@ pub(crate) fn update_deconstructor(world: &mut World, e: Entity) {
             .unwrap_or_default()
     };
     let lib = world.resource::<FabricationLibrary>().clone();
+    let in_outpost = world
+        .get::<SubIndex>(e)
+        .and_then(|s| crate::sim::events::world::submarine_type(world, s.0))
+        .is_some_and(|t| t.eq_ignore_ascii_case("outpost"));
     let time_of = |item: EntityId| -> (f32, bool) {
         let d = prefab_of(world, item)
             .and_then(|p| lib.prefabs.get(p))
             .and_then(|p| p.deconstruct.clone());
-        match d {
+        let whose = entity(world, item).map_or(1.0, |i| occupant::time_multiplier(world, i));
+        let (time, good) = match d {
             None => (1.0 / speed, true),
             Some(d) => {
                 let valid = d.outputs.iter().any(|o| o.valid_for(&identifier, &tags));
-                if d.outputs.is_empty() || valid {
-                    (d.time / speed, true)
+                let time = if in_outpost {
+                    d.time_in_outposts
+                } else {
+                    d.time
+                };
+                if d.outputs.is_empty() || valid || s.simultaneous {
+                    (time / speed, true)
                 } else {
                     // Matches original behaviour: outputs exist but none
                     // is for this deconstructor: 1 s flat.
                     (1.0, false)
                 }
             }
-        }
+        };
+        (time * whose, good)
     };
     let (time, targets): (f32, Vec<EntityId>) = if s.simultaneous {
         (items.iter().map(|&i| time_of(i).0).sum(), items.clone())
@@ -999,6 +1096,15 @@ pub(crate) fn update_deconstructor(world: &mut World, e: Entity) {
         let Some(&last) = items.last() else { return };
         (time_of(last).0, vec![last])
     };
+    let user = s.user.and_then(|u| gid(world, u));
+    for t in targets
+        .iter()
+        .filter_map(|&t| entity(world, t))
+        .collect::<Vec<_>>()
+    {
+        let action = ActionType::OnDeconstructing;
+        occupant::deconstruction_effects(world, e, t, user, action, STEP);
+    }
     let progress = if time > 0.0 {
         (timer / time).min(1.0)
     } else {
@@ -1013,6 +1119,12 @@ pub(crate) fn update_deconstructor(world: &mut World, e: Entity) {
         return;
     }
     for t in targets {
+        // Used up or moved by the one before it (§4.5).
+        let there =
+            entity(world, t).is_some() && world.resource::<Inventories>().parent(t) == Some(inv);
+        if !there {
+            continue;
+        }
         process(world, e, id, t, &identifier, &tags, output, inv, &items);
     }
     move_queue(world, inv);
@@ -1039,6 +1151,30 @@ fn process(
     let fraction = if max > 0.0 { cond / max } else { 0.0 };
     let mut outputs_spawned = Vec::new();
     let mut remove_ok = true;
+    let simultaneous = world
+        .get::<DeconstructorState>(e)
+        .is_some_and(|s| s.simultaneous);
+    // What the user's talents make of it (§4.6 step 1).
+    let user = world
+        .get::<DeconstructorState>(e)
+        .and_then(|s| s.user)
+        .filter(|&u| world.get::<Character>(u).is_some_and(|c| !c.removed));
+    let prefab = prefab_of(world, item);
+    let mut multiplier = 1.0f32;
+    if let Some(u) = user {
+        let mut o = AbilityObject {
+            item: entity(world, item),
+            ..AbilityObject::character(u)
+        };
+        talents::raise(world, u, Trigger::OnItemDeconstructed, &mut o);
+        talents::raise_for_crew(world, u, Trigger::OnItemDeconstructedByAlly, &mut o);
+        let mut o = AbilityObject {
+            item_prefab: prefab,
+            ..AbilityObject::value(1.0)
+        };
+        talents::raise(world, u, Trigger::OnItemDeconstructedMaterial, &mut o);
+        multiplier = o.value.unwrap_or(1.0).trunc();
+    }
     if let Some(d) = &deconstruct {
         let valid: Vec<&abyssal_content::prefabs::recipes::DeconstructOutput> = d
             .outputs
@@ -1046,17 +1182,9 @@ fn process(
             .filter(|o| o.valid_for(identifier, tags))
             .filter(|o| {
                 o.required_other_item.is_empty()
-                    || snapshot.iter().any(|&other| {
-                        other != item
-                            && prefab_of(world, other)
-                                .and_then(|p| lib.prefabs.get(p))
-                                .is_some_and(|f| {
-                                    o.required_other_item.iter().any(|r| {
-                                        r.eq_ignore_ascii_case(&f.identifier)
-                                            || f.tags.iter().any(|t| t.eq_ignore_ascii_case(r))
-                                    })
-                                })
-                    })
+                    || snapshot
+                        .iter()
+                        .any(|&other| other != item && asked_for(world, &lib, o, other))
             })
             .collect();
         remove_ok = !valid.is_empty() || d.outputs.is_empty();
@@ -1074,7 +1202,7 @@ fn process(
             } else {
                 valid
             };
-        for o in products {
+        'products: for o in products {
             if fraction < o.min_condition || fraction > o.max_condition {
                 continue;
             }
@@ -1094,7 +1222,41 @@ fn process(
                         o.out_condition[1],
                     )
             };
-            for _ in 0..o.amount.max(0) {
+            // §4.6 step 3.4.
+            if simultaneous && !o.required_other_item.is_empty() {
+                let others: Vec<EntityId> = snapshot
+                    .iter()
+                    .copied()
+                    .filter(|&x| x != item && asked_for(world, &lib, o, x))
+                    .collect();
+                for x in others {
+                    let (Some(a), Some(b)) = (entity(world, item), entity(world, x)) else {
+                        continue;
+                    };
+                    let genes = |e| world.get::<Gene>(e).is_some();
+                    if genes(a) && genes(b) {
+                        let (result, used_up) = genetics::mix(world, a, b, user);
+                        if let Some(gone) = used_up {
+                            remove_item(world, gone);
+                        }
+                        if result != Mixing::Nothing {
+                            genes_mixed(world, user);
+                        }
+                        remove_ok = false;
+                        break 'products;
+                    }
+                    remove_item(world, b);
+                    genes_mixed(world, user);
+                }
+            }
+            if let Some(u) = user {
+                let mut about = AbilityObject {
+                    item_prefab: prefab,
+                    ..AbilityObject::item(e)
+                };
+                talents::raise(world, u, Trigger::OnItemDeconstructedInventory, &mut about);
+            }
+            for _ in 0..(multiplier * o.amount as f32) as i32 {
                 let spawned = output
                     .and_then(|_| spawn_item(world, p, Place::Container(id, 1)))
                     .or_else(|| {
@@ -1118,8 +1280,13 @@ fn process(
                     if let Some(mut c) = world.get_mut::<ItemCondition>(ne) {
                         c.value = condition_value.min(c.max);
                     }
+                    if let Some(ie) = entity(world, item) {
+                        crate::sim::ai::theft::same_owner(world, ie, ne);
+                    }
+                    crate::sim::relocation::mark_output(world, user, e, ne);
                     if let Some(nid) = gid(world, ne) {
                         outputs_spawned.push(nid);
+                        combine_into_output(world, nid, output);
                     }
                 }
             }
@@ -1135,6 +1302,11 @@ fn process(
         });
     // §4.7: removal or pass-through.
     if deconstruct.is_some() && remove_ok {
+        if let Some(ie) = entity(world, item) {
+            let user = user.and_then(|u| gid(world, u));
+            let action = ActionType::OnDeconstructed;
+            occupant::deconstruction_effects(world, e, ie, user, action, 1.0);
+        }
         // Contents of containers without `removecontaineditemsondeconstruct`
         // go to the output.
         let inner: Vec<EntityId> = {
@@ -1152,6 +1324,9 @@ fn process(
         };
         for it in inner {
             to_output(world, it, output);
+            if let Some(x) = entity(world, it) {
+                crate::sim::relocation::mark_output(world, user, e, x);
+            }
         }
         if let Some(ie) = entity(world, item) {
             remove_item(world, ie);
@@ -1162,14 +1337,104 @@ fn process(
     let _ = input;
 }
 
-/// Puts an item into the output slots (or drops it, §4.7).
-fn to_output(world: &mut World, item: EntityId, output: Option<InvId>) {
-    let ok = output.is_some_and(|out| {
-        with_world_inventories(world, |store, f| {
-            store.put_auto(f, item, out, None, None, PutOptions::default())
+/// Everything a character carries goes into the output of a deconstructor.
+pub(crate) fn empty_pockets(world: &mut World, machine: Entity, character: Entity) {
+    let ids = gid(world, machine).zip(gid(world, character));
+    let Some((machine, character)) = ids else {
+        return;
+    };
+    let output = container(world, machine, 1);
+    let carried: Vec<EntityId> = world
+        .get_resource::<Inventories>()
+        .and_then(|s| s.get(s.character_inventory(character)?))
+        .map(|i| i.all_items())
+        .unwrap_or_default();
+    for item in carried {
+        let locked = entity(world, item)
+            .and_then(|e| world.get::<crate::sim::interaction::data::ItemInteract>(e))
+            .is_some_and(|i| i.non_interactable || i.non_player_team_interactable);
+        if !locked {
+            to_output(world, item, output);
+            combine_into_output(world, item, output);
+        }
+    }
+}
+
+/// Whether an output asks for this other item (identifier or tag).
+fn asked_for(
+    world: &World,
+    lib: &FabricationLibrary,
+    o: &abyssal_content::prefabs::recipes::DeconstructOutput,
+    other: EntityId,
+) -> bool {
+    prefab_of(world, other)
+        .and_then(|p| lib.prefabs.get(p))
+        .is_some_and(|f| {
+            o.required_other_item.iter().any(|r| {
+                r.eq_ignore_ascii_case(&f.identifier)
+                    || f.tags.iter().any(|t| t.eq_ignore_ascii_case(r))
+            })
         })
-        .unwrap_or(false)
-    });
+}
+
+/// The talents that wait for genetic work (`genetics.md` §3.2).
+fn genes_mixed(world: &mut World, user: Option<Entity>) {
+    let Some(u) = user else { return };
+    talents::raise_plain(world, u, Trigger::OnGeneticMaterialCombinedOrRefined);
+    if talents::wanted(world, Trigger::OnCrewGeneticMaterialCombinedOrRefined) {
+        for c in talents::friendly_crew(world, u) {
+            talents::raise_plain(world, c, Trigger::OnCrewGeneticMaterialCombinedOrRefined);
+        }
+    }
+}
+
+/// Combines something new in the output with what lies there (§4.8): in each
+/// slot with the things in the first item, else with that item itself, which
+/// ends the search.
+fn combine_into_output(world: &mut World, new: EntityId, output: Option<InvId>) {
+    let Some(output) = output else { return };
+    let slots = |world: &World| {
+        let store = world.resource::<Inventories>();
+        store.get(output).map_or(0, |i| i.slots.len())
+    };
+    for slot in 0..slots(world) {
+        let store = world.resource::<Inventories>();
+        let first = store.get(output).and_then(|i| i.slots.get(slot)?.first());
+        let Some(&first) = first else { continue };
+        let inside = store.own(first).and_then(|i| store.get(i));
+        let inside = inside.map(|i| i.all_items()).unwrap_or_default();
+        // One at a time: the next look at a condition must see the last.
+        let mut combine = |target| {
+            with_world_inventories(world, |s, f| s.combine(f, target, new, None)).unwrap_or(false)
+        };
+        if !inside.into_iter().any(&mut combine) && combine(first) {
+            return;
+        }
+    }
+}
+
+/// Puts an item into the output slots (or drops it, §4.7): into the first
+/// thing there that takes it, else into a slot. Genes hold nothing.
+fn to_output(world: &mut World, item: EntityId, output: Option<InvId>) {
+    let holders: Vec<InvId> = output
+        .and_then(|out| world.resource::<Inventories>().get(out))
+        .map(|i| {
+            let store = world.resource::<Inventories>();
+            i.slots
+                .iter()
+                .filter_map(|s| s.first().copied())
+                .filter(|&h| entity(world, h).is_some_and(|h| world.get::<Gene>(h).is_none()))
+                .filter_map(|h| store.own(h))
+                .collect()
+        })
+        .unwrap_or_default();
+    let ok = with_world_inventories(world, |store, f| {
+        holders
+            .into_iter()
+            .chain(output)
+            .any(|inv| store.put_auto(f, item, inv, None, None, PutOptions::default()))
+    })
+    .unwrap_or(false);
     if !ok {
         with_world_inventories(world, |store, f| store.drop_item(f, item, None, true, true));
     }
@@ -1221,6 +1486,8 @@ pub struct RecipeStatus {
     pub sold_out: bool,
     /// The output can probably take the target.
     pub fits: bool,
+    /// Nobody in the crew has the recipe it needs.
+    pub missing_recipe: bool,
 }
 
 impl Simulation {
@@ -1279,13 +1546,19 @@ impl Simulation {
         s.table
             .iter()
             .map(|entry| {
-                let (time, degree) = time_for(world, &s, entry, viewer_e);
+                let (time, degree) = time_for(world, e, &s, entry, viewer_e);
                 RecipeStatus {
                     can: can_fabricate(world, &s, entry, viewer_e, &groups, input),
                     degree,
                     time,
                     sold_out: s.limits.get(&entry.hash).is_some_and(|&l| l <= 0),
                     fits: output_fits(world, output, entry.prefab),
+                    missing_recipe: world
+                        .resource::<FabricationLibrary>()
+                        .prefabs
+                        .get(entry.prefab)
+                        .and_then(|p| p.recipes.get(entry.recipe))
+                        .is_some_and(|r| missing_recipe(world, r, viewer_e)),
                 }
             })
             .collect()

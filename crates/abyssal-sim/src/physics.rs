@@ -125,6 +125,10 @@ const DOOR_DENSITY: f32 = 1.5;
 const DOOR_FRICTION: f32 = 0.5;
 // Matches original behaviour: neutral ballast fraction and drag factors (§6.4).
 const NEUTRAL_BALLAST: f32 = 0.07;
+/// Seconds under a helpless enemy submarine until it is lifted in full,
+/// and the buoyancy it then has.
+const LIFT_DELAY: f32 = 30.0;
+const LIFT_BUOYANCY: f32 = 0.1;
 const DRAG_X: f32 = 0.01;
 const DRAG_Y: f32 = 0.05;
 const DRAG_MAX: f32 = 0.1;
@@ -181,11 +185,24 @@ struct SubState {
     /// body is built: the outside-bounds rule (§6.8.2) and the pressure
     /// sound offset (§6.8.5).
     borders: crate::outpost::dock::Borders,
+    /// Seconds of a lift by a submarine below that is held down (§6.4).
+    lifted: f32,
+}
+
+/// Whose a submarine is, for the rule that nobody stays pinned under a dead
+/// enemy (`physics.md` §6.4).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SubSide {
+    /// Its team.
+    pub team: abyssal_content::jobs::Team,
+    /// Nobody of that team in it can act.
+    pub helpless: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
 struct ItemState {
-    sub: usize,
+    /// Whose hidden space the body is in; `None` = world space.
+    sub: Option<usize>,
     body: BodyHandle,
     /// Body position at creation (sim units, hidden space).
     start: Vec2,
@@ -228,6 +245,8 @@ pub struct PhysicsScene {
     /// The connected (docked) set of each submarine, itself included
     /// (`docking-port.md` §11); empty = only itself.
     connected: Vec<Vec<usize>>,
+    /// Whose each submarine is; empty = nobody's (no lifting).
+    sides: Vec<SubSide>,
     /// Character mass (kg) by limb body, refreshed every tick by the
     /// character stage: the "attached-character mass" of the sub drag
     /// (§6.4) counts joints on a sub body whose other body is a limb.
@@ -469,7 +488,7 @@ fn rect_box(rect: &Rect) -> BoxGeom {
 
 /// True for the sub types whose body is static (§3.3).
 fn is_static_sub(sub: &Submarine) -> bool {
-    ["outpost", "outpostmodule", "ruin"]
+    ["outpost", "outpostmodule", "ruin", "wreck", "beaconstation"]
         .iter()
         .any(|t| sub.sub_type.eq_ignore_ascii_case(t))
 }
@@ -586,6 +605,17 @@ pub(crate) fn limit_force(force: Vec2, velocity: Vec2, mass: f32, cap: f32) -> O
     Some(f)
 }
 
+/// A body's contact with a level cell.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LevelContact {
+    /// The raw world-manifold normal (fixture A → fixture B).
+    pub normal: Vec2,
+    /// The cell.
+    pub cell: usize,
+    /// The normal points from the level toward the body.
+    pub from_level: bool,
+}
+
 impl PhysicsScene {
     /// Builds the bodies of every submarine of `world` with the default
     /// options.
@@ -609,6 +639,7 @@ impl PhysicsScene {
             ticks: 0,
             issues: Vec::new(),
             connected: Vec::new(),
+            sides: Vec::new(),
             limb_masses: HashMap::new(),
             level: None,
         };
@@ -738,6 +769,7 @@ impl PhysicsScene {
             volume,
             water,
             borders,
+            lifted: 0.0,
         });
     }
 
@@ -993,7 +1025,7 @@ impl PhysicsScene {
         self.items.insert(
             e.id,
             ItemState {
-                sub,
+                sub: Some(sub),
                 body,
                 start,
                 rest,
@@ -1191,10 +1223,20 @@ impl PhysicsScene {
     /// level walls; not the barriers), in contact-list order
     /// (`physics.md` §6.8.3 step 2).
     pub fn level_contact_normals(&self, index: usize) -> Vec<Vec2> {
+        self.subs
+            .get(index)
+            .and_then(|s| s.body)
+            .map(|b| self.level_contacts(b))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| c.normal)
+            .collect()
+    }
+
+    /// The enabled, touching contacts of a body with level cells, as
+    /// [`Self::level_contact_normals`] lists them.
+    pub fn level_contacts(&self, handle: BodyHandle) -> Vec<LevelContact> {
         use crate::level_bodies::{LEVEL_CELL_TAG, LEVEL_WALL_TAG, TAG_MASK};
-        let Some(handle) = self.subs.get(index).and_then(|s| s.body) else {
-            return Vec::new();
-        };
         let Some(body) = self.solver.body(handle) else {
             return Vec::new();
         };
@@ -1219,7 +1261,17 @@ impl PhysicsScene {
                 continue;
             }
             if let Some(wm) = self.solver.world_manifold(c) {
-                out.push(wm.normal);
+                // The cell of fixture B when it is one, else of A.
+                let cell = [contact.fixture_b(), contact.fixture_a()]
+                    .into_iter()
+                    .filter_map(|f| Some(self.solver.fixture(f)?.user_data))
+                    .find(|d| d & TAG_MASK == LEVEL_CELL_TAG)
+                    .map_or(0, |d| (d & !TAG_MASK) as usize);
+                out.push(LevelContact {
+                    normal: wm.normal,
+                    cell,
+                    from_level: contact.body_b() == handle,
+                });
             }
         }
         out
@@ -1314,7 +1366,7 @@ impl PhysicsScene {
     }
 
     /// §6.4.1 steps 3–8: buoyancy, the outside-bounds current (§6.8.2),
-    /// drag and the dislodge check (§6.8.3); no "force upwards" timer.
+    /// drag and the dislodge check (§6.8.3).
     fn apply_submarine_forces(&mut self, index: usize) {
         let (kx, ky) = self.submarine_drag(index);
         let Some(state) = self.subs.get(index) else {
@@ -1347,6 +1399,10 @@ impl PhysicsScene {
         } else {
             buoyancy = buoyancy.max(-0.5);
         }
+        let lifted = state.lifted / LIFT_DELAY;
+        if lifted > 0.0 {
+            buoyancy += (LIFT_BUOYANCY - buoyancy) * lifted;
+        }
         // The force is b × total × 10 × (mass ÷ total), i.e. this body's
         // share; the total cancels.
         let total = mass;
@@ -1368,6 +1424,12 @@ impl PhysicsScene {
                     tracing::warn!("submarine velocity rejected: {e}");
                 }
             }
+        }
+        if force.y > 0.0 {
+            self.lift_what_lies_on(index);
+        }
+        if let Some(state) = self.subs.get_mut(index) {
+            state.lifted = (state.lifted - GAME_STEP * 0.1).clamp(0.0, LIFT_DELAY);
         }
         if velocity.length_squared() > 0.0001 {
             let drag = Vec2::new(
@@ -1405,12 +1467,13 @@ impl PhysicsScene {
     /// runtime, or dropped after it was loaded inside a container or
     /// attached to a wall (physics.md §3.2 applied at runtime). `centre` is
     /// the sub-local position (display units); the body is created in sub
-    /// `sub`'s hidden space with angle `angle`. Replaces an existing body.
+    /// `sub`'s hidden space (`None`: world space, `centre` is a world
+    /// position) with angle `angle`. Replaces an existing body.
     #[allow(clippy::too_many_arguments)]
     pub fn add_item_body(
         &mut self,
         id: EntityId,
-        sub: usize,
+        sub: Option<usize>,
         spec: &ItemBodySpec,
         scale: f32,
         filter: Filter,
@@ -1419,10 +1482,8 @@ impl PhysicsScene {
     ) -> Result<BodyHandle, String> {
         self.remove_item_body(id);
         let h = self
-            .subs
-            .get(sub)
-            .map(|s| s.hidden)
-            .ok_or_else(|| format!("no submarine {sub}"))?;
+            .space_origin(sub)
+            .ok_or_else(|| format!("no submarine {sub:?}"))?;
         let shapes = body_shapes(
             spec.width * scale * DISPLAY_TO_SIM,
             spec.height * scale * DISPLAY_TO_SIM,
@@ -1493,6 +1554,114 @@ impl PhysicsScene {
         Ok(body)
     }
 
+    /// Where a space's local origin lies in the solver (display units):
+    /// the hidden position of a submarine, 0 for world space.
+    fn space_origin(&self, space: Option<usize>) -> Option<[f32; 2]> {
+        match space {
+            Some(s) => self.subs.get(s).map(|s| s.hidden),
+            None => Some([0.0; 2]),
+        }
+    }
+
+    /// Moves an item's free body to another space (§6.5 "Items"): the same
+    /// world place, velocity unchanged, no contact search.
+    pub fn set_item_space(&mut self, id: EntityId, space: Option<usize>) {
+        let Some(state) = self.items.get(&id).copied() else {
+            return;
+        };
+        let (Some(from), Some(to), Some((p, angle))) = (
+            self.space_offset(state.sub),
+            self.space_offset(space),
+            self.solver
+                .body(state.body)
+                .map(|b| (b.position(), b.angle())),
+        ) else {
+            return;
+        };
+        if state.sub == space {
+            return;
+        }
+        let at = p + to_sim([from[0] - to[0], from[1] - to[1]]);
+        if let Err(e) = self
+            .solver
+            .set_transform_ignore_contacts(state.body, at, angle)
+        {
+            tracing::warn!("item {}: space change failed: {e}", id.0);
+            return;
+        }
+        let Some(origin) = self.space_origin(space) else {
+            return;
+        };
+        let now = to_display(at);
+        self.items.insert(
+            id,
+            ItemState {
+                sub: space,
+                body: state.body,
+                start: at,
+                rest: ItemTransform {
+                    position: [now[0] - origin[0], now[1] - origin[1]],
+                    rotation: angle,
+                },
+            },
+        );
+    }
+
+    /// World position minus solver position of a space (display units).
+    fn space_offset(&self, space: Option<usize>) -> Option<[f32; 2]> {
+        let Some(s) = space else {
+            return Some([0.0; 2]);
+        };
+        let h = self.space_origin(space)?;
+        let w = self.submarine_world_position(s)?;
+        Some([w[0] - h[0], w[1] - h[1]])
+    }
+
+    /// The item has a free body.
+    pub fn has_item_body(&self, id: EntityId) -> bool {
+        self.items.contains_key(&id)
+    }
+
+    /// A static sensor in the shape of an item's body that only rays of
+    /// tools hit (`level-resources.md` §9.1); its owner is the item. `at` is
+    /// a solver position in display units.
+    pub fn create_tool_trigger(
+        &mut self,
+        id: EntityId,
+        spec: &ItemBodySpec,
+        scale: f32,
+        at: [f32; 2],
+    ) -> Result<BodyHandle, String> {
+        let shapes = body_shapes(
+            spec.width * scale * DISPLAY_TO_SIM,
+            spec.height * scale * DISPLAY_TO_SIM,
+            spec.radius * scale * DISPLAY_TO_SIM,
+            Vec2::ZERO,
+        )?;
+        let body = self
+            .solver
+            .create_body(&BodyDef {
+                body_type: BodyType::Static,
+                position: to_sim(at),
+                user_data: u64::from(id.0),
+                find_new_contacts: false,
+                ..BodyDef::default()
+            })
+            .map_err(|e| e.to_string())?;
+        for shape in shapes {
+            let def = FixtureDef::new(shape).sensor(true).filter(Filter {
+                categories: category::WALL,
+                mask: 0,
+                group: 0,
+            });
+            if let Err(e) = self.solver.create_fixture(body, def) {
+                let _ = self.solver.destroy_body(body, &mut NoListener);
+                return Err(e.to_string());
+            }
+        }
+        Ok(body)
+    }
+
     /// Destroys an item's free body (attached to a wall, removed from the
     /// game, or handed to a weapon's own body). False when it had none.
     pub fn remove_item_body(&mut self, id: EntityId) -> bool {
@@ -1521,9 +1690,10 @@ impl PhysicsScene {
         self.items.get(&id).map(|s| s.rest)
     }
 
-    /// Index of the submarine an item body belongs to.
+    /// Index of the submarine an item body is in (`None`: no free body, or
+    /// one in world space, see [`Self::has_item_body`]).
     pub fn item_submarine(&self, id: EntityId) -> Option<usize> {
-        self.items.get(&id).map(|s| s.sub)
+        self.items.get(&id).and_then(|s| s.sub)
     }
 
     /// The interior body of a structure, door or item.
@@ -1637,6 +1807,54 @@ impl PhysicsScene {
     // -----------------------------------------------------------------------
     // Docking (`docking-port.md` §5.1, §7, §8; physics.md §3.3)
     // -----------------------------------------------------------------------
+
+    /// Sets whose each submarine is.
+    pub fn set_sub_sides(&mut self, sides: Vec<SubSide>) {
+        self.sides = sides;
+    }
+
+    /// Submarines that can move.
+    pub fn dynamic_submarines(&self) -> usize {
+        let moves = |s: &&SubState| s.body.is_some() && !s.is_static;
+        self.subs.iter().filter(moves).count()
+    }
+
+    /// A rising submarine that touches a helpless enemy above it lifts that
+    /// enemy, and what is docked to it, a little more every tick.
+    fn lift_what_lies_on(&mut self, index: usize) {
+        let Some(side) = self.sides.get(index).copied() else {
+            return;
+        };
+        let Some(handle) = self.subs.get(index).and_then(|s| s.body) else {
+            return;
+        };
+        let Some(body) = self.solver.body(handle) else {
+            return;
+        };
+        let height = body.position().y;
+        let pinning = body.contacts().find_map(|c| {
+            let contact = self.solver.contact(c)?;
+            if !contact.is_touching() || !contact.is_enabled() {
+                return None;
+            }
+            let other = if contact.body_a() == handle {
+                contact.body_b()
+            } else {
+                contact.body_a()
+            };
+            let above = self.subs.iter().position(|s| s.body == Some(other))?;
+            let enemy = self.sides.get(above)?;
+            let point = self.solver.world_manifold(c)?.points[0];
+            (enemy.team != side.team && enemy.helpless && point.y > height).then_some(above)
+        });
+        let Some(above) = pinning else { return };
+        let set = self.connected.get(above).cloned();
+        for s in set.filter(|s| !s.is_empty()).unwrap_or(vec![above]) {
+            if let Some(state) = self.subs.get_mut(s) {
+                state.lifted += GAME_STEP;
+            }
+        }
+    }
 
     /// Sets the connected (docked) set of every submarine, itself included
     /// (`docking-port.md` §11); buoyancy sums water and volume over it.
@@ -1824,6 +2042,32 @@ impl PhysicsScene {
         Some(body)
     }
 
+    /// A static edge along its own x axis, `half` metres to each side, that
+    /// only characters collide with, disabled (`hull-water.md` §5.4).
+    pub fn create_barrier(&mut self, half: f32) -> Option<BodyHandle> {
+        let shape =
+            abyssal_physics::EdgeShape::new(Vec2::new(-half, 0.0), Vec2::new(half, 0.0)).ok()?;
+        let body = self
+            .solver
+            .create_body(&BodyDef {
+                body_type: BodyType::Static,
+                find_new_contacts: false,
+                enabled: false,
+                ..BodyDef::default()
+            })
+            .ok()?;
+        let filter = Filter {
+            categories: category::WALL,
+            mask: category::CHARACTER,
+            group: 0,
+        };
+        let fixture = FixtureDef::new(shape).filter(filter);
+        if let Err(e) = self.solver.create_fixture(body, fixture) {
+            tracing::warn!("barrier: {e}");
+        }
+        Some(body)
+    }
+
     /// A static rectangle body in submarine `index`'s hidden space (sub-local
     /// px centre, half size), category Wall, density 1.
     pub fn create_static_box(
@@ -1971,6 +2215,7 @@ mod tests {
             gravity_scale: 1.0,
             angular_damping: 0.2,
             linear_damping: 0.1,
+            water_drag: 5.0,
             ignore_collision: false,
             collision_category: None,
             collides_with: None,

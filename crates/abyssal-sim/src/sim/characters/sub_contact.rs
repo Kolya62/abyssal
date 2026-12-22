@@ -19,9 +19,9 @@
 //! (§6.1 step 11). `ApplyImpact`'s ranged structure damage and collision
 //! sound (§6.7.7 step 6) are run there too, once per call.
 //!
-//! Not done yet: limbs pinned against level cells (§6.7.6 steps 3–5) and
-//! items in `ApplyImpact` (§6.7.7 step 5). Camera shake and spin are the
-//! client's ([`crate::sim::camera::CameraImpacts`]).
+//! Limbs pinned against level cells (§6.7.6 steps 3–5) and items (§6.7.7
+//! step 5) are there as well. Camera shake and spin are the client's
+//! ([`crate::sim::camera::CameraImpacts`]).
 
 use abyssal_physics::{BodyHandle, Vec2, World as Solver};
 use bevy_ecs::prelude::{Entity, Resource};
@@ -288,8 +288,9 @@ pub(crate) fn limb_impact(
 }
 
 /// §6.7.7 steps 1–4 on submarine `sub` (step 6, the ranged structure
-/// damage, is the caller's: `crate::sim::sub_level`). Returns false when
-/// the call stopped at step 1 or 2 (then step 6 does not run either).
+/// damage, and step 5, the items, are the caller's: `crate::sim::sub_level`).
+/// Returns the impulse, `None` when the call stopped at step 1 or 2 (then
+/// the other steps do not run either).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_impact(
     world: &mut World,
@@ -300,9 +301,9 @@ pub(crate) fn apply_impact(
     dir: Vec2,
     point: Vec2,
     hits: &mut Vec<CrewHit>,
-) -> bool {
+) -> Option<Vec2> {
     if impact < MIN_IMPACT {
-        return false;
+        return None;
     }
     let mut impulse = mul(dir, impact * 0.5);
     let l = len(impulse);
@@ -311,9 +312,15 @@ pub(crate) fn apply_impact(
     }
     if !impulse.is_valid() {
         tracing::warn!("submarine {sub}: invalid impact impulse");
-        return false;
+        return None;
     }
     let mut camera_impacts = Vec::new();
+    let tilts = crate::sim::docking::tilts_when_hit(world, sub);
+    let held: Vec<Entity> = order
+        .iter()
+        .copied()
+        .filter(|&e| held_in_place(world, e))
+        .collect();
     let mut q = world.query::<(&mut Character, &Ragdoll)>();
     for &e in order {
         let Ok((mut ch, rd)) = q.get_mut(world, e) else {
@@ -334,12 +341,12 @@ pub(crate) fn apply_impact(
             point: [point.x, point.y],
             impulse: [impulse.x, impulse.y],
             body_center: [center.x, center.y],
+            tilts,
         });
         for l in rd.limbs.iter().filter(|l| !l.severed) {
             push(solver, l.body, impulse);
         }
-        // Holding on: a ladder (controllers with limb positions: item hook).
-        if rd.anim.ladder.is_some() {
+        if held.contains(&e) {
             continue;
         }
         if let Some(c) = rd.collider() {
@@ -361,7 +368,32 @@ pub(crate) fn apply_impact(
     {
         out.0.extend(camera_impacts);
     }
-    true
+    Some(impulse)
+}
+
+/// §6.7.7 step 4: a character that holds on to something: a ladder, or a
+/// chair, bed or periscope that puts its limbs in place.
+fn held_in_place(world: &World, e: Entity) -> bool {
+    use crate::sim::interaction::{Interactor, data::ItemInteract};
+    if world
+        .get::<Ragdoll>(e)
+        .is_some_and(|rd| rd.anim.ladder.is_some())
+    {
+        return true;
+    }
+    let places_limbs = |item: Entity| {
+        world.get::<ItemInteract>(item).is_some_and(|i| {
+            i.first_controller()
+                .and_then(|k| i.components[k].controller.as_ref())
+                .is_some_and(|c| !c.limb_positions.is_empty())
+        })
+    };
+    world.get::<Interactor>(e).is_some_and(|i| {
+        [i.secondary, i.selected]
+            .into_iter()
+            .flatten()
+            .any(places_limbs)
+    })
 }
 
 /// §6.7.7 step 4: the crew damage and stun of a submarine impact, from

@@ -60,8 +60,8 @@ pub(crate) fn control_use(world: &mut World, e: Entity) {
             .is_some_and(|i| i.def.disable_item_usage_when_selected)
     });
     if !disabled {
-        // Worn items with `allowusewhenworn` need wearables (hook).
-        for &h in &held {
+        let worn = crate::sim::info::skills::usable_when_worn(world, e);
+        for h in held.into_iter().chain(worn) {
             try_use(world, e, h);
         }
     }
@@ -163,6 +163,10 @@ pub(crate) fn use_item(world: &mut World, e: Entity, item: Entity) {
             // throwable), so do the discharger and propulsion
             // (`misc-item-components.md` §2.4, §5.2); others by
             // `characterusable`.
+            // `decals.md` §8.3.
+            _ if c.name == "sprayer" => {
+                crate::sim::sprayer::use_by_character(world, e, item, k).unwrap_or(false)
+            }
             _ => match crate::sim::misc_items::component_use(world, item, k, Some(e)) {
                 Some(ok) => ok,
                 None => crate::sim::weapons::item_use::use_component(world, e, item, k, c)

@@ -136,8 +136,7 @@ fn member(id: u16, name: &str) -> MemberView {
             outpost: false,
         }],
         alive: true,
-        experience: 0,
-        talent_points: 0,
+        talents: None,
     }
 }
 

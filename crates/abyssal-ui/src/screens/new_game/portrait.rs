@@ -16,10 +16,11 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use abyssal_content::characters::appearance::AttachmentKind;
+use abyssal_content::characters::appearance::{AttachmentKind, HeadChoice};
 
 use super::crew::{CrewArt, Look};
-use crate::draw::UiImage;
+use crate::color::Color;
+use crate::draw::{TextureKey, UiDrawList, UiImage};
 
 // Matches original behaviour: threshold tint parameters of the character
 // head effect (`character-rendering.md` §5.4).
@@ -151,6 +152,48 @@ impl Default for Portraits {
             images: HashMap::new(),
             next_id: FIRST_IMAGE_ID,
         }
+    }
+}
+
+/// Portraits for other screens: draws the head of a character info.
+#[derive(Debug)]
+pub struct HeadPainter {
+    art: Option<Arc<CrewArt>>,
+    sheets: Sheets,
+    portraits: Portraits,
+}
+
+impl HeadPainter {
+    /// A painter; `screen` tells its images from those of other painters
+    /// drawn by the same renderer (0 is the New Game panel's).
+    pub fn new(art: Option<Arc<CrewArt>>, screen: u8) -> Self {
+        Self {
+            art,
+            sheets: Sheets::default(),
+            portraits: Portraits {
+                images: HashMap::new(),
+                next_id: FIRST_IMAGE_ID + (u64::from(screen) << 32),
+            },
+        }
+    }
+
+    /// Draws the head fitted into `rect` around its centre.
+    pub fn draw(&mut self, list: &mut UiDrawList, head: HeadChoice, rect: [f32; 4], alpha: f32) {
+        let Some(art) = self.art.clone() else { return };
+        if head.preset >= art.looks.presets.len() {
+            return;
+        }
+        let look = Look::from_choice(&art, head);
+        let Some(image) = self.portraits.get(&art, &mut self.sheets, &look) else {
+            return;
+        };
+        let dst = placement(&art, image.size, rect);
+        list.quad(
+            TextureKey::Image(image),
+            dst,
+            None,
+            Color::WHITE.mul_alpha(alpha).to_f32(),
+        );
     }
 }
 

@@ -127,6 +127,15 @@ impl PauseView {
         })
     }
 
+    /// The round's mode as it is now: missions can forbid saving
+    /// (`missions.md` §3.5) until they are completed.
+    pub fn set_session(&mut self, session: SessionMode) {
+        self.menu.set_context(MenuContext {
+            screen: MenuScreen::Game,
+            session: Some(session),
+        });
+    }
+
     /// The settings in effect.
     pub fn settings(&self) -> &Settings {
         &self.settings
@@ -226,14 +235,34 @@ impl PauseView {
             }
         }
         if let Some((tag, 0)) = out.box_answer {
-            // Abyssal keeps neither ignored hints nor server filters yet.
-            tracing::info!("settings confirmation {tag}: nothing stored yet");
+            if tag == RESET_HINTS {
+                self.change_gameplay(|g| g.ignored_hints.clear());
+            } else {
+                // Abyssal keeps no server filters yet.
+                tracing::info!("settings confirmation {tag}: nothing stored yet");
+            }
         }
         // Live volume preview while the overlay is open (SM §11.4).
         if let Some(pending) = self.menu.settings_pending() {
             sound.apply(&pending.audio);
         }
         frame
+    }
+
+    /// The gameplay settings in effect.
+    pub fn gameplay(&self) -> &abyssal_config::GameplaySettings {
+        &self.settings.gameplay
+    }
+
+    /// Changes and saves gameplay settings outside the settings overlay
+    /// (the tick boxes of a hint).
+    pub fn change_gameplay(&mut self, change: impl FnOnce(&mut abyssal_config::GameplaySettings)) {
+        change(&mut self.settings.gameplay);
+        if let Some(path) = &self.settings_path
+            && let Err(e) = self.settings.save(path)
+        {
+            tracing::warn!("cannot save the settings: {e}");
+        }
     }
 
     /// Draws the menu or the overlay (above the HUD, `pause-menu.md` §10).
@@ -295,13 +324,7 @@ impl PauseView {
             tracing::warn!("cannot save the settings: {e}");
         }
         let (g, o) = (&self.settings.graphics, &old.graphics);
-        if g.width != o.width
-            || g.height != o.height
-            || g.display_mode != o.display_mode
-            || g.display != o.display
-            || g.vsync != o.vsync
-            || g.frame_limit != o.frame_limit
-        {
+        if g.display_changed(o) {
             let _ = proxy.send_event(UserEvent::ApplyGraphics(Box::new(g.clone())));
         }
         if self.settings.language != old.language

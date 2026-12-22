@@ -10,9 +10,10 @@
 //! (sticking). The contact filter of §8.1–§8.2 runs inside the physics
 //! step ([`super::contacts`]).
 //!
-//! Not modelled (hooks): network events and lag compensation, water drag
-//! of flying items (items have no water forces yet), ropes, the hit
-//! limb's own attack effects (monster limbs), level cells, client hiding.
+//! The water's forces on a flight are in [`crate::sim::item_bodies`].
+//!
+//! Not modelled (hooks): network events and lag compensation, the hit
+//! limb's own attack effects (monster limbs), direct hits on level objects.
 
 use abyssal_content::prefabs::weapons::ProjectileDef;
 use abyssal_content::status_effects::ActionType;
@@ -42,6 +43,8 @@ pub const BULLET_SPEED: f32 = 5.0;
 /// Removal delay after a hit with `RemoveOnHit` (s).
 // Matches original behaviour: remove-on-hit delay.
 pub const REMOVE_DELAY: f32 = 0.5;
+/// Seconds a loader counts as in use after a shot.
+const LOADER_IN_USE: f64 = 1.0;
 /// Hitscan hits kept per space (the furthest are dropped).
 // Matches original behaviour: hitscan hit list cap.
 const MAX_HITSCAN_HITS: usize = 50;
@@ -62,7 +65,11 @@ pub enum Contacted {
     Structure(Entity),
     /// A submarine's outer body (not an item fixture).
     Submarine(usize),
-    /// Anything else (level, unknown bodies).
+    /// A level cell; of an extra wall with its index in the level's list.
+    Level(Option<usize>),
+    /// A level object that shots can break (its index).
+    LevelObject(usize),
+    /// Anything else (the level's barriers, unknown bodies).
     Other,
 }
 
@@ -123,6 +130,9 @@ pub struct ProjectileState {
     pub ignored: Vec<BodyHandle>,
     /// Impacts to handle next tick.
     pub impacts: Vec<Impact>,
+    /// What the last impact hit: the use target of the OnActive effects
+    /// (§7). A new launch does not forget it.
+    pub last_target: Option<Target>,
     /// Launch position (world px) and space.
     pub launch: Option<([f32; 2], Option<usize>)>,
     /// Deactivation timer (s).
@@ -154,6 +164,7 @@ impl ProjectileState {
             structures_hit: 0,
             ignored: Vec::new(),
             impacts: Vec::new(),
+            last_target: None,
             launch: None,
             deactivation: None,
             removal_pending: false,
@@ -396,6 +407,7 @@ pub(crate) fn ensure_body(
             let solver = physics.0.solver_mut();
             let _ = solver.set_transform(b.handle, position, angle);
             let _ = solver.set_enabled(b.handle, true, &mut abyssal_physics::NoListener);
+            crate::sim::item_bodies::follow_own_body(world, e);
             return Some(b);
         }
         super::spawn::destroy_body(world, b.handle);
@@ -461,9 +473,8 @@ pub(crate) fn ensure_body(
     if let Some(mut w) = world.get_mut::<Weapon>(e) {
         w.body = Some(own);
     }
-    if let Some(s) = space {
-        world.entity_mut(e).insert(crate::sim::SubIndex(s));
-    }
+    crate::sim::item_bodies::set_sub(world, e, space);
+    crate::sim::item_bodies::follow_own_body(world, e);
     Some(own)
 }
 
@@ -491,12 +502,78 @@ fn set_active(world: &mut World, e: Entity, on: bool) {
         // Activation order decides rope vs projectile (`ropes.md` §1).
         crate::sim::ropes::projectile_activated(world, e);
     }
+    if let Some(k) = k.filter(|_| on != was) {
+        children_follow(world, e, k, on);
+    }
     if let (Some(k), Some(mut bags)) = (k, world.get_resource_mut::<PropBags>()) {
         bags.0.insert(
             (Target::Component(e, k as u16), "isactive".to_owned()),
             Value::Bool(on),
         );
     }
+}
+
+/// Components nested in the projectile run only while it is active (a flak
+/// bolt's motion sensor, `misc-item-components.md` §1.3).
+fn children_follow(world: &mut World, e: Entity, projectile: usize, on: bool) {
+    use crate::sim::signals::logic::LogicParts;
+    let Some(prefab) = world.get::<ItemRef>(e).and_then(|r| {
+        world
+            .get_resource::<crate::sim::items::RuntimePrefabs>()?
+            .0
+            .get(r.prefab)
+            .cloned()
+    }) else {
+        return;
+    };
+    let parents = crate::sim::misc_items::component_parents(&prefab);
+    let inherits = |k: usize| {
+        parents.get(k) == Some(&Some(projectile))
+            && prefab.components[k]
+                .element
+                .attr("inheritparentisactive")
+                .is_none_or(abyssal_xml::values::parse_serialized_bool)
+    };
+    if let Some(mut parts) = world.get_mut::<LogicParts>(e) {
+        for s in parts.0.iter_mut().filter(|s| inherits(s.component)) {
+            s.active = on;
+        }
+    }
+    crate::sim::lights::parent_changed(world, e, projectile, on);
+    crate::sim::misc_items::children_follow(world, e, projectile, on);
+}
+
+/// A new item's projectile is not active, and neither is what it contains.
+pub(crate) fn created(world: &mut World, e: Entity) {
+    let k = world
+        .get::<Weapon>(e)
+        .and_then(|w| w.defs.defs.projectile.as_ref().map(|p| p.component));
+    if let Some(k) = k {
+        children_follow(world, e, k, false);
+    }
+}
+
+/// The arguments of the OnActive effects when component `k` is the item's
+/// projectile (§7): `Some(None)` while it runs none. The use target is what
+/// the projectile last hit.
+pub(crate) fn active_args(world: &World, e: Entity, k: usize) -> Option<Option<ApplyArgs>> {
+    let w = world.get::<Weapon>(e)?;
+    w.defs
+        .defs
+        .projectile
+        .as_ref()
+        .filter(|p| p.component == k)?;
+    let s = w.projectile.as_ref()?;
+    if !s.active || s.removal_pending {
+        return Some(None);
+    }
+    Some(Some(ApplyArgs {
+        user: s.user.and_then(|u| gid(world, u)),
+        use_target: s
+            .last_target
+            .filter(|t| !crate::sim::effects::target::removed(world, *t)),
+        ..ApplyArgs::new(DT)
+    }))
 }
 
 /// A launch request (§4.1–§4.2).
@@ -592,6 +669,16 @@ pub fn internal_launch(world: &mut World, e: Entity, launch: &Launch) -> bool {
     {
         return false;
     }
+    // The loader a turret's shell comes from wears (`turrets.md` §7.2
+    // step 8).
+    if launch
+        .launcher
+        .and_then(|l| world.get::<Weapon>(l))
+        .is_some_and(|w| w.turret.is_some())
+        && let Some(loader) = crate::sim::effects::container_item(world, e)
+    {
+        crate::sim::repair::mark_in_use(world, loader, LOADER_IN_USE);
+    }
     let world_pos = to_world(world, launch.space, launch.position);
     with_state(world, e, |s| {
         s.user = launch.user;
@@ -633,6 +720,7 @@ fn use_projectile(world: &mut World, e: Entity, def: &ProjectileDef, launch: &La
             };
             let impulse = (def.launch_impulse + launch.extra_impulse) * (1.0 + spread);
             physical_launch(world, e, def, launch.space, launch.position, angle, impulse);
+            turn_to_launch_rotation(world, e, def, launch);
         }
         if world.get::<Weapon>(e).is_none() {
             return true;
@@ -647,6 +735,21 @@ fn use_projectile(world: &mut World, e: Entity, def: &ProjectileDef, launch: &La
     };
     apply_component_effects(world, e, def.component, ActionType::OnUse, &args);
     true
+}
+
+/// §4.4: how the body lies in its flight: along the weapon, not along the
+/// spread shot, turned by `LaunchRotation` (syringes are drawn upright).
+fn turn_to_launch_rotation(world: &mut World, e: Entity, def: &ProjectileDef, launch: &Launch) {
+    let Some(body) = world.get::<Weapon>(e).and_then(|w| w.body) else {
+        return;
+    };
+    let angle = launch.rotation + def.launch_rotation.to_radians();
+    if let Some(mut physics) = world.get_resource_mut::<Physics>() {
+        let _ = physics
+            .0
+            .solver_mut()
+            .set_transform(body.handle, launch.position, angle);
+    }
 }
 
 /// The physical launch (§5).
@@ -727,10 +830,6 @@ pub(crate) fn launch_spawned(
     position: [f32; 2],
     angle: f32,
 ) {
-    if def_of(world, e).is_none() {
-        // Plain items with a body are only placed (no impulse source yet).
-        return;
-    }
     let ignored = if world
         .get::<Weapon>(e)
         .and_then(|w| w.defs.defs.projectile.as_ref().map(|p| p.damage_user))
@@ -753,6 +852,31 @@ pub(crate) fn launch_spawned(
             ignored,
             damage_multiplier: 1.0,
             extra_impulse: 0.0,
+        },
+    );
+}
+
+/// Launches a new projectile from a world point without a user (missions).
+pub(crate) fn launch_loose(
+    world: &mut World,
+    e: Entity,
+    position: [f32; 2],
+    angle: f32,
+    impulse: f32,
+) {
+    let p = to_space(world, None, position);
+    internal_launch(
+        world,
+        e,
+        &Launch {
+            user: None,
+            launcher: None,
+            space: None,
+            position: p,
+            rotation: angle,
+            ignored: Vec::new(),
+            damage_multiplier: 1.0,
+            extra_impulse: impulse,
         },
     );
 }
@@ -816,8 +940,21 @@ pub(crate) fn classify_in(
         return (body, Contacted::Other);
     };
     // Tagged bodies (level cells, flora branches) are no entity.
-    if b.user_data & crate::level_bodies::TAG_MASK != 0 {
-        return (body, Contacted::Other);
+    match b.user_data & crate::level_bodies::TAG_MASK {
+        0 => {}
+        crate::level_bodies::LEVEL_CELL_TAG => return (body, Contacted::Level(None)),
+        crate::level_bodies::LEVEL_WALL_TAG => {
+            let index = (b.user_data & !crate::level_bodies::TAG_MASK) as usize;
+            return (body, Contacted::Level(Some(index)));
+        }
+        _ => {
+            let object = crate::sim::level_triggers::object_of(b.user_data)
+                .filter(|&o| crate::sim::level_triggers::breakable(world, o));
+            return (
+                body,
+                object.map_or(Contacted::Other, Contacted::LevelObject),
+            );
+        }
     }
     let id = EntityId(b.user_data as u16);
     let Some(e) = super::entity_of(world, id) else {
@@ -959,7 +1096,22 @@ pub(crate) fn update_space(world: &mut World, e: Entity) {
     if new_space == b.space {
         return;
     }
-    let target = to_space(world, new_space, wp);
+    move_to_space(world, e, new_space);
+}
+
+/// Moves the item's own body to `new_space`, where it stays in the same
+/// place of the world.
+fn move_to_space(world: &mut World, e: Entity, new_space: Option<usize>) {
+    let Some(b) = world.get::<Weapon>(e).and_then(|w| w.body) else {
+        return;
+    };
+    let Some(p) = world
+        .get_resource::<Physics>()
+        .and_then(|ph| ph.0.solver().body(b.handle).map(|x| x.position()))
+    else {
+        return;
+    };
+    let target = to_space(world, new_space, to_world(world, b.space, p));
     let Some(mut physics) = world.get_resource_mut::<Physics>() else {
         return;
     };
@@ -973,14 +1125,8 @@ pub(crate) fn update_space(world: &mut World, e: Entity) {
     {
         own.space = new_space;
     }
-    match new_space {
-        Some(s) => {
-            world.entity_mut(e).insert(crate::sim::SubIndex(s));
-        }
-        None => {
-            world.entity_mut(e).remove::<crate::sim::SubIndex>();
-        }
-    }
+    crate::sim::item_bodies::set_sub(world, e, new_space);
+    crate::sim::item_bodies::follow_own_body(world, e);
 }
 
 /// An inactive, unstuck projectile whose own body is (nearly) at rest.
@@ -993,7 +1139,7 @@ fn resting(world: &World, e: Entity) -> bool {
     };
     if w.projectile
         .as_ref()
-        .is_none_or(|s| s.stick.is_some() || s.active)
+        .is_none_or(|s| s.stick.is_some() || s.active || s.removal_pending)
     {
         return false;
     }
@@ -1027,6 +1173,34 @@ pub(crate) fn handle_impact(
     {
         return false;
     }
+    if let Contacted::Limb(ch, _) = imp.target
+        && super::contacts::spared(world, e, def, s.user, ch)
+    {
+        return false;
+    }
+    // A device on the outside of a submarine is hit through its hull body.
+    let outer = world
+        .get_resource::<Physics>()
+        .and_then(|p| p.0.submarine_of_body(imp.body));
+    if let Contacted::Item(i) = imp.target
+        && let Some(sub) = outer
+    {
+        let own = |x: Entity| world.get::<crate::sim::SubIndex>(x).map(|s| s.0) == Some(sub);
+        if own(i) && s.launcher.is_some_and(own) {
+            return false;
+        }
+    }
+    let last_target = match imp.target {
+        _ if outer.is_some() => None,
+        Contacted::Limb(c, _) | Contacted::Collider(c) => Some(Target::Character(c)),
+        Contacted::Item(i) => Some(Target::Item(i)),
+        Contacted::Structure(w) => Some(Target::Structure(w)),
+        Contacted::Submarine(_)
+        | Contacted::Level(_)
+        | Contacted::LevelObject(_)
+        | Contacted::Other => None,
+    };
+    with_state(world, e, |s| s.last_target = last_target);
     let Some(attack) = world
         .get::<Weapon>(e)
         .and_then(|w| w.defs.projectile_attack.clone())
@@ -1039,8 +1213,6 @@ pub(crate) fn handle_impact(
         .and_then(|w| w.body.map(|b| b.space))
         .flatten();
     let at = to_world(world, space, imp.position);
-    let hits_so_far = s.hits.len().saturating_sub(usize::from(!hitscan));
-    let _ = hits_so_far;
     let penetration = s
         .launcher
         .and_then(|l| world.get::<Weapon>(l))
@@ -1117,6 +1289,25 @@ pub(crate) fn handle_impact(
                 o,
             )
         }
+        Contacted::Level(wall) => {
+            let amount = attack.def.level_wall_damage() * s.damage_multiplier;
+            if let Some(wall) = wall.filter(|_| amount != 0.0) {
+                let touched = touched_point(world, e, imp).unwrap_or(at);
+                crate::sim::sub_level::hit_level_wall(world, wall, touched, amount);
+            }
+            (HitKind::Other, attack::Outcome::default())
+        }
+        Contacted::LevelObject(o) => {
+            let amount = attack.def.level_wall_damage() * s.damage_multiplier;
+            let damage = crate::sim::level_triggers::strike(world, o, amount);
+            (
+                HitKind::Other,
+                attack::Outcome {
+                    damage,
+                    ..attack::Outcome::default()
+                },
+            )
+        }
         Contacted::Other => (HitKind::Other, attack::Outcome::default()),
     };
     let attacker_id = hit.attacker.and_then(|a| gid(world, a));
@@ -1129,21 +1320,13 @@ pub(crate) fn handle_impact(
                 position: at,
                 target: kind,
                 damage: outcome.damage,
-                limb_sound: outcome.limb_sound,
+                limb_sound: outcome.limb_sound.clone(),
                 user: attacker_id,
             },
         );
     }
-    impact_effects_and_motion(
-        world,
-        e,
-        def,
-        imp,
-        hitscan,
-        Some(outcome),
-        outcome.damage,
-        &s,
-    )
+    let damage = outcome.damage;
+    impact_effects_and_motion(world, e, def, imp, hitscan, Some(outcome), damage, &s)
 }
 
 /// §8.4 steps 4–14 after the damage.
@@ -1163,6 +1346,9 @@ fn impact_effects_and_motion(
         .and_then(|w| w.body.map(|b| b.space))
         .flatten();
     let at = to_world(world, space, imp.position);
+    let outer = world
+        .get_resource::<Physics>()
+        .and_then(|p| p.0.submarine_of_body(imp.body));
     // 5. Skill roll (unsynced): OnSuccess unless the roll fails.
     let user = s.user;
     let success = match user {
@@ -1199,7 +1385,7 @@ fn impact_effects_and_motion(
             position: Some(at),
             ..ApplyArgs::new(1.0)
         },
-        Contacted::Item(i) => ApplyArgs {
+        Contacted::Item(i) if outer.is_none() => ApplyArgs {
             user: user_id,
             use_target: Some(Target::Item(i)),
             position: Some(at),
@@ -1225,21 +1411,18 @@ fn impact_effects_and_motion(
     if world.get::<Weapon>(e).is_none() {
         return true;
     }
-    // Hit counters.
+    // Hit counters (the contact filter counted a flying projectile's).
     let is_char = matches!(imp.target, Contacted::Limb(..) | Contacted::Collider(_));
-    let is_struct = matches!(imp.target, Contacted::Structure(_))
-        || matches!(imp.target, Contacted::Item(i) if world.get::<crate::sim::doors::DoorState>(i).is_some());
-    with_state(world, e, |st| {
-        if hitscan && !st.hits.contains(&imp.body) {
-            st.hits.push(imp.body);
-        }
-        if is_char {
-            st.characters_hit += 1;
-        }
-        if is_struct {
-            st.structures_hit += 1;
-        }
-    });
+    let is_struct = super::contacts::is_structure(world, imp.target);
+    if hitscan {
+        with_state(world, e, |st| {
+            if !st.hits.contains(&imp.body) {
+                st.hits.push(imp.body);
+            }
+            st.characters_hit += i32::from(is_char);
+            st.structures_hit += i32::from(is_struct);
+        });
+    }
     let hits_now = state(world, e).map_or(0, |st| st.hits.len());
     let remaining_before = if hitscan {
         hits_now.saturating_sub(1)
@@ -1277,24 +1460,21 @@ fn impact_effects_and_motion(
             .unwrap_or(false);
         if target_dynamic && let Some(mut physics) = world.get_resource_mut::<Physics>() {
             let solver = physics.0.solver_mut();
-            let _ = solver.apply_linear_impulse(
-                imp.body,
-                super::scale(imp.velocity, projectile_mass),
-                imp.position,
-            );
+            if let Some(centre) = solver.body(imp.body).map(|b| b.world_center()) {
+                let push = super::scale(imp.velocity, projectile_mass);
+                let _ = solver.apply_linear_impulse(imp.body, push, centre);
+            }
             attack::clamp_speed(solver, imp.body, MAX_IMPACT_SPEED);
         }
     }
     // 9.
     let reached = state(world, e).is_some_and(|st| st.max_reached(def));
-    if reached && !hitscan {
+    if (reached || matches!(imp.target, Contacted::Level(_))) && !hitscan {
         set_projectile_collisions(world, e, false);
     }
-    // 10. Deflection (no damage modifiers deflect yet).
-    let deflected = outcome.is_some_and(|o| o.deflected);
-    if deflected && !def.stick_to_deflective {
-        scale_velocity(world, e, if def.max_targets_to_hit > 1 { 0.8 } else { 0.1 });
-    }
+    // 10. Deflection: the round bounces and does not stick. Only limbs
+    // carry modifiers that deflect.
+    let deflected = outcome.is_some_and(|o| o.deflected) && !def.stick_to_deflective;
     // 11. Sticking.
     let target_mass = world
         .get_resource::<Physics>()
@@ -1314,17 +1494,18 @@ fn impact_effects_and_motion(
         && (def.does_stick
             || (def.stick_to_characters && is_char)
             || (matches!(imp.target, Contacted::Item(_))
+                && outer.is_none()
                 && if door {
                     def.stick_to_doors
                 } else {
                     def.stick_to_items
                 }));
-    if (a || b) && !hitscan {
+    if deflected {
+        scale_velocity(world, e, if def.max_targets_to_hit > 1 { 0.8 } else { 0.1 });
+    } else if (a || b) && !hitscan {
         stick_to(world, e, def, imp);
         scale_velocity(world, e, factor);
-        if hitscan {
-            return true;
-        }
+        return true;
     } else {
         scale_velocity(world, e, factor);
     }
@@ -1340,9 +1521,52 @@ fn impact_effects_and_motion(
                 &mut abyssal_physics::NoListener,
             );
         }
+        hide(world, e);
         super::queue_removal(world, e, REMOVE_DELAY);
     }
     true
+}
+
+/// A used-up projectile waiting for its removal is neither seen nor within
+/// reach, and nothing of it falls to the floor.
+fn hide(world: &mut World, e: Entity) {
+    if let Some(mut ii) = world.get_mut::<crate::sim::interaction::ItemInteract>(e) {
+        ii.hidden = true;
+    }
+    if let Some(id) = gid(world, e) {
+        crate::sim::item_bodies::remove_body(world, id);
+    }
+}
+
+/// Where a projectile touches the body it hit (world px): along its flight
+/// line, one tick and its own length around the contact position.
+fn touched_point(world: &World, e: Entity, imp: &Impact) -> Option<[f32; 2]> {
+    let space = world
+        .get::<Weapon>(e)
+        .and_then(|w| w.body.map(|b| b.space))
+        .flatten();
+    let mut d = imp.velocity;
+    let speed = d.length();
+    if speed < 1e-4 {
+        return None;
+    }
+    d.normalize();
+    let reach = super::scale(d, speed * DT + def_body_extent(world, e));
+    let solver = world.get_resource::<Physics>()?.0.solver();
+    let mut point = None;
+    solver.ray_cast_filtered(
+        imp.position - reach,
+        imp.position + reach,
+        category::LEVEL,
+        |f, p, _, fraction| {
+            if solver.fixture(f).is_none_or(|x| x.body() != imp.body) {
+                return -1.0;
+            }
+            point = Some(p);
+            fraction
+        },
+    );
+    point.map(|p| to_world(world, space, p))
 }
 
 fn scale_velocity(world: &mut World, e: Entity, k: f32) {
@@ -1382,7 +1606,16 @@ fn hitscan(world: &mut World, e: Entity, def: &ProjectileDef, launch: &Launch, a
     if launch.space.is_some() {
         let ws = to_space(world, None, world_start);
         let we = to_space(world, None, world_end);
-        hits.extend(cast_space(world, e, None, ws, we, &ignored));
+        // Level cells count only where the ray is outside (§9 step 4).
+        hits.extend(
+            cast_space(world, e, None, ws, we, &ignored)
+                .into_iter()
+                .filter(|h| {
+                    !matches!(h.target, Contacted::Level(_))
+                        || crate::sim::effects::hull_at(world, to_world(world, None, h.point))
+                            .is_none()
+                }),
+        );
     }
     for s in 0..subs {
         if Some(s) == launch.space {
@@ -1449,6 +1682,7 @@ fn hitscan(world: &mut World, e: Entity, def: &ProjectileDef, launch: &Launch, a
     if !reached && world.get::<Weapon>(e).is_some() {
         // The projectile is lost.
         with_state(world, e, |s| s.removal_pending = true);
+        hide(world, e);
         super::queue_removal(world, e, 0.0);
     }
     reached
@@ -1510,15 +1744,31 @@ fn cast_space(
         .and_then(|w| w.body.map(|b| b.handle));
     let accept = |fixture: FixtureHandle| -> Option<(BodyHandle, Contacted)> {
         let f = solver.fixture(fixture)?;
-        if f.is_sensor() || f.filter().categories == 0 {
+        if f.filter().categories == 0 {
             return None;
         }
         let body = f.body();
+        // Of the triggers only those of breakable level objects stop a shot.
+        if f.is_sensor()
+            && !solver.body(body).is_some_and(|b| {
+                crate::sim::level_triggers::object_of(b.user_data)
+                    .is_some_and(|o| crate::sim::level_triggers::breakable(world, o))
+            })
+        {
+            return None;
+        }
         if ignored.contains(&body) || Some(body) == own_body {
             return None;
         }
         let (body, target) = classify(world, solver, fixture);
         match target {
+            // A device on the outside of a submarine stops the ray, whatever
+            // it is (§9 step 4 filters items by their own bodies only).
+            Contacted::Item(_) if physics.0.submarine_of_body(body).is_some() => {
+                if space.is_some() {
+                    return None;
+                }
+            }
             Contacted::Item(i) => {
                 if i == e {
                     return None;
@@ -1542,9 +1792,15 @@ fn cast_space(
                 }
                 let _ = s;
             }
+            // Submarine spaces hold no level.
+            Contacted::Level(_) | Contacted::LevelObject(_) if space.is_some() => return None,
             _ => {
                 let cats = f.filter().categories;
-                if cats & (category::CHARACTER | category::WALL | category::LEVEL) == 0 {
+                let solid = category::CHARACTER
+                    | category::WALL
+                    | category::LEVEL
+                    | category::ITEM_BLOCKING;
+                if cats & solid == 0 {
                     return None;
                 }
             }
@@ -1644,6 +1900,20 @@ fn stick_to(world: &mut World, e: Entity, def: &ProjectileDef, imp: &Impact) {
         Contacted::Item(i) | Contacted::Structure(i) => Some(i),
         _ => None,
     };
+    // A wall of a submarine the projectile is not in: joined to that
+    // submarine's hull, it travels with it.
+    let hull = match imp.target {
+        Contacted::Structure(w) => world
+            .get::<crate::sim::SubIndex>(w)
+            .map(|s| s.0)
+            .filter(|&s| body.space != Some(s))
+            .and_then(|s| world.get_resource::<Physics>()?.0.submarine_body(s)),
+        _ => None,
+    };
+    let (target, entity) = match hull {
+        Some(h) => (h, None),
+        None => (imp.body, entity),
+    };
     let joint = {
         let Some(mut physics) = world.get_resource_mut::<Physics>() else {
             return;
@@ -1651,7 +1921,7 @@ fn stick_to(world: &mut World, e: Entity, def: &ProjectileDef, imp: &Impact) {
         let solver = physics.0.solver_mut();
         let _ = solver.set_linear_velocity(body.handle, Vec2::ZERO);
         let _ = solver.set_angular_velocity(body.handle, 0.0);
-        let (Some(a), Some(b)) = (solver.body(imp.body), solver.body(body.handle)) else {
+        let (Some(a), Some(b)) = (solver.body(target), solver.body(body.handle)) else {
             return;
         };
         let p = b.position();
@@ -1684,7 +1954,7 @@ fn stick_to(world: &mut World, e: Entity, def: &ProjectileDef, imp: &Impact) {
                 body_b_infinite_mass: false,
             })
         };
-        let mut jd = abyssal_physics::JointDef::new(imp.body, body.handle, kind);
+        let mut jd = abyssal_physics::JointDef::new(target, body.handle, kind);
         jd.breakpoint = def.joint_break_point;
         match solver.create_joint(&jd) {
             Ok(j) => j,
@@ -1697,7 +1967,7 @@ fn stick_to(world: &mut World, e: Entity, def: &ProjectileDef, imp: &Impact) {
     with_state(world, e, |s| {
         s.stick = Some(Stick {
             joint,
-            target: imp.body,
+            target,
             entity,
             timer: def.stick_duration,
             prismatic: def.prismatic,
@@ -1730,6 +2000,18 @@ fn update_stick(world: &mut World, e: Entity) {
         });
         return;
     }
+    // A limb that went through an opening takes the projectile along.
+    if let Some(sub) = st
+        .entity
+        .and_then(|c| world.get::<Ragdoll>(c))
+        .map(|r| r.sub)
+        && world
+            .get::<Weapon>(e)
+            .and_then(|w| w.body)
+            .is_some_and(|b| b.space != sub)
+    {
+        move_to_space(world, e, sub);
+    }
     let target_removed = match st.entity {
         Some(t) => {
             world.get_entity(t).is_err() || world.get::<Character>(t).is_some_and(|c| c.removed)
@@ -1753,6 +2035,13 @@ fn update_stick(world: &mut World, e: Entity) {
         })
         .unwrap_or((true, false));
     if target_removed || broken || slid {
+        unstick(world, e);
+    }
+}
+
+/// §10 Unstick.
+fn unstick(world: &mut World, e: Entity) {
+    if let Some(st) = state(world, e).and_then(|s| s.stick) {
         unstick_joint(world, st.joint);
         with_state(world, e, |s| s.stick = None);
         // Unsticking snaps a rope (`ropes.md` §7.2).
@@ -1774,6 +2063,39 @@ fn update_stick(world: &mut World, e: Entity) {
             if state(world, e).is_some_and(|s| s.deactivation.is_some()) {
                 set_projectile_collisions(world, e, false);
             }
+        }
+    }
+}
+
+/// The item was put into an inventory: a stuck or flying projectile comes
+/// loose and its own body goes away (§10: dropping by a character unsticks,
+/// and an item is dropped from where it was before it is put anywhere).
+pub(crate) fn picked_up(world: &mut World, e: Entity) {
+    let Some(w) = world.get::<Weapon>(e) else {
+        return;
+    };
+    if w.melee.is_some() {
+        return;
+    }
+    let Some(body) = w.body else {
+        return;
+    };
+    if w.projectile.is_some() {
+        unstick(world, e);
+        set_active(world, e, false);
+        with_state(world, e, |s| {
+            s.impacts.clear();
+            s.deactivation = None;
+            s.collisions = false;
+            s.ignored.clear();
+        });
+    }
+    super::spawn::destroy_body(world, body.handle);
+    if let Some(mut w) = world.get_mut::<Weapon>(e) {
+        w.body = None;
+        if let Some(t) = w.throwable.as_mut() {
+            t.in_flight = false;
+            t.ignored.clear();
         }
     }
 }

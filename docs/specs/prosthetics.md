@@ -642,14 +642,14 @@ the rules relevant here:
   both hands disabled; same-team bots; DLC dwellers grant friendly access); hidden → unticked.
   Ticking it shows the panel with the patient's health-interface slots; each prosthetic slot is
   placed under the highlight area of the limb health of its limb type; a slot whose limb is
-  still **intact** is covered with black × 0.65. Opening it shows hint
-  `prostheticinterfaceopened` (closed with the window).
+  still **intact** is covered with black × 0.65. Ticking the box shows no hint.
 - **Fitting** = dragging the item onto the patient's prosthetic slot (or any put that lands it
   there). Slot tooltips: `slottype.prosthetic.limbintact` while the natural limb is intact, else
   `slottype.prosthetic.tooltip`.
 - **Quick action** on an item whose slots touch the health-interface slots: "open prosthetic
   interface" — opens the health window of the controlled character's selected character (else
-  its own) with the panel on, flashing the tick box green after 0.5 s. Prosthetic and
+  its own) with the panel on, flashing the tick box green after 0.5 s. Only this way shows hint
+  `prostheticinterfaceopened` (closed with the window). Prosthetic and
   health-interface items are never auto-installed by quick actions.
 - A put that installs an item with an `OnEquippedAsProsthetic` sound into a prosthetic slot
   plays no inventory move sound (the install sound plays instead).
@@ -947,6 +947,7 @@ Implemented (2026-12-20) from this spec only, in `crates/abyssal-sim/src/sim/cha
   early return on a further limb that cannot be severed alive, joint modifier only when
   caused by damage, the other limb's momentum impulse capped at 32 m/s).
 - §2.2 routes: attack hits and explosions (`attacks-and-explosions.md` §6.1, §9.3 step 6),
+  afflictions of status effects on limbs (2026-12-22; not when the user's talents change the damage),
   `<SeverLimb>`/`<BreakLimb>` status effects (limb target, first limb of `targetlimbs`, or
   every limb in unsynced random order; `count`), hence the `amputation` affliction's
   `<BreakLimb/>` (§3.4) as its data says.
@@ -964,9 +965,17 @@ Implemented (2026-12-20) from this spec only, in `crates/abyssal-sim/src/sim/cha
   `Simulation::severed_joints`) with joints touching replaced limbs; `load_severed_joints`
   severs without effects (no character loading exists yet).
 
-Hooks / not yet: the bone-saw treatment path (§3.2–§3.3 needs the health-window treatment of
-`medical-treatment.md`), the target limb rule of limb afflictions (§3.4: amputable limb
-first), swappable prostheses (§5.7), eye augments (§5.8), UI (§6), drawing (§7), network
+The panel (§6) and drawing (§7), 2026-12-22: tick box and panel in the health window
+(`abyssal-ui/src/hud/character/window.rs`, `hud/inventory/`), slots under their limbs, fitting and
+removing by dragging, the quick action with its flash and hint, both tooltips, the install sound in
+place of the inventory's. An item with a wearable per side acts, is drawn and sounds only on the
+side it is fitted to (`ItemPrefab::worn_parts`); medicine cannot be put on a replaced limb;
+prostheses of a loaded crew are fitted before their other items, without effects. The style has no
+picture for these slots (it is commented out in the install), so none is drawn. Tests:
+`view/prosthesis_tests.rs` (install), `hud/inventory/tests.rs`, `hud/character/tests.rs`.
+
+Hooks / not yet: the target limb rule of limb afflictions (§3.4: amputable limb
+first), swappable prostheses (§5.7; vanilla: only `prostheticbikehornarm`), eye augments (§5.8), network
 (§10), revive with and without injury removal (§4.4), the wearable's `OnSevered` effects on
 removal, movement penalties of lost limbs (§4.2), the attacker as the user of `OnSevered`
 effects, "fitted without effects" for puts without a user (every fit in Abyssal runs the

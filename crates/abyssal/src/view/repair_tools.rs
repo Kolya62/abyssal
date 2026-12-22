@@ -26,6 +26,8 @@ use super::particles::{Env, ParticleSystem};
 struct ToolEmitters {
     barrel: Vec<EmitterPrefab>,
     structure: Vec<EmitterPrefab>,
+    /// Where a sprayer's cloud meets the back wall.
+    wall: Vec<EmitterPrefab>,
     character: Vec<EmitterPrefab>,
     /// Item emitters with their identifier/tag list and excluded list.
     item: Vec<(EmitterPrefab, Vec<String>, Vec<String>)>,
@@ -81,6 +83,8 @@ impl RepairToolVisuals {
                     for el in &c.element.children {
                         if el.is("particleemitter") {
                             out.barrel.push(EmitterPrefab::parse(el));
+                        } else if el.is("particleemitterhitposition") {
+                            out.wall.push(EmitterPrefab::parse(el));
                         } else if el.is("particleemitterhitstructure") {
                             out.structure.push(EmitterPrefab::parse(el));
                         } else if el.is("particleemitterhitcharacter") {
@@ -125,6 +129,68 @@ impl RepairToolVisuals {
         emit(particles, env, em, state, call);
     }
 
+    /// The cloud of a sprayer and what splashes off the wall (`decals.md`
+    /// §8.3).
+    fn spray(
+        &mut self,
+        e: &RepairToolEvent,
+        prefabs: &MapPrefabs,
+        particles: &mut ParticleSystem,
+        env: &Env,
+        dt: f32,
+    ) {
+        let &RepairToolEvent::Spray {
+            item,
+            prefab,
+            component,
+            position,
+            angle,
+            distance,
+            hit,
+            color: [r, g, b],
+        } = e
+        else {
+            return;
+        };
+        let ems = self.emitters(prefabs, prefab, component);
+        let tint = Some([r, g, b, 255].map(|c| f32::from(c) / 255.0));
+        let turn = |em: &EmitterPrefab| if em.copy_entity_angle { -angle } else { 0.0 };
+        for (i, em) in ems.barrel.iter().enumerate() {
+            // Matches original behaviour: fast enough for one and a half
+            // times the distance.
+            let lifetime = particles
+                .prefab_index(&em.particle)
+                .and_then(|p| particles.prefabs().prefabs.get(p))
+                .map_or(0.0, |p| p.lifetime);
+            let reach = em.velocity[1] * lifetime;
+            let call = EmitCall {
+                angle,
+                particle_rotation: turn(em),
+                velocity_multiplier: if reach > 0.0 {
+                    distance / reach * 1.5
+                } else {
+                    1.0
+                },
+                color_multiplier: tint,
+                ..EmitCall::new(dt, position)
+            };
+            let key = (item, component, Slot::Barrel);
+            self.emit_list(particles, env, key, i, em, &call);
+        }
+        let Some(at) = hit else {
+            return;
+        };
+        for (i, em) in ems.wall.iter().enumerate() {
+            let call = EmitCall {
+                particle_rotation: turn(em),
+                color_multiplier: tint,
+                ..EmitCall::new(dt, at)
+            };
+            let key = (item, component, Slot::Structure);
+            self.emit_list(particles, env, key, i, em, &call);
+        }
+    }
+
     /// One tick: particles of this tick's repair-tool events.
     pub fn tick(
         &mut self,
@@ -136,6 +202,7 @@ impl RepairToolVisuals {
     ) {
         for e in events {
             match e {
+                RepairToolEvent::Spray { .. } => self.spray(e, prefabs, particles, env, dt),
                 RepairToolEvent::Barrel {
                     item,
                     prefab,

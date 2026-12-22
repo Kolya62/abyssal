@@ -12,7 +12,14 @@
 use std::f32::consts::{PI, TAU};
 
 use super::frame::{item_frame_margin, item_frame_offset, normalize};
-use super::model::{SonarAction, SonarModel, SonarPingView, SteeringAction, SteeringView};
+use super::model::{
+    DockingView, LevelEnd, SonarAction, SonarMarker, SonarModel, SonarPortView, SteeringAction,
+    SteeringView,
+};
+use super::sonar_ping::{
+    ACTIVE_PING_STRENGTH, Blip, BlipKind, Jammed, Limit, PingGeometry, SECTOR, current_blips,
+    distant_blips, drift_blip, line_blips, next_rand, noise_blips, point_blips,
+};
 use super::widgets::{indicator, light, named, sprite, xna};
 use super::{Ctx, MachineAction};
 use crate::color::Color;
@@ -26,74 +33,9 @@ use crate::ui::{Layout, NodeId, StyleRef, Ui, UiEvent, UiSound};
 // §7.2 (zoom 1…4, ±15° button), §7.5 (blip fade), §7.6 (colours).
 const BORDER: f32 = 0.2;
 const ZOOM: (f32, f32) = (1.0, 4.0);
-const SECTOR: f32 = 15.0 * PI / 180.0;
-const BLIP_DEFAULT: [[u8; 3]; 4] = [[0, 50, 160], [0, 133, 166], [2, 159, 30], [255, 255, 255]];
-
-/// One blip on the display (§7.5–§7.6).
-#[derive(Debug, Clone, Copy)]
-struct Blip {
-    /// World position (px, y up).
-    pos: [f32; 2],
-    fade: f32,
-    scale: f32,
-    /// Size (default (0.5, 1)), velocity (world px/s), fixed rotation.
-    size: [f32; 2],
-    velocity: [f32; 2],
-    rotation: Option<f32>,
-    kind: BlipKind,
-}
-
-/// Blip colour lists (§7.6 table).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BlipKind {
-    Default,
-    Disruption,
-    Destructible,
-    LongRange,
-}
-
-impl BlipKind {
-    fn colors(self) -> Vec<Color> {
-        let t = Color::rgba(0, 0, 0, 0);
-        match self {
-            Self::Default => std::iter::once(t)
-                .chain(
-                    BLIP_DEFAULT
-                        .iter()
-                        .map(|c| Color::rgba(c[0], c[1], c[2], 255)),
-                )
-                .collect(),
-            Self::Disruption => vec![
-                t,
-                Color::rgba(254, 68, 19, 255),
-                Color::rgba(255, 220, 62, 255),
-                Color::WHITE,
-            ],
-            Self::Destructible => vec![
-                t,
-                Color::rgba(94, 114, 73, 204),
-                Color::rgba(255, 236, 151, 204),
-                Color::rgba(242, 243, 194, 204),
-            ],
-            Self::LongRange => vec![t, t, Color::rgba(254, 68, 19, 204), t],
-        }
-    }
-}
-
-impl Blip {
-    fn new(pos: [f32; 2], fade: f32, scale: f32, kind: BlipKind) -> Self {
-        Self {
-            pos,
-            fade: fade.max(0.0),
-            scale,
-            size: [0.5, 1.0],
-            velocity: [0.0; 2],
-            rotation: None,
-            kind,
-        }
-    }
-}
-
+// `sonar-level-content.md` §3.7, §3.8 (s).
+const JAM_INTERVAL: f32 = 0.2;
+const DISTANT_INTERVAL: f32 = 10.0;
 /// Built sonar interface.
 #[derive(Debug, Clone)]
 pub struct SonarUi {
@@ -111,17 +53,23 @@ pub struct SonarUi {
     tip: Option<NodeId>,
     /// The pressure warning (§6.6, `sonar-level-content.md` §9).
     pressure_warning: Option<NodeId>,
+    ice_warning: Option<NodeId>,
+    /// The smallest port distance in this docking mode (∞ outside).
+    docking_distance: f32,
     blips: Vec<Blip>,
     /// Last state of each ping slot (a lower state = a new ping).
     last_states: Vec<f32>,
-    sector_fade: f32,
+    jammed: Jammed,
+    /// Seconds until the jamming and the far creatures are looked at again.
+    jam_timer: f32,
+    distant_timer: f32,
     dragging_ring: bool,
     hover_button: bool,
     rng: u64,
     time: f64,
     nudge: Nudge,
     mouse: [f32; 2],
-    texts: [String; 6],
+    texts: [String; 8],
 }
 
 fn rel_aspect(ui: &Ui) -> f32 {
@@ -130,183 +78,6 @@ fn rel_aspect(ui: &Ui) -> f32 {
         return 1.0;
     }
     (w as f32 / h as f32) / (16.0 / 9.0)
-}
-
-// Matches original behaviour: §7.6 ping strengths (active 2, passive 0.5).
-const ACTIVE_PING_STRENGTH: f32 = 2.0;
-
-/// A ping's geometry on the display (§7.6 notation).
-struct PingGeometry {
-    /// Transducer centre (world px).
-    center: [f32; 2],
-    /// Display scale (display px per world px).
-    scale: f32,
-    /// Display radius R.
-    radius: f32,
-    /// Previous and current ping radius (display px).
-    prev: f32,
-    current: f32,
-    /// Directional ping direction while one is current.
-    sector: Option<[f32; 2]>,
-}
-
-/// Point blips of one active ping (§7.6): sources in the annulus prev² <
-/// D² < current² (D = distance × display scale from the ping source, here
-/// the transducer centre); characters skip D² > R²; the blip is offset by a
-/// random vector of exactly the source's offset length, fade clamp(fade,
-/// 0.1, p), and kept only inside the display circle (and the directional
-/// sector). Returns (position, fade, scale).
-fn point_blips(
-    sources: &[super::model::SonarContact],
-    g: &PingGeometry,
-    p: f32,
-    rand: &mut dyn FnMut() -> f32,
-) -> Vec<([f32; 2], f32, f32)> {
-    let mut out = Vec::new();
-    let d2 = |pos: [f32; 2]| {
-        let v = [
-            (pos[0] - g.center[0]) * g.scale,
-            (pos[1] - g.center[1]) * g.scale,
-        ];
-        v[0] * v[0] + v[1] * v[1]
-    };
-    for c in sources {
-        let d = d2(c.position);
-        if c.radius_check && d > g.radius * g.radius {
-            continue;
-        }
-        if !(g.prev * g.prev < d && d < g.current * g.current) {
-            continue;
-        }
-        let pos = if c.offset > 0.0 {
-            let a = rand() * TAU;
-            [
-                c.position[0] + a.cos() * c.offset,
-                c.position[1] + a.sin() * c.offset,
-            ]
-        } else {
-            c.position
-        };
-        // Visible: inside the display circle, and the sector.
-        if d2(pos) > g.radius * g.radius {
-            continue;
-        }
-        if let Some(dir) = g.sector {
-            let v = [pos[0] - g.center[0], pos[1] - g.center[1]];
-            let diff = (v[1].atan2(v[0]) - dir[1].atan2(dir[0]) + PI).rem_euclid(TAU) - PI;
-            if diff.abs() > SECTOR {
-                continue;
-            }
-        }
-        out.push((pos, c.fade.clamp(0.1, p).max(0.0), c.scale));
-    }
-    out
-}
-
-/// The line routine (`sonar-level-content.md` §4.4) of an active ping
-/// from the transducer centre (Q = T): range L = range ÷ Z, no disruptions
-/// yet (§3.7). Adds blips to `blips`; `rand` is the client's U(0, 1).
-fn level_line_blips(
-    line: &super::model::SonarLevelLine,
-    g: &PingGeometry,
-    range: f32,
-    zoom: f32,
-    strength: f32,
-    blips: &mut Vec<Blip>,
-    rand: &mut dyn FnMut() -> f32,
-) {
-    let z_ = zoom.max(f32::EPSILON);
-    let s = g.scale;
-    let r_disp = g.radius;
-    let a_step = line.line_step / z_;
-    let mut b_step = line.z_step / z_;
-    let l_prime = range / z_ * s;
-    let (a, b) = (line.a, line.b);
-    let len = (b[0] - a[0]).hypot(b[1] - a[1]);
-    if len <= 0.0 || a_step <= 0.0 {
-        return;
-    }
-    let u = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
-    let t = g.center;
-    let jitter = 150.0 / z_;
-    let m = (200.0 / z_).trunc();
-    let mut x = 0.0;
-    while x < len {
-        // 1. Throttle: RandInt(blip count) > 500.
-        let count = blips.len();
-        let throttled = count > 0 && ((rand() * count as f32) as usize) > 500;
-        if !throttled {
-            let point = [a[0] + u[0] * x, a[1] + u[1] * x];
-            let e_t = [point[0] - t[0], point[1] - t[1]];
-            let e_t_len = e_t[0].hypot(e_t[1]);
-            // 2. Farther than the range from T, whatever the zoom.
-            let near = e_t_len * s / z_ <= r_disp;
-            // 3. The annulus in unzoomed display units (inclusive).
-            let e = [e_t[0] * s / z_, e_t[1] * s / z_];
-            let d2 = e[0] * e[0] + e[1] * e[1];
-            if near && d2 >= g.prev * g.prev && d2 <= g.current * g.current && e_t_len > 0.0 {
-                let dir = [e_t[0] / e_t_len, e_t[1] / e_t_len];
-                let d = d2.sqrt();
-                let mut alpha = strength * (1.5 + 0.5 * rand());
-                let mut z = 0.0f32;
-                let kind = if line.destructible {
-                    BlipKind::Destructible
-                } else {
-                    BlipKind::Default
-                };
-                while z < r_disp - e_t_len * s {
-                    let ang = rand() * TAU;
-                    let pos = [
-                        point[0] + ang.cos() * jitter + dir[0] * z / s,
-                        point[1] + ang.sin() * jitter + dir[1] * z / s,
-                    ];
-                    let fade = alpha * (1.0 - d / l_prime);
-                    // Visible: inside the display and the sector.
-                    let v = [(pos[0] - t[0]) * s, (pos[1] - t[1]) * s];
-                    let mut visible = v[0] * v[0] + v[1] * v[1] <= r_disp * r_disp;
-                    if let Some(sd) = g.sector {
-                        let w = [pos[0] - t[0], pos[1] - t[1]];
-                        let diff =
-                            (w[1].atan2(w[0]) - sd[1].atan2(sd[0]) + PI).rem_euclid(TAU) - PI;
-                        visible &= diff.abs() <= SECTOR;
-                    }
-                    if !visible {
-                        z += b_step;
-                        continue;
-                    }
-                    let scale = 1.0 + (d + z) / r_disp;
-                    let blip = Blip::new(pos, fade, scale, kind);
-                    blips.retain(|o| {
-                        !(o.fade < blip.fade
-                            && (o.pos[0] - pos[0]).abs() < m
-                            && (o.pos[1] - pos[1]).abs() < m)
-                    });
-                    blips.push(blip);
-                    // b' keeps growing over the whole line (§4.4).
-                    b_step += 0.5 / z_;
-                    alpha = if z == 0.0 {
-                        (alpha - 0.5).min(1.5)
-                    } else {
-                        alpha - 0.1
-                    };
-                    if alpha < 0.0 {
-                        break;
-                    }
-                    z += b_step;
-                }
-            }
-        }
-        x += a_step * (0.8 + 0.4 * rand());
-    }
-}
-
-/// xorshift64*: client-only randomness (blip jitter, distortion).
-fn next_rand(state: &mut u64) -> f32 {
-    *state ^= *state >> 12;
-    *state ^= *state << 25;
-    *state ^= *state >> 27;
-    let v = state.wrapping_mul(0x2545_F491_4F6C_DD1D);
-    (v >> 40) as f32 / (1u64 << 24) as f32
 }
 
 /// The keyboard steering state (§6.6): accumulation level c and the carried
@@ -390,15 +161,29 @@ impl SonarUi {
         let with_steering = m.steering.is_some();
         let ratio = rel_aspect(ui);
         let (w, h) = ui.screen();
-        let (view_layout, box_layout) = if with_steering {
+        let box_size = if with_steering {
+            Layout::rel(0.33, 0.32)
+        } else {
+            let b = Layout::rel(0.46, 0.4);
+            if w as f32 / h.max(1) as f32 >= 16.0 / 9.0 - 1e-3 {
+                b.limits(
+                    [0, 0],
+                    [
+                        (380.0 * w as f32 / 1920.0) as i32,
+                        (300.0 * h as f32 / 1080.0) as i32,
+                    ],
+                )
+            } else {
+                b
+            }
+        };
+        let (view_layout, box_layout) = if with_steering || m.right_layout {
             let s = 1.09 * ratio.min(1.0);
             (
                 Layout::rel(s, s)
                     .basis(ScaleBasis::Smallest)
                     .anchor(Anchor::CenterLeft),
-                Layout::rel(0.33, 0.32)
-                    .anchor(Anchor::TopRight)
-                    .rel_offset(0.025, 0.0),
+                box_size.anchor(Anchor::TopRight).rel_offset(0.025, 0.0),
             )
         } else {
             let mut v = Layout::rel(0.7, 0.7)
@@ -407,17 +192,7 @@ impl SonarUi {
             if ratio > 0.75 {
                 v = v.rel_offset(0.13 * ratio, 0.0);
             }
-            let mut b = Layout::rel(0.46, 0.4).anchor(Anchor::BottomLeft);
-            if w as f32 / h.max(1) as f32 >= 16.0 / 9.0 - 1e-3 {
-                b = b.limits(
-                    [0, 0],
-                    [
-                        (380.0 * w as f32 / 1920.0) as i32,
-                        (300.0 * h as f32 / 1080.0) as i32,
-                    ],
-                );
-            }
-            (v, b)
+            (v, box_size.anchor(Anchor::BottomLeft))
         };
         let view = ui.custom(Some(frame), view_layout);
         ui.set_focusable(view, false);
@@ -637,6 +412,26 @@ impl SonarUi {
             ui.set_visible(w, false);
             w
         });
+        // The ice spire warning (§6.6): the same rectangle and colours,
+        // wrapping.
+        let ice_warning = with_steering.then(|| {
+            let w = ui.text(
+                Some(view),
+                Layout::rel(0.5, 0.25)
+                    .anchor(Anchor::Center)
+                    .pivot(Anchor::TopCenter),
+                &t("NavTerminalIceSpireWarning"),
+                Alignment::CENTER,
+                StyleRef::Named("GUITextBlock"),
+            );
+            ui.set_text_options(w, Some("SubHeadingFont"), true, None);
+            let red = named(ui, "Red", xna("Red"));
+            ui.set_text_color(w, red);
+            ui.set_color(w, Color::rgba(0, 0, 0, 204));
+            ui.set_focusable(w, false);
+            ui.set_visible(w, false);
+            w
+        });
         let mut s = Self {
             component,
             view,
@@ -650,9 +445,13 @@ impl SonarUi {
             warning,
             tip,
             pressure_warning,
+            ice_warning,
+            docking_distance: f32::MAX,
             blips: Vec::new(),
             last_states: Vec::new(),
-            sector_fade: 0.0,
+            jammed: Jammed::default(),
+            jam_timer: 0.0,
+            distant_timer: 0.0,
             dragging_ring: false,
             hover_button: false,
             rng: 0x9E37_79B9_7F4A_7C15,
@@ -666,6 +465,8 @@ impl SonarUi {
                 t("SteeringAutoPilotMaintainPosTip"),
                 t("SteeringDepthWarning"),
                 t("SteeringDepthWarningLow"),
+                t("SteeringAutoPilotLocationTip"),
+                t("meterformat"),
             ],
         };
         // On load the slider is set from the zoom.
@@ -677,23 +478,84 @@ impl SonarUi {
         s
     }
 
-    /// The line routine (`sonar-level-content.md` §4.4) of an active ping.
-    fn level_line(
-        &mut self,
-        line: &super::model::SonarLevelLine,
-        g: &PingGeometry,
-        range: f32,
-        zoom: f32,
-        strength: f32,
-    ) {
+    /// The new blips of a frame (`sonar-level-content.md` §3.1 steps 9 to
+    /// 15).
+    fn make_blips(&mut self, m: &SonarModel, radius: f32, dt: f32) {
         let mut state = self.rng;
         let mut rand = || next_rand(&mut state);
-        level_line_blips(line, g, range, zoom, strength, &mut self.blips, &mut rand);
+        let blips = &mut self.blips;
+        let view = PingGeometry {
+            center: m.center,
+            source: m.center,
+            scale: radius / m.range.max(1.0) * m.zoom,
+            radius,
+            prev: 0.0,
+            current: 0.0,
+            range: m.range,
+            zoom: m.zoom,
+            strength: ACTIVE_PING_STRENGTH,
+            limit: Limit::Display(None),
+        };
+        let reach: Vec<f32> = m.pings.iter().map(|p| m.range * p.state / m.zoom).collect();
+        current_blips(&m.currents, m.center, &reach, blips, &mut rand);
+        drift_blip(m.drift, m.center, m.range, blips, &mut rand);
+        self.jam_timer -= dt;
+        for (i, p) in m.pings.iter().enumerate() {
+            let prev = if p.state < self.last_states[i] {
+                0.0
+            } else {
+                self.last_states[i]
+            };
+            self.last_states[i] = p.state;
+            if self.jam_timer <= 0.0 {
+                let far = reach[i] / m.zoom;
+                self.jammed
+                    .rebuild(m.center, &m.jammers, far, m.pings.len(), blips, &mut rand);
+            }
+            let geo = PingGeometry {
+                prev: radius * prev / m.zoom,
+                current: radius * p.state / m.zoom,
+                range: m.range / m.zoom,
+                limit: Limit::Display(p.directional.then_some(p.direction)),
+                ..view
+            };
+            // Submarines and the level before the point blips (§4.1).
+            for line in &m.lines {
+                line_blips(line, &geo, &self.jammed, blips, &mut rand);
+            }
+            point_blips(&m.contacts, &geo, blips, &mut rand);
+        }
+        if self.jam_timer <= 0.0 {
+            self.jam_timer = JAM_INTERVAL;
+        }
+        self.distant_timer -= dt;
+        if self.distant_timer <= 0.0 {
+            self.distant_timer = DISTANT_INTERVAL;
+            distant_blips(&m.distant, &view, m.range, blips, &mut rand);
+        }
+        // Passive pings, unless a ping of the active mode runs.
+        if !(m.active && m.pings.iter().any(|p| p.current)) {
+            if m.pings.is_empty() {
+                self.jammed.clear();
+            }
+            for n in &m.noises {
+                noise_blips(n, &view, &m.contacts, &self.jammed, blips, &mut rand);
+            }
+        }
         self.rng = state;
     }
 
     fn rand(&mut self) -> f32 {
         next_rand(&mut self.rng)
+    }
+
+    /// The steering texts over the view.
+    #[cfg(test)]
+    pub(crate) fn texts(&self) -> Vec<(&'static str, NodeId)> {
+        [("tip", self.tip), ("ice", self.ice_warning)]
+            .into_iter()
+            .filter_map(|(n, id)| Some((n, id?)))
+            .collect()
     }
 
     /// Named elements for layout tests.
@@ -808,6 +670,20 @@ impl SonarUi {
             ui.set_scroll_value(self.zoom_slider, v);
             act(SonarAction::Zoom(ZOOM.0 + (ZOOM.1 - ZOOM.0) * v), ctx);
         }
+        // Docking mode zooms in as the ports come closer (§7.9).
+        match &m.docking {
+            Some(d) => {
+                let now = (d.target[0] - d.source[0]).hypot(d.target[1] - d.source[1]);
+                if let Some(v) = docking_zoom_step(self.docking_distance, now, d.threshold) {
+                    act(
+                        SonarAction::Zoom(m.zoom.max(ZOOM.0 + (ZOOM.1 - ZOOM.0) * v)),
+                        ctx,
+                    );
+                }
+                self.docking_distance = self.docking_distance.min(now);
+            }
+            None => self.docking_distance = f32::MAX,
+        }
         // Directional ring drag (§7.2).
         let inner = self.ring_inner(ui, m);
         let angle_of = |v: [f32; 2]| (-v[1]).atan2(v[0]).rem_euclid(TAU);
@@ -877,43 +753,12 @@ impl SonarUi {
         if self.last_states.len() < m.pings.len() {
             self.last_states.resize(m.pings.len(), 0.0);
         }
-        // A sonar using transducers with none connected makes no ping
-        // blips (§7.5): its signal reads 0.
-        let pings: &[SonarPingView] = if m.signal > 0.0 { &m.pings } else { &[] };
-        for (i, p) in pings.iter().enumerate() {
-            let prev = if p.state < self.last_states[i] {
-                0.0
-            } else {
-                self.last_states[i]
-            };
-            self.last_states[i] = p.state;
-            let geo = PingGeometry {
-                center: m.center,
-                scale: radius / m.range.max(1.0) * m.zoom,
-                radius,
-                prev: radius * prev / m.zoom,
-                current: radius * p.state / m.zoom,
-                sector: p.directional.then_some(p.direction),
-            };
-            // `sonar-level-content.md` §4.1 step 3: the level before the
-            // point blips.
-            for line in &m.level_lines {
-                self.level_line(line, &geo, m.range, m.zoom, ACTIVE_PING_STRENGTH);
-            }
-            let mut rand = || self.rand();
-            let made = point_blips(&m.contacts, &geo, ACTIVE_PING_STRENGTH, &mut rand);
-            for (pos, fade, scale) in made {
-                self.blips
-                    .push(Blip::new(pos, fade, scale, BlipKind::Default));
-            }
+        // A sonar using transducers with none connected makes no blips
+        // (§7.5): its signal reads 0.
+        if m.signal > 0.0 {
+            self.make_blips(m, radius, dt);
         }
         self.last_states.truncate(m.pings.len());
-        // Directional sector fade.
-        if m.directional && m.active {
-            self.sector_fade = 1.0;
-        } else {
-            self.sector_fade = (self.sector_fade - dt).max(0.0);
-        }
         // Signal warning (§7.4 step 9).
         if m.signal <= 0.5 {
             let (text, color) = if m.signal <= 0.0 {
@@ -954,7 +799,19 @@ impl SonarUi {
                 ui.set_text(tip, &self.texts[2]);
                 ui.set_visible(tip, true);
             } else if sv.autopilot {
-                ui.set_text(tip, &self.texts[3]);
+                let text = match &sv.destination {
+                    None => self.texts[3].clone(),
+                    Some((end, name)) => {
+                        // Matches original behaviour: literal names without
+                        // a location.
+                        let name = name.as_deref().unwrap_or(match end {
+                            LevelEnd::Start => "Start",
+                            LevelEnd::End => "End",
+                        });
+                        self.texts[6].replace("[locationname]", name)
+                    }
+                };
+                ui.set_text(tip, &text);
                 ui.set_visible(tip, true);
             } else {
                 ui.set_visible(tip, false);
@@ -964,9 +821,12 @@ impl SonarUi {
             // Without power the warnings freeze in their last state.
             return;
         }
-        // Pressure warning: blinks on during 0.8 s of every second.
+        // Warnings: on during 0.8 s of every second.
+        let blink = self.time.rem_euclid(1.0) < 0.8;
+        if let Some(w) = self.ice_warning {
+            ui.set_visible(w, blink && sv.ice_spire && sv.pressure.is_none());
+        }
         if let Some(w) = self.pressure_warning {
-            let blink = self.time.rem_euclid(1.0) < 0.8;
             match sv.pressure.filter(|_| blink) {
                 Some(p) => {
                     let text = if p.damage_depth {
@@ -1000,7 +860,7 @@ impl SonarUi {
             && off[0].hypot(off[1]) < steer_radius
             && ui.keyboard_focus().is_none()
         {
-            if sv.autopilot {
+            if sv.autopilot && sv.destination.is_none() {
                 let scale = m.range / m.zoom / radius.max(1.0);
                 ctx.actions.push(MachineAction::Steering(
                     item,
@@ -1096,8 +956,7 @@ impl SonarUi {
         // up towards white, which makes walls and ice spires glow.
         if let Some(blip) = &m.sprites.blip {
             list.additive(true);
-            let kinds = [BlipKind::Default, BlipKind::Disruption, BlipKind::LongRange];
-            let palettes: Vec<Vec<Color>> = kinds.iter().map(|k| k.colors()).collect();
+            let palettes = BlipKind::palettes();
             let d = m.distortion;
             let mut killed = Vec::new();
             // The draw's random numbers are new every frame (MI §7.6: the
@@ -1121,8 +980,7 @@ impl SonarUi {
                     continue;
                 }
                 let k = (strength + 3.0) * b.scale * 0.08 * m.zoom.sqrt() * (view_w / 700.0);
-                let pal = &palettes[kinds.iter().position(|x| *x == b.kind).unwrap_or(0)];
-                let col = gradient(strength, pal);
+                let col = gradient(strength, &palettes[b.kind as usize]).mul_alpha(b.alpha);
                 let rot = b.rotation.unwrap_or_else(|| dv[1].atan2(dv[0]));
                 sprite(
                     list,
@@ -1153,7 +1011,34 @@ impl SonarUi {
                 self.blips.swap_remove(i);
             }
         }
-        // 6. Connected subs' hull outlines (clipped to the display).
+        // 6. The docking indicator and the docking ports (§7.7), then the
+        // connected subs' hull outlines (clipped to the display).
+        if let Some(d) = &m.docking {
+            let lines = docking_lines(d, m.center, scale, radius, m.zoom, self.time);
+            for l in lines {
+                let at = |p: [f32; 2]| [centre[0] + p[0], centre[1] + p[1]];
+                if let Some((a, b)) = clip_to_circle(at(l.a), at(l.b), centre, radius) {
+                    let c = match l.kind {
+                        DockingLineKind::Guide => times(Color::WHITE, 0.2),
+                        DockingLineKind::Ready => xna("Green"),
+                        DockingLineKind::Indicator => times(xna("Green"), 0.8),
+                    };
+                    // Matches original behaviour: with the line sprite every
+                    // width is the sprite's.
+                    super::widgets::line(list, m.sprites.line.as_ref(), a, b, 4.0, c);
+                }
+            }
+        }
+        for p in &m.ports {
+            let Some(strip) = port_strip(p, m.center, scale, radius, m.zoom) else {
+                continue;
+            };
+            let at = |p: [f32; 2]| [centre[0] + p[0], centre[1] + p[1]];
+            let ([a, b], [c, d]) = (strip.back.map(at), strip.front.map(at));
+            let (wide, thin) = ((m.zoom * 5.0).trunc(), (m.zoom * 2.5).trunc());
+            super::widgets::line(list, None, a, b, wide, times(Color::BLACK, s * 0.5));
+            super::widgets::line(list, None, c, d, thin, times(xna("Green"), s));
+        }
         let outline = times(xna("LightBlue"), s * 0.5);
         for poly in &m.outlines {
             for i in 0..poly.len() {
@@ -1165,8 +1050,8 @@ impl SonarUi {
             }
         }
         // 7. Directional sector lines.
-        if self.sector_fade > 0.0 {
-            let c = times(xna("LightCyan"), 0.2 * self.sector_fade);
+        if m.directional && m.active {
+            let c = times(xna("LightCyan"), 0.2);
             for sgn in [-1.0f32, 1.0] {
                 let a = dir_angle + sgn * SECTOR;
                 let end = [centre[0] + a.cos() * radius, centre[1] + a.sin() * radius];
@@ -1177,12 +1062,75 @@ impl SonarUi {
         if let Some(o) = &m.sprites.overlay {
             sprite(list, o, centre, [fit(o); 2], 0.0, white);
         }
+        // 10. Markers (§7.8), only with a usable signal.
+        if s > 0.5 {
+            for marker in &m.markers {
+                // Jamming hides the scanner's finds behind it.
+                let to = [
+                    marker.position[0] - m.center[0],
+                    marker.position[1] - m.center[1],
+                ];
+                let d = to[0].hypot(to[1]).max(f32::EPSILON);
+                if marker.label_on_hover && self.jammed.blanks([to[0] / d, to[1] / d]) {
+                    continue;
+                }
+                self.draw_marker(ui, list, m, marker, centre, radius);
+            }
+        }
         // Steering graphics (§6.6), above the sonar picture.
         if let Some(sv) = &m.steering
             && sv.powered
         {
             self.draw_steering(ui, list, m, sv, centre, radius);
         }
+    }
+
+    /// One marker (§7.8): the icon, and beside it the name and distance.
+    fn draw_marker(
+        &self,
+        ui: &mut Ui,
+        list: &mut UiDrawList,
+        m: &SonarModel,
+        marker: &SonarMarker,
+        centre: [f32; 2],
+        radius: f32,
+    ) {
+        let place = marker_place(m, marker, centre, radius, self.mouse);
+        let at = place.position;
+        match &marker.icon {
+            Some(i) => sprite(list, i, at, [1.0; 2], 0.0, Color::WHITE),
+            None => {
+                let red = named(ui, "Red", xna("Red"));
+                let r = Rect::new(at[0] as i32 - 3, at[1] as i32 - 3, 6, 6);
+                crate::paint::outline(list, r, red, 2);
+            }
+        }
+        let Some(font) = ui.font("SmallFont").filter(|_| place.alpha > 0.0) else {
+            return;
+        };
+        let renderer = ui.text_renderer();
+        let name = renderer
+            .wrap(&font, &marker.label, MARKER_WRAP)
+            .unwrap_or_else(|_| marker.label.clone());
+        let meters =
+            self.texts[7].replace("[meters]", &((place.distance / 100.0) as i32).to_string());
+        let text = format!("{name}\n{meters}");
+        let (w, h) = renderer.measure(&font, &text).unwrap_or((0.0, 0.0));
+        let left = marker_label_left(at[0], w, ui.rect(self.view).x as f32);
+        let strength = (1.5 - place.distance / 50_000.0).clamp(0.5, 1.0);
+        list.rect(
+            [left - 2.0, at[1] - 2.0, w + 4.0, h + 4.0],
+            times(Color::BLACK, strength * 0.8 * place.alpha).to_f32(),
+        );
+        list.cmds.push(crate::draw::DrawCmd::Text {
+            font,
+            text,
+            origin: [left, at[1]],
+            color: times(xna("LightBlue"), strength * place.alpha).to_f32(),
+            scale: 1.0,
+            align: abyssal_font::LineAlign::Left,
+            colors: None,
+        });
     }
 
     fn draw_steering(
@@ -1296,107 +1244,335 @@ fn clip_to_circle(a: [f32; 2], b: [f32; 2], c: [f32; 2], r: f32) -> Option<([f32
     Some((at(t1), at(t2)))
 }
 
+/// The two lines of a docking port relative to the display's centre (px,
+/// y down).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PortStrip {
+    /// The dark backing, longer by the zoom at both ends.
+    back: [[f32; 2]; 2],
+    /// The green strip.
+    front: [[f32; 2]; 2],
+}
+
+/// The strip of a port (§7.7): across its docking direction, one port size
+/// to each side; `None` when the port lies outside the display.
+fn port_strip(
+    p: &SonarPortView,
+    center: [f32; 2],
+    scale: f32,
+    radius: f32,
+    zoom: f32,
+) -> Option<PortStrip> {
+    let at = [
+        (p.position[0] - center[0]) * scale,
+        -(p.position[1] - center[1]) * scale,
+    ];
+    if at[0].hypot(at[1]) > radius {
+        return None;
+    }
+    let ends = |half: f32| {
+        let d = if p.horizontal {
+            [0.0, half]
+        } else {
+            [half, 0.0]
+        };
+        [[at[0] - d[0], at[1] - d[1]], [at[0] + d[0], at[1] + d[1]]]
+    };
+    let half = p.size[usize::from(p.horizontal)] * scale;
+    Some(PortStrip {
+        back: ends(half + zoom),
+        front: ends(half),
+    })
+}
+
+/// Which colour a line of the docking indicator has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DockingLineKind {
+    /// Faint white.
+    Guide,
+    /// The centre line when ready.
+    Ready,
+    /// The approach sector or the ready cross.
+    Indicator,
+}
+
+/// A line of the docking indicator relative to the display's centre.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DockingLine {
+    a: [f32; 2],
+    b: [f32; 2],
+    kind: DockingLineKind,
+}
+
+/// The docking indicator (§7.7), not clipped; `time` in seconds.
+fn docking_lines(
+    d: &DockingView,
+    center: [f32; 2],
+    scale: f32,
+    radius: f32,
+    zoom: f32,
+    time: f64,
+) -> Vec<DockingLine> {
+    use DockingLineKind::{Guide, Indicator, Ready};
+    let place = |p: [f32; 2]| [(p[0] - center[0]) * scale, -(p[1] - center[1]) * scale];
+    let (source, target) = (place(d.source), place(d.target));
+    let away = [source[0] - target[0], source[1] - target[1]];
+    let length = away[0].hypot(away[1]);
+    let mut out = Vec::new();
+    if length <= 0.0 {
+        return out;
+    }
+    let dir = [away[0] / length, away[1] / length];
+    let gap = [d.target[0] - d.source[0], d.target[1] - d.source[1]];
+    let ready = gap[0].abs() < d.tolerance[0] && gap[1].abs() < d.tolerance[1];
+    let near = (gap[0].hypot(gap[1]) / d.threshold.max(1.0)).clamp(0.0, 1.0);
+    let sector = (10.0 + 35.0 * near).to_radians();
+    let middle = sector.cos() * radius;
+    // From the target, turned by `angle` from the centre line.
+    let ray = |angle: f32, len: f32| {
+        let (sin, cos) = angle.sin_cos();
+        [
+            target[0] + (dir[0] * cos - dir[1] * sin) * len,
+            target[1] + (dir[0] * sin + dir[1] * cos) * len,
+        ]
+    };
+    let mut push = |a, b, kind| out.push(DockingLine { a, b, kind });
+    push(target, ray(0.0, middle), if ready { Ready } else { Guide });
+    push(target, ray(sector, radius), Guide);
+    push(target, ray(-sector, radius), Guide);
+    let across = [-dir[1] * 3.0, dir[0] * 3.0];
+    let step = 0.1 * zoom.max(1.0);
+    for i in 0..10 {
+        let z = i as f32 * step;
+        if z >= 1.0 {
+            break;
+        }
+        let p = ray(0.0, middle * z);
+        push(
+            [p[0] + across[0], p[1] + across[1]],
+            [p[0] - across[0], p[1] - across[1]],
+            Guide,
+        );
+    }
+    if ready {
+        let half = (time * 5.0).sin() as f32 * radius * 0.75;
+        let mid = [(source[0] + target[0]) / 2.0, (source[1] + target[1]) / 2.0];
+        push([mid[0], mid[1] + half], [mid[0], mid[1] - half], Indicator);
+        push([mid[0] + half, mid[1]], [mid[0] - half, mid[1]], Indicator);
+    } else {
+        let inner = sector * 0.75;
+        let len = middle / inner.cos();
+        push(target, ray(inner, len), Indicator);
+        push(target, ray(-inner, len), Indicator);
+    }
+    out
+}
+
+/// The zoom slider position docking mode asks for when the ports' distance
+/// falls from `before` to `now` (§7.9).
+fn docking_zoom_step(before: f32, now: f32, threshold: f32) -> Option<f32> {
+    [(1.0, 0.25), (0.75, 0.5), (0.5, 0.25)]
+        .into_iter()
+        .find(|(k, _)| before > threshold * k && now <= threshold * k)
+        .map(|(_, slider)| slider)
+}
+
+/// Widest line of a marker's name (px).
+const MARKER_WRAP: f32 = 150.0;
+
+/// Where a marker is drawn, how visible its label is and the distance it
+/// shows (px).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct MarkerPlace {
+    position: [f32; 2],
+    alpha: f32,
+    distance: f32,
+}
+
+/// How near (px) the mouse must be for a label that shows on hover (§7.8).
+const LABEL_HOVER: f32 = 5.0;
+
+/// The place of a marker (§7.8): inside the display at its scaled offset,
+/// farther ones on the rim; whole pixels. Labels inside fade out towards
+/// the centre unless the mouse is near.
+fn marker_place(
+    m: &SonarModel,
+    marker: &SonarMarker,
+    centre: [f32; 2],
+    radius: f32,
+    mouse: [f32; 2],
+) -> MarkerPlace {
+    let d = [
+        marker.position[0] - m.center[0],
+        marker.position[1] - m.center[1],
+    ];
+    let linear = d[0].hypot(d[1]);
+    let scale = radius / m.range.max(1.0) * m.zoom;
+    let shown = linear * scale;
+    let radius = if marker.inner_rim {
+        radius * 0.95
+    } else {
+        radius
+    };
+    let k = if shown > radius { radius / shown } else { 1.0 } * scale;
+    let position = [
+        (centre[0] + d[0] * k).trunc(),
+        (centre[1] - d[1] * k).trunc(),
+    ];
+    let mut alpha = 1.0;
+    if shown < radius {
+        alpha = (shown / radius - 0.4).max(0.0);
+        let near = (mouse[0] - position[0]).hypot(mouse[1] - position[1]);
+        if near < 150.0 {
+            alpha += (150.0 - near) / 150.0;
+        }
+    }
+    if marker.label_on_hover
+        && (mouse[0] - position[0]).hypot(mouse[1] - position[1]) >= LABEL_HOVER
+    {
+        alpha = 0.0;
+    }
+    MarkerPlace {
+        position,
+        alpha: alpha.min(1.0),
+        distance: marker.path_distance.map_or(linear, |p| p.max(linear)),
+    }
+}
+
+/// The left edge of a marker's label of width `w` for a marker at `x` in a
+/// frame starting at `frame_left`. Matches original behaviour: the label
+/// goes to the marker's left whenever it stays on the screen, because the
+/// test compares with the frame's **left** edge.
+fn marker_label_left(x: f32, w: f32, frame_left: f32) -> f32 {
+    if x + w + 10.0 > frame_left && x - w > 0.0 {
+        x - w
+    } else {
+        x + 10.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// §7.6 worked examples: a depth charge (sonar size 5) under an
-    /// active ping gives fade 2, scale 0.5, exactly 5 px away; a 70-mass
-    /// simplified creature gives fade 2 and scale 2; a 0.05-mass limb fade
-    /// and scale 0.1.
+    /// §7.7: the strip lies across the docking direction: upright for a
+    /// port that docks sideways, flat for a hatch at the top or bottom.
     #[test]
-    fn level_line_walks_the_ping_annulus() {
-        use super::super::model::SonarLevelLine;
-        // Display radius 500 for range 10 000 at zoom 1: S = 0.05.
-        let g = PingGeometry {
-            center: [0.0, 0.0],
-            scale: 0.05,
-            radius: 500.0,
-            prev: 0.0,
-            current: 250.0,
-            sector: None,
+    fn docking_port_strips() {
+        let port = |horizontal| SonarPortView {
+            position: [1000.0, 500.0],
+            size: [100.0, 300.0],
+            horizontal,
         };
-        // A wall 4000 px below the transducer, 8000 px long.
-        let line = SonarLevelLine {
-            a: [-4000.0, -4000.0],
-            b: [4000.0, -4000.0],
-            line_step: 350.0,
-            z_step: 3.0,
-            destructible: true,
+        let s = port_strip(&port(true), [0.0; 2], 0.1, 300.0, 2.0).expect("shown");
+        assert_eq!(s.front, [[100.0, -80.0], [100.0, -20.0]]);
+        assert_eq!(s.back, [[100.0, -82.0], [100.0, -18.0]]);
+        let s = port_strip(&port(false), [0.0; 2], 0.1, 300.0, 1.0).expect("shown");
+        assert_eq!(s.front, [[90.0, -50.0], [110.0, -50.0]]);
+        assert_eq!(s.back, [[89.0, -50.0], [111.0, -50.0]]);
+        // Outside the display.
+        assert!(port_strip(&port(true), [0.0; 2], 0.1, 100.0, 1.0).is_none());
+    }
+
+    /// §7.7: the approach sector narrows with the distance; within the
+    /// tolerance the cross replaces it.
+    #[test]
+    fn docking_indicator_lines() {
+        use DockingLineKind::{Guide, Indicator, Ready};
+        let mut d = DockingView {
+            source: [0.0, -1000.0],
+            target: [0.0, 0.0],
+            tolerance: [50.0, 50.0],
+            threshold: 1000.0,
         };
-        let mut blips = Vec::new();
-        let mut state = 7u64;
-        let mut rand = || next_rand(&mut state);
-        level_line_blips(&line, &g, 10_000.0, 1.0, 2.0, &mut blips, &mut rand);
-        assert!(!blips.is_empty());
-        for b in &blips {
-            assert_eq!(b.kind, BlipKind::Destructible);
-            // Inside the display, below the transducer (columns go
-            // outward from the wall), fade ≤ p × 2 (α starts at p × U(1.5, 2)).
-            assert!(b.pos[0].hypot(b.pos[1]) * 0.05 <= 500.0 + 1e-3);
-            assert!(b.pos[1] < -4000.0 + 151.0);
-            assert!(b.fade <= 4.0 && b.scale >= 1.0);
-        }
-        // Points beyond the current radius (5000 px world) make nothing:
-        // a line 6000 px away stays empty.
-        let far = SonarLevelLine {
-            a: [-1000.0, -6000.0],
-            b: [1000.0, -6000.0],
-            ..line
-        };
-        let mut none = Vec::new();
-        level_line_blips(&far, &g, 10_000.0, 1.0, 2.0, &mut none, &mut rand);
-        assert!(none.is_empty());
+        let count = |l: &[DockingLine], k| l.iter().filter(|x| x.kind == k).count();
+        let l = docking_lines(&d, [0.0; 2], 0.1, 200.0, 1.0, 0.0);
+        // Centre, two edges, ten ticks; two sector lines.
+        assert_eq!((count(&l, Guide), count(&l, Indicator)), (13, 2));
+        // The own port is below (y down on the screen); 45° at the threshold.
+        let middle = 45f32.to_radians().cos() * 200.0;
+        assert!((l[0].b[1] - middle).abs() < 1e-3 && l[0].b[0].abs() < 1e-3);
+        assert!((l[1].b[0].abs() - middle).abs() < 1e-3);
+        // Closer: narrower.
+        d.source = [0.0, -100.0];
+        let l = docking_lines(&d, [0.0; 2], 0.1, 200.0, 2.0, 0.0);
+        let angle = 13.5f32.to_radians();
+        assert!((l[1].b[0].abs() - angle.sin() * 200.0).abs() < 1e-2);
+        assert_eq!(count(&l, Guide), 3 + 5, "ticks every 0.1 × zoom");
+        // Ready: the green centre line and the pulsing cross.
+        d.source = [10.0, -40.0];
+        let t = std::f64::consts::FRAC_PI_2 / 5.0;
+        let l = docking_lines(&d, [0.0; 2], 0.1, 200.0, 1.0, t);
+        assert_eq!(l[0].kind, Ready);
+        let cross: Vec<_> = l.iter().filter(|x| x.kind == Indicator).collect();
+        assert_eq!(cross.len(), 2);
+        assert!((cross[0].a[1] - cross[0].b[1] - 300.0).abs() < 1e-3);
+        // Ports at the same place: nothing (no direction).
+        d.source = d.target;
+        assert!(docking_lines(&d, [0.0; 2], 0.1, 200.0, 1.0, 0.0).is_empty());
     }
 
     #[test]
-    fn point_blip_worked_examples() {
-        use super::super::model::SonarContact;
-        let g = PingGeometry {
-            center: [0.0, 0.0],
-            scale: 1.0,
-            radius: 1000.0,
-            prev: 0.0,
-            current: 500.0,
-            sector: None,
+    fn docking_zoom_steps() {
+        let step = |a, b| docking_zoom_step(a, b, 1000.0);
+        assert_eq!(step(f32::MAX, 990.0), Some(0.25));
+        assert_eq!(step(990.0, 800.0), None);
+        assert_eq!(step(800.0, 750.0), Some(0.5));
+        assert_eq!(step(750.0, 400.0), Some(0.25));
+        assert_eq!(step(400.0, 300.0), None);
+    }
+
+    /// §7.8: positions on the display and on the rim, the label's alpha,
+    /// distance and side.
+    #[test]
+    fn markers_are_placed_and_faded() {
+        let m = SonarModel {
+            range: 10_000.0,
+            zoom: 1.0,
+            ..SonarModel::default()
         };
-        let mut rand = || 0.25;
-        let charge = SonarContact {
-            position: [100.0, 0.0],
-            offset: 5.0,
-            fade: 5.0,
-            scale: (5.0f32 * 0.1).clamp(0.1, 10.0),
-            radius_check: false,
+        let marker = |p: [f32; 2], path| SonarMarker {
+            position: p,
+            path_distance: path,
+            ..SonarMarker::default()
         };
-        let b = point_blips(&[charge], &g, ACTIVE_PING_STRENGTH, &mut rand);
-        assert_eq!(b.len(), 1);
-        let (pos, fade, scale) = b[0];
-        assert_eq!((fade, scale), (2.0, 0.5));
-        assert!(((pos[0] - 100.0).hypot(pos[1]) - 5.0).abs() < 1e-4);
-        let creature = SonarContact {
-            position: [200.0, 0.0],
-            offset: 0.0,
-            fade: 70.0,
-            scale: (70.0f32 * 0.03).clamp(0.1, 2.0),
-            radius_check: true,
-        };
-        let limb = SonarContact {
-            position: [0.0, 300.0],
-            offset: 0.005,
-            fade: 0.05,
-            scale: (0.05f32 * 0.1).clamp(0.1, 2.0),
-            radius_check: true,
-        };
-        let b = point_blips(&[creature, limb], &g, ACTIVE_PING_STRENGTH, &mut rand);
-        assert_eq!((b[0].1, b[0].2), (2.0, 2.0));
-        assert_eq!(b[0].0, [200.0, 0.0]);
-        assert_eq!((b[1].1, b[1].2), (0.1, 0.1));
-        // Outside the annulus: nothing.
-        let far = SonarContact {
-            position: [600.0, 0.0],
-            ..creature
-        };
-        assert!(point_blips(&[far], &g, ACTIVE_PING_STRENGTH, &mut rand).is_empty());
+        let far = [9999.0; 2];
+        // Radius 300 px for 10 000 px of world.
+        let p = marker_place(&m, &marker([5000.0, 0.0], None), [400.0; 2], 300.0, far);
+        assert_eq!(p.position, [550.0, 400.0]);
+        assert!((p.alpha - 0.1).abs() < 1e-5 && p.distance == 5000.0);
+        // The mouse on it shows the label fully.
+        let p = marker_place(
+            &m,
+            &marker([5000.0, 0.0], None),
+            [400.0; 2],
+            300.0,
+            [550.0, 400.0],
+        );
+        assert_eq!(p.alpha, 1.0);
+        // Beyond the range: on the rim (up = smaller y), path distance.
+        let p = marker_place(
+            &m,
+            &marker([0.0, 40_000.0], Some(60_000.0)),
+            [400.0; 2],
+            300.0,
+            far,
+        );
+        assert_eq!(p.position, [400.0, 100.0]);
+        assert_eq!((p.alpha, p.distance), (1.0, 60_000.0));
+        // A path distance is never shorter than the straight line.
+        let p = marker_place(
+            &m,
+            &marker([0.0, 40_000.0], Some(10.0)),
+            [400.0; 2],
+            300.0,
+            far,
+        );
+        assert_eq!(p.distance, 40_000.0);
+        // The label: left of the marker, or right when it would leave the
+        // screen.
+        assert_eq!(marker_label_left(500.0, 100.0, 300.0), 400.0);
+        assert_eq!(marker_label_left(80.0, 100.0, 0.0), 90.0);
     }
 
     /// §6.6 worked example (60 Hz, f32, S starts at 0, holding Right).

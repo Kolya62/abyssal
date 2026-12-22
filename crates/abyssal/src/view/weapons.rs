@@ -13,11 +13,9 @@
 //! §3.2 (emitters), `turrets.md` §13 (Abyssal deviation: turret launch
 //! particles are attached to the barrel and follow its drawn pose).
 //!
-//! Abyssal approximations (client visuals may differ, the specs allow it):
-//! explosion particle counts follow the spec's summary ([`explosion_spawns`])
-//! with the vanilla prefab names `shockwave`, `explosionfire`,
-//! `explosionsmoke`, `risingbubbles`, `underwaterexplosion`, `spark`,
-//! `explosiondebris` (UNVERIFIED counts).
+//! The explosion's particles are listed by [`explosion_spawns`]; charging
+//! weapons glow at the muzzle ([`WeaponVisuals::charge`]), and turret
+//! ammunition recolours its turret's particles.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -28,6 +26,8 @@ use abyssal_sim::sim::effects::HookKind;
 use abyssal_sim::sim::weapons::WeaponEvent;
 use abyssal_sim::{EntityId, Simulation};
 
+use super::items::draw::rotate_ccw;
+use super::items::turret::charge_placement;
 use super::particles::emitter::{EmitCall, EmitterState, emit};
 use super::particles::{AnchorPose, Attachment, Env, ParticleSystem, Spawn};
 
@@ -51,13 +51,118 @@ pub struct Flash {
 pub struct WeaponVisuals {
     /// Emitters of item components by (prefab, component).
     components: HashMap<(usize, usize), Arc<Vec<EmitterPrefab>>>,
+    /// Charge emitters of weapon components by (prefab, component).
+    charges: HashMap<(usize, usize), Arc<Vec<EmitterPrefab>>>,
+    /// Running charge emitters by (weapon, emitter).
+    charge_states: HashMap<(EntityId, usize), EmitterState>,
+    /// Emitter colours of turret ammunition by prefab: (emitter id, colour).
+    ammo_colors: HashMap<usize, Arc<AmmoColors>>,
     /// Emitters of status effects by effect address.
     effects: HashMap<usize, Arc<Vec<EmitterPrefab>>>,
     flashes: Vec<Flash>,
     rng: u32,
 }
 
+/// Emitter colours by emitter id (lower-case).
+type AmmoColors = Vec<(String, [f32; 4])>;
+
+/// The `<ParticleEmitterColor>` children of an ammunition's `<TurretAmmo>`;
+/// a later one with the same id wins.
+fn ammo_colors(prefabs: &MapPrefabs, prefab: usize) -> AmmoColors {
+    let mut out = AmmoColors::new();
+    let Some(ammo) = prefabs.items.get(prefab).and_then(|p| {
+        p.components
+            .iter()
+            .find(|c| c.name.eq_ignore_ascii_case("turretammo"))
+    }) else {
+        return out;
+    };
+    for c in ammo.element.children_named("particleemittercolor") {
+        let id = c.attr("id").unwrap_or("").trim().to_lowercase();
+        if id.is_empty() {
+            continue;
+        }
+        let color = c
+            .attr("color")
+            .map(abyssal_xml::color::parse_color_or_white)
+            .unwrap_or([255; 4]);
+        out.retain(|(x, _)| *x != id);
+        out.push((id, color.map(|v| f32::from(v) / 255.0)));
+    }
+    out
+}
+
+/// The colour an ammunition gives the emitter `em`.
+fn color_of(colors: &AmmoColors, em: &EmitterPrefab) -> Option<[f32; 4]> {
+    colors
+        .iter()
+        .find(|(id, _)| em.id.eq_ignore_ascii_case(id))
+        .map(|(_, c)| *c)
+}
+
 impl WeaponVisuals {
+    fn colors(&mut self, prefabs: &MapPrefabs, ammo: Option<usize>) -> Arc<AmmoColors> {
+        match ammo {
+            Some(p) => self
+                .ammo_colors
+                .entry(p)
+                .or_insert_with(|| Arc::new(ammo_colors(prefabs, p)))
+                .clone(),
+            None => Arc::default(),
+        }
+    }
+
+    /// The glow of weapons that are charging (`turrets.md` §13,
+    /// `handheld-weapons.md` §3.6): it grows with the charge.
+    fn charge(
+        &mut self,
+        sim: &Simulation,
+        prefabs: &MapPrefabs,
+        particles: &mut ParticleSystem,
+        env: &Env,
+        dt: f32,
+    ) {
+        for c in sim.charging_weapons() {
+            let list = self
+                .charges
+                .entry((c.prefab, c.component))
+                .or_insert_with(|| {
+                    Arc::new(
+                        prefabs
+                            .items
+                            .get(c.prefab)
+                            .and_then(|p| p.components.get(c.component))
+                            .map(|c| {
+                                c.element
+                                    .children_named("particleemittercharge")
+                                    .map(EmitterPrefab::parse)
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                    )
+                })
+                .clone();
+            if list.is_empty() {
+                continue;
+            }
+            let ammo = c.pivot.and_then(|_| sim.turret_ammo(c.item)[0]);
+            let colors = self.colors(prefabs, ammo);
+            let position = charged_muzzle(sim, prefabs, &c);
+            for (i, em) in list.iter().enumerate() {
+                let own = em.color_multiplier.map(|v| f32::from(v) / 255.0);
+                let call = EmitCall {
+                    angle: c.angle,
+                    particle_rotation: -c.angle,
+                    size_multiplier: c.ratio.clamp(0.1, 1.0),
+                    color_multiplier: Some(color_of(&colors, em).unwrap_or(own)),
+                    ..EmitCall::new(dt, position)
+                };
+                let state = self.charge_states.entry((c.item, i)).or_default();
+                emit(particles, env, em, state, &call);
+            }
+        }
+    }
+
     fn component(
         &mut self,
         prefabs: &MapPrefabs,
@@ -124,11 +229,14 @@ impl WeaponVisuals {
                 } => {
                     let list = self.component(prefabs, *prefab, *component);
                     let attach = turret_attachment(sim, prefabs, *item, *prefab, particles);
+                    let ammo = attach.and_then(|_| sim.turret_ammo(*item)[1]);
+                    let colors = self.colors(prefabs, ammo);
                     for em in list.iter() {
                         let call = EmitCall {
                             angle: *angle,
                             particle_rotation: -*angle,
                             attach,
+                            color_multiplier: color_of(&colors, em),
                             ..EmitCall::new(dt, *position)
                         };
                         emit(particles, env, em, &mut EmitterState::default(), &call);
@@ -158,6 +266,7 @@ impl WeaponVisuals {
                 _ => {}
             }
         }
+        self.charge(sim, prefabs, particles, env, dt);
         // Attached launch particles follow their turrets' drawn poses.
         particles.refresh_anchors(|id| turret_pose(sim, id));
         // Status effect presentation (particle emitters).
@@ -224,6 +333,12 @@ impl WeaponVisuals {
                 h.rect[3] as f32,
             ])
         });
+        // The flames keep their collision radius away from the walls.
+        let radius = particles
+            .prefab_index("explosionfire")
+            .and_then(|i| particles.prefabs().prefabs.get(i))
+            .map_or(0.0, |p| p.collision_radius);
+        let hull = hull.map(|h| shrunk(h, radius));
         let spawns = explosion_spawns(x, hull, &mut || self.random());
         let mut made = 0;
         for s in &spawns {
@@ -232,10 +347,11 @@ impl WeaponVisuals {
             };
             if let Some(i) = particles.create(env, Spawn::at(prefab, s.position, s.velocity)) {
                 made += 1;
-                if s.size != 1.0
-                    && let Some(p) = particles.particle_mut(i)
-                {
+                if let Some(p) = particles.particle_mut(i) {
                     p.size = p.size.map(|v| v * s.size);
+                    if let Some(delay) = s.delay {
+                        p.start_delay = delay;
+                    }
                 }
             }
         }
@@ -262,6 +378,32 @@ fn turret_pose(sim: &Simulation, item: EntityId) -> Option<AnchorPose> {
         origin: v.pivot,
         rotation: v.rotation,
     })
+}
+
+/// The muzzle of a charging weapon: a barrel sprite that moves with the
+/// charge takes it along (`turrets.md` §13).
+fn charged_muzzle(
+    sim: &Simulation,
+    prefabs: &MapPrefabs,
+    c: &abyssal_sim::sim::weapons::turret::ChargeView,
+) -> [f32; 2] {
+    let motion = prefabs
+        .items
+        .get(c.prefab)
+        .and_then(|p| p.turret.as_ref()?.barrel_charge);
+    let (Some(pivot), Some(m), Some(view)) = (c.pivot, motion, sim.turret_view(c.item)) else {
+        return c.muzzle;
+    };
+    let scale = sim.item_draw_state(c.item).map_or(1.0, |s| s.scale);
+    let turned = rotate_ccw(
+        [c.muzzle[0] - pivot[0], c.muzzle[1] - pivot[1]],
+        -m.rotation.to_radians() * c.ratio,
+    );
+    let (_, offset) = charge_placement(view.rotation, Some(m), c.ratio, scale);
+    [
+        pivot[0] + turned[0] - offset[0],
+        pivot[1] + turned[1] - offset[1],
+    ]
 }
 
 /// The attachment of a turret's launch particles (`turrets.md` §13,
@@ -296,17 +438,23 @@ pub struct ExplosionSpawn {
     pub velocity: [f32; 2],
     /// Size multiplier.
     pub size: f32,
+    /// Seconds until it appears; `None`: the prefab's.
+    pub delay: Option<f32>,
+}
+
+/// A hull (left, top, width, height) without a margin of `radius`, which
+/// never reaches beyond its centre.
+fn shrunk([l, t, w, h]: [f32; 4], radius: f32) -> [f32; 4] {
+    let (dx, dy) = (radius.min(w / 2.0), radius.min(h / 2.0));
+    [l + dx, t - dy, w - 2.0 * dx, h - 2.0 * dy]
 }
 
 /// The particles of an explosion (`attacks-and-explosions.md` §10, plain
-/// range): a shockwave; under water an underwater explosion sized
-/// clamp(range ÷ 150, 0.5, 10); about range × 0.025 flame and smoke
-/// particles within 0.3 × range, clamped into the hull (`hull`: left, top,
-/// width, height, world) when the centre is in one; about range × 0.1
-/// rising bubbles within 0.5 × range under water, with an extra underwater
-/// explosion at each of the first range × 0.02; sparks at 800–1500 px/s and
-/// debris at 800–2000 px/s. `random` gives values in [0, 1); counts and
-/// prefabs beyond the spec's summary are Abyssal's (UNVERIFIED).
+/// range R): a shockwave; under water (with bubbles) an underwater
+/// explosion; in air a flame and a smoke particle for every 40 px of R, the
+/// first at the centre, the others within 0.3 × R (`hull`: left, top,
+/// width, height, world); for every 10 px of R a rising bubble under water,
+/// a spark and a piece of debris. `random` gives values in [0, 1).
 pub fn explosion_spawns(
     x: &abyssal_sim::sim::weapons::explosion::ExplosionEvent,
     hull: Option<[f32; 4]>,
@@ -314,76 +462,86 @@ pub fn explosion_spawns(
 ) -> Vec<ExplosionSpawn> {
     let mut out = Vec::new();
     let range = x.range;
-    if range <= 0.0 {
-        return out;
-    }
     let [sparks, shockwave, flames, bubble, smoke, debris] = x.particles;
     let at = |prefab, position, velocity, size| ExplosionSpawn {
         prefab,
         position,
         velocity,
         size,
+        delay: None,
     };
-    let underwater = x.underwater && bubble;
+    // A vector of the given length in a random direction.
+    let vector = |length: f32, random: &mut dyn FnMut() -> f32| {
+        let a = random() * std::f32::consts::TAU;
+        [a.cos() * length, a.sin() * length]
+    };
+    let around = |v: [f32; 2]| [x.position[0] + v[0], x.position[1] + v[1]];
+    // `for (i = 0; i < limit; i++)` with a fractional limit.
+    let times = |limit: f32| limit.max(0.0).ceil() as usize;
     if shockwave {
         out.push(at("shockwave", x.position, [0.0; 2], 1.0));
     }
+    let underwater = x.underwater && bubble;
     if underwater {
-        out.push(at(
-            "underwaterexplosion",
-            x.position,
-            [0.0; 2],
-            (range / 150.0).clamp(0.5, 10.0),
-        ));
+        let size = (range / 150.0).clamp(0.5, 10.0);
+        out.push(ExplosionSpawn {
+            delay: Some(0.0),
+            ..at("underwaterexplosion", x.position, [0.0; 2], size)
+        });
     }
-    let around = |radius: f32, random: &mut dyn FnMut() -> f32| {
-        let a = random() * std::f32::consts::TAU;
-        let d = random() * radius;
-        [x.position[0] + a.cos() * d, x.position[1] + a.sin() * d]
-    };
-    let inside = |p: [f32; 2]| match hull {
-        Some([l, t, w, h]) => [p[0].clamp(l, l + w), p[1].clamp(t - h, t)],
-        None => p,
-    };
-    let count = (range * 0.025).round().clamp(1.0, 40.0) as usize;
-    if flames || smoke {
-        for _ in 0..count {
-            let p = inside(around(range * 0.3, random));
+    if !x.underwater && (flames || smoke) {
+        let big = (range / 1000.0).clamp(0.0, 1.0);
+        // Matches original behaviour: its upper size limit is 0 below a
+        // range of 2000 px and the lower limit wins, so every flame of an
+        // explosion has the same size.
+        let size = 0.2 + 0.8 * big;
+        for i in 0..times(range * 0.025) {
+            // The square root puts more of them far out.
+            let out_there = if i > 0 && range > 100.0 {
+                random().sqrt()
+            } else {
+                0.0
+            };
+            let mut p = x.position;
+            if i > 0 {
+                p = around(vector(range * out_there * 0.3, random));
+                if let Some([l, t, w, h]) = hull {
+                    p = [p[0].clamp(l, l + w), p[1].clamp(t - h, t)];
+                }
+            }
             if flames {
-                out.push(at("explosionfire", p, [0.0; 2], 1.0));
+                out.push(ExplosionSpawn {
+                    delay: Some(out_there * big),
+                    ..at("explosionfire", p, [0.0; 2], size)
+                });
             }
             if smoke {
-                out.push(at("explosionsmoke", p, [0.0; 2], 1.0));
+                let name = if random() < 0.5 {
+                    "explosionsmoke"
+                } else {
+                    "smoke"
+                };
+                out.push(at(name, p, [0.0; 2], 1.0));
             }
         }
     }
-    if underwater {
-        let n = (range * 0.1).round().clamp(0.0, 60.0) as usize;
-        let extra = (range * 0.02).round() as usize;
-        for k in 0..n {
-            let p = around(range * 0.5, random);
+    for i in 0..times(range * 0.1) {
+        if underwater {
+            let p = around(vector(random() * range * 0.5, random));
             out.push(at("risingbubbles", p, [0.0; 2], 1.0));
-            if k < extra {
-                out.push(at("underwaterexplosion", p, [0.0; 2], 1.0));
+            if (i as f32) < range * 0.02 {
+                let size = (range / 300.0).clamp(0.5, 2.0) * (0.8 + 0.4 * random());
+                out.push(at("underwaterexplosion", p, [0.0; 2], size));
             }
         }
-    }
-    for (on, name, lo, hi) in [
-        (sparks, "spark", 800.0, 1500.0),
-        (debris, "explosiondebris", 800.0, 2000.0),
-    ] {
-        if !on {
-            continue;
-        }
-        for _ in 0..count.min(20) {
-            let a = random() * std::f32::consts::TAU;
-            let speed = lo + (hi - lo) * random();
-            out.push(at(
-                name,
-                x.position,
-                [a.cos() * speed, a.sin() * speed],
-                1.0,
-            ));
+        for (on, name, lo, hi) in [
+            (sparks, "spark", 800.0, 1500.0),
+            (debris, "explosiondebris", 800.0, 2000.0),
+        ] {
+            if on {
+                let speed = lo + (hi - lo) * random();
+                out.push(at(name, x.position, vector(speed, random), 1.0));
+            }
         }
     }
     out
@@ -463,6 +621,7 @@ mod tests {
             flash: None,
             camera_shake: (0.0, 0.0),
             particles: [true; 6],
+            screen: None,
         }
     }
 
@@ -473,36 +632,93 @@ mod tests {
             k += 1;
             (k % 7) as f32 / 7.0
         };
-        // Frag-grenade-like 400 px in air: shockwave, 10 flames + 10 smoke
-        // (400 × 0.025), 10 sparks, 10 debris; no bubbles.
-        let s = explosion_spawns(&blast(400.0, false), None, &mut random);
+        // A frag grenade (750 px) in air: 19 flames and 19 smoke particles
+        // of two kinds, 75 sparks, 75 pieces of debris, no bubbles.
+        let s = explosion_spawns(&blast(750.0, false), None, &mut random);
         let n = |name: &str| s.iter().filter(|x| x.prefab == name).count();
         assert_eq!(n("shockwave"), 1);
-        assert_eq!((n("explosionfire"), n("explosionsmoke")), (10, 10));
-        assert_eq!((n("spark"), n("explosiondebris")), (10, 10));
+        assert_eq!(n("explosionfire"), 19);
+        assert_eq!(n("explosionsmoke") + n("smoke"), 19);
+        assert!(n("explosionsmoke") > 0 && n("smoke") > 0);
+        assert_eq!((n("spark"), n("explosiondebris")), (75, 75));
         assert_eq!((n("risingbubbles"), n("underwaterexplosion")), (0, 0));
-        for f in s.iter().filter(|x| x.prefab == "explosionfire") {
-            assert!(f.position[0].hypot(f.position[1]) <= 120.0 + 1e-3);
+        let flames: Vec<_> = s.iter().filter(|x| x.prefab == "explosionfire").collect();
+        // The first at the centre and at once, the others later the
+        // farther out they are; all of one size.
+        assert_eq!((flames[0].position, flames[0].delay), ([0.0; 2], Some(0.0)));
+        for f in &flames {
+            let d = f.position[0].hypot(f.position[1]);
+            assert!(d <= 225.0 + 1e-3);
+            let delay = f.delay.expect("delay");
+            assert!((delay - d / 225.0 * 0.75).abs() < 1e-3, "{d} px: {delay} s");
+            assert!((f.size - 0.8).abs() < 1e-5);
         }
         for f in s.iter().filter(|x| x.prefab == "spark") {
             let v = f.velocity[0].hypot(f.velocity[1]);
-            assert!((800.0..=1500.0).contains(&v), "{v}");
+            assert!((799.9..=1500.1).contains(&v), "{v}");
         }
-        // Under water: one sized explosion (400 ÷ 150 = 2.67), 40 bubbles
-        // and 8 extra underwater explosions.
+        // Under water: one sized explosion (400 ÷ 150 = 2.67), 40 bubbles,
+        // 8 smaller underwater explosions, no fire.
         let s = explosion_spawns(&blast(400.0, true), None, &mut random);
+        let n = |name: &str| s.iter().filter(|x| x.prefab == name).count();
         let big: Vec<_> = s
             .iter()
             .filter(|x| x.prefab == "underwaterexplosion")
             .collect();
         assert_eq!(big.len(), 1 + 8);
         assert!((big[0].size - 400.0 / 150.0).abs() < 1e-5);
-        assert_eq!(s.iter().filter(|x| x.prefab == "risingbubbles").count(), 40);
-        // A tiny blast still makes one flame; the size clamp holds.
-        let s = explosion_spawns(&blast(30.0, true), None, &mut random);
+        assert!(big[1..].iter().all(|b| (1.06..1.61).contains(&b.size)));
+        assert_eq!((n("risingbubbles"), n("explosionfire")), (40, 0));
+        // Also none where the bubbles are switched off.
+        let mut quiet = blast(400.0, true);
+        quiet.particles[3] = false;
+        let s = explosion_spawns(&quiet, None, &mut random);
+        assert!(s.iter().all(|x| !x.prefab.contains("fire")
+            && !x.prefab.contains("smoke")
+            && !x.prefab.contains("bubble")));
+        // A tiny blast makes one flame.
+        let s = explosion_spawns(&blast(30.0, false), None, &mut random);
         assert_eq!(s.iter().filter(|x| x.prefab == "explosionfire").count(), 1);
-        assert_eq!(s[1].size, 0.5);
-        assert!(explosion_spawns(&blast(0.0, true), None, &mut random).is_empty());
+    }
+
+    #[test]
+    fn flames_keep_off_the_walls() {
+        assert_eq!(
+            shrunk([0.0, 100.0, 200.0, 100.0], 20.0),
+            [20.0, 80.0, 160.0, 60.0]
+        );
+        // A room smaller than the flame leaves its centre.
+        assert_eq!(
+            shrunk([0.0, 100.0, 20.0, 100.0], 20.0),
+            [10.0, 80.0, 0.0, 60.0]
+        );
+    }
+
+    #[test]
+    fn ammunition_recolours_emitters_by_id() {
+        let items = r#"<Items><Item identifier="box"><Sprite texture="b.png" sourcerect="0,0,8,8"/>
+            <TurretAmmo><ParticleEmitterColor id="Laser_Mist" color="0,0,255,255"/>
+              <ParticleEmitterColor id="laser_mist" color="255,0,0,255"/>
+              <ParticleEmitterColor color="1,1,1,1"/></TurretAmmo></Item></Items>"#;
+        let doc = abyssal_xml::Document::parse(items).expect("items");
+        let none = |_: &str| -> Option<std::path::PathBuf> { None };
+        let prefabs = MapPrefabs::build(&[abyssal_content::prefabs::PrefabFile {
+            root: &doc.root,
+            priority: 0,
+            package: "Test",
+            folder: String::new(),
+            resolve: &none,
+            kind: abyssal_content::prefabs::PrefabKind::Item,
+        }]);
+        let colors = ammo_colors(&prefabs, 0);
+        let emitter = |xml: &str| {
+            EmitterPrefab::parse(&abyssal_xml::Document::parse(xml).expect("emitter").root)
+        };
+        let mist = emitter(r#"<ParticleEmitter id="laser_mist" particle="mist"/>"#);
+        assert_eq!(color_of(&colors, &mist), Some([1.0, 0.0, 0.0, 1.0]));
+        let plain = emitter(r#"<ParticleEmitter particle="mist"/>"#);
+        assert_eq!(color_of(&colors, &plain), None);
+        assert_eq!(colors.len(), 1);
     }
 
     #[test]
@@ -515,7 +731,7 @@ mod tests {
         // A 100 × 50 room around the centre: left −50, top 25.
         let hull = Some([-50.0, 25.0, 100.0, 50.0]);
         let s = explosion_spawns(&blast(1000.0, false), hull, &mut random);
-        for f in s.iter().filter(|x| x.prefab == "explosionsmoke") {
+        for f in s.iter().filter(|x| x.prefab.contains("smoke")) {
             assert!((-50.0..=50.0).contains(&f.position[0]));
             assert!((-25.0..=25.0).contains(&f.position[1]));
         }

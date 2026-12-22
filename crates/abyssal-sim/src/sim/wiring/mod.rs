@@ -18,7 +18,7 @@ mod held;
 pub mod nodes;
 mod panel;
 mod rules;
-mod save;
+pub mod save;
 
 use std::sync::Arc;
 
@@ -29,7 +29,7 @@ use bevy_ecs::prelude::{Component, Entity, IntoScheduleConfigs, Resource, World}
 use bevy_ecs::schedule::Schedule;
 
 pub use api::{ConnectionView, HangingView, PanelView, PanelWireView, WireView};
-pub use panel::ReleaseOutcome;
+pub use panel::{ReleaseOutcome, wire_locked};
 pub use save::{ConnectionSave, PanelSave, WireSave};
 
 use super::power::{ConnId, PowerNet};
@@ -130,7 +130,7 @@ pub struct PanelState {
     pub component: usize,
     /// `Locked`.
     pub locked: bool,
-    /// Temporarily locked (outposts; never set yet: no outposts).
+    /// Temporarily locked (outposts, [`crate::sim::outpost_rules`]).
     pub temp_locked: bool,
     /// The character with the panel open.
     pub user: Option<Entity>,

@@ -30,6 +30,18 @@ pub fn window_icon() -> Option<Icon> {
     }
 }
 
+/// Names a window after the desktop entry (`packaging/linux/abyssal.desktop`),
+/// so that Linux desktops show its icon and group the game with the launcher.
+pub fn named(attributes: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
+    #[cfg(target_os = "linux")]
+    let attributes = {
+        use winit::platform::wayland::WindowAttributesExtWayland as Named;
+        // Wayland's application id and X11's window class are one setting.
+        Named::with_name(attributes, "abyssal", "abyssal")
+    };
+    attributes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

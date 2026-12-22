@@ -29,6 +29,37 @@ pub enum SpriteMode {
     TintMask,
     /// Colour × texel alpha (light map silhouettes, §10.1).
     Solid,
+    /// Texel × colour, cut by the shape of another worn sprite (§5.6): the
+    /// mask is that sprite's texture, `pad[2]` the index of its
+    /// [`ClipShape`] in [`CharacterFrame::grids`].
+    Clip,
+    /// [`SpriteMode::TintMask`] whose mask also cuts: its alpha scales the
+    /// sprite's (a husk's head, §5.4).
+    TintCut,
+}
+
+/// Where the sprite that clips another one lies, relative to their common
+/// limb position; five points of [`CharacterFrame::grids`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClipShape {
+    /// [`WorldSprite::offset`] of the clipping sprite.
+    pub offset: [f32; 2],
+    /// Its [`WorldSprite::size`].
+    pub size: [f32; 2],
+    /// Its [`WorldSprite::src`].
+    pub src: [f32; 4],
+    /// Its [`WorldSprite::rotation`].
+    pub rotation: f32,
+}
+
+impl ClipShape {
+    /// Appends the shape to a frame's grids; returns its index.
+    pub fn store(&self, grids: &mut Vec<[f32; 2]>) -> usize {
+        let at = grids.len();
+        let [x, y, w, h] = self.src;
+        grids.extend([self.offset, self.size, [x, y], [w, h], [self.rotation, 0.0]]);
+        at
+    }
 }
 
 impl SpriteMode {
@@ -38,6 +69,8 @@ impl SpriteMode {
             Self::Plain => 0.0,
             Self::TintMask => 1.0,
             Self::Solid => 2.0,
+            Self::Clip => 3.0,
+            Self::TintCut => 4.0,
         }
     }
 }
@@ -106,6 +139,17 @@ pub struct Silhouettes {
     pub mesh_sprites: Vec<CharacterSprite>,
 }
 
+/// Glow sprites of the lights on limbs (`character-rendering.md` §7). They
+/// are blended into a map of their own, so they cover each other, and that
+/// map is added to the light map after the silhouettes.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LimbLights {
+    /// Sprites bent like their limb, drawn first.
+    pub meshes: Vec<DeformMesh>,
+    /// Plain sprites, sorted back to front.
+    pub sprites: Vec<CharacterSprite>,
+}
+
 /// A texture made by the client instead of read from a file (a glyph
 /// atlas page of world-space text): its key stands for a file path in
 /// [`CharacterFrame::textures`].
@@ -137,10 +181,12 @@ pub struct CharacterFrame {
     /// Queued sprites of the deferred batch, in call order.
     pub deferred_sprites: Vec<CharacterSprite>,
     /// Deformation grid points (source pixels), indexed by
-    /// [`MeshInstance::grid_base`].
+    /// [`MeshInstance::grid_base`], and the stored [`ClipShape`]s.
     pub grids: Vec<[f32; 2]>,
     /// Light map silhouettes (only when zoom > 0.5).
     pub silhouettes: Silhouettes,
+    /// Glow sprites of the lights on limbs.
+    pub limb_lights: LimbLights,
     /// Items drawn per frame over water (`world-rendering.md` §3.2 step
     /// 11, `item-sprites.md` §8), sorted back to front; interleaved with
     /// the scene's front list by depth. Items below water join
@@ -149,6 +195,33 @@ pub struct CharacterFrame {
     /// The highlight map of this frame (`item-sprites.md` §17); `None` =
     /// no highlight map.
     pub highlight: Option<HighlightFrame>,
+    /// The visible level objects by [`LevelLayer`]. Their meshes and
+    /// textures are drawn exactly like the characters' ones, so they share
+    /// this frame's texture and grid lists.
+    pub level_objects: [Vec<LevelObjectRun>; 3],
+}
+
+/// Where in the frame level objects are drawn (`level-rendering.md` §4.2,
+/// §4.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LevelLayer {
+    /// Behind the water particles and the level walls.
+    Back,
+    /// Over the level walls, behind the submarines.
+    Mid,
+    /// Over the characters, behind the submarines' walls.
+    Front,
+}
+
+/// A run of level objects that all have (or all lack) a deformable sprite:
+/// its meshes are drawn first, then its queued sprites
+/// (`level-rendering.md` §9).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LevelObjectRun {
+    /// Deformable sprites, in drawing order.
+    pub meshes: Vec<DeformMesh>,
+    /// Ordinary sprites, in drawing order.
+    pub sprites: Vec<CharacterSprite>,
 }
 
 /// The highlight map's draws (`item-sprites.md` §17.3). Only the texel
@@ -185,6 +258,7 @@ impl CharacterFrame {
             && self.silhouettes.mesh_sprites.is_empty()
             && self.front.is_empty()
             && self.highlight.as_ref().is_none_or(HighlightFrame::is_empty)
+            && self.level_objects.iter().all(Vec::is_empty)
     }
 }
 

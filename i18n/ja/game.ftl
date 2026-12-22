@@ -43,15 +43,33 @@ round-start-failed =
 
     セーブデータは変更されていません。
 
-# Notices of outpost NPC services whose window does not exist yet
+# Notice of an outpost NPC whose window does not exist yet (mods only)
 # (npc-interactions.md §4.2).
 # review
-npc-service-crew = 乗組員の雇用はAbyssalではまだ実装されていません。
-# review
-npc-service-upgrade = 潜水艦のアップグレードはAbyssalではまだ実装されていません。
-# review
-npc-service-submarines = 潜水艦の購入と変更はAbyssalではまだ実装されていません。
-# review
-npc-service-clinic = 医療クリニックはAbyssalではまだ実装されていません。
-# review
 npc-service-map = キャンペーンマップはAbyssalではまだ実装されていません。
+
+# Read-outs on the campaign map. The original shows these English words in every language: do not translate.
+map-flux = JOVIAN FLUX
+map-latitude = LAT
+map-longitude = LON
+
+# review
+gfx-anti-aliasing = アンチエイリアス
+# review
+gfx-anti-aliasing-tooltip = 壁、回転した物体、影のギザギザを滑らかにします。文字とインターフェースはくっきりしたままです。オリジナルのゲームにはない機能です。
+# review
+gfx-anti-aliasing-off = オフ
+# review
+gfx-anti-aliasing-fxaa = FXAA（高速）
+# review
+gfx-anti-aliasing-smaa = SMAA（高品質）
+# review
+gfx-world-resolution = ワールドの解像度
+# review
+gfx-world-resolution-tooltip = ワールドをウィンドウより大きく描いて縮小します。最もきれいな画像になりますが、グラフィックカードの負荷は最大4倍です。オリジナルのゲームにはない機能です。
+# review
+gfx-world-resolution-window = ウィンドウと同じ
+# review
+gfx-mipmaps = ミップマップ
+# review
+gfx-mipmaps-tooltip = カメラが遠いときの細部のちらつきを抑えます。グラフィックメモリを3分の1多く使います。オリジナルのゲームにはない機能です。

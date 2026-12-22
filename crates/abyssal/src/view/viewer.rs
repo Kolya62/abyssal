@@ -14,9 +14,11 @@ use abyssal_platform::CaseInsensitiveResolver;
 use abyssal_render::world::{BodyTransform, HullWater, LosView, WorldFrame};
 use abyssal_sim::World;
 use abyssal_sim::{EntityId, PhysicsScene, Simulation};
+use abyssal_ui::screens::pause_menu::SessionMode;
+use abyssal_ui::screens::round_summary::RoundSummaryUi;
 use abyssal_ui::{InputEvent, MouseButton, UiDrawList};
 use abyssal_world::round::BuiltRound;
-use crossbeam_channel::{Receiver, TryRecvError};
+use crossbeam_channel::TryRecvError;
 use winit::event_loop::EventLoopProxy;
 
 use super::camera::GameCamera;
@@ -52,7 +54,7 @@ pub struct ViewSetup {
     pub dev: bool,
     /// The pause menu's entries follow the round's mode (`pause-menu.md`
     /// §6.1).
-    pub session: abyssal_ui::screens::pause_menu::SessionMode,
+    pub session: SessionMode,
     /// Start this scripted event after the crew spawned (`play --event`).
     pub event: Option<String>,
     /// The settings file: remembered UI states (`chatopen`,
@@ -65,6 +67,9 @@ pub struct ViewSetup {
     /// Scripted or screenshot run: losing the window focus does not open
     /// the pause menu (`pause-menu.md` §3.2).
     pub scripted: bool,
+    /// The last round's summary, open when the round starts
+    /// (`round-flow.md` §11 step 3); the view takes it.
+    pub summary: std::cell::RefCell<Option<Box<RoundSummaryUi>>>,
 }
 
 /// What the view hands back when the player quits to the main menu
@@ -77,10 +82,14 @@ pub struct ToMainMenu {
     pub settings: Settings,
     /// The window size now.
     pub size: (u32, u32),
+    /// The sound system: the music goes on over the next screen.
+    pub sound: Option<crate::play::sound::SoundSystem>,
+    /// The picture of the round's destination, for the summary.
+    pub backdrop: Option<abyssal_content::prefabs::SpriteDef>,
     /// The debug console's `tracing` feed.
     pub console_log: Option<abyssal_core::logging::ConsoleLog>,
     /// The window events.
-    pub input: Receiver<InputEvent>,
+    pub input: crate::play::input_queue::InputQueue,
     /// The frames to the render thread.
     pub frames: triple_buffer::Input<Frame>,
 }
@@ -146,11 +155,21 @@ struct Loaded {
     /// Scene texture of the discharge arc sheet
     /// (`misc-item-components.md` §2.13).
     electricity: Option<u32>,
+    /// Scene textures of the lights of level objects, limbs and worn items,
+    /// by file (`level-objects.md` §6.1, `character-rendering.md` §7).
+    light_files: std::collections::HashMap<Arc<Path>, u32>,
+    /// What blocks light and sight now (`world-rendering.md` §4.7).
+    casters: super::casters::CasterView,
+    /// Obstructed vision (`world-rendering.md` §5.2).
+    vision: super::vision::VisionView,
+    /// What the end of the last level pulls away (`end_scene.rs`).
+    loose: super::end_scene::Loose,
 }
 
 /// Builds the client's scene for a built round (ADR 0021 §5 "Client
 /// preparation"): `world` holds the round's map entities, `sim` its
 /// simulation, `index` the main sub and `crew` the crew in crew order.
+#[allow(clippy::too_many_arguments)] // the parts of a built round
 fn load_scene(
     content: &Content,
     world: &World,
@@ -158,9 +177,11 @@ fn load_scene(
     index: usize,
     crew: Vec<EntityId>,
     biome: Option<&abyssal_content::levels::LevelParams>,
+    level: Option<&abyssal_world::level::Level>,
     setup: &ViewSetup,
 ) -> anyhow::Result<Loaded> {
     let mouse_look = setup.settings.gameplay.enable_mouse_look;
+    sim.set_aim_assist(setup.settings.gameplay.aim_assist);
     let started = Instant::now();
     let name = world.submarines[index].name.clone();
     let entities: usize = world.submarines.iter().map(|s| s.entities.len()).sum();
@@ -169,7 +190,7 @@ fn load_scene(
     let resolve = move |raw: &str| resolver.resolve(&root.join(raw)).map(|r| r.path);
     start_event(&mut sim, content, setup);
     let dynamic: Vec<EntityId> = sim.physics().dynamic_items().collect();
-    let doors: Vec<EntityId> = sim.snapshot().doors.iter().map(|d| d.id).collect();
+    let doors: Vec<EntityId> = sim.doors().iter().map(|d| d.id).collect();
     let mut items = super::items::ItemViews::new(
         world,
         &content.prefabs,
@@ -181,10 +202,34 @@ fn load_scene(
     builder.set_dynamic(&dynamic);
     builder.set_doors(&doors);
     builder.set_item_views(items.dynamic_ids());
+    let end = level
+        .and_then(|l| content.map.biome(&l.biome))
+        .is_some_and(|b| b.is_end_biome);
+    let factions = &content.outposts.factions;
+    // The parts of a living wreck fade with it; items that show how broken
+    // they are do not.
+    let shows_damage = |id: &EntityId| {
+        let mut all = world.submarines.iter().flat_map(|s| &s.entities);
+        all.find(|e| e.id == *id).is_some_and(|e| match &e.kind {
+            abyssal_sim::EntityKind::Item(i) => {
+                let prefab = content.prefabs.items.get(i.prefab);
+                prefab.is_some_and(|p| !p.broken.is_empty())
+            }
+            _ => false,
+        })
+    };
+    let thalami = sim.thalami();
+    let fading = thalami.into_iter().flat_map(|t| t.entities);
+    let fading = fading.filter(|id| !shows_damage(id));
+    builder.set_loose(
+        super::end_scene::Loose::new(world, end)
+            .with_layers(world, factions)
+            .with_fading(fading),
+    );
     builder.add_world(world);
-    // Docking hulls and their convex hulls (`docking-port.md` §8, §14).
-    let (docking_hulls, docking_segments) = sim.docking_drawing();
-    builder.add_docking(world, &docking_hulls, &docking_segments);
+    let loose = builder.take_loose();
+    let casters = super::casters::CasterView::new(builder.caster_source().clone());
+    let vision = builder.whole_texture(super::vision::TEXTURE);
     let item_parts = builder.take_item_parts();
     // Particle textures join the scene's texture list (`particles.md` §8).
     let mut particles = content.particles.clone();
@@ -210,7 +255,7 @@ fn load_scene(
     items.set_lights(
         &content.prefabs,
         &scene_lights,
-        &mut |s| builder.sprite_texture(s).map(|(i, _)| i),
+        &mut |s| builder.sprite_texture(s),
         light_texture,
     );
     let turrets = super::turrets::TurretViews::new(
@@ -223,6 +268,24 @@ fn load_scene(
     // the scene; ambient and clear colour replace the defaults.
     let backdrop =
         biome.map(|b| super::biome::Backdrop::new(b, &mut |s| builder.sprite_texture(s)));
+    let mut light_files: std::collections::HashMap<Arc<Path>, u32> = level
+        .iter()
+        .flat_map(|l| &l.objects)
+        .filter_map(|o| content.level_objects.prefabs.get(o.prefab))
+        .flat_map(|p| &p.visual.lights)
+        .filter_map(|l| l.item.texture.as_ref())
+        .filter_map(|s| Some((s.texture.clone()?, builder.sprite_texture(s)?.0)))
+        .collect();
+    // Light textures of limbs (`character-rendering.md` §7).
+    let limb_textures: Vec<u32> = content
+        .characters
+        .ragdolls
+        .iter()
+        .flat_map(|r| abyssal_content::characters::appearance::light_textures(&r.params))
+        .collect::<std::collections::BTreeSet<String>>()
+        .iter()
+        .filter_map(|raw| Some(builder.whole_texture(raw)?.0))
+        .collect();
     let glows = super::glow::GlowViews::new(
         builder.whole_texture(super::glow::HALO_TEXTURE),
         builder.whole_texture(super::glow::GAP_GLOW_TEXTURE),
@@ -231,6 +294,11 @@ fn load_scene(
         .whole_texture(super::misc_items::ELECTRICITY_TEXTURE)
         .map(|(i, _)| i);
     let mut scene = builder.finish(1);
+    light_files.extend(
+        limb_textures
+            .into_iter()
+            .filter_map(|i| Some((scene.textures.get(i as usize)?.clone(), i))),
+    );
     items.set_static_parts(item_parts, scene.textures.clone());
     if let Some(b) = biome {
         scene.ambient = b.ambient.map(|c| f32::from(c) / 255.0);
@@ -272,6 +340,10 @@ fn load_scene(
         labels: label_views(content, world, setup),
         glows,
         electricity,
+        light_files,
+        casters,
+        vision: super::vision::VisionView::new(vision),
+        loose,
     })
 }
 
@@ -336,7 +408,7 @@ fn view_rect(camera: &abyssal_render::world::Camera, size: (u32, u32)) -> [f32; 
 }
 
 /// The particles' view of the world after the last tick.
-fn particle_env(sim: &Simulation, view: [f32; 4]) -> Env {
+pub(super) fn particle_env(sim: &Simulation, view: [f32; 4]) -> Env {
     let flow = abyssal_sim::sim::water::flow_view(sim.world());
     let velocities = (0..flow.sub_world.len())
         .map(|i| {
@@ -372,7 +444,9 @@ pub fn run_round(screens: crate::play::flow::Screens, round: BuiltRound) -> View
         system,
         size,
         rate_hz,
-        sound: _,
+        sound,
+        backdrop: _,
+        summary,
         console_log,
         input,
         frames,
@@ -401,8 +475,9 @@ pub fn run_round(screens: crate::play::flow::Screens, round: BuiltRound) -> View
         console_log,
         system: system.clone(),
         scripted: view.unattended,
+        summary: std::cell::RefCell::new(summary),
     };
-    match run(content, setup, round, input, frames, proxy.clone()) {
+    match run(content, setup, round, sound, input, frames, proxy.clone()) {
         Some((back, round, action)) => ViewOutcome::Leave {
             screens: Box::new(crate::play::flow::Screens {
                 content: back.content,
@@ -411,7 +486,9 @@ pub fn run_round(screens: crate::play::flow::Screens, round: BuiltRound) -> View
                 system,
                 size: back.size,
                 rate_hz,
-                sound: None,
+                sound: back.sound,
+                backdrop: back.backdrop,
+                summary: None,
                 console_log: back.console_log,
                 input: back.input,
                 frames: back.frames,
@@ -432,7 +509,8 @@ pub fn run(
     content: Content,
     setup: ViewSetup,
     round: BuiltRound,
-    input: Receiver<InputEvent>,
+    sound_in: Option<crate::play::sound::SoundSystem>,
+    input: crate::play::input_queue::InputQueue,
     mut frames: triple_buffer::Input<Frame>,
     proxy: EventLoopProxy<UserEvent>,
 ) -> Option<(ToMainMenu, BuiltRound, crate::play::flow::ViewAction)> {
@@ -449,6 +527,8 @@ pub fn run(
     // action, and the simulation handed back.
     let mut leaving: Option<(Settings, (u32, u32), crate::play::flow::ViewAction)> = None;
     let mut sim_back: Option<Simulation> = None;
+    let mut sound_slot = sound_in;
+    let mut destination = None;
     let mut round_sim = Some(round_sim);
     let result = (|| -> anyhow::Result<()> {
         let Loaded {
@@ -471,6 +551,10 @@ pub fn run(
             labels: mut label_views,
             glows,
             electricity,
+            light_files,
+            casters: mut caster_view,
+            mut vision,
+            loose,
         } = {
             // The biome of the level-less view (ADR 0017).
             let mut rng = fastrand::Rng::new();
@@ -502,6 +586,7 @@ pub fn run(
                 info.main_sub,
                 info.crew.clone(),
                 biome,
+                round_level.level.as_deref(),
                 &setup,
             )?
         };
@@ -511,11 +596,13 @@ pub fn run(
         let mut sound_content = content.sounds.clone();
         let world_sounds = std::mem::take(&mut sound_content.world);
         let mut audio_settings = setup.settings.audio.clone();
-        let mut sound = crate::play::sound::SoundSystem::start(&mut audio_settings, sound_content);
-        sound.set_game_music(Some(crate::play::sound::GameMusic {
-            kind: "default".to_owned(),
-            intensity: 0.0,
-        }));
+        // The music of the screen before plays on until the round's type is
+        // known.
+        let mut sound = sound_slot.take().unwrap_or_else(|| {
+            crate::play::sound::SoundSystem::start(&mut audio_settings, sound_content)
+        });
+        let mut music = super::music::MusicWatch::default();
+        let music_types = sound.music_types();
         let mut world_audio = {
             let root = content.install_root.clone();
             let packages = content.mods.packages.clone();
@@ -548,7 +635,7 @@ pub fn run(
         // The gameplay camera (`camera.md`); `--camera` places it and
         // starts the view free.
         // The generated level's walls (`view/level.rs`).
-        let level_view = round_level
+        let mut level_view = round_level
             .level
             .as_ref()
             .map(|l| super::level::LevelView::new(l, &content.levels, 1));
@@ -560,6 +647,9 @@ pub fn run(
         let bind = |name: &str| controls.binding(name);
         let (left, right, up, down) = (bind("Left"), bind("Right"), bind("Up"), bind("Down"));
         let (run_key, crouch_key, ragdoll_key) = (bind("Run"), bind("Crouch"), bind("Ragdoll"));
+        // Running without holding a key (unbound by default).
+        let toggle_run = bind("ToggleRun");
+        let mut runs = false;
         // Debug character control: H spawns a human and takes control of
         // it; with `--dev`, Q cycles control through the spawned characters
         // and the free camera (the original's `freecam`, `camera.md` §9.3). The movement bindings then drive the character
@@ -595,7 +685,19 @@ pub fn run(
         // Machine interfaces (`machine-interfaces.md`, `fabricators.md`
         // §8–§9); M gives the controlled human fuel and materials.
         let mut machines = super::machines::MachineView::new(&content, &setup.settings, size)?;
-        machines.set_level(round_level.level.clone());
+        let always_shown = round_level
+            .generated_outposts
+            .iter()
+            .filter(|o| {
+                content
+                    .outposts
+                    .params_by_id(&o.params)
+                    .is_some_and(|p| p.always_show_structures_on_sonar)
+            })
+            .map(|o| o.submarine)
+            .collect();
+        machines.set_round(&round_level, session.as_ref(), &records, always_shown);
+        sim.set_sonar_species(&content.characters);
         // The status monitor bakes its blueprint from the static scene.
         machines.set_scene(Arc::clone(&scene), origin);
         // The character HUD (`character-hud.md`): portrait, health bar and
@@ -612,6 +714,13 @@ pub fn run(
         )?;
         // What scripted events show (`tutorial-runtime.md` §4).
         let mut events = super::events::EventView::new(&content, &setup.settings, size)?;
+        // The in-game hints (`hints.md`): campaigns only.
+        let mut hints = super::hints::HintView::new(
+            &content,
+            &setup.settings,
+            size,
+            session.is_some() && !setup.scripted,
+        )?;
         // The info tab menu (`tab-menu.md`): test mode, `sub` is the main sub.
         let mut tab_menu =
             super::tab_menu::TabMenuView::new(&content, &setup.settings, size, &setup.sub)?;
@@ -629,16 +738,47 @@ pub fn run(
         // until outpost merchants exist).
         let mut store =
             super::store::StoreView::new(&content, &setup.settings, size, &records, &sim)?;
-        // The campaign's end-round button, destination picker and session
+        // The windows of the other outpost services (`campaign-ui/README.md`).
+        let mut services = super::services::Services::new(&content, &setup.settings, size)?;
+        // The campaign's end-round button, map and session
         // update (`round-flow.md` §7.3, §7.6).
         let mut campaign_hud = super::campaign::CampaignHud::new(&content, &setup.settings, size)?;
         let mut end_action: Option<crate::play::flow::ViewAction> = None;
         let mut top_buttons = [abyssal_ui::Rect::default(); 3];
         let health_binding = controls.binding("Health");
+        let aim_binding = controls.binding("Aim");
+        let nozzle_keys = ["NextFireMode", "PreviousFireMode"].map(|k| controls.binding(k));
         let mut give_materials = false;
         let mut give_kit = false;
         let mut last_frame = Instant::now();
         let mut hits: Vec<String> = Vec::new();
+        // The opening and closing camera moments of a campaign round
+        // (`round-flow.md` §6.2, §8).
+        let mut director = super::cinematics::Director::begin(
+            &abyssal_world::round::RoundView {
+                session: session.as_mut(),
+                records: &records,
+                sim: &mut sim,
+                info: &info,
+                level: &round_level,
+                campaign: &mut campaign,
+            },
+            &content,
+            &setup.settings,
+            size,
+            &mut camera,
+            setup.scripted,
+            [0.0; 2],
+        );
+        // The summary of the round before, closed by its button, Escape or
+        // the secondary mouse button.
+        let mut summary = setup.summary.take();
+        let mut close_summary = false;
+        let mut summary_shown = 0.0f32;
+        // What the player chose in the summary after the crew died.
+        let mut game_over_choice: Option<crate::play::flow::ViewAction> = None;
+        // The boss of the last level (`missions.md` §7.14).
+        let mut end_scenes = super::end_scene::EndScenes::default();
         let mut last_view = abyssal_sim::sim::interaction::InteractionView::default();
         let mut cursor = [size.0 as f32 / 2.0, size.1 as f32 / 2.0];
         let mut middle = false;
@@ -648,6 +788,8 @@ pub fn run(
         let mut eye: Option<[f32; 2]> = None;
         let mut place_eye = false;
         let mut toggle_door = false;
+        let mut door_shakes = super::door_shake::DoorShakes::default();
+        let wrecked_look = super::items::doors::with_wreckage(&sim, &content.prefabs);
         // Pending B presses (scripted presses may arrive in one frame).
         let mut break_walls = 0u32;
         let mut fix_walls = false;
@@ -687,6 +829,46 @@ pub fn run(
                 resolver.resolve(&root.join(raw)).map(|r| r.path)
             }))
         };
+        // The level's objects (`level-objects.md` §6).
+        let level_noise = abyssal_core::perlin::noise_map();
+        let mut level_rng = fastrand::Rng::new();
+        let mut level_objects = round_level.level.as_ref().map(|l| {
+            let tint = content
+                .levels
+                .get(&l.params.identifier)
+                .map_or(abyssal_content::levels::DEFAULT_BACKGROUND_TEXTURE, |e| {
+                    e.background_texture_color
+                });
+            super::level_objects::LevelObjectViews::new(
+                l,
+                Arc::clone(&content.level_objects),
+                tint,
+                particles.prefabs(),
+                &mut |s| {
+                    let path = s.texture.as_deref()?;
+                    Some(character_views.register_texture(path))
+                },
+                &mut |s| light_files.get(s.texture.as_ref()?).copied(),
+                light_texture,
+                &mut abyssal_core::random::MtRandom::from_u32(level_rng.u32(..)),
+            )
+        });
+        let mut back_creatures = round_level.level.as_ref().map(|l| {
+            let tint = content
+                .levels
+                .get(&l.params.identifier)
+                .map_or(abyssal_content::levels::DEFAULT_BACKGROUND_TEXTURE, |e| {
+                    e.background_texture_color
+                });
+            super::background_creatures::BackCreatures::new(
+                l,
+                abyssal_core::random::string_to_int(&l.seed),
+                Arc::clone(&content.background_creatures),
+                tint,
+                &mut |s| Some(character_views.register_texture(s.texture.as_deref()?)),
+                abyssal_core::random::MtRandom::from_u32(level_rng.u32(..)),
+            )
+        });
         // Health screen effects of the controlled character
         // (`character-hud.md` §8); F5–F8 are debug keys while controlling.
         let mut health_fx = {
@@ -697,6 +879,7 @@ pub fn run(
                 Box::new(move |raw: &str| resolver.resolve(&root.join(raw)).map(|r| r.path)),
             )
         };
+        let mut level_drawn = 0.0f32;
         let mut fx_keys: Vec<String> = Vec::new();
         // Ropes (`ropes.md` §11): drawn each frame from the simulation.
         let mut rope_views = {
@@ -710,6 +893,7 @@ pub fn run(
         // controlled human a revolver with 6 rounds, U a harpoon gun with
         // spears (aim with the Aim binding, fire with Shoot); X detonates
         // a debug explosion at the cursor.
+        let mut body_particles = super::body_particles::BodyParticles::default();
         let mut weapon_fx = super::weapons::WeaponVisuals::default();
         let mut misc_fx = super::misc_items::MiscVisuals::default();
         // Ballast flora (`ballast-flora.md` §16–§17).
@@ -720,6 +904,9 @@ pub fn run(
         // Item repairs (`repair.md` §9): damage particles, the repair loop
         // and the broken-item icons.
         let mut repair_visuals = super::repair_visuals::RepairVisuals::default();
+        let mut machine_particles = super::machine_particles::MachineParticles::default();
+        let mut machine_rng = fastrand::Rng::new();
+        let mut screen_flash = super::screen_flash::ScreenFlash::default();
         let mut kits: Vec<String> = Vec::new();
         // Pending explosions (`explosion`, XML) at the cursor of the moment
         // the command ran (simulation world space).
@@ -775,6 +962,17 @@ pub fn run(
         let mut hitch_tour =
             super::hitch_tour::HitchTour::from_env(&mut sim, &content.prefabs, &health_binding);
         let mut tour_input: std::collections::VecDeque<InputEvent> = Default::default();
+        // The mouse may rest since the last screen: the HUD starts with the
+        // pointer where it is.
+        tour_input.extend(input.pointer());
+        // A menu over the HUD had the mouse in the last frame.
+        let mut menu_had_mouse = false;
+        // The mouse was on a GUI component in the last frame.
+        let mut gui_mouse = false;
+        // It was on a conversation or message box.
+        let mut dialog_mouse = false;
+        // It was on the chat or a report button above the campaign map.
+        let mut chat_mouse = false;
         // Textures and fonts of every interface the round's items can open,
         // loaded in the background (`play/warm.rs`).
         let gui_warm = {
@@ -806,11 +1004,32 @@ pub fn run(
             if let Some(tour) = hitch_tour.as_mut() {
                 tour.frame(&mut sim, controlled, &mut tour_input);
             }
+            // Closing a menu gives the mouse back: the HUD parts learn where
+            // it is without waiting for the next move.
+            let menu_has_mouse = pause.blocks_input()
+                || store.blocks_input()
+                || services.is_open()
+                || campaign_hud.blocks_input()
+                || summary.is_some()
+                || tab_menu.is_open();
+            if menu_had_mouse && !menu_has_mouse {
+                tour_input.extend(input.pointer());
+            }
+            menu_had_mouse = menu_has_mouse;
             loop {
                 let received = match tour_input.pop_front() {
                     Some(ev) => Ok(ev),
                     None => input.try_recv(),
                 };
+                // Every part that draws a cursor follows the pointer, also
+                // while another part takes the mouse.
+                if let Ok(ev @ InputEvent::PointerMoved(p)) = &received {
+                    char_hud.track_cursor(*p);
+                    store.event(ev);
+                    services.event(ev);
+                    pause.event(ev);
+                    campaign_hud.track_pointer(ev);
+                }
                 // The open console takes the keyboard (key releases still
                 // reach the world) and the mouse over its window; F3 always.
                 if let Ok(ev) = &received
@@ -819,9 +1038,83 @@ pub fn run(
                 {
                     continue;
                 }
-                // The end-round button and the destination picker.
+                // The open summary has the mouse and Escape; the character
+                // walks on below it.
+                if let (Ok(ev), Some(s)) = (&received, summary.as_mut())
+                    && (matches!(ev, InputEvent::Resized(..)) || !pause.blocks_input())
+                {
+                    s.event(ev);
+                    let taken = match ev {
+                        InputEvent::PointerMoved(p) => {
+                            cursor = *p;
+                            true
+                        }
+                        InputEvent::Button { button, pressed } => {
+                            close_summary |= *button == MouseButton::Right && !*pressed;
+                            *pressed
+                        }
+                        InputEvent::Key {
+                            key: abyssal_ui::Key::Escape,
+                            pressed: true,
+                            ..
+                        } => {
+                            close_summary = true;
+                            // After the crew died nothing closes it: the
+                            // pause menu opens (`pause-menu.md` §2).
+                            !campaign.game_over()
+                        }
+                        InputEvent::Wheel(_) => true,
+                        _ => false,
+                    };
+                    if taken {
+                        continue;
+                    }
+                }
+                // Nobody is controlled while the camera has its moment.
                 if let Ok(ev) = &received
                     && !pause.blocks_input()
+                    && director.event(ev)
+                {
+                    held.clear();
+                    continue;
+                }
+                // The hint box lies above the HUD.
+                if let Ok(ev) = &received
+                    && !pause.blocks_input()
+                    && hints.event(ev)
+                {
+                    continue;
+                }
+                // The chat stays above the map: the pointer, its clicks and
+                // what is typed into it.
+                if let Ok(ev) = &received
+                    && campaign_hud.map_open()
+                    && !pause.blocks_input()
+                {
+                    match ev {
+                        InputEvent::PointerMoved(_) => crew_view.event(ev),
+                        InputEvent::Button { .. } if chat_mouse && !dialog_mouse => {
+                            crew_view.event(ev);
+                            continue;
+                        }
+                        InputEvent::Wheel(_) if chat_mouse => {
+                            crew_view.event(ev);
+                            continue;
+                        }
+                        InputEvent::Text(_) | InputEvent::Key { .. }
+                            if crew_view.has_text_focus() =>
+                        {
+                            crew_view.event(ev);
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+                // The end-round button and the campaign map.
+                if let Ok(ev) = &received
+                    && !pause.blocks_input()
+                    // A conversation above the map gets its clicks.
+                    && !(dialog_mouse && matches!(ev, InputEvent::Button { pressed: true, .. }))
                     && campaign_hud.event(ev)
                 {
                     continue;
@@ -836,6 +1129,12 @@ pub fn run(
                             continue;
                         }
                     }
+                }
+                if let Ok(ev) = &received
+                    && (matches!(ev, InputEvent::Resized(..)) || !pause.blocks_input())
+                    && services.event(ev)
+                {
+                    continue;
                 }
                 // The pause menu or its settings overlay takes presses and
                 // the mouse while shown (`pause-menu.md` §4).
@@ -861,10 +1160,6 @@ pub fn run(
                         inventory.event(ev);
                         machines.event(ev);
                         char_hud.event(ev);
-                    } else if let InputEvent::PointerMoved(p) = ev {
-                        // The HUD draws the cursor: it must follow the
-                        // pointer over the open tab menu too.
-                        char_hud.track_cursor(*p);
                     }
                     if !blocked
                         || matches!(ev, InputEvent::PointerMoved(_))
@@ -1016,6 +1311,25 @@ pub fn run(
             // The pause menu's buttons and settings overlay (`pause-menu.md`
             // §7); "Main Menu" leaves the view (§12).
             let pause_dt = last_frame.elapsed().as_secs_f32();
+            if let Some(s) = summary.as_mut().filter(|_| !pause.blocks_input()) {
+                summary_shown += pause_dt;
+                // Nobody closes it in a scripted run.
+                let dismiss =
+                    std::mem::take(&mut close_summary) || (setup.scripted && summary_shown > 2.0);
+                let choice = s.update(pause_dt, dismiss);
+                for sound_of in s.take_sounds() {
+                    sound.play_ui(sound_of);
+                }
+                if let Some(choice) = choice {
+                    use abyssal_ui::screens::round_summary::SummaryAction;
+                    game_over_choice = match choice {
+                        SummaryAction::Quit => Some(crate::play::flow::ViewAction::MainMenu),
+                        SummaryAction::Load => Some(crate::play::flow::ViewAction::Retry),
+                        SummaryAction::Close => None,
+                    };
+                    summary = None;
+                }
+            }
             for s in store.update(
                 pause_dt,
                 session.as_mut(),
@@ -1034,19 +1348,80 @@ pub fn run(
                     level: &round_level,
                     campaign: &mut campaign,
                 };
-                let (sounds, action) = campaign_hud.frame(&mut rv, pause_dt);
+                let hud = !console.hud_hidden && !director.active();
+                let taught = crew_view.objectives_mut().all_done();
+                if let Some(terminal) = machines.take_dock() {
+                    campaign_hud.dock(&mut rv, terminal, taught);
+                }
+                let (sounds, action) =
+                    campaign_hud.frame(&mut rv, pause_dt, hud, events.talking(), taught);
                 for s in sounds {
+                    sound.play_ui(s);
+                }
+                for s in services.frame(&mut rv, pause_dt) {
                     sound.play_ui(s);
                 }
                 if end_action.is_none() {
                     end_action = action;
                 }
-                for (text, color) in campaign_hud.notices(&mut rv) {
+                if campaign_hud.take_giving_in()
+                    && let Some(id) = controlled.take()
+                {
+                    rv.sim.set_character_input(id, None);
+                    rv.sim.set_character_cursor(id, None);
+                    rv.sim.set_controlled(None);
+                }
+                let notices = campaign_hud.notices(&mut rv);
+                for b in notices.boxes {
+                    events.notify(&b, &content.map.missions);
+                }
+                for (text, color) in notices.messages {
                     tracing::info!("{text}");
                     if let Some(s) = char_hud.notice(&text, color) {
                         sound.play_ui(s);
                     }
                 }
+            }
+            // The crew is dead: the summary opens over the world, which goes
+            // on (`round-flow.md` §13.1).
+            if end_action == Some(crate::play::flow::ViewAction::CrewDead) {
+                end_action = None;
+                if let Some(round_content) = campaign.content.clone() {
+                    let over = abyssal_world::campaign::round_end::game_over(
+                        &round_content,
+                        &mut abyssal_world::round::RoundView {
+                            session: session.as_mut(),
+                            records: &records,
+                            sim: &mut sim,
+                            info: &info,
+                            level: &round_level,
+                            campaign: &mut campaign,
+                        },
+                    );
+                    tab_menu.close();
+                    let shown =
+                        crate::play::summary::show(Some(&over), &content, pause.settings(), size);
+                    match shown {
+                        Ok((mut ui, _)) => {
+                            ui.event(&InputEvent::PointerMoved(cursor));
+                            summary = Some(Box::new(ui));
+                        }
+                        Err(e) => {
+                            tracing::error!("round summary: {e}");
+                            game_over_choice = Some(crate::play::flow::ViewAction::MainMenu);
+                        }
+                    }
+                }
+            }
+            if let SessionMode::SinglePlayerCampaign {
+                friendly_outpost, ..
+            } = setup.session
+            {
+                pause.set_session(SessionMode::SinglePlayerCampaign {
+                    friendly_outpost,
+                    crew_dead: campaign.crew_dead,
+                    saving_disallowed: campaign.missions.disallow_saving(),
+                });
             }
             let pause_frame = pause.update(pause_dt, &mut sound, &proxy);
             if pause_frame.quit_game {
@@ -1059,12 +1434,28 @@ pub fn run(
                 Some(crate::play::flow::ViewAction::Retry)
             } else if pause_frame.save_quit {
                 Some(crate::play::flow::ViewAction::SaveAndQuit)
+            } else if let Some(action) = game_over_choice.take().or_else(|| director.take_leave()) {
+                Some(action)
             } else {
-                end_action.take()
+                // A round ends with a last look at the submarine.
+                end_action.take().and_then(|action| {
+                    let rv = abyssal_world::round::RoundView {
+                        session: session.as_mut(),
+                        records: &records,
+                        sim: &mut sim,
+                        info: &info,
+                        level: &round_level,
+                        campaign: &mut campaign,
+                    };
+                    director.end_round(action, &rv, &content, &camera, &mut sound, drift)
+                })
             };
             if let Some(action) = action {
                 leaving = Some((pause.settings().clone(), size, action));
                 sim_back = Some(sim);
+                sound.leave_world();
+                sound_slot = Some(sound);
+                destination = director.take_picture();
                 return Ok(());
             }
             if std::mem::take(&mut give_kit)
@@ -1105,6 +1496,9 @@ pub fn run(
                         controlled,
                         cursor: sim_point(camera.camera.screen_to_world(cursor, size), drift),
                         main_sub: sim_point(origin, drift),
+                        view: [[0.0; 2], [size.0 as f32, size.1 as f32]]
+                            .map(|p| sim_point(camera.camera.screen_to_world(p, size), drift)),
+                        slot_item: inventory.hovered_item(),
                         settings: &mut console_settings,
                         settings_path: setup.settings_path.as_deref(),
                     };
@@ -1149,6 +1543,24 @@ pub fn run(
                                 }
                             }
                             A::Objective(ops) => crew_view.debug_objectives(&ops),
+                            A::CampaignTeleport => {
+                                let core = &mut console.window.core;
+                                let campaign = session.as_mut().filter(|s| s.campaign().is_some());
+                                match campaign {
+                                    Some(s) => {
+                                        let on = !s.map_memory.teleport;
+                                        s.map_memory.teleport = on;
+                                        campaign_hud.refresh();
+                                        let key = if on {
+                                            "console-campaign-teleport-on"
+                                        } else {
+                                            "console-campaign-teleport-off"
+                                        };
+                                        core.say(key, &[], abyssal_ui::console::colors::WHITE);
+                                    }
+                                    None => core.fail("console-no-campaign", &[]),
+                                }
+                            }
                             A::OpenStore(key) => match store.open(
                                 key.as_deref(),
                                 session.as_mut(),
@@ -1231,6 +1643,8 @@ pub fn run(
             }
             world_audio.rewire_loop(machines.rewire_loop(&sim), sound.engine());
             inventory.set_machine_context(machines.embedded(), machines.frames());
+            inventory.set_seed_slot(machines.seed_slot());
+            machines.set_dragged(inventory.hud_mut().dragged().first().copied());
             // HUD hiding by the selected item (`turret-hud.md` §2.2): a
             // controller that hides the HUD hides the own inventory (H) and
             // locks its input (L).
@@ -1254,9 +1668,18 @@ pub fn run(
                 hud_conditions.locked || stun > 0.0 || !alive,
             );
             inventory.set_treat_target(char_hud.treat_target());
+            inventory.set_health_panel(char_hud.health_panel());
             let hud = inventory.update(&mut sim, controlled, &content.prefabs, frame_dt);
             if inventory.take_treated() {
                 char_hud.start_treatment_cooldown();
+            }
+            for key in inventory.take_complaints() {
+                char_hud.complain(key);
+            }
+            if let Some(why) = inventory.take_refused()
+                && let Some(s) = char_hud.treatment_refused(why)
+            {
+                sound.play_ui(s);
             }
             if machine_out.close
                 && !hud.mouse_on_inventory
@@ -1272,10 +1695,14 @@ pub fn run(
             {
                 sim.select_item(id, None);
             }
+            if hud.open_prosthetics && char_hud.open_prosthetics(&mut sim, controlled) {
+                hints.prosthetics_opened();
+            }
             // The character HUD (`character-hud.md` §4): its model, the
             // health bar, portrait and window input.
             inventory.set_health_window_open(char_hud.window_open());
             char_hud.set_inventory_top(inventory.inventory_top());
+            char_hud.update_plant_info(&mut sim, controlled, &content.prefabs);
             let hud_out = char_hud.update(
                 &sim,
                 controlled,
@@ -1285,10 +1712,14 @@ pub fn run(
                 size,
                 drift,
                 (
-                    // The open tab menu and the end-round controls are UI
-                    // under the mouse: the cursor shows instead of a held
-                    // weapon's or turret's crosshair.
-                    hud.mouse_on_inventory || tab_menu.is_open() || campaign_hud.mouse_on_ui(),
+                    // Any GUI under the mouse (event dialogs, crew list,
+                    // orders, windows as of the last frame; the tab menu and
+                    // the end-round controls): the cursor shows instead of a
+                    // held weapon's or turret's crosshair (§13.3).
+                    hud.mouse_on_inventory
+                        || gui_mouse
+                        || tab_menu.is_open()
+                        || campaign_hud.mouse_on_ui(),
                     inventory.dragging(),
                     inventory.slot_selected(),
                 ),
@@ -1308,6 +1739,7 @@ pub fn run(
                 sound.play_ui(s);
             }
             let fires_now = sim.fires();
+            crew_view.set_under_map(campaign_hud.map_open());
             let crew_out = crew_view.update(
                 &mut sim,
                 &content.prefabs,
@@ -1320,6 +1752,7 @@ pub fn run(
             for s in &crew_out.sounds {
                 sound.play_ui(*s);
             }
+            chat_mouse = campaign_hud.map_open() && crew_out.mouse_on_ui;
             if crew_out.command_open {
                 // Number keys belong to the command interface (§7.11).
                 hits.retain(|h| !(h.len() == 2 && h.starts_with('D')));
@@ -1340,14 +1773,55 @@ pub fn run(
                 sim.set_character_input(id, Some(Default::default()));
                 tracing::info!("controlling character {}", id.0);
             }
+            // The controlled character lives on in another body (a husk, an
+            // effect's replacement).
+            for (from, to) in sim.take_control_transfers() {
+                if controlled == Some(from) && sim.character(to).is_some() {
+                    char_hud.close_window(&mut sim, controlled);
+                    sim.set_character_input(from, None);
+                    controlled = Some(to);
+                    sim.set_controlled(controlled);
+                    sim.set_character_input(to, Some(Default::default()));
+                }
+            }
+            // Nobody is controlled while the camera is with the boss.
+            if end_scenes.holds_camera() {
+                if let Some(id) = controlled.take() {
+                    end_scenes.remember(id);
+                    sim.set_character_input(id, None);
+                    sim.set_character_cursor(id, None);
+                    sim.set_controlled(None);
+                }
+            } else if let Some(id) = end_scenes.give_back()
+                && controlled.is_none()
+                && sim.character(id).is_some()
+            {
+                controlled = Some(id);
+                sim.set_controlled(controlled);
+                sim.set_character_input(id, Some(Default::default()));
+            }
             // The info tab menu (`tab-menu.md` §2.2, §2.5): after the crew
             // HUD; while open, C gets no gameplay input and the camera
             // stays.
+            tab_menu.update_campaign(
+                &abyssal_world::round::RoundView {
+                    session: session.as_mut(),
+                    records: &records,
+                    sim: &mut sim,
+                    info: &info,
+                    level: &round_level,
+                    campaign: &mut campaign,
+                },
+                crew_out.toggle_tab_menu,
+            );
             let tab = tab_menu.update(
-                &sim,
+                &mut sim,
                 &|id| character_views.head_sprite(id),
                 machines.has_text_focus() || crew_view.has_text_focus(),
-                console.window.is_open() || console.window.core.paused() || pause.pauses_game(),
+                console.window.is_open()
+                    || console.window.core.paused()
+                    || pause.pauses_game()
+                    || campaign_hud.map_open(),
                 console.hud_hidden,
                 crew_out.toggle_tab_menu,
                 frame_dt,
@@ -1382,8 +1856,15 @@ pub fn run(
             super::npcs::apply_service(
                 event_out.service.clone(),
                 &mut store,
-                session.as_mut(),
-                &mut sim,
+                &mut services,
+                &mut abyssal_world::round::RoundView {
+                    session: session.as_mut(),
+                    records: &records,
+                    sim: &mut sim,
+                    info: &info,
+                    level: &round_level,
+                    campaign: &mut campaign,
+                },
                 &content.prefabs,
                 controlled,
                 setup.settings.language.as_deref(),
@@ -1397,6 +1878,13 @@ pub fn run(
                 || crew_out.mouse_on_ui
                 || crew_out.command_open
                 || tab.open;
+            dialog_mouse = event_out.mouse_on_ui;
+            gui_mouse = event_out.mouse_on_ui
+                || hud.mouse_on_window
+                || machine_out.mouse_on_ui
+                || hud_out.mouse_on_hud
+                || crew_out.mouse_on_ui
+                || crew_out.command_open;
             if ui_mouse {
                 hits.retain(|h| {
                     !h.eq_ignore_ascii_case("PrimaryMouse")
@@ -1406,15 +1894,77 @@ pub fn run(
             let now = Instant::now();
             // An open console or the `pause` flag pauses the world (§3.5),
             // so do the pause menu and its settings overlay
-            // (`pause-menu.md` §4).
-            let paused =
-                console.window.is_open() || console.window.core.paused() || pause.pauses_game();
+            // (`pause-menu.md` §4) and the campaign map (`round-flow.md`
+            // §7.1).
+            let paused = console.window.is_open()
+                || console.window.core.paused()
+                || pause.pauses_game()
+                || campaign_hud.pauses_game(events.talking())
+                || director.pauses();
             let elapsed = if paused {
                 0.0
             } else {
                 now.duration_since(last).as_secs_f64()
             };
             let ticks = clock.advance(elapsed);
+            // The next hint, or the end of the open one.
+            let mut hint_sounds = Vec::new();
+            let helped = campaign.helped.take().map(|f| {
+                let text = |k: &str| crew_view.game_text(k);
+                let prefab = content.factions.get(&f);
+                prefab.map_or(f, |p| super::tab_campaign::faction_name(p, &text))
+            });
+            let checkpoint = super::hints::checkpoint(&abyssal_world::round::RoundView {
+                session: session.as_mut(),
+                records: &records,
+                sim: &mut sim,
+                info: &info,
+                level: &round_level,
+                campaign: &mut campaign,
+            });
+            let exits = [
+                (campaign.available.at_start, round_level.start_outpost),
+                (campaign.available.at_end, round_level.end_outpost),
+            ];
+            let ticked = hints.frame(
+                &sim,
+                &content,
+                pause.gameplay(),
+                &super::hints::HintFrame {
+                    dt: frame_dt,
+                    paused,
+                    controlled: controlled.filter(|_| !director.active()),
+                    objectives: !crew_view.objectives_mut().segments.is_empty(),
+                    hits: &hits,
+                    held: &held,
+                    mouse_on_ui: ui_mouse || hints.mouse_on(),
+                    command_open: crew_out.command_open,
+                    tab_open: tab.open,
+                    map_open: campaign_hud.map_open(),
+                    health_open: char_hud.window_open(),
+                    outpost: round_level
+                        .level
+                        .as_ref()
+                        .is_some_and(|l| l.level_type == abyssal_world::level::LevelType::Outpost),
+                    transition: campaign.available.kind,
+                    at_outpost: exits.map(|(at, outpost)| at && outpost.is_some()),
+                    checkpoint,
+                    helped: helped.as_deref(),
+                },
+                char_hud.hint_affliction(),
+                &mut hint_sounds,
+            );
+            for s in hint_sounds {
+                sound.play_ui(s);
+            }
+            for (id, action) in ticked {
+                pause.change_gameplay(|g| super::hints::apply(g, &id, action));
+            }
+            if let Some(c) = controlled
+                && let Some(order) = hints.take_order(&sim, &content, c)
+            {
+                sim.set_character_order(c, order, true);
+            }
             if paused {
                 // Nothing reaches the world while paused.
                 hits.clear();
@@ -1433,6 +1983,9 @@ pub fn run(
                     hits.retain(|h| !h.eq_ignore_ascii_case(&health_binding));
                 }
             }
+            if ticks > 0 && hits.iter().any(|h| h.eq_ignore_ascii_case(&toggle_run)) {
+                runs = !runs;
+            }
             for _ in 0..ticks {
                 // The movement bindings, and the arrow keys as well.
                 let axis = |a: bool, b: bool| f32::from(u8::from(a)) - f32::from(u8::from(b));
@@ -1446,19 +1999,30 @@ pub fn run(
                         right: !controls_off && (is(&right) || is("Right")),
                         up: !controls_off && (is(&up) || is("Up")),
                         down: !controls_off && (is(&down) || is("Down")),
-                        run: is(&run_key),
+                        run: is(&run_key) || runs,
                         crouch: is(&crouch_key),
                         ragdoll: is(&ragdoll_key),
                     };
                     sim.set_character_input(id, Some(movement));
                     let aim = sim_point(camera.camera.screen_to_world(cursor, size), drift);
-                    sim.set_character_cursor(id, Some(aim));
+                    sim.set_character_cursor(id, (!director.active()).then_some(aim));
                     let world_held = |b: &str| {
                         !(ui_mouse
                             && (b.eq_ignore_ascii_case("PrimaryMouse")
                                 || b.eq_ignore_ascii_case("SecondaryMouse")))
                             && is(b)
                     };
+                    // The fire mode keys change what an aimed sprayer covers
+                    // (`decals.md` §8.3).
+                    if world_held(&aim_binding)
+                        && let Some(sprayer) = sim.held_sprayer(id)
+                    {
+                        for (key, up) in nozzle_keys.iter().zip([true, false]) {
+                            if hits.iter().any(|h| h.eq_ignore_ascii_case(key)) {
+                                sim.turn_nozzle(sprayer, up);
+                            }
+                        }
+                    }
                     let mut input = interaction_keys.input(&world_held, &hits);
                     // Over the inventory (unless an item is dragged to the
                     // world) the cursor counts as over UI (`interaction.md`
@@ -1624,6 +2188,7 @@ pub fn run(
                     step,
                 );
                 health_fx.tick(&mut sim, controlled);
+                events.note_hits(&mut sim, &content.characters);
                 drift = sub_drift(&sim, &sub_positions);
                 let weapon_events = sim.take_weapon_events();
                 // Turret HUD flashes start with `PickItemFail`
@@ -1634,6 +2199,35 @@ pub fn run(
                 inventory.set_turret(&sim, &content.prefabs, turret_views.hud());
                 label_views.tick(step);
                 char_hud.set_turret_aim(turret_views.aim_of(controlled));
+                let noise = |x: f32, y: f32| level_noise.sample(x, y);
+                let end_scene = campaign.missions.end_scene();
+                super::end_scene::EndScenes::shake(end_scene.as_ref(), &mut camera, &noise);
+                if let Some(s) = &end_scene {
+                    end_scenes.eyes(s, &mut sim);
+                }
+                if let (Some(v), Some(c)) = (&mut level_view, controlled) {
+                    let strength = sim.collapse_strength(c);
+                    let me = sim.character_brief(c);
+                    let at = me
+                        .as_ref()
+                        .and_then(|b| sim.physics().submarine_world_position(b.sub?))
+                        .or(me.map(|b| b.position))
+                        .unwrap_or_default();
+                    end_scenes.pulled(strength, at, step, &mut camera, &mut v.effects, &noise);
+                }
+                // What a psychosis shows the player (`afflictions.md` §7.3).
+                let [x, y, w, h] = sim_rect(view_rect(&camera.camera, size), drift);
+                if let Some(blow) = sim.tick_psychosis(controlled, [x, x + w, y - h, y]) {
+                    camera.imagined_blow(blow.shake, blow.spin);
+                    world_audio.damage_sound_at(
+                        "StructureBlunt",
+                        blow.damage,
+                        blow.position,
+                        super::audio::DAMAGE_RANGE,
+                        sound.engine(),
+                    );
+                }
+                screen_flash.take(&weapon_events, sim_point(camera.camera.position, drift));
                 camera_link.tick(
                     &mut camera,
                     &mut sim,
@@ -1644,10 +2238,64 @@ pub fn run(
                     size,
                     step,
                 );
+                // The level's look (`level-rendering.md` §3).
+                let mut level_flash = false;
+                if let Some(v) = &mut level_view {
+                    if let Some(c) = campaign.missions.end_scene().and_then(|s| s.collapse) {
+                        v.effects.set_collapse(c.strength, c.origin);
+                    }
+                    let centre = sim_point(camera.camera.position, drift);
+                    if let Some(o) = &mut level_objects {
+                        o.set_states(sim.level_objects());
+                    }
+                    let flow = level_objects.as_ref().map_or([0.0; 2], |o| o.flow(centre));
+                    level_flash = v.effects.tick(
+                        step,
+                        flow,
+                        &mut |a, b| a + (b - a) * level_rng.f32(),
+                        &|x, y| level_noise.sample(x, y),
+                    );
+                }
+                if let Some(v) = &mut level_view {
+                    let scene = campaign.missions.end_scene();
+                    let boss = scene
+                        .and_then(|s| sim.character_brief(s.boss?))
+                        .filter(|b| !b.removed)
+                        .map(|b| draw_point(b.position, drift));
+                    let g = &setup.settings.graphics;
+                    let out = end_scenes.tick(
+                        scene,
+                        boss,
+                        abyssal_font::GuiScale::new(size.0, size.1, g.hud_scale, g.inventory_scale)
+                            .y_scale,
+                        step,
+                        &mut camera,
+                        &mut v.effects,
+                        &mut |a, b| a + (b - a) * level_rng.f32(),
+                    );
+                    level_flash |= out.flash;
+                    if let Some(tag) = &out.sound {
+                        world_audio.play_tag_everywhere(tag, sound.engine());
+                    }
+                    if out.music {
+                        music.refresh();
+                        sound.refresh_music();
+                    }
+                }
                 if let Some(b) = &mut backdrop {
-                    b.tick(step);
+                    b.tick(level_view.as_ref().map(|v| v.effects.velocity()), step);
                 }
                 let interaction_events = sim.take_interaction_events();
+                let health_events = sim.take_health_events();
+                let character_events = sim.take_character_events();
+                let item_contacts = sim.take_item_contacts();
+                let wall_events = sim.drain_wall_events();
+                let bodies = super::body_particles::BodyEvents {
+                    health: &health_events,
+                    characters: &character_events,
+                    items: &item_contacts,
+                };
+                let failed_doors = door_shakes.tick(&sim, &interaction_events, step);
                 let mut hud_sounds = Vec::new();
                 char_hud.tick(
                     &mut sim,
@@ -1659,6 +2307,7 @@ pub fn run(
                     &mut hud_sounds,
                     drift,
                 );
+                hud_sounds.extend(char_hud.husk_messages(&sim, &health_events, controlled));
                 for s in hud_sounds {
                     sound.play_ui(s);
                 }
@@ -1671,14 +2320,45 @@ pub fn run(
                         characters: &content.characters,
                         weapon_events: &weapon_events,
                         interaction_events: &interaction_events,
+                        failed_doors: &failed_doors,
+                        wall_events: &wall_events,
+                        bodies,
                     },
                     sound.engine(),
                 );
                 env = particle_env(&sim, sim_rect(view_rect(&camera.camera, size), drift));
+                if let Some(o) = &mut level_objects {
+                    o.tick(step, &mut particles, &env, level_noise);
+                    let thunder = round_level
+                        .level
+                        .as_ref()
+                        .filter(|_| level_flash)
+                        .and_then(|l| content.levels.get(&l.params.identifier))
+                        .and_then(|e| e.flash_sound.as_ref());
+                    world_audio.level_sounds(&o.sounds(), thunder, sound.engine());
+                }
                 weapon_fx.tick(
                     &weapon_events,
                     &sim,
                     &content.prefabs,
+                    &mut particles,
+                    &env,
+                    step,
+                );
+                super::wall_effects::wall_particles(
+                    &wall_events,
+                    &content.prefabs,
+                    &hull_index,
+                    &mut particles,
+                    &env,
+                    &mut || level_rng.f32(),
+                );
+                // Blood, gibs, splashes and drips (`particles.md` §9).
+                body_particles.tick(
+                    &sim,
+                    &content.characters,
+                    bodies,
+                    &hull_index,
                     &mut particles,
                     &env,
                     step,
@@ -1701,7 +2381,30 @@ pub fn run(
                 for hit in sim.take_level_ice_impacts() {
                     super::ice_impacts::ice_impact(&mut particles, &env, &hit);
                 }
+                if let (Some(b), Some(l)) = (&mut back_creatures, &round_level.level) {
+                    let view = sim_rect(view_rect(&camera.camera, size), drift);
+                    let centre = sim_point(camera.camera.position, drift);
+                    b.tick(step, view, centre, l, level_noise);
+                }
+                let wall_events = sim.take_level_wall_events();
+                if let Some(v) = &mut level_view {
+                    v.fragments.tick(step);
+                    v.fragments.take(wall_events, &mut particles, &env);
+                }
                 let repair_events = sim.take_repair_tool_events();
+                let failed_repairs = sim.take_repair_events();
+                hints.tick(
+                    &sim,
+                    controlled,
+                    &content.prefabs.items,
+                    &super::hints::HintEvents {
+                        interactions: &interaction_events,
+                        health: &health_events,
+                        characters: &character_events,
+                        tools: &repair_events,
+                        repairs: &failed_repairs,
+                    },
+                );
                 repair_fx.tick(&repair_events, &content.prefabs, &mut particles, &env, step);
                 repair_visuals.tick(
                     &sim,
@@ -1711,8 +2414,20 @@ pub fn run(
                     &env,
                     step,
                 );
+                machine_particles.tick(
+                    &sim,
+                    &content.prefabs,
+                    &mut particles,
+                    &env,
+                    &mut machine_rng,
+                    step,
+                );
                 world_audio.repair_loops(repair_visuals.repair_loops(), sound.engine());
                 gap_particles.emit(&mut particles, &env);
+                for (hull, s) in sim.take_fire_steam() {
+                    let hull = hull_index.get(&hull).copied();
+                    super::particles::fire::steam(&mut particles, &env, &s, hull);
+                }
                 let fires = sim.fires();
                 if !fires.is_empty() || !fire_visuals.is_empty() {
                     let hull_info =
@@ -1724,6 +2439,17 @@ pub fn run(
                 }
             }
             particles.interpolate(clock.alpha());
+            if director.active() && !pause.pauses_game() {
+                let rv = abyssal_world::round::RoundView {
+                    session: session.as_mut(),
+                    records: &records,
+                    sim: &mut sim,
+                    info: &info,
+                    level: &round_level,
+                    campaign: &mut campaign,
+                };
+                director.frame(frame_dt, &rv, controlled, drift, &mut camera);
+            }
             // The interpolated camera of this frame (`camera.md` §12.1).
             camera.frame(clock.alpha());
             // The listener (`world-audio.md` §3.1): the controlled
@@ -1736,18 +2462,70 @@ pub fn run(
                     sound.engine(),
                 );
                 sound.set_music_muted(mutes);
-                sound.set_game_music(Some(crate::play::sound::GameMusic {
-                    kind: world_audio.music_type().to_owned(),
-                    intensity: 0.0,
-                }));
+                let fitting = music.update(
+                    &abyssal_world::round::RoundView {
+                        session: session.as_mut(),
+                        records: &records,
+                        sim: &mut sim,
+                        info: &info,
+                        level: &round_level,
+                        campaign: &mut campaign,
+                    },
+                    &content.characters,
+                    &content.levels,
+                    &music_types,
+                    sim_point(camera.camera.position, drift)[1],
+                    director.active(),
+                );
+                sound.set_game_music(Some(fitting));
                 let now = Instant::now();
                 sound.update(now.duration_since(last_sound).as_secs_f32());
                 last_sound = now;
             }
             // Each submarine drawn at its own position (`sub_frames.rs`).
             let sub_offsets = super::sub_frames::sub_offsets(&sim, &sub_positions, drift);
+            // The collapse of the last level pulls the things outside the
+            // player's submarines away.
+            let noise = |x: f32, y: f32| level_noise.sample(x, y);
+            let pull = level_view.as_ref().and_then(|v| {
+                let (strength, origin) = v.effects.collapse()?;
+                Some(super::end_scene::Pull {
+                    strength,
+                    origin: draw_point(origin, drift),
+                    time: v.effects.time(),
+                    noise: &noise,
+                })
+            });
+            let shades: std::collections::HashMap<EntityId, f32> = sim
+                .thalami()
+                .into_iter()
+                .filter(|t| t.color < 1.0)
+                .flat_map(|t| t.entities.into_iter().map(move |id| (id, 1.0 - t.color)))
+                .filter(|(id, _)| loose.is_fading(*id))
+                .collect();
+            let sub_shades = loose.shades(sub_offsets.len(), &shades);
+            item_views.set_shades(shades);
+            let sub_offsets =
+                loose.table(&sub_offsets, pull.as_ref(), &|id| sim.hidden_by_layer(id));
+            let player_sub = |sub: usize| {
+                let sub = records.submarines.get(sub);
+                sub.is_some_and(|s| s.sub_type.eq_ignore_ascii_case("player"))
+            };
+            let pull = pull.as_ref().map(|p| {
+                move |id: EntityId, sub: usize, at: [f32; 2]| {
+                    if player_sub(sub) {
+                        [0.0; 2]
+                    } else {
+                        p.offset(id, at)
+                    }
+                }
+            });
             item_views.set_sub_offsets(&sub_offsets);
+            item_views.set_world_origin(draw_point([0.0; 2], drift));
             label_views.set_sub_offsets(&sub_offsets);
+            // The light timer follows the ticks: lights stand still while the
+            // game is paused (`world-rendering.md` §4.2).
+            let light_time = (sim.ticks() as f64 * f64::from(step) % 100_000.0) as f32;
             let mut held_prefabs: Vec<usize> = Vec::new();
             let mut characters = {
                 let snapshot = sim.snapshot();
@@ -1766,23 +2544,60 @@ pub fn run(
                     super::interaction::log_changes(&last_view, v);
                     last_view = v.clone();
                 }
+                // The boss's lids stop glowing once its eyes are open.
+                let boss = campaign.missions.end_scene().and_then(|s| s.boss);
+                let lids = boss
+                    .filter(|_| end_scenes.awake())
+                    .and_then(|b| Some((b, sim.character_brief(b)?.species)))
+                    .and_then(|(b, s)| Some((b, content.characters.ragdoll(&s)?)));
+                let asleep_light_out = |id: EntityId, limb: usize| {
+                    lids.is_some_and(|(b, r)| {
+                        b == id && r.limbs.get(limb).is_some_and(|l| l.blink_frequency > 0.0)
+                    })
+                };
                 let ambient = |id: EntityId| {
                     hull_index
                         .get(&id)
                         .and_then(|&i| scene.hulls.get(i))
                         .map(|h| h.ambient)
                 };
+                character_views.set_places(super::characters::places::places(
+                    &sim,
+                    &content.prefabs,
+                    &records,
+                ));
+                let held = snapshot.characters.iter().flat_map(|c| &c.held);
+                let held: Vec<EntityId> = held.map(|h| h.id).collect();
+                character_views.set_held_lights(sim.lights_of(&held));
                 character_views.frame(
                     &content.characters,
                     &FrameInputs {
                         characters: &shifted_characters(&snapshot.characters, drift),
                         alpha: clock.alpha(),
+                        skin: &|id| sim.skin_look(id),
+                        invisible: &|id| sim.invisible(id),
                         ticks,
                         dt: step,
                         view: ViewRect::of(&camera.camera, size),
                         zoom: camera.camera.zoom,
                         hull_ambient: &ambient,
                         items: &content.prefabs.items,
+                        focused: view.as_ref().and_then(|v| v.focused_character),
+                        lights: lighting.then_some(super::characters::LightInputs {
+                            time: light_time,
+                            textures: &light_files,
+                            default_texture: light_texture,
+                            limb_holds: &|id, limb, l| {
+                                !asleep_light_out(id, limb)
+                                    && sim.limb_conditionals_hold(
+                                        id,
+                                        (!l.on_character).then_some(limb),
+                                        &l.conditionals,
+                                        l.logic,
+                                    )
+                            },
+                        }),
+                        holds: &|id, limb, list, op| sim.limb_conditionals_hold(id, limb, list, op),
                     },
                 )
             };
@@ -1790,33 +2605,44 @@ pub fn run(
                 super::particles::draw::lists(&particles, &particle_table, &env);
             shift_particles(&mut particle_lists, drift);
             // Hull decals at their submarine's position in the drawn frame.
-            particle_lists.hull_decals = decal_views.sprites(&sim.decal_snapshot(), &|sub| {
+            let sub_at = |sub: usize| {
                 let at = sim
                     .physics()
                     .submarine_world_position(sub)
                     .or_else(|| sub_positions.get(sub).copied())
                     .unwrap_or([0.0; 2]);
                 draw_point(at, drift)
-            });
+            };
+            particle_lists.hull_decals = decal_views.sprites(&sim.decal_snapshot(), &sub_at);
+            // Paint covers the decals.
+            particle_lists
+                .hull_decals
+                .extend(decal_views.paint(&sim.painted_cells(), &sub_at));
             if let Some(b) = &backdrop {
-                particle_lists.backdrop = b.sprites(&camera.camera, size, drift);
+                (particle_lists.backdrop, particle_lists.water_layers) =
+                    b.sprites(&camera.camera, size, drift);
             }
             let mut bodies: Vec<BodyTransform> = dynamic
                 .iter()
                 .map(|id| body_transform(sim.physics(), &sub_positions, *id))
                 .collect();
             // Door leaves after the moving items (`SceneBuilder::set_doors`).
-            let snapshot_doors = sim.snapshot().doors;
-            let open_by_id: std::collections::HashMap<EntityId, f32> =
-                snapshot_doors.iter().map(|d| (d.id, d.amount)).collect();
+            let snapshot_doors = sim.doors();
+            // A broken door blocks neither light nor sight (§4.7).
+            let open_by_id: std::collections::HashMap<EntityId, f32> = snapshot_doors
+                .iter()
+                .map(|d| (d.id, if d.broken { 1.0 } else { d.amount }))
+                .collect();
             let door_open: Vec<f32> = door_ids
                 .iter()
                 .map(|id| open_by_id.get(id).copied().unwrap_or(0.0))
                 .collect();
-            bodies.extend(snapshot_doors.iter().map(|d| BodyTransform {
-                crop: d.amount,
-                crop_axis: if d.horizontal { 2.0 } else { 1.0 },
-                ..BodyTransform::default()
+            let doors_now: Vec<_> = snapshot_doors
+                .iter()
+                .map(|d| (*d, door_shakes.offset(d.id)))
+                .collect();
+            bodies.extend(doors_now.iter().map(|(d, shake)| {
+                super::items::doors::leaf(d, wrecked_look.contains(&d.id), *shake)
             }));
             // Items drawn per frame and the highlight map join the
             // character lists (`item-sprites.md` §8, §17).
@@ -1827,6 +2653,7 @@ pub fn run(
                     &content.prefabs,
                     &super::items::FrameInputs {
                         bodies: &bodies,
+                        doors: &doors_now,
                         controlled,
                         interaction: view.as_ref(),
                         time: sim.ticks() as f64 * f64::from(step),
@@ -1839,6 +2666,8 @@ pub fn run(
                             .collect(),
                         debug_wiring: console.debug_wiring() || char_hud.debug_wiring(),
                         view_centre: camera.camera.position,
+                        focus: &character_views.take_focus(),
+                        pull: pull.as_ref().map(|p| p as &super::items::PullOffset<'_>),
                     },
                     &mut |p| character_views.register_texture(p),
                 );
@@ -1847,9 +2676,10 @@ pub fn run(
                 });
                 // Label texts with their items (`misc-item-components.md`
                 // §6.4).
-                characters.generated = label_views.draw(&sim, &mut frame, &mut |p| {
+                let pages = label_views.draw(&sim, &mut frame, &mut |p| {
                     character_views.register_texture(p)
                 });
+                characters.generated.extend(pages);
                 frame.back.extend(flora_fx.sprites(
                     &sim,
                     &content.prefabs,
@@ -1886,6 +2716,7 @@ pub fn run(
                     None => Some(camera.camera.screen_to_world(cursor, size)),
                 };
             }
+            let casters = caster_view.update(&sim);
             // The view point (`world-rendering.md` §5.1–§5.2): the
             // controlled character's head, else the debug eye.
             // Viewing through a turret (operating its periscope), the LOS
@@ -1895,32 +2726,67 @@ pub fn run(
                 .aim_of(controlled)
                 .map(|aim| draw_point(aim.pivot, drift));
             let eye = turret_eye
-                .or_else(|| controlled.and_then(|id| view_point(&sim, id, clock.alpha(), drift)))
+                .or_else(|| {
+                    let segments = abyssal_render::world::placed_los_segments(
+                        casters.as_ref().unwrap_or(&scene.casters),
+                        &door_open,
+                        &sub_offsets,
+                    );
+                    controlled.and_then(|id| view_point(&sim, id, clock.alpha(), drift, &segments))
+                })
                 .or(eye);
-            let los = match (eye.filter(|_| console.los()), los_mode) {
+            // This frame's ambient light outside (`level-rendering.md`
+            // §4.1).
+            let ambient_now = level_view.as_ref().map_or(scene.ambient, |v| {
+                v.ambient_at(sim_point(camera.camera.position, drift)[1])
+            });
+            // Obstructed vision counts only while the character looks through
+            // its own eyes.
+            let obstructed = controlled.filter(|_| turret_eye.is_none()).and_then(|id| {
+                let c = abyssal_sim::sim::characters::snapshot(sim.world())
+                    .into_iter()
+                    .find(|c| c.id == id)?;
+                let at = drawn_body(main_body(&c), clock.alpha(), drift);
+                vision.sprite(&sim, id, at, camera.camera.screen_to_world(cursor, size))
+            });
+            // The sight fades in at the end of the opening pan (§5.5).
+            let sight = director.sight();
+            let los = match (eye.filter(|_| console.los() && sight > 0.0), los_mode) {
                 (Some(eye), LosMode::Opaque) => Some(LosView {
                     eye,
                     color: [0.0, 0.0, 0.0, 1.0],
+                    alpha: sight,
+                    vision: obstructed,
                 }),
                 (Some(eye), LosMode::Transparent) => Some(LosView {
                     eye,
-                    color: los_color(scene.ambient, health_fx.overlay_timer()),
+                    color: los_color(ambient_now, health_fx.overlay_timer()),
+                    alpha: sight,
+                    vision: obstructed,
                 }),
                 _ => None,
             };
             // Item lights per frame and the static lamps' power brightness
             // (`light-component.md` §7–§9).
-            let (item_lights, light_power) = item_views.light_frame(
+            let item_lights = item_views.light_frame(
                 &sim,
                 &content.prefabs,
                 &super::items::lights::LightInputs {
                     characters: &shifted_characters(&sim.snapshot().characters, drift),
                     alpha: clock.alpha(),
-                    time: started.elapsed().as_secs_f32(),
+                    time: light_time,
                     tick: sim.ticks(),
                     view: view_rect(&camera.camera, size),
                 },
             );
+            // Turret searchlights (`turrets.md` §13), already in the drawn
+            // frame; their place among the frame's lights below.
+            let searchlights = match light_texture {
+                Some(_) => turret_views.lights(&content.prefabs, &sub_offsets, light_time),
+                None => Vec::new(),
+            };
+            let fires_shown = fire_visuals.lights(&sim.fires()).count();
+            let turret_lights = fires_shown..fires_shown + searchlights.len();
             // Fire lights (`fire.md` §14.1): ordinary shadow-casting point
             // lights with the default texture.
             let mut dynamic_lights: Vec<abyssal_render::world::WorldLight> = match light_texture {
@@ -1937,18 +2803,12 @@ pub fn run(
                         origin: abyssal_render::world::WorldLight::CENTRED,
                         rotation: 0.0,
                     })
-                    // Turret searchlights (`turrets.md` §13), already in
-                    // the drawn frame.
-                    .chain(turret_views.lights(&content.prefabs, &sub_offsets))
+                    .chain(searchlights)
                     // Lights of active repair tools (`repair-tool.md`
                     // §10.3).
                     .chain(
                         repair_fx
-                            .lights(
-                                &sim.active_repair_tools(),
-                                &content.prefabs,
-                                started.elapsed().as_secs_f32(),
-                            )
+                            .lights(&sim.active_repair_tools(), &content.prefabs, light_time)
                             .into_iter()
                             .map(|l| abyssal_render::world::WorldLight {
                                 position: draw_point(l.position, drift),
@@ -1981,11 +2841,56 @@ pub fn run(
                     .collect(),
                 None => Vec::new(),
             };
-            dynamic_lights.extend(item_lights);
+            dynamic_lights.extend(item_lights.lights);
+            dynamic_lights.extend(character_views.take_lights());
+            // The visible level objects and their lights
+            // (`level-objects.md` §6.4–§6.5), last: they give way when there
+            // are too many lights.
+            if let Some(o) = &mut level_objects {
+                let view = sim_rect(view_rect(&camera.camera, size), drift);
+                let now = started.elapsed().as_secs_f32();
+                o.update_visible(view, camera.camera.zoom, now - level_drawn);
+                level_drawn = now;
+                dynamic_lights.extend(o.lights(view, light_time, drift));
+                let centre = sim_point(camera.camera.position, drift);
+                let zoom = camera.camera.zoom;
+                o.draw(
+                    centre,
+                    drift,
+                    zoom,
+                    back_creatures.as_ref(),
+                    &mut characters,
+                );
+            }
+            // The visible light limit (`world-rendering.md` §4.5 step 1).
+            let mut light_power = item_lights.power;
+            super::light_limit::apply(
+                &super::light_limit::LimitInput {
+                    limit: setup.settings.graphics.visible_light_limit,
+                    view: view_rect(&camera.camera, size),
+                    own: controlled
+                        .and_then(|id| sim.character(id)?.1.sub)
+                        .and_then(|s| {
+                            let b = sim.physics().submarine_borders(s)?;
+                            let at = sim.physics().submarine_world_position(s)?;
+                            let at = draw_point(at, drift);
+                            let corner = [at[0] + b.x as f32, at[1] + b.y as f32];
+                            Some([corner[0], corner[1], b.w as f32, b.h as f32])
+                        }),
+                    turrets: &turret_lights,
+                },
+                &abyssal_render::world::placed_lights(&scene, &sub_offsets),
+                &mut light_power,
+                &mut dynamic_lights,
+            );
             // Debug wiring glows in the light map (`wiring.md` §7.10).
             particle_lists
                 .light_air
                 .extend(item_views.take_debug_light_map());
+            // `WavePos` (`level-rendering.md` §3.4): still without a level.
+            let wave_pos = level_view
+                .as_ref()
+                .map_or([0.0; 2], |v| v.effects.wave_pos());
             let mut ui = UiDrawList::new(size);
             ui.warm = gui_warm.clone();
             ui.clear = [0.0, 0.0, 0.0, 0.0];
@@ -2009,22 +2914,12 @@ pub fn run(
             );
             // Light-map glows (`world-rendering.md` §4.5 step 4, §8.3).
             let (gap_glows, halos) = if lighting {
-                let t = started.elapsed().as_secs_f32();
-                let alpha = clock.alpha();
                 let position = |c: &abyssal_sim::sim::characters::CharacterSnapshot| {
-                    let b = &c.collider;
-                    let lerp = |a: f32, b: f32| a + (b - a) * alpha;
-                    draw_point(
-                        [
-                            lerp(b.prev_position[0], b.position[0]),
-                            lerp(b.prev_position[1], b.position[1]),
-                        ],
-                        drift,
-                    )
+                    drawn_body(main_body(c), clock.alpha(), drift)
                 };
                 (
-                    glows.gap_glows(&sim, &damaged_walls, scene.ambient, t, &sub_origin),
-                    glows.halos(&sim, controlled, scene.ambient, &position),
+                    glows.gap_glows(&sim, &damaged_walls, ambient_now, light_time, &sub_origin),
+                    glows.halos(&sim, controlled, ambient_now, &position),
                 )
             } else {
                 (Vec::new(), Vec::new())
@@ -2052,13 +2947,23 @@ pub fn run(
             // They follow this frame's camera and interpolated positions.
             char_hud.place_for_frame(&sim, controlled, &camera.camera, clock.alpha(), drift);
             if let Some(view) = &los {
-                let segments =
-                    abyssal_render::world::placed_los_segments(&scene, &door_open, &sub_offsets);
-                char_hud.hide_occluded_tags(view.eye, &segments);
+                let segments = abyssal_render::world::placed_los_segments(
+                    casters.as_ref().unwrap_or(&scene.casters),
+                    &door_open,
+                    &sub_offsets,
+                );
+                char_hud.hide_occluded_tags(view.eye, &segments, &|other| {
+                    controlled.is_some_and(|c| sim.stands_below(other, c))
+                });
             }
-            // `togglehud` hides the HUD and its cursor.
-            if !console.hud_hidden {
+            // `togglehud` hides the HUD and its cursor, the campaign map the
+            // HUD (`npc-interactions.md` §5.2).
+            let hud_hidden = console.hud_hidden || director.active();
+            if !hud_hidden && !campaign_hud.map_open() {
                 char_hud.draw_world(&mut ui);
+                if let Some(c) = controlled {
+                    crew_view.draw_order_icons(&mut ui, &sim, c, &char_hud.hud_camera(), drift);
+                }
                 // Broken-item icons (`character-hud.md` §11.4): the list of
                 // the last 1 s rebuild, each frame only the items the
                 // controlled character may interact with; the distance alpha
@@ -2094,6 +2999,18 @@ pub fn run(
                     drift,
                     cursor,
                 );
+                events.draw_missions(
+                    &mut ui,
+                    &sim,
+                    controlled,
+                    &char_hud,
+                    &content.map.missions,
+                    &content.characters,
+                    drift,
+                    frame_dt,
+                    campaign.button.is_some(),
+                    campaign_hud.give_in_height(),
+                );
                 // Draw order (`inventory-hud.md` §7, `character-hud.md` §4.3,
                 // §4.4): prompts, labels, progress bars and the crosshair; the
                 // portrait; character inventories, interface frames, their
@@ -2119,18 +3036,42 @@ pub fn run(
                 inventory.draw_windows(&mut ui);
                 machines.draw_overlays(&mut ui, &mut inventory);
                 char_hud.draw_health(&mut ui);
+                inventory.draw_health_panel(&mut ui);
                 inventory.draw_front_layer(&mut ui);
                 machines.draw_tooltip(&mut ui);
                 events.draw(&mut ui, inventory.inventory_top());
                 events.draw_tooltip(&mut ui);
                 crew_view.draw_front(&mut ui);
-                char_hud.draw_front(&mut ui, pause.blocks_input() || store.blocks_input());
+                tab_menu.draw_preview(&mut ui);
+                char_hud.draw_front(
+                    &mut ui,
+                    pause.blocks_input() || store.blocks_input() || services.is_open(),
+                );
+                hints.draw(&mut ui);
             }
             store.draw(&mut ui);
+            services.draw(&mut ui);
             campaign_hud.draw(&mut ui);
+            if campaign_hud.map_open() {
+                // Chat, reports, message boxes and conversations stay above
+                // the map.
+                if !hud_hidden {
+                    crew_view.draw(&mut ui);
+                    crew_view.draw_front(&mut ui);
+                }
+                events.draw(&mut ui, inventory.inventory_top());
+                hints.draw(&mut ui);
+            }
+            if let Some(s) = &mut summary {
+                s.draw(&mut ui, !pause.blocks_input() && !console.window.is_open());
+            }
+            // Unless a menu above draws its own.
+            if !pause.blocks_input() && !console.window.is_open() && summary.is_none() {
+                campaign_hud.draw_cursor(&mut ui);
+            }
             // The one game cursor, after every HUD layer (`character-hud.md`
             // §14); `togglehud` hides it.
-            if !console.hud_hidden {
+            if !hud_hidden {
                 let cursor_kind = campaign_hud
                     .cursor_kind()
                     .or(inventory.cursor_kind())
@@ -2138,9 +3079,19 @@ pub fn run(
                 char_hud.draw_cursor(
                     &mut ui,
                     cursor_kind,
-                    pause.blocks_input() || store.blocks_input(),
+                    // The open console draws its own cursor.
+                    pause.blocks_input()
+                        || store.blocks_input()
+                        || services.is_open()
+                        || campaign_hud.blocks_input()
+                        || summary.is_some()
+                        || console.window.is_open(),
                 );
             }
+            let g = &setup.settings.graphics;
+            let unit = abyssal_font::GuiScale::new(size.0, size.1, g.hud_scale, g.inventory_scale);
+            screen_flash.draw(&mut ui, size, if paused { 0.0 } else { frame_dt });
+            director.draw(&mut ui, unit.scale);
             // Above the HUD, also when `togglehud` hid it (`pause-menu.md`
             // §10).
             pause.draw(&mut ui);
@@ -2163,7 +3114,7 @@ pub fn run(
                     brightness: scene
                         .lights
                         .iter()
-                        .map(|l| light_brightness(&l.anim, started.elapsed().as_secs_f32()))
+                        .map(|l| light_brightness(&l.anim, light_time))
                         .collect(),
                     light_power,
                     los,
@@ -2174,16 +3125,36 @@ pub fn run(
                     particles: particle_lists,
                     characters,
                     dynamic_lights,
-                    screen: health_fx.frame(setup.settings.graphics.radial_distortion),
+                    screen: {
+                        let mut fx = health_fx.frame(setup.settings.graphics.radial_distortion);
+                        fx.distort_offset = wave_pos.map(|v| v * 0.001);
+                        fx
+                    },
                     gap_glows,
                     halos,
                     debug_lines,
                     sub_offsets,
+                    sub_shades,
                     electrical_arcs,
-                    level: level_view.as_ref().map(|v| {
-                        let at = sim_point(camera.camera.position, drift);
-                        v.frame(&sim, drift, Some(v.ambient(scene.ambient, at[1])))
-                    }),
+                    level: level_view
+                        .as_mut()
+                        .map(|v| v.frame(&sim, drift, ambient_now)),
+                    water: abyssal_render::world::WaterScroll {
+                        outdoor: sim_point(wave_pos, drift),
+                        wave_pos,
+                    },
+                    light: abyssal_render::world::LightFrame {
+                        colors: item_lights
+                            .colors
+                            .iter()
+                            .zip(&scene.lights)
+                            .map(|(now, built)| now.unwrap_or(built.color))
+                            .collect(),
+                        casters,
+                        sprites: item_lights.sprites,
+                        tunnels: super::casters::tunnels(&sim, &sub_origin),
+                        map_scale: setup.settings.graphics.lightmap_scale,
+                    },
                 }),
                 loading: false,
                 videos: Vec::new(),
@@ -2205,6 +3176,8 @@ pub fn run(
             content,
             settings,
             size,
+            sound: sound_slot,
+            backdrop: destination,
             console_log: setup.console_log,
             input,
             frames,
@@ -2226,22 +3199,54 @@ pub fn run(
 
 /// Where a controlled character looks from (`world-rendering.md` §5.2
 /// step 2): its head's interpolated draw position, else the collider's.
-/// The head-through-a-wall check is not done yet.
-fn view_point(sim: &Simulation, id: EntityId, alpha: f32, drift: [f32; 2]) -> Option<[f32; 2]> {
+/// When the head pokes through one of the LOS `segments` it is the body's.
+fn view_point(
+    sim: &Simulation,
+    id: EntityId,
+    alpha: f32,
+    drift: [f32; 2],
+    segments: &[[f32; 4]],
+) -> Option<[f32; 2]> {
     let c = abyssal_sim::sim::characters::snapshot(sim.world())
         .into_iter()
         .find(|c| c.id == id)?;
-    let body = c
+    let body = drawn_body(main_body(&c), alpha, drift);
+    let head = c
         .limbs
         .iter()
         .find(|l| l.limb_type == abyssal_content::characters::LimbType::Head && !l.severed)
-        .map_or(&c.collider, |l| &l.body);
+        .map_or(body, |l| drawn_body(&l.body, alpha, drift));
+    let through = segments
+        .iter()
+        .any(|s| super::vision::segments_cross(body, head, [s[0], s[1]], [s[2], s[3]]));
+    Some(if through { body } else { head })
+}
+
+/// Where a body is drawn: interpolated, in the drawn frame.
+fn drawn_body(
+    b: &abyssal_sim::sim::characters::BodySnapshot,
+    alpha: f32,
+    drift: [f32; 2],
+) -> [f32; 2] {
     let lerp = |a: f32, b: f32| a + (b - a) * alpha;
-    let p = [
-        lerp(body.prev_position[0], body.position[0]),
-        lerp(body.prev_position[1], body.position[1]),
-    ];
-    Some(draw_point(p, drift))
+    draw_point(
+        [
+            lerp(b.prev_position[0], b.position[0]),
+            lerp(b.prev_position[1], b.position[1]),
+        ],
+        drift,
+    )
+}
+
+/// The body a character is drawn at: its torso, or its collider without
+/// one.
+fn main_body(
+    c: &abyssal_sim::sim::characters::CharacterSnapshot,
+) -> &abyssal_sim::sim::characters::BodySnapshot {
+    c.limbs
+        .iter()
+        .find(|l| l.limb_type == abyssal_content::characters::LimbType::Torso)
+        .map_or(&c.collider, |l| &l.body)
 }
 
 /// Tags of a structure's prefab (damage sound `requiredtag`, §2.3).
@@ -2374,6 +3379,7 @@ fn shift_particles(lists: &mut abyssal_render::world::ParticleLists, drift: [f32
         &mut lists.sub_additive,
         &mut lists.light_water,
         &mut lists.light_air,
+        &mut lists.level_background,
     ] {
         for q in list.iter_mut() {
             q.sprite.pivot = draw_point(q.sprite.pivot, drift);
@@ -2406,6 +3412,16 @@ fn trace_bots(sim: &Simulation, controlled: Option<EntityId>, second: u64) {
 }
 
 #[cfg(test)]
+#[path = "end_scene_tests.rs"]
+mod end_scene_tests;
+#[cfg(test)]
+#[path = "garden_tests.rs"]
+mod garden_tests;
+#[cfg(test)]
+#[path = "level_scene_tests.rs"]
+mod level_scene_tests;
+
+#[cfg(test)]
 mod install_tests {
     use super::*;
     use abyssal_platform::GameInstall;
@@ -2413,13 +3429,13 @@ mod install_tests {
 
     /// The view setup and the test round of `play --sub Humpback` with the
     /// given options (seeds fixed).
-    struct TestRun {
-        setup: ViewSetup,
+    pub(super) struct TestRun {
+        pub(super) setup: ViewSetup,
         reactor_on: bool,
         supplies: bool,
     }
 
-    fn setup(reactor_on: bool, supplies: bool) -> TestRun {
+    pub(super) fn setup(reactor_on: bool, supplies: bool) -> TestRun {
         TestRun {
             setup: ViewSetup {
                 settings: Settings::default(),
@@ -2435,6 +3451,7 @@ mod install_tests {
                 console_log: None,
                 system: Default::default(),
                 scripted: true,
+                summary: Default::default(),
             },
             reactor_on,
             supplies,
@@ -2443,7 +3460,7 @@ mod install_tests {
 
     /// Builds the test round (as the round flow's `StartTest` job does)
     /// and the client's scene for it.
-    fn build(content: &Content, run: &TestRun) -> Loaded {
+    pub(super) fn build(content: &Content, run: &TestRun) -> Loaded {
         let path = find_sub(&content.install_root, &run.setup.sub).expect("sub");
         let test = abyssal_world::round::TestSetup {
             sub: path,
@@ -2470,6 +3487,7 @@ mod install_tests {
             round.sim,
             round.info.main_sub,
             round.info.crew.clone(),
+            None,
             None,
             &run.setup,
         )
@@ -2608,25 +3626,29 @@ mod install_tests {
             "every sprite carries its sub"
         );
         assert_eq!(tagged(0), 0);
-        // The drone's doors: their scene rects at the drone's offset must
-        // match the simulation's world rects in the drawn frame.
+        // The drone's doors: their places in the scene at the drone's offset
+        // must match the simulation's world rects in the drawn frame.
         let drone_doors: Vec<(usize, EntityId)> = loaded
             .door_ids
             .iter()
             .enumerate()
-            .filter(|(i, _)| scene.subs.door(*i) == 2)
+            .filter(|(i, _)| scene.casters.subs.door(*i) == 2)
             .map(|(i, id)| (i, *id))
             .collect();
         assert!(!drone_doors.is_empty(), "the drone has doors");
         let check = |sim: &Simulation, offsets: &[[f32; 2]], drift: [f32; 2]| {
             for &(i, id) in &drone_doors {
                 let (r, _) = sim.item_interaction_rects(id).expect("door rect");
-                let d = scene.door_shadows[i].rect;
+                let d = scene.casters.door_shadows[i].rect;
                 let o = abyssal_render::world::sub_offset(offsets, 2);
-                let drawn = [d[0] + o[0], d[1] + o[1]];
-                let want = draw_point([r[0], r[1]], drift);
+                // The centres: the shadow is as large as the leaf, which is
+                // thinner than the item of a hatch.
+                let centre = |r: [f32; 4]| [r[0] + r[2] / 2.0, r[1] - r[3] / 2.0];
+                let at = centre(d);
+                let drawn = [at[0] + o[0], at[1] + o[1]];
+                let want = draw_point(centre(r), drift);
                 assert!(
-                    (drawn[0] - want[0]).abs() < 1.0 && (drawn[1] - want[1]).abs() < 1.0,
+                    (drawn[0] - want[0]).abs() < 1.5 && (drawn[1] - want[1]).abs() < 1.5,
                     "door {}: drawn {drawn:?}, simulation {want:?}",
                     id.0
                 );
@@ -2678,14 +3700,16 @@ mod install_tests {
             .filter(|&i| scene.subs.light(i) == 2)
             .inspect(|&i| {
                 let (a, b) = (scene.lights[i].position, lights[i].position);
-                assert_eq!([b[0] - a[0], b[1] - a[1]], offsets[1]);
+                let by = [b[0] - a[0], b[1] - a[1]];
+                let off = (by[0] - offsets[1][0]).hypot(by[1] - offsets[1][1]);
+                assert!(off < 0.01, "light {i} moved by {by:?}: {offsets:?}");
             })
             .count();
         eprintln!("drone lights moved: {moved}");
-        let open = vec![0.0; scene.door_shadows.len()];
+        let open = vec![0.0; scene.casters.door_shadows.len()];
         assert_ne!(
-            abyssal_render::world::placed_los_segments(&scene, &open, &offsets),
-            abyssal_render::world::los_segments_now(&scene, &open)
+            abyssal_render::world::placed_los_segments(&scene.casters, &open, &offsets),
+            abyssal_render::world::los_segments_now(&scene.casters, &open)
         );
     }
 

@@ -43,15 +43,33 @@ round-start-failed =
 
     저장 파일은 변경되지 않았습니다.
 
-# Notices of outpost NPC services whose window does not exist yet
+# Notice of an outpost NPC whose window does not exist yet (mods only)
 # (npc-interactions.md §4.2).
 # review
-npc-service-crew = 승무원 고용은 Abyssal에 아직 구현되지 않았습니다.
-# review
-npc-service-upgrade = 잠수함 업그레이드는 Abyssal에 아직 구현되지 않았습니다.
-# review
-npc-service-submarines = 잠수함 구매 및 교체는 Abyssal에 아직 구현되지 않았습니다.
-# review
-npc-service-clinic = 의료 클리닉은 Abyssal에 아직 구현되지 않았습니다.
-# review
 npc-service-map = 캠페인 지도는 Abyssal에 아직 구현되지 않았습니다.
+
+# Read-outs on the campaign map. The original shows these English words in every language: do not translate.
+map-flux = JOVIAN FLUX
+map-latitude = LAT
+map-longitude = LON
+
+# review
+gfx-anti-aliasing = 안티앨리어싱
+# review
+gfx-anti-aliasing-tooltip = 벽, 회전한 물체, 그림자의 계단 현상을 부드럽게 합니다. 글자와 인터페이스는 선명하게 유지됩니다. 원작 게임에는 없는 기능입니다.
+# review
+gfx-anti-aliasing-off = 끔
+# review
+gfx-anti-aliasing-fxaa = FXAA (빠름)
+# review
+gfx-anti-aliasing-smaa = SMAA (더 좋음)
+# review
+gfx-world-resolution = 월드 해상도
+# review
+gfx-world-resolution-tooltip = 월드를 창보다 크게 그린 뒤 축소합니다. 가장 깨끗한 화면이지만 그래픽 카드 부담이 최대 네 배입니다. 원작 게임에는 없는 기능입니다.
+# review
+gfx-world-resolution-window = 창과 같음
+# review
+gfx-mipmaps = 밉맵
+# review
+gfx-mipmaps-tooltip = 카메라가 멀 때 작은 부분이 깜박이는 현상을 줄입니다. 그래픽 메모리를 3분의 1 더 사용합니다. 원작 게임에는 없는 기능입니다.

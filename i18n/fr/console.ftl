@@ -215,3 +215,41 @@ console-ballastflora-unknown = Il n’existe pas de flore de ballast « { $name 
 console-ballastflora-growthwarp = Croissance accélérée de la flore de ballast : les { $amount } prochaines branches poussent à des ticks consécutifs.
 # review
 console-ballastflora-usage = Utilisation : ballastflora infect [identifiant] | ballastflora growthwarp [nombre]
+
+# Talents and experience (docs/specs/talents/06-ui.md §7).
+# review
+console-talent-unknown = Talent « { $name } » introuvable.
+# review
+console-talent-given = { $name } a maintenant le talent « { $talent } ».
+# review
+console-talent-job-unknown = Métier « { $name } » introuvable.
+# review
+console-talent-no-tree = Le métier « { $name } » n'a pas de talents.
+# review
+console-experience-missing = Indiquez une quantité d'expérience.
+# review
+console-experience-no-info = Ce personnage ne peut pas gagner d'expérience.
+# review
+console-experience-bad = « { $value } » n'est pas un nombre entier.
+# review
+console-experience-given = { $name } : { $amount } d'expérience ajoutée
+# review
+console-garden-number = Indiquez un nombre.
+# review
+console-garden-delay = Les plantes tentent de pousser toutes les { $value } s.
+# review
+console-garden-speed = Les plantes poussent { $value } fois plus vite.
+# review
+console-garden-health = Santé de { $count } plantes réglée à { $value } %.
+# review
+console-tainted-no-gene = Aucun matériel génétique sous le curseur.
+# review
+console-tainted-on = Le matériel génétique est maintenant altéré.
+# review
+console-tainted-off = Le matériel génétique est maintenant sain.
+# review
+console-campaign-teleport-on = La téléportation sur la carte de campagne est activée. Double-cliquez sur un lieu pour y aller ; avec Alt, il est chargé aussitôt.
+# review
+console-campaign-teleport-off = La téléportation sur la carte de campagne est désactivée.
+# review
+console-no-campaign = Il n'y a pas de campagne.

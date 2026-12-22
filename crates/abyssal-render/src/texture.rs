@@ -11,7 +11,7 @@ use crate::{GpuContext, RenderError};
 pub struct TextureMemory {
     /// Textures.
     pub count: usize,
-    /// Their bytes in GPU memory (level 0).
+    /// Their bytes in GPU memory.
     pub bytes: u64,
 }
 
@@ -54,6 +54,7 @@ impl Texture {
             (width, height),
             wgpu::TextureFormat::Rgba8Unorm,
             rgba,
+            1,
             label,
         )
     }
@@ -66,7 +67,8 @@ impl Texture {
         } else {
             wgpu::TextureFormat::Rgba8Unorm
         };
-        Self::upload(gpu, texels.size(), format, texels.bytes(), label)
+        let (size, levels) = (texels.size(), texels.levels());
+        Self::upload(gpu, size, format, texels.bytes(), levels, label)
     }
 
     fn upload(
@@ -74,6 +76,7 @@ impl Texture {
         (width, height): (u32, u32),
         format: wgpu::TextureFormat,
         bytes: &[u8],
+        levels: u32,
         label: &str,
     ) -> Self {
         let size = wgpu::Extent3d {
@@ -84,7 +87,7 @@ impl Texture {
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size,
-            mip_level_count: 1,
+            mip_level_count: levels,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
@@ -93,21 +96,33 @@ impl Texture {
         });
         let (block_w, block_h) = format.block_dimensions();
         let block_bytes = format.block_copy_size(None).unwrap_or(4);
-        gpu.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            bytes,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width.div_ceil(block_w) * block_bytes),
-                rows_per_image: Some(height.div_ceil(block_h)),
-            },
-            size,
-        );
+        let mut at = 0;
+        let sizes = crate::mips::sizes(width, height);
+        for (level, &(w, h)) in sizes.iter().take(levels as usize).enumerate() {
+            let (columns, rows) = (w.div_ceil(block_w), h.div_ceil(block_h));
+            let end = at + columns as usize * rows as usize * block_bytes as usize;
+            gpu.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: level as u32,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &bytes[at..end],
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(columns * block_bytes),
+                    rows_per_image: Some(rows),
+                },
+                // Whole blocks, also where the level is smaller.
+                wgpu::Extent3d {
+                    width: columns * block_w,
+                    height: rows * block_h,
+                    depth_or_array_layers: 1,
+                },
+            );
+            at = end;
+        }
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         Self {
             texture,
@@ -140,12 +155,17 @@ impl Texture {
         );
     }
 
-    /// Bytes the texture takes in GPU memory (level 0, no padding).
+    /// Bytes the texture takes in GPU memory (all levels, no padding).
     pub fn gpu_bytes(&self) -> u64 {
         let format = self.texture.format();
         let (bw, bh) = format.block_dimensions();
         let block = u64::from(format.block_copy_size(None).unwrap_or(4));
-        u64::from(self.width.div_ceil(bw)) * u64::from(self.height.div_ceil(bh)) * block
+        let levels = self.texture.mip_level_count() as usize;
+        crate::mips::sizes(self.width, self.height)
+            .into_iter()
+            .take(levels)
+            .map(|(w, h)| u64::from(w.div_ceil(bw)) * u64::from(h.div_ceil(bh)) * block)
+            .sum()
     }
 
     /// Decodes a PNG (or other supported image) and uploads it.

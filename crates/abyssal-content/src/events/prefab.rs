@@ -94,6 +94,8 @@ pub struct ScriptedDef {
     pub actions: Group,
     /// The `OnRoundEndAction` (last one wins).
     pub on_round_end: Option<Arc<ActionDef>>,
+    /// The number of top-level actions before it (`event-actions.md` §8.2).
+    pub before_round_end: usize,
     /// `requireddestinationtypes`.
     pub required_destination_types: Vec<String>,
     /// `requirebeaconstation`.
@@ -277,6 +279,9 @@ fn parse_scripted(el: &Element, issues: &mut Issues) -> ScriptedDef {
         issues.error(format!(
             "scripted event \"{id}\" has no actions; the event will do nothing"
         ));
+    }
+    if let Some(end) = &def.on_round_end {
+        def.before_round_end = def.actions.iter().filter(|a| a.index < end.index).count();
     }
     super::actions::validate_labels(&def, id, issues);
     def

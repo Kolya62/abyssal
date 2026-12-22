@@ -7,6 +7,7 @@
 //!
 //! Rules: `docs/specs/round-flow.md` §12.
 
+use super::path_notice::PathNotice;
 use super::transition::TransitionKind;
 
 /// A crew row's status (round-flow §12 "Crew panel").
@@ -22,7 +23,7 @@ pub enum CrewStatus {
     NewHire,
     /// Dead or absent without a cause: `CauseOfDeathDescription.Unknown`.
     Unknown,
-    /// A cause-of-death text key (dark red).
+    /// The cause of death: a text key or the text itself (dark red).
     Dead(String),
 }
 
@@ -66,6 +67,8 @@ pub struct ReputationRow {
     pub range: (f32, f32),
     /// Menu order.
     pub menu_order: i32,
+    /// The locked path this faction opens.
+    pub notice: Option<PathNotice>,
 }
 
 /// The summary's header (round-flow §12 "Header").
@@ -77,6 +80,24 @@ pub struct Header {
     pub location: String,
     /// `[sub]`.
     pub sub: String,
+}
+
+/// A mission of the summary (`missions.md` §9.4).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SummaryMission {
+    /// The prefab (its icon and colour).
+    pub identifier: String,
+    /// Name, with the package line of mods.
+    pub header: String,
+    /// Difficulty icons.
+    pub difficulty: u32,
+    /// The reputation line's label and value, joined by the language's
+    /// colon rule and shown first.
+    pub reputation: Option<(String, String)>,
+    /// The other texts, in order.
+    pub texts: Vec<String>,
+    /// Completed (`Some(true)`) or failed (`Some(false)`).
+    pub state: Option<bool>,
 }
 
 /// The round summary (round-flow §12).
@@ -94,9 +115,8 @@ pub struct RoundSummary {
     pub reputation: Vec<ReputationRow>,
     /// Whole world steps of the round.
     pub world_steps: i32,
-    /// Mission entries (missions are not modelled yet: empty →
-    /// `nomission`).
-    pub missions: Vec<String>,
+    /// Mission entries (empty → `nomission`).
+    pub missions: Vec<SummaryMission>,
 }
 
 /// The header key for a transition kind (round-flow §12): `game_over`

@@ -8,6 +8,9 @@
 //! Rules: `docs/specs/world-audio.md` §5.4 (volume properties), §6.2
 //! (active components), §6.7 (component specifics).
 
+use bevy_ecs::prelude::{Entity, World};
+
+use super::components::NO_SUB;
 use super::doors::DoorState;
 use super::machines::{EngineState, OxygenGeneratorState, PumpState, ReactorState, VentState};
 use super::power::{PowerNet, Role};
@@ -75,7 +78,7 @@ impl Simulation {
         })
     }
 
-    fn entity_of(&self, id: EntityId) -> Option<bevy_ecs::entity::Entity> {
+    fn entity_of(&self, id: EntityId) -> Option<Entity> {
         self.world.get_resource::<EntityIndex>()?.get(id)
     }
 
@@ -84,7 +87,7 @@ impl Simulation {
         let e = self.entity_of(id)?;
         let r = self.world.get_entity(e).ok()?;
         let condition = r.get::<ItemCondition>()?;
-        let sub = r.get::<SubIndex>()?.0;
+        let sub = r.get::<SubIndex>().map_or(NO_SUB, |s| s.0);
         let physics = self.physics();
         let origin = physics.submarine_world_position(sub).unwrap_or([0.0; 2]);
         let local = match physics.item_transform(id) {
@@ -126,80 +129,102 @@ impl Simulation {
     /// volume properties (`world-audio.md` §5.4). `None` when the component
     /// has no such property here (the sound is then silent). Vanilla names:
     /// `CurrFlow`, `CurrentVolume`, `CurrentBrokenVolume`, `FissionRate`,
-    /// `Charge`, `PowerConsumption`, `SmoothedTotalOxygenFlow`.
+    /// `Charge`, `PowerConsumption`, `RelativeVoltage`,
+    /// `SmoothedTotalOxygenFlow`.
     pub fn component_property(&self, id: EntityId, component: usize, name: &str) -> Option<f32> {
-        let e = self.entity_of(id)?;
-        let r = self.world.get_entity(e).ok()?;
-        let net = self.power();
-        let device = net.device_of(id, component);
-        let active = device.is_some_and(|d| d.is_active());
-        let condition = r.get::<ItemCondition>().map_or(100.0, |c| {
-            if c.max > 0.0 {
-                c.value / c.max * 100.0
-            } else {
+        component_number(&self.world, self.entity_of(id)?, component, name)
+    }
+}
+
+/// [`Simulation::component_property`] of an entity.
+pub(crate) fn component_number(
+    world: &World,
+    e: Entity,
+    component: usize,
+    name: &str,
+) -> Option<f32> {
+    let r = world.get_entity(e).ok()?;
+    let id = r.get::<GameId>()?.0;
+    let net = world.get_resource::<PowerNet>()?;
+    let device = net.device_of(id, component);
+    let active = device.is_some_and(|d| d.is_active());
+    let condition = r.get::<ItemCondition>().map_or(100.0, |c| {
+        if c.max > 0.0 {
+            c.value / c.max * 100.0
+        } else {
+            0.0
+        }
+    });
+    let name = name.to_ascii_lowercase();
+    if let Some(p) = r.get::<PumpState>().filter(|p| p.component == component) {
+        return match name.as_str() {
+            "currflow" => Some(p.curr_flow(active)),
+            // pumps-vents-oxygen.md §3: 0 above 10 %, inactive or
+            // disabled; else (1 − condition % / 10) × 100.
+            "currentbrokenvolume" => Some(if condition > 10.0 || !active || p.disabled {
                 0.0
+            } else {
+                (1.0 - condition / 10.0) * 100.0
+            }),
+            "flowpercentage" => Some(p.flow_percentage),
+            _ => device_property(net, device, &name),
+        };
+    }
+    if let Some(g) = r
+        .get::<OxygenGeneratorState>()
+        .filter(|g| g.component == component)
+    {
+        return match name.as_str() {
+            "currflow" => Some(g.current_flow),
+            _ => device_property(net, device, &name),
+        };
+    }
+    if let Some(v) = r.get::<VentState>().filter(|v| v.component == component) {
+        return match name.as_str() {
+            "smoothedtotaloxygenflow" => Some(v.smoothed_flow),
+            "oxygenflow" => Some(v.oxygen_flow),
+            _ => device_property(net, device, &name),
+        };
+    }
+    if let Some(s) = r.get::<EngineState>().filter(|s| s.component == component) {
+        return match name.as_str() {
+            // engine-steering.md §4: |f| / 100 × min(voltage, 1), or × 1
+            // without a minimum voltage.
+            "currentvolume" => {
+                let voltage = match device {
+                    Some(d) if d.min_voltage() > 0.0 => net.voltage(d).min(1.0),
+                    _ => 1.0,
+                };
+                Some(s.force().abs() / 100.0 * voltage)
             }
-        });
-        let name = name.to_ascii_lowercase();
-        if let Some(p) = r.get::<PumpState>().filter(|p| p.component == component) {
-            return match name.as_str() {
-                "currflow" => Some(p.curr_flow(active)),
-                // pumps-vents-oxygen.md §3: 0 above 10 %, inactive or
-                // disabled; else (1 − condition % / 10) × 100.
-                "currentbrokenvolume" => Some(if condition > 10.0 || !active || p.disabled {
-                    0.0
-                } else {
-                    (1.0 - condition / 10.0) * 100.0
-                }),
-                "flowpercentage" => Some(p.flow_percentage),
-                _ => device_property(net, device, &name),
-            };
-        }
-        if let Some(g) = r
-            .get::<OxygenGeneratorState>()
-            .filter(|g| g.component == component)
-        {
-            return match name.as_str() {
-                "currflow" => Some(g.current_flow),
-                _ => device_property(net, device, &name),
-            };
-        }
-        if let Some(v) = r.get::<VentState>().filter(|v| v.component == component) {
-            return match name.as_str() {
-                "smoothedtotaloxygenflow" => Some(v.smoothed_flow),
-                "oxygenflow" => Some(v.oxygen_flow),
-                _ => device_property(net, device, &name),
-            };
-        }
-        if let Some(s) = r.get::<EngineState>().filter(|s| s.component == component) {
-            return match name.as_str() {
-                // engine-steering.md §4: |f| / 100 × min(voltage, 1), or × 1
-                // without a minimum voltage.
-                "currentvolume" => {
-                    let voltage = match device {
-                        Some(d) if d.min_voltage() > 0.0 => net.voltage(d).min(1.0),
-                        _ => 1.0,
-                    };
-                    Some(s.force().abs() / 100.0 * voltage)
-                }
-                "currentbrokenvolume" => Some(if condition > 10.0 {
-                    0.0
-                } else {
-                    s.target_force.abs() / 100.0 * (1.0 - condition / 10.0)
-                }),
-                "force" => Some(s.force()),
-                _ => device_property(net, device, &name),
-            };
-        }
-        if let Some(s) = r.get::<ReactorState>().filter(|s| s.component == component) {
-            return match name.as_str() {
-                "fissionrate" => Some(s.fission_rate()),
-                "temperature" => Some(s.temperature()),
-                "turbineoutput" => Some(s.turbine_output()),
-                _ => device_property(net, device, &name),
-            };
-        }
-        device_property(net, device, &name)
+            "currentbrokenvolume" => Some(if condition > 10.0 {
+                0.0
+            } else {
+                s.target_force.abs() / 100.0 * (1.0 - condition / 10.0)
+            }),
+            "force" => Some(s.force()),
+            _ => device_property(net, device, &name),
+        };
+    }
+    if let Some(s) = r.get::<ReactorState>().filter(|s| s.component == component) {
+        return match name.as_str() {
+            "fissionrate" => Some(s.fission_rate()),
+            "temperature" => Some(s.temperature()),
+            "turbineoutput" => Some(s.turbine_output()),
+            _ => device_property(net, device, &name),
+        };
+    }
+    device_property(net, device, &name)
+}
+
+/// The part of its minimum voltage a device has, 0 to 1; 1 without a
+/// minimum (`power.md` §5.2).
+pub(crate) fn relative_voltage(net: &PowerNet, d: &super::power::Device) -> f32 {
+    let min = d.stored_min_voltage();
+    if min <= 0.0 {
+        1.0
+    } else {
+        (net.voltage(d) / min).clamp(0.0, 1.0)
     }
 }
 
@@ -214,6 +239,7 @@ fn device_property(
         "powerconsumption" => Some(d.power_consumption),
         "currpowerconsumption" => Some(d.curr_consumption),
         "voltage" => Some(net.voltage(d)),
+        "relativevoltage" => Some(relative_voltage(net, d)),
         "minvoltage" => Some(d.min_voltage()),
         "charge" => match &d.role {
             Role::Battery(b) => Some(b.charge()),

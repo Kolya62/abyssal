@@ -80,6 +80,8 @@ pub struct FabricatorUi {
     time: f32,
     flash_output: bool,
     viewer: Option<u16>,
+    /// Which recipes nobody can make.
+    locked: Vec<bool>,
     was_running: bool,
 }
 
@@ -143,6 +145,20 @@ fn lowest_category(flags: u32) -> u32 {
         u32::MAX
     } else {
         flags.trailing_zeros()
+    }
+}
+
+/// Nobody can make this recipe: it needs an unlock the crew does not have.
+fn missing(m: &FabricatorModel, recipe: usize) -> bool {
+    m.recipes[recipe].requires_recipe && !m.states.get(recipe).is_some_and(|s| s.unlocked)
+}
+
+/// The tool tip of a recipe's row.
+fn row_tooltip(r: &RecipeView, locked: bool, requires: &str) -> String {
+    if locked {
+        format!("{}\n\n‖color:gui.red‖{requires}‖end‖", r.description)
+    } else {
+        r.description.clone()
     }
 }
 
@@ -466,15 +482,8 @@ impl FabricatorUi {
                     Color::TRANSPARENT,
                 ],
             );
-            let mut tip = r.description.clone();
-            if r.requires_recipe {
-                tip.push_str("\n\n");
-                tip.push_str(&format!(
-                    "‖color:gui.red‖{}‖end‖",
-                    t("fabricatorrequiresrecipe")
-                ));
-            }
-            ui.set_rich_tooltip(f, Some(tip));
+            let requires = t("fabricatorrequiresrecipe");
+            ui.set_rich_tooltip(f, Some(row_tooltip(r, missing(m, k), &requires)));
             let g = ui.group(Some(f), rel(1.0, 1.0), true, Anchor::CenterLeft);
             ui.set_group(g, 0, 0.02, false);
             let icon = ui.custom(Some(g), Layout::abs(row_h, row_h));
@@ -599,6 +608,7 @@ impl FabricatorUi {
             time: 0.0,
             flash_output: false,
             viewer: m.viewer,
+            locked: (0..m.recipes.len()).map(|k| missing(m, k)).collect(),
             was_running: false,
         };
         f.sort(ui, m);
@@ -661,15 +671,14 @@ impl FabricatorUi {
     /// category labels and the "requires recipe" heading are placed.
     fn sort(&mut self, ui: &mut Ui, m: &FabricatorModel) {
         let recipes = &m.recipes;
-        let missing_unlock = |r: &RecipeView| r.requires_recipe;
         let mut rows = self.rows.clone();
         let key = self.sort_by;
         // The runtime's list sort is unstable; a stable sort reproduces one
         // valid result (§8.4, UNVERIFIED tie order §15).
         rows.sort_by(|a, b| {
             let (ra, rb) = (&recipes[a.recipe], &recipes[b.recipe]);
-            missing_unlock(ra)
-                .cmp(&missing_unlock(rb))
+            missing(m, a.recipe)
+                .cmp(&missing(m, b.recipe))
                 .then_with(|| match key {
                     SortBy::Category => lowest_category(ra.categories)
                         .cmp(&lowest_category(rb.categories))
@@ -686,7 +695,7 @@ impl FabricatorUi {
         let mut placed_heading = false;
         for r in &rows {
             let rv = &recipes[r.recipe];
-            if missing_unlock(rv) && !placed_heading {
+            if missing(m, r.recipe) && !placed_heading {
                 order.push(self.requires_heading);
                 placed_heading = true;
             }
@@ -724,7 +733,7 @@ impl FabricatorUi {
             let rv = &m.recipes[r.recipe];
             let state = m.states.get(r.recipe).copied().unwrap_or_default();
             let hidden = (rv.hide_for_non_traitors && !m.traitor)
-                || (rv.requires_recipe && rv.hide_if_no_recipe && !state.unlocked);
+                || (rv.hide_if_no_recipe && missing(m, r.recipe));
             let visible = !hidden
                 && (text.trim().is_empty() || rv.name.to_lowercase().contains(text.trim()))
                 && self.category.is_none_or(|c| rv.categories & (1 << c) != 0)
@@ -754,7 +763,7 @@ impl FabricatorUi {
                     let any_locked = self
                         .rows
                         .iter()
-                        .any(|r| m.recipes[r.recipe].requires_recipe && ui.is_visible(r.frame));
+                        .any(|r| missing(m, r.recipe) && ui.is_visible(r.frame));
                     ui.set_visible(c, any_locked);
                 } else {
                     ui.set_visible(c, show);
@@ -887,7 +896,7 @@ impl FabricatorUi {
             ui.fit_text_height(time);
             self.panel.push(time);
         }
-        if r.requires_recipe {
+        if missing(m, k) {
             let l = ui.text(
                 Some(rg),
                 rel(1.0, 0.0),
@@ -977,6 +986,23 @@ impl FabricatorUi {
                 _ => {}
             }
         }
+        // A talent brought a recipe, or another viewer has one.
+        let locked: Vec<bool> = (0..m.recipes.len()).map(|k| missing(m, k)).collect();
+        if locked != self.locked {
+            for r in &self.rows {
+                let tip = row_tooltip(
+                    &m.recipes[r.recipe],
+                    locked[r.recipe],
+                    &self.texts.requires_recipe,
+                );
+                ui.set_rich_tooltip(r.frame, Some(tip));
+            }
+            self.locked = locked;
+            resort = true;
+            if let Some(k) = self.selected {
+                self.select(ui, m, k);
+            }
+        }
         if self.viewer != m.viewer {
             self.viewer = m.viewer;
             if let Some(k) = self.selected {
@@ -1024,11 +1050,10 @@ impl FabricatorUi {
                 continue;
             }
             let state = m.states.get(r.recipe).copied().unwrap_or_default();
-            let rv = &m.recipes[r.recipe];
             if selected {
                 ui.set_enabled(self.start, running || state.can);
             }
-            let base = if rv.requires_recipe && !state.unlocked {
+            let base = if missing(m, r.recipe) {
                 red
             } else if state.degree >= 0.5 {
                 normal

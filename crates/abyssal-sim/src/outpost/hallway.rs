@@ -380,6 +380,8 @@ impl Builder<'_> {
             }
             match &self.entities[i].kind {
                 EntityKind::Hull(_) => {
+                    let sized = [left, right, top, bottom, i];
+                    let before = sized.map(|h| self.entities[h].rect);
                     if length <= 32 {
                         if horizontal {
                             let m = (left_right + rr.x) / 2;
@@ -404,6 +406,12 @@ impl Builder<'_> {
                         } else {
                             r.y = tr.bottom();
                             r.h = tr.bottom() - br.y;
+                        }
+                    }
+                    for (k, old) in before.into_iter().enumerate() {
+                        // The four neighbours are two hulls.
+                        if !sized[..k].contains(&sized[k]) {
+                            self.keep_air(sized[k], old);
                         }
                     }
                 }
@@ -533,6 +541,20 @@ impl Builder<'_> {
         }
         if !self.entities[b].links.contains(&ia) {
             self.entities[b].links.push(ia);
+        }
+    }
+
+    /// A hull that changes its size keeps its share of oxygen (§12.2 step
+    /// 13); the record stores an amount.
+    fn keep_air(&mut self, hull: usize, old: Rect) {
+        let e = &mut self.entities[hull];
+        let volume = |r: Rect| r.w as f32 * r.h as f32;
+        let (was, now) = (volume(old), volume(e.rect));
+        if let EntityKind::Hull(h) = &mut e.kind
+            && was > 0.0
+            && was != now
+        {
+            h.oxygen = (h.oxygen / was * now).clamp(0.0, now.max(0.0));
         }
     }
 

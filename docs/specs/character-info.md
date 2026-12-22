@@ -93,7 +93,7 @@ what the crew list, saves and the network carry between rounds. A character may 
 | personality trait | prefab reference or none | §5.5 | |
 | team | `None` 0, `Team1` 1, `Team2` 2, `FriendlyNPC` 3 | `None` | set by the spawner (§10) |
 | info id | 16-bit, non-persistent | counter (§5.7) | |
-| experience, additional talent points, unlocked talents, refund points, reset count, saved stat values, missions since death | phase 5 | 0 / empty | hooks §14 |
+| experience, additional talent points, unlocked talents, refund points, reset count, saved stat values, missions since death | `talents/` | 0 / empty | §14 |
 | start items given | bool | false | true after the first spawn (§10.4) |
 | inventory / health / order data | saved XML kept for the next spawn | none | hooks §12 |
 | permanently dead, bot status, renaming enabled, cause of death, new hire, pending spawn | campaign/multiplayer | defaults | hooks |
@@ -420,7 +420,7 @@ Gain sites (data and formulas live in the named specs; listed so the hooks are c
 | Repairing walls | mechanical | × repaired damage | wall repair (welder) spec |
 | `<GiveSkill>` | any | amount (apply if `proportional`, else increase) | `status-effects.md` |
 | Event action `GiveSkillExp` | any | amount (increase) | events (phase 5) |
-| Talent abilities | any | various | phase 5 |
+| Talent abilities | any | various | `talents/04-catalogue.md` |
 
 ### 4.7 Stat values (hook)
 
@@ -802,7 +802,7 @@ The camera then starts at the controlled character. Line of sight is on unless d
 3. Saved inventory data → those items are spawned (save hook); **else if start items were
    not given → give job items (§8)** at the main-sub point, then every ID card in the
    inventory gets `SubmarineSpecificID` = 0.
-4. Talents loaded (phase 5).
+4. Talents loaded (`talents/02-trees-and-unlocking.md` §9.2).
 5. Add spawn point tags (§9.2) for the main-sub point, then for the spawn point (the same
    point in the main sub, so the second call adds nothing new).
 6. Start items given = true. Saved orders applied (hook).
@@ -876,7 +876,7 @@ re-picked when black (`character-rendering.md` §13.3). `startitemsgiven` false;
 missing → no trait (not re-rolled). `missionscompletedsincedeath` 0, `factionId` /
 `minreputation`. Children (case-insensitive): the **first** `job` only; `savedstatvalues`
 (unknown stat type → error and skip; value 0 skipped; empty identifier → error and the
-**rest of the info's loading stops**); `talents` (talent migrations, phase 5);
+**rest of the info's loading stops**); `talents` (talent migrations, `talents/02-trees-and-unlocking.md` §9);
 `inventory`, `health`, `orders` kept as data. `refundpoints` 0, `lastrewarddistribution`
 (≥ 0 → set).
 
@@ -1250,7 +1250,7 @@ healing/hostile-damage/wall-repair gain sites (the systems do not call them yet;
 settings' `GainKind`s exist), held items' stat values, `GainSkillPastMaximum`,
 Wi-Fi team of runtime job items, the "unequip automatically" flag, traitor guidelines,
 the HUD portrait box (`character-hud.md` §5) and skill notifications on screen, rename
-(§9.2), disguises (§6), the per-run job collection order (Abyssal keeps load order).
+(§9.2), the per-run job collection order (Abyssal keeps load order).
 
 Assumptions: spawn type "exactly `Human`" is checked on the written flag names only
 (numeric spawn values are not mapped); tags are sorted for the seed text with a

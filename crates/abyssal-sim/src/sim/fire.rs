@@ -206,6 +206,30 @@ pub struct HullFires {
     pub fake: Vec<FireSource>,
 }
 
+/// Steam events kept for a client that does not take them.
+const STEAM_LIMIT: usize = 256;
+
+/// A fire that water or a tool puts out gives off steam (§14.2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FireSteam {
+    /// Left edge and top of the fire (world px for water, see `by_tool`).
+    pub position: [f32; 2],
+    /// Its width and height before this tick's loss.
+    pub size: [f32; 2],
+    /// The hull it burns in.
+    pub hull: Entity,
+    /// Upper bound of the number of puffs.
+    pub count: f32,
+    /// A tool or an effect puts it out, not water: the puffs come from
+    /// anywhere in the fire. `position` is then in the submarine's frame
+    /// but shown as a world position.
+    // Matches original behaviour: the quirk of §14.2.
+    pub by_tool: bool,
+}
+
+/// Matches original behaviour: at most this many puffs per tick from water.
+const WATER_STEAM: f32 = 10.0;
+
 /// What a [`FireDamageArea`] reaches.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FireReach {
@@ -259,6 +283,8 @@ pub struct Fires {
     pub local_psychosis: f32,
     /// Damage areas published in this tick's hull update.
     pub damage: Vec<FireDamageArea>,
+    /// Steam for the client (§14.2), oldest first.
+    pub steam: Vec<FireSteam>,
     next_id: u64,
 }
 
@@ -268,12 +294,32 @@ impl Default for Fires {
             authority: true,
             local_psychosis: 0.0,
             damage: Vec::new(),
+            steam: Vec::new(),
             next_id: 1,
         }
     }
 }
 
 impl Fires {
+    fn steam(&mut self, s: FireSteam) {
+        if self.steam.len() >= STEAM_LIMIT {
+            self.steam.remove(0);
+        }
+        self.steam.push(s);
+    }
+
+    /// Steam of a fire that a tool or an effect shrinks by `amount` per
+    /// second (§14.2).
+    fn tool_steam(&mut self, f: &FireSource, hull: Entity, amount: f32) {
+        self.steam(FireSteam {
+            position: f.position,
+            size: f.size,
+            hull,
+            count: amount.max(0.0).sqrt(),
+            by_tool: true,
+        });
+    }
+
     fn next_id(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
@@ -488,8 +534,18 @@ fn update_first(
     // Step 4 (§6.1), with the simulated surface of the previous tick.
     if hull.water > 0.0 {
         let a = (hull.surface - f.base()) * dt;
-        if a >= 0.0 && f.extinguish(a, hull) && control.authority {
-            return Phase::Removed;
+        if a >= 0.0 {
+            let origin = site.origin;
+            control.steam(FireSteam {
+                position: [f.position[0] + origin[0], f.position[1] + origin[1]],
+                size: f.size,
+                hull: site.hull,
+                count: (a * 100.0).min(WATER_STEAM),
+                by_tool: false,
+            });
+            if f.extinguish(a, hull) && control.authority {
+                return Phase::Removed;
+            }
         }
     }
     let real = f.fake.is_none();
@@ -999,19 +1055,26 @@ pub fn extinguish_at(
     let amount = amount_per_second * STEP;
     let mut query = world.query::<(&mut HullState, &mut HullFires)>();
     let mut gone: Vec<(Entity, Vec<u64>)> = Vec::new();
+    let mut steaming: Vec<(Entity, FireSource)> = Vec::new();
     for &(e, id) in &hits {
         let Ok((mut hull, mut lists)) = query.get_mut(world, e) else {
             continue;
         };
         let lists = &mut *lists;
         for list in [&mut lists.real, &mut lists.fake] {
-            if let Some(i) = list.iter().position(|f| f.id == id)
-                && list[i].extinguish(amount, &mut hull)
-                && authority
-            {
+            let Some(i) = list.iter().position(|f| f.id == id) else {
+                continue;
+            };
+            steaming.push((e, list[i].clone()));
+            if list[i].extinguish(amount, &mut hull) && authority {
                 let f = list.remove(i);
                 gone.push((e, f.decals.iter().map(|d| d.id).collect()));
             }
+        }
+    }
+    if let Some(mut fires) = world.get_resource_mut::<Fires>() {
+        for (e, f) in &steaming {
+            fires.tool_steam(f, *e, amount_per_second);
         }
     }
     // A removed fire stops the fade-in of its burn decals (`decals.md` §7.3).
@@ -1030,6 +1093,7 @@ pub fn extinguish_fake_fires(world: &mut World, amount_per_second: f32) {
     let hulls = order.hulls.clone();
     let authority = world.get_resource::<Fires>().is_none_or(|c| c.authority);
     let amount = amount_per_second * STEP;
+    let mut steaming: Vec<(Entity, FireSource)> = Vec::new();
     let mut query = world.query::<(&mut HullState, &mut HullFires)>();
     for e in hulls {
         let Ok((mut hull, mut lists)) = query.get_mut(world, e) else {
@@ -1038,9 +1102,15 @@ pub fn extinguish_fake_fires(world: &mut World, amount_per_second: f32) {
         let mut i = lists.fake.len();
         while i > 0 {
             i -= 1;
+            steaming.push((e, lists.fake[i].clone()));
             if lists.fake[i].extinguish(amount, &mut hull) && authority {
                 lists.fake.remove(i);
             }
+        }
+    }
+    if let Some(mut fires) = world.get_resource_mut::<Fires>() {
+        for (e, f) in &steaming {
+            fires.tool_steam(f, *e, amount_per_second);
         }
     }
 }
@@ -1138,6 +1208,7 @@ mod tests {
                 room_name: String::new(),
                 ambient_light: [0; 4],
                 ballast_flora: None,
+                paint: String::new(),
             },
             &r,
             0,
@@ -1340,6 +1411,32 @@ mod tests {
         assert!(f.extinguish(60.0 * STEP, &mut h));
         assert_eq!(h.water, 99.5, "a = min(a, w)");
         assert!(!update_last(&mut f, &mut decals, c.authority));
+    }
+
+    #[test]
+    fn water_gives_off_steam() {
+        // The surface 60 px above the base takes 1 px a tick: ten puffs.
+        let mut h = hull(rect(0, 200, 2000, 200), 0.0);
+        h.set_water(120_000.0);
+        h.surface = 60.0;
+        let mut c = Fires::default();
+        let mut decals = Vec::new();
+        let mut f = fire(800.0, 50.0, 400.0, 50.0);
+        tick(&mut f, &mut h, &mut decals, &mut c);
+        let [s] = c.steam[..] else {
+            panic!("{:?}", c.steam);
+        };
+        assert_eq!((s.count, s.by_tool), (WATER_STEAM, false));
+        assert_eq!(s.size, [400.0, 50.0], "as it was before");
+        // A tool of strength 60: up to its square root.
+        c.steam.clear();
+        c.tool_steam(&f, s.hull, 60.0);
+        assert!(close(c.steam[0].count, 7.746, 1e-3) && c.steam[0].by_tool);
+        // Nobody takes them: the list stays short.
+        for _ in 0..2 * STEAM_LIMIT {
+            c.tool_steam(&f, s.hull, 60.0);
+        }
+        assert_eq!(c.steam.len(), STEAM_LIMIT);
     }
 
     #[test]

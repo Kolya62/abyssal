@@ -430,8 +430,11 @@ pub(crate) fn after_break(
     }
     // Prostheses serving a severed limb are dropped (§5.6).
     super::prosthetics::drop_for_limbs(world, e, newly);
-    // OnSevered of the character (attacker as user, hook).
+    // OnSevered of the limbs, then of the character (attacker as user, hook).
     let _ = attacker;
+    for &limb in newly {
+        crate::sim::effects::limbs::limb_action(world, e, limb, ActionType::OnSevered, 1.0);
+    }
     crate::sim::effects::triggers::character_action(world, e, ActionType::OnSevered, 1.0);
     // Beheading kills (`ragdoll.md` §3.4, cause Unknown).
     if die_from_beheading && types.contains(&LimbType::Head) {

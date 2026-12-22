@@ -50,6 +50,17 @@ pub struct EventWorld {
     pub room_names: HashMap<EntityId, String>,
     /// Structure prefab identifiers by prefab index.
     pub structure_ids: Vec<String>,
+    /// The outpost module tags of hulls, lower-cased, by hull game id
+    /// (`outpost-generation.md`: every hull carries its module's flags).
+    pub module_tags: HashMap<EntityId, Vec<String>>,
+}
+
+/// Whether the hull carries one of the outpost module tags (lower case).
+pub fn hull_in_module(world: &World, hull: Entity, wanted: &[String]) -> bool {
+    let id = world.get::<GameId>(hull).map(|g| g.0);
+    id.zip(world.get_resource::<EventWorld>())
+        .and_then(|(id, w)| w.module_tags.get(&id))
+        .is_some_and(|tags| tags.iter().any(|t| wanted.contains(t)))
 }
 
 /// Outpost NPCs registered by spawning (`events.md` §9.4.2): key = the
@@ -404,10 +415,11 @@ impl Requirements {
         true
     }
 
-    /// The module tag check. Outpost module tags of hulls are not loaded
-    /// yet, so a required module tag never matches.
-    pub fn module_ok(&self, _world: &World, _t: Target) -> bool {
+    /// The module tag check: the entity's hull carries the required tag.
+    pub fn module_ok(&self, world: &World, t: Target) -> bool {
         self.module_tag.is_empty()
+            || hull_of(world, t)
+                .is_some_and(|h| hull_in_module(world, h, &[self.module_tag.to_lowercase()]))
     }
 
     /// The submarine-type check.

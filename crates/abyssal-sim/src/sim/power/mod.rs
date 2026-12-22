@@ -234,6 +234,9 @@ pub struct PowerNet {
     /// update: the zap sound and sparks hook (single player only, §7.3
     /// step 6). Drained by `sim::repair` into its events.
     pub zaps: Vec<EntityId>,
+    /// The event manager's intensity (§7.3 step 6): the calmer the round,
+    /// the more often a box that breaks catches fire.
+    pub intensity: f32,
     /// Content problems found while building.
     pub issues: Vec<String>,
 }
@@ -415,6 +418,15 @@ impl PowerNet {
         self.conns.get(conn.0 as usize).map(|c| c.item)
     }
 
+    /// Any wire is connected to the item.
+    pub fn item_wired(&self, item: EntityId) -> bool {
+        self.item_index(item).is_some_and(|i| {
+            self.conns
+                .iter()
+                .any(|c| c.item == i && !c.wires.is_empty())
+        })
+    }
+
     /// The far ends of `conn`'s wires in wire-set order with their items,
     /// skipping unconnected ends (`signals.md` §6).
     pub fn far_ends(&self, conn: ConnId) -> Vec<(ConnId, usize)> {
@@ -557,6 +569,32 @@ impl PowerNet {
             }
         }
         sum
+    }
+
+    /// The batteries wired directly to a device's power-in, whatever their
+    /// state: device indices in recipient order.
+    pub fn wired_batteries(&mut self, device: usize) -> Vec<usize> {
+        let Some(pin) = self.devices.get(device).and_then(|d| d.power_in) else {
+            return Vec::new();
+        };
+        let recipients = self.recipients(pin).to_vec();
+        let mut out = Vec::new();
+        for r in recipients {
+            let Some(c) = self.conns.get(r.0 as usize) else {
+                continue;
+            };
+            let Some(item) = self.items.get(c.item).filter(|_| c.is_power && c.is_output) else {
+                continue;
+            };
+            for &d in &item.devices {
+                if matches!(self.devices.get(d).map(|d| &d.role), Some(Role::Battery(_)))
+                    && !out.contains(&d)
+                {
+                    out.push(d);
+                }
+            }
+        }
+        out
     }
 
     /// The batteries wired directly to a device's power-in whose item is

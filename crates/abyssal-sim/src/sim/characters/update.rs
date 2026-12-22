@@ -8,9 +8,9 @@
 //! (water, buoyancy, drag, gap flow forces, limb loop), §8.3 (impacts),
 //! §9.4 (body at rest), §12.1 (hull detection), §12.2 (teleport).
 //!
-//! Not done (hooks for later specs): network positions (§5 step 4), the
-//! outside-collision refresh of gaps (step 8), client visuals (steps 10,
-//! 18), level barriers (step 11, no level yet), status effects and attack
+//! The outside barriers of gaps (step 8) are in `crate::sim::gap_barriers`.
+//! Not done (hooks for later specs): network positions (§5 step 4), client
+//! visuals (steps 10, 18), level barriers (step 11, no level yet), status effects and attack
 //! cooldowns of the limb update (§3.3 steps 2 and 5).
 
 use abyssal_content::characters::{CanEnterSubmarine, LimbType};
@@ -64,6 +64,17 @@ pub(crate) struct PassOut {
     pub waves: Vec<(Entity, usize, f32)>,
     /// Events for health and effects.
     pub events: Vec<CharacterEvent>,
+    /// Limbs that crossed a water surface (§7.3 step 3).
+    pub splashes: Vec<Splash>,
+}
+
+/// [`CharacterEvent::Splash`] with the hull's entity.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Splash {
+    pub character: EntityId,
+    pub hull: Entity,
+    pub at: [f32; 2],
+    pub velocity: [f32; 2],
 }
 
 /// Everything one character's update works with.
@@ -121,6 +132,7 @@ pub(crate) fn update(cx: &mut Cx<'_>, ch: &mut Character, rd: &mut Ragdoll) {
         return;
     }
     // 2. Impacts of the last step.
+    ch.jolt = Default::default();
     apply_impacts(cx, ch, rd);
     // 3. Validity.
     if !check_validity(cx, rd) {
@@ -195,6 +207,8 @@ fn apply_impacts(cx: &mut Cx<'_>, ch: &mut Character, rd: &mut Ragdoll) {
             ch.strongest_impact = ch.strongest_impact.max(excess);
             ch.impact_damage_timer = IMPACT_LOCKOUT;
         }
+        // Harmless ones reach the view too (they calm a stronger shake).
+        ch.jolt.impact = Some(ch.strongest_impact);
     }
 }
 
@@ -308,7 +322,7 @@ fn distance_check(cx: &mut Cx<'_>, rd: &mut Ragdoll) {
         }
     }
     if snap {
-        rd.place(cx.solver, cp, true, true);
+        rd.place_gliding(cx.solver, cp, true);
     } else if dist > allowed {
         let dir = normalize(d);
         for l in &rd.limbs {
@@ -323,7 +337,7 @@ fn distance_check(cx: &mut Cx<'_>, rd: &mut Ragdoll) {
         }
         rd.collisions_off = true;
     } else if rd.collisions_off {
-        rd.place(cx.solver, cp, true, false);
+        rd.place_gliding(cx.solver, cp, false);
         rd.collisions_off = false;
         rd.categories = category::NONE;
     }
@@ -411,45 +425,34 @@ pub(crate) fn find_hull(
     rd.hull = new.map(|h| cx.env.hulls[h].entity);
     rd.sub = new_sub;
 }
-
-/// §12.1 step 7 in → out: wait while a room-to-room gap is near or a limb
-/// is near a gap of the old hull.
+/// §12.1 step 7: a character on its way out stays in the submarine's space
+/// while it, or one of its limbs, is still at an open gap.
 fn must_wait(cx: &Cx<'_>, rd: &Ragdoll, sub: usize, old: Option<usize>, p: [f32; 2]) -> bool {
-    for (i, g) in cx.env.gaps.iter().enumerate() {
-        if g.sub != sub || g.open <= 0.0 || !g.room_to_room() || g.in_intact_wall {
-            continue;
+    let near = |i: usize, p: [f32; 2], margin: f32| {
+        let g = &cx.env.gaps[i];
+        if g.open == 0.0 || g.in_intact_wall {
+            return false;
         }
         let r = cx.env.gap_world_rect(i);
         let c = cx.env.gap_world_center(i);
-        let near = if g.horizontal {
-            p[1] > r[3] && p[1] < r[1] && (c[0] - p[0]).abs() < OUTSIDE_GAP_MARGIN
+        if g.horizontal {
+            p[1] > r[3] && p[1] < r[1] && (c[0] - p[0]).abs() < margin
         } else {
-            p[0] > r[0] && p[0] < r[2] && (c[1] - p[1]).abs() < OUTSIDE_GAP_MARGIN
-        };
-        if near {
-            return true;
+            p[0] > r[0] && p[0] < r[2] && (c[1] - p[1]).abs() < margin
         }
+    };
+    if (0..cx.env.gaps.len()).any(|i| cx.env.gaps[i].sub == sub && near(i, p, OUTSIDE_GAP_MARGIN)) {
+        return true;
     }
     let Some(old) = old else {
         return false;
     };
-    for &gi in &cx.env.hulls[old].gaps {
-        let r = cx.env.gap_world_rect(gi);
-        for l in &rd.limbs {
-            if l.severed {
-                continue;
-            }
-            let e = l.extent();
-            let margin = (e[0] + e[1]) * SIM_TO_DISPLAY;
-            let lp = cx.world_px(rd, pose(cx.solver, l.body).position);
-            let dx = (r[0] - lp[0]).max(lp[0] - r[2]).max(0.0);
-            let dy = (r[3] - lp[1]).max(lp[1] - r[1]).max(0.0);
-            if dx.hypot(dy) < margin {
-                return true;
-            }
-        }
-    }
-    false
+    rd.limbs.iter().filter(|l| !l.severed).any(|l| {
+        let e = l.extent();
+        let margin = (e[0] + e[1]) * SIM_TO_DISPLAY;
+        let lp = cx.world_px(rd, pose(cx.solver, l.body).position);
+        cx.env.hulls[old].gaps.iter().any(|&g| near(g, lp, margin))
+    })
 }
 
 /// §12.1 step 5: pushes the collider of a creature that cannot enter out
@@ -507,7 +510,7 @@ fn body_at_rest(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll) {
         .collider()
         .is_some_and(|c| velocity(cx.solver, c.body).length_squared() > 0.01);
     let awake = |l: &super::ragdoll::Limb| !(l.severed && l.fade_timer >= l.fade_time);
-    if rd.in_water || collider_moving || ch.alive {
+    if rd.in_water || collider_moving || ch.alive || rd.dragged {
         rd.rest_timer = 0.0;
         for l in &rd.limbs {
             if awake(l) {
@@ -618,6 +621,7 @@ fn floor_ray(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, ignore_stairs: b
     let in_water = rd.in_water;
     let ignore_platforms = rd.ignore_platforms;
     let in_sub = rd.sub.is_some();
+    let dragged = rd.dragged;
     let mut candidate: Option<(FixtureHandle, f32, Option<EntityId>)> = None;
     let mut closest: Option<f32> = None;
     let mut normal = Vec2::new(0.0, 1.0);
@@ -640,6 +644,7 @@ fn floor_ray(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, ignore_stairs: b
             }
             if let Some(st) = info
                 && closer
+                && !dragged
                 && (bottom >= st.bottom + 0.30 || target_y > 0.5)
             {
                 candidate = Some((fh, fraction, Some(id)));
@@ -684,7 +689,7 @@ fn floor_ray(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, ignore_stairs: b
             c.radius,
             rd.params.collider_height_from_floor_sim(),
         );
-        if stairs.is_some() {
+        if rd.on_ground && stairs.is_some() {
             rd.stairs = stairs;
         }
     }
@@ -694,50 +699,34 @@ fn floor_ray(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, ignore_stairs: b
             rd.floor_normal = Vec2::new(0.0, 1.0);
             match rd.hull.and_then(|h| cx.env.hull(h)) {
                 None => -1000.0,
-                Some(h) => lowered_hull_bottom(cx, rd, h, start) * DISPLAY_TO_SIM,
+                Some(h) => lowered_hull_bottom(cx, h, start) * DISPLAY_TO_SIM,
             }
         }
     }
 }
 
 /// The hull bottom lowered through fully open, door-less vertical gaps
-/// below the character (§6.3), in hidden px.
-fn lowered_hull_bottom(cx: &Cx<'_>, rd: &Ragdoll, hull: usize, at: Vec2) -> f32 {
+/// below the character (§6.3; only gaps of the hull itself), in hidden px.
+fn lowered_hull_bottom(cx: &Cx<'_>, hull: usize, at: Vec2) -> f32 {
     let x = at.x * SIM_TO_DISPLAY;
     let y = at.y * SIM_TO_DISPLAY;
-    let mut current = hull;
     let mut bottom = cx.env.hull_hidden_rect(hull)[3];
-    let mut visited = vec![hull];
-    'walk: loop {
-        for &gi in &cx.env.hulls[current].gaps {
-            let g = &cx.env.gaps[gi];
-            if g.horizontal || !g.room_to_room() || g.open < 1.0 || g.has_door {
-                continue;
-            }
-            let o = cx.env.sub(g.sub).hidden;
-            let left = o[0] + g.rect.x as f32;
-            let right = left + g.rect.w as f32;
-            let centre_y = o[1] + g.rect.y as f32 - g.rect.h as f32 / 2.0;
-            if !(x > left && x < right) || centre_y >= y {
-                continue;
-            }
-            let Some(&lower) = g.links.iter().find(|&&h| h != current) else {
-                continue;
-            };
-            if visited.contains(&lower) {
-                continue;
-            }
-            let lb = cx.env.hull_hidden_rect(lower)[3];
-            if lb < bottom {
-                bottom = lb;
-                visited.push(lower);
-                current = lower;
-                continue 'walk;
-            }
+    for &gi in &cx.env.hulls[hull].gaps {
+        let g = &cx.env.gaps[gi];
+        if g.horizontal || !g.room_to_room() || g.open < 1.0 || g.has_door {
+            continue;
         }
-        break;
+        let o = cx.env.sub(g.sub).hidden;
+        let left = o[0] + g.rect.x as f32;
+        let right = left + g.rect.w as f32;
+        let centre_y = o[1] + g.rect.y as f32 - g.rect.h as f32 / 2.0;
+        if !(x > left && x < right) || centre_y >= y {
+            continue;
+        }
+        if let Some(&lower) = g.links.iter().find(|&&h| h != hull) {
+            bottom = bottom.min(cx.env.hull_hidden_rect(lower)[3]);
+        }
     }
-    let _ = rd;
     bottom
 }
 
@@ -924,6 +913,15 @@ pub(crate) fn flow_response(
     (f, stun)
 }
 
+/// Camera shake of the summed gap force (`camera.md` §11): the force as the
+/// stun sees it, before the character gets used to it.
+// Matches original behaviour: a tenth of the force, at most 5, times the
+// share of the limbs that are in water.
+fn flow_shake(f: Vec2, can_move: bool, resistance: f32, wet_fraction: f32) -> f32 {
+    let k = if can_move { 2.0 } else { 1.0 } * (1.0 - resistance.clamp(0.0, 1.0));
+    (f.length() * k / 10.0).min(5.0) * wet_fraction
+}
+
 /// §7.4 gap flow forces.
 fn flow_forces(cx: &mut Cx<'_>, ch: &mut Character, rd: &mut Ragdoll) {
     let Some(h) = rd.hull.and_then(|h| cx.env.hull(h)) else {
@@ -950,6 +948,9 @@ fn flow_forces(cx: &mut Cx<'_>, ch: &mut Character, rd: &mut Ragdoll) {
         flow_tolerance: rd.flow_tolerance,
         stun_tolerance: rd.stun_tolerance,
     };
+    if rd.in_water {
+        ch.jolt.flow = flow_shake(f, ch.can_move(rd), ch.flow_resistance, wet);
+    }
     let (f, stun) = flow_response(
         f,
         ch.can_move(rd),
@@ -1013,6 +1014,7 @@ fn limb_loop(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll) {
     let multiplier = ch.buoyancy_multiplier();
     let outside_any = ch.hull.is_none();
     let sub_pos = cx.env.sub_position(rd.sub);
+    let categories = rd.categories;
     for i in 0..rd.limbs.len() {
         let body = rd.limbs[i].body;
         let lp = pose(cx.solver, body).position;
@@ -1051,18 +1053,24 @@ fn limb_loop(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll) {
                                 rd.head_in_water = true;
                             }
                         }
-                    }
-                    let v = velocity(cx.solver, body);
-                    let previous = rd.limbs[i].hull;
-                    if v.y.abs() > 5.0 && wet != was && previous == Some(hull.entity) && v.y < 0.0 {
-                        let impulse = v.y * rd.limbs[i].mass;
-                        let column = ((x - r[0]) / WAVE_SPACING).floor();
-                        if column >= 0.0 {
-                            cx.out.waves.push((
-                                hull.entity,
-                                column as usize,
-                                impulse.clamp(-5.0, 5.0),
-                            ));
+                        let v = velocity(cx.solver, body);
+                        let crossed = wet != was && rd.limbs[i].hull == Some(hull.entity);
+                        if crossed && v.y.abs() > 5.0 {
+                            cx.out.splashes.push(Splash {
+                                character: ch.id,
+                                hull: hull.entity,
+                                at: [world[0], surface - y + world[1]],
+                                velocity: [v.x, v.y],
+                            });
+                            let column = ((x - r[0]) / WAVE_SPACING).floor();
+                            if v.y < 0.0 && column >= 0.0 {
+                                let impulse = v.y * rd.limbs[i].mass;
+                                cx.out.waves.push((
+                                    hull.entity,
+                                    column as usize,
+                                    impulse.clamp(-5.0, 5.0),
+                                ));
+                            }
                         }
                     }
                 }
@@ -1087,6 +1095,11 @@ fn limb_loop(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll) {
             } else if outside_any && cx.env.find_hull(world, None).is_some() {
                 limb.fade_timer = limb.fade_time;
             }
+        } else if ch.alive {
+            if let Some(p) = super::blink::params(&rd.params.limbs, i) {
+                super::blink::tick(&mut limb.blink, p, cx.dt);
+            }
+            super::limbs::tick(cx.solver, limb, categories, cx.dt);
         }
     }
 }
@@ -1163,6 +1176,17 @@ mod tests {
 
     fn close(a: f32, b: f32, eps: f32) -> bool {
         (a - b).abs() <= eps
+    }
+
+    #[test]
+    fn currents_shake_the_view() {
+        let f = Vec2::new(12.0, 16.0);
+        // Twice as strong for whoever stands against it.
+        assert!((flow_shake(f, false, 0.0, 1.0) - 2.0).abs() < 1e-6);
+        assert!((flow_shake(f, true, 0.0, 0.5) - 2.0).abs() < 1e-6);
+        assert!((flow_shake(f, true, 0.5, 1.0) - 2.0).abs() < 1e-6);
+        assert_eq!(flow_shake(mul(f, 100.0), true, 0.0, 1.0), 5.0);
+        assert_eq!(flow_shake(f, true, 0.0, 0.0), 0.0);
     }
 
     #[test]

@@ -15,6 +15,7 @@ use abyssal_content::status_effects::{Comparison, LogicOp, item_matches_all};
 use bevy_ecs::prelude::{Entity, World};
 
 use super::characters::Character;
+use super::components::NO_SUB;
 use super::effects::{Target, WorldEnv};
 use super::interaction::{Interactor, ItemInteract};
 use super::inventory::{Inventories, Owner, Placements};
@@ -55,7 +56,8 @@ pub struct ItemDrawState {
     pub id: EntityId,
     /// Prefab index.
     pub prefab: usize,
-    /// Submarine index.
+    /// Submarine index ([`NO_SUB`] outside every submarine: the positions
+    /// are world coordinates).
     pub sub: usize,
     /// Rect in sub-local display units (x left, y top, Y up).
     pub rect: Rect,
@@ -70,7 +72,8 @@ pub struct ItemDrawState {
     pub flipped: [bool; 2],
     /// Instance rotation (radians).
     pub rotation: f32,
-    /// Condition and maximum condition.
+    /// Condition and maximum condition, as they look to the player (a
+    /// psychosis shows devices as broken).
     pub condition: (f32, f32),
     /// Where it is.
     pub place: ItemPlace,
@@ -152,6 +155,9 @@ impl Simulation {
     pub fn turret_view(&self, id: EntityId) -> Option<TurretView> {
         let world = self.world();
         let e = world.resource::<EntityIndex>().get(id)?;
+        if world.get::<super::Disabled>(e).is_some() {
+            return None;
+        }
         let t = world.get::<super::weapons::Weapon>(e)?.turret.as_ref()?;
         Some(TurretView {
             rotation: t.rotation,
@@ -177,13 +183,28 @@ impl Simulation {
 
 fn draw_state(world: &World, e: Entity) -> Option<ItemDrawState> {
     let r = world.get_entity(e).ok()?;
+    if r.contains::<super::Disabled>() {
+        return None;
+    }
+    // Used up and waiting for its removal: hidden.
+    if r.get::<super::weapons::Weapon>()
+        .and_then(|w| w.projectile.as_ref())
+        .is_some_and(|p| p.removal_pending)
+    {
+        return None;
+    }
     let id = r.get::<GameId>()?.0;
     let prefab = r.get::<ItemRef>()?.prefab;
     let rect = r.get::<LocalRect>()?.0;
-    let sub = r.get::<SubIndex>().map_or(0, |s| s.0);
+    let sub = r.get::<SubIndex>().map_or(NO_SUB, |s| s.0);
     let condition = r
         .get::<ItemCondition>()
         .map_or((100.0, 100.0), |c| (c.value, c.max));
+    let condition = if super::psychosis::looks_broken(world, e) {
+        (0.0, condition.1)
+    } else {
+        condition
+    };
     let placement = world
         .get_resource::<Placements>()
         .and_then(|p| p.0.get(&id));

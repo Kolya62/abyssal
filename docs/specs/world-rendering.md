@@ -90,15 +90,21 @@ Related specs: `settings.md` (`losmode`, `lightmapscale`, `visiblelightlimit`,
 
 | Name | Colour | Alpha |
 |---|---|---|
-| NonPremultiplied | src·srcA + dst·(1−srcA) | same factors |
+| NonPremultiplied | src·srcA + dst·(1−srcA) | src + dst·(1−srcA) |
 | AlphaBlend (premultiplied) | src + dst·(1−srcA) | same |
 | Additive | src·srcA + dst | same |
 | Opaque | src | src |
 | Multiplicative (custom) | src·dst + dst·src = **2·src·dst** | src (default factors One/Zero) |
 
+The alpha factors of NonPremultiplied are those of the graphics library bundled with the
+game (One, InverseSourceAlpha; corrected 2026-12-22), not of XNA: a target that is opaque
+stays opaque. A sprite batch started without a blend state uses NonPremultiplied.
+
 Textures loaded from the install are **not** premultiplied, so sprites use
 NonPremultiplied. Float colours are converted to bytes by truncation (`0.1 → 25`).
-`Color.Multiply(f)` scales all four channels and clamps to 0..255.
+`Color.Multiply(f)` scales all four channels and clamps to 0..255. The **multiplication
+operator** of a colour and a number (`colour × f`) scales **only the alpha** and leaves the
+rgb alone; which of the two a rule uses changes the result, so this spec names it.
 
 ### 1.3 Sprite batches and depth
 
@@ -433,7 +439,12 @@ With a global light timer `t` (seconds, wraps at 100000):
 - Blink: if `frac(t·blinkfrequency) > 0.5` the brightness is 0 for this frame.
 - Pulse: brightness × `1 − amount·(sin(2π·frac(t·f)) + 1)/2`.
 - Flicker: brightness × `1 − amount·perlin(u, u/2)` with `u = (t·flickerspeed) mod 255`
-  (Perlin implementation: UNVERIFIED, belongs to a noise spec).
+  where `perlin` is the **cached noise map** `M` (`perlin-noise.md` §3), not the direct
+  noise (settled 2026-12-22). The map repeats at whole numbers, so at speed 1 the flicker has
+  a period of 2 s and changes by about 0.14 per tick on average.
+
+The timer advances with the game screen's fixed updates; it stands still while the game is
+paused.
 
 A light with brightness ≤ 0, colour alpha < 1 or range < 1 contributes nothing
 (except light sprites with an alpha override).
@@ -451,10 +462,16 @@ approximate it.
 
 A shadow-casting light draws a mesh covering the area visible from the light within a
 square of half-size `TextureRange` (+5 when an override texture's origin is within 5 % of
-its edge), centred on the light position shifted by the rotated texture origin offset.
+its edge), centred on the light position shifted by the rotated texture origin offset:
+with the texture origin (u, v) in 0..1 the centre lies `TextureRange · (0.5 − u)` ahead of the
+light along its direction and `TextureRange · (0.5 − v)` across it (Y down in the texture).
+So a cone with origin (0, 0.5) and range R has half-size 1.5 R + 5 and its centre 0.75 R
+ahead.
 
 **Occluders** are convex hulls (§4.7). For each submarine (and the entities without one),
-hulls whose bounding box intersects the light circle are candidates (level walls, extra
+hulls whose bounding box intersects the circle of radius `TextureRange` around the
+**light position** are candidates. For a cone (origin at the texture's edge, `TextureRange`
+= 1.5 R, reach 2 R) walls beyond 1.5 R therefore do not stop the light (level walls, extra
 walls and level objects never create hulls: light passes through them, `level-rendering.md`
 §4.4, applied 2026-12-21); directional lights also drop
 hulls entirely behind them. Only hull edges facing the light are used.
@@ -467,34 +484,41 @@ hulls entirely behind them. Only hull edges facing the light are used.
   are dropped.
 - Candidate points are the edge endpoints, merged when within 6 units on both axes,
   sorted clockwise around the light.
-- For each point, two rays are cast from the light toward it, offset sideways by ±6
-  units and reaching twice the half-size. The nearest edge hit by each ray decides:
-  both rays end on an edge passing within 5 units of the point → the point is a
-  polygon vertex; the rays end on different edges → add the far hit, plus the point
-  itself when nothing clearly nearer blocks it (hit not closer than 0.8 of the squared
-  distance); otherwise both hits; same non-point edge → nothing.
+- For each point, two rays are cast from the light in its direction. Each is twice the
+  half-size long and its **far end** is moved sideways by ±6 units, so the two rays leave the
+  light at an angle of only `6 / (2 · half-size)` to the point's direction and pass the point
+  itself at a fraction of a unit (corrected 2026-12-22; the earlier text could be read as 6
+  units at the point). The nearest edge hit by each ray decides: both rays end on an edge
+  passing within 5 units of the point → the point is a polygon vertex; exactly one of them
+  does and the other ends on another edge → add the **other ray's** hit, plus the point
+  itself unless that hit is clearly nearer (its squared distance below 0.8 of the point's);
+  neither does and the edges differ → both hits; same non-point edge → nothing.
 - Resulting vertices are merged within 6 units and sorted clockwise. Fewer than 3
   vertices → no volume.
 
 **Mesh**: a fan from the light centre to the polygon vertices (vertex colour opaque
 white) plus a soft rim: each polygon vertex gets a second vertex pushed **outward** along
-the mitred normals of its two adjacent polygon edges by 25 units (mitre capped at 100
-units), with fully transparent vertex colour. So light leaks ~25 units into walls and
-fades there.
+the mitred normals of its two adjacent polygon edges by 25 units, with a white vertex
+colour of alpha 0. So light leaks ~25 units into walls and fades there. Two details: a
+normal is scaled so that its **larger component** is 1 (a slanted edge's rim is up to 25·√2
+wide), and a mitre longer than 100 units is scaled so that its larger component is 100. When
+the two offset lines do not meet (parallel edges) the vertex moves along the normal toward the
+next vertex.
 
 **Texture coordinates**: `0.5 + (vertex − light)/(2·range)` with V flipped; for override
 textures the offset is rotated by the light direction, scaled by the source-rect/size
 ratio and shifted by the origin offset; flip effects mirror U or V.
 
 **Shading**: texture × vertex colour × `light.rgb · (light.a/255) · brightness`,
-blended Additive (so the rim fades with the square of its interpolation factor,
-derived).
+blended Additive. The rim's outer vertices keep a white rgb, so only the blend's source
+alpha falls and the rim fades **linearly** (corrected 2026-12-22: the colour operator scales
+the alpha only, §1.2).
 
 **Non-shadow-casting lights** skip the mesh: the texture is drawn as a sprite of
 diameter `2·range` (scale `range / (textureWidth/2)`, centred, or at the override
 texture origin), rotated, colour `light × brightness` on all channels, Additive. Net
 intensity is therefore ∝ brightness² here but ∝ brightness for shadowed volumes
-(derived; reproduce as is).
+(checked in the source 2026-12-22; reproduce as is).
 
 **Light sprites** (glow on the lamp itself): drawn into the light map additively with
 colour `(light.rgb, (alphaOverride ?? a/255)·brightness)`, tiled over the target size
@@ -636,6 +660,8 @@ Hydrothermal Wastes leave a visible (dark red) tint on the exterior.
 - **Doors** create a hull covering the closed part of the door (two hulls when the door
   has a window: the parts above/below or left/right of it); disabled when fully open.
   Their LOS merge distance is 35.
+  The shadow rectangle is the closed part of the **leaf** (`shadowscale` times its size),
+  for a mirrored door measured from the other end. A broken door blocks nothing.
 - **Docking ports** create hulls while docked.
 - Each hull is a rectangle with an orientation (horizontal if wider than tall) and a
   **LOS segment** along its centre line on the long axis.
@@ -979,14 +1005,13 @@ viewer from the controlled character's health, `character-hud.md` §8.5).
   point through the four-tap blur. The composition order inside the combined technique is
   UNVERIFIED (check: a screenshot of the original with blur and aberration together).
   Otherwise the aberration-only pass or a plain copy as before.
-- Aberration: base `(−0.02, −0.01, 0)`, afflictions `(−0.03, −0.015, 0) × strength`,
-  `−radial` on every channel (when the `radialdistortion` setting is on), all only while
-  the chromatic aberration setting is on (reading of "setting on →"; settled 2026-12-21 from
-  `C/Screens/GameScreen.cs`: only the base share is gated, the affliction, radial and level
-  shares apply with the setting off — Abyssal's gating is a difference to fix, applied
-  2026-12-21).
-- `WavePos` is 0 without a level, so the distortion offset is 0.
-- Not yet: positional distortions (no gameplay source yet), the level's aberration share.
+- Aberration: base `(−0.02, −0.01, 0)` while the chromatic aberration setting is on;
+  afflictions and the level's strength (`level-rendering.md` §11.1) `(−0.03, −0.015, 0) ×
+  strength` and `−radial` on every channel (when the `radialdistortion` setting is on)
+  whatever that setting says (2026-12-22).
+- `WavePos` is 0 without a level, so the distortion offset is 0; with one it follows
+  `level-rendering.md` §3.4.
+- Not yet: positional distortions (no gameplay source yet).
 
 ## 8. Other visible passes on a resting submarine
 
@@ -1019,9 +1044,13 @@ Drop shadows are visible on a resting sub.
 ### 8.3 Gap glow (gameplay)
 
 For each open gap leading outside through a wall: `pointlight_rays.png` drawn additively
-into the light map at the gap, scaled to the gap size × `lerp(0.5, 2, perlin)`, rotated by
-`perlin·2π`, colour = ambient with HSV value raised to at least 0.4, × `lerp(0.5, 1,
-perlin)` on all channels.
+into the light map, centred on the gap, whole texture, **uniformly** scaled: a square whose
+side is the longer side of the gap × `lerp(0.5, 2, n₁)`, rotated clockwise by `n₂·2π`. Colour =
+the current ambient light with its HSV value raised to at least 0.4, opaque, × `lerp(0.5, 1,
+n₀)` on the **alpha only**. The noise is the cached map (`perlin-noise.md` §3) at the total
+game time `T` and the gap's own phase `φ` (one unsynced draw in 0..1 when the gap is made):
+`n₀ = M(0.05·T, φ)`, `n₁ = M(0.01·T, φ)`, `n₂ = M(0.001·T, φ)` (settled 2026-12-22). So the glow
+breathes over tens of seconds and hardly turns.
 
 ### 8.4 Hulls themselves
 
@@ -1062,23 +1091,19 @@ changes the image; reproduce).
 
 ## 12. UNVERIFIED items
 
-1. Blend state used for LOS shadow/penumbra drawing (§5.2). Verify: render a test sub
-   with LOS and compare penumbra softness with Abyssal using alpha blending.
-2. Perlin noise function used for flicker, gap glow and shake. Verify from the noise
-   utility source in a separate spec.
-3. Exact on-screen magnitude of the water distortion (§6.3–6.4). Verify with
-   screenshots of a flooded hull at zoom 1 and 2.
-4. Static `WavePos` without a level (§6.5). Verify in test mode: water surface sines
-   must not move.
+1. Settled 2026-12-22: the LOS shadows and penumbrae are drawn with the state left by the
+   last HUD batch, NonPremultiplied, i.e. ordinary alpha blending.
+2. Settled 2026-12-22: flicker and gap glow use the cached noise map (§4.2, §8.3).
+3. Exact on-screen magnitude of the water distortion (§6.3–6.4). The source and the texture give
+   at most ±0.41 % of the screen height in open water at zoom 1 (`waterbump` green 99–159), i.e.
+   4.4 px at 1080 rows, and five times that at a hull's surface line. A screenshot of a flooded
+   hull at zoom 1 and 2 would confirm it.
+4. Settled 2026-12-22: without a level nothing moves `WavePos`.
 5. Which biomes the test mode can pick and whether the background top sprite is visible
    at the test sub's position. Verify by starting test mode several times.
-6. Halo intensity formula (§4.5 step 4) and brightness² for non-shadow lights (§4.4):
-   derived from blend state reasoning. Verify by reading pixel values of the light map
-   via a debug capture, or by screenshot ratios.
-7. Platform differences: the full-screen quad has a half-pixel UV offset on Linux/macOS
-   builds, and the outdoor water UV offset differs (§6.3). Decide which build to match
-   (the user's install is a 1.15.40.0 build; check whether it is the Windows or Linux
-   build).
+6. Settled 2026-12-22 from the source: both use the multiplication that scales all four
+   channels, so the halo and the lights without shadows go with the square.
+7. Settled: the user's install is the Windows build, which is also the build Abyssal follows (Q3).
 8. Wheel delta per notch (assumed 120, as MonoGame reports on Windows). Verify on the
    SDL backend by logging one notch.
 9. Hidden-area brightness in the original's test mode (§5.4, "Expected original test
@@ -1141,15 +1166,8 @@ Install-dependent checks are `#[ignore]` and read `ABYSSAL_GAME_DIR`.
 
 ## 15. Implementation status (Abyssal)
 
-**With a level** (2026-12-21): §3.4 partly — the level walls are drawn into the background
-target after the biome background (`abyssal-render/src/level/`, mesh data from
-`level-generation.md` §19, order and blending Abyssal's choice: `level-generation.md` §33),
-and the light map is cleared to the biome ambient with its HLS lightness scaled by the
-§3.4 depth factor (`abyssal/src/view/level.rs`; the LOS colour still uses the undarkened
-ambient). Not drawn yet: background and mid/front level objects, background particles, the
-level flash, `WavePos` scrolling.
-The differences from the now-written level spec are listed in `level-rendering.md` §20
-(applied 2026-12-21).
+**With a level** (2026-12-22): the level parts of the frame are drawn as in
+`level-rendering.md`; what is done and what is missing is listed there in §20.
 
 Implemented (`crates/abyssal-render/src/world/`, shaders `world.wgsl`, `screen.wgsl`,
 `light.wgsl`, `water.wgsl`, `los.wgsl`; `abyssal play --sub <name>`):
@@ -1195,10 +1213,9 @@ Implemented (`crates/abyssal-render/src/world/`, shaders `world.wgsl`, `screen.w
 - §4.7 LOS segment merging (intersection or nearest point within the stretch limits;
   doors limited to 35 units).
 - §5: LOS texture from wall centre-line segments with penumbra wedges. The view point
-  is the controlled character's head (interpolated draw position; the head-through-a-
-  wall fallback to the collider of §5.2 step 2 is not done), else the debug point
-  (key V). Translucent mode flashes red with the damage overlay timer (§5.4). Vision
-  obstruction (`visioncircle.png`) is not done. Hidden-area content and brightness
+  is the controlled character's head (interpolated draw position; the torso's while the
+  head pokes through a sight segment, §5.2 step 2), else the debug point (key V). Translucent mode flashes red with the damage overlay timer (§5.4). Vision
+  obstruction: see the 2026-12-22 fixes below. Hidden-area content and brightness
   match §5.4 worked example A (measured 2026-12-20, ratios within webp noise).
 - §6.3–6.4: full-view water quad, indoor water body and surface band (zoom > 0.6), air.
 - §8.1 damage shader: walls of the damage pass carry a wall tag; the fragment finds its
@@ -1310,9 +1327,11 @@ is drawn additively into the light map after the character silhouettes (§4.5 st
 `final` after the additive particles in subs (§3.2 step 12), through the per-frame sprite
 buffer of the glows (slot 2).
 
-Not yet: merge propagation when
-hulls move (§4.7, static scenes only), positional
-distortions, `lightmapscale` and `visiblelightlimit`, culling (the whole scene is
+The visible light limit (§4.5 step 1) is `view/light_limit.rs`; whether a light belongs to
+the player's submarine is told by its place inside that submarine's borders.
+
+Not yet: positional
+distortions, culling (the whole scene is
 drawn every frame), screenshot parity with the original.
 
 Measured (RTX 3050 Laptop, 1920×1080, everything on, vsync off): Humpback (2,050
@@ -1361,3 +1380,31 @@ simulated on/off and colour (signals, `Simulation::light`); a beam switched off 
 or by a signal draws nothing; brightness = voltage (0–1) when the light consumes power.
 Nested light components other than turret children (nav terminal, sonar, controller lights)
 are now in the item's light list and drawn by the static scene like top-level lights.
+
+Lighting parity fixes (2026-12-22, `docs/audits/2026-12-22-parity-lighting.md`; where they
+differ from the paragraphs above, these hold):
+
+- **Searchlights were drawn twice.** The items' per-frame lights (`view/items/lights.rs`)
+  repeated every turret light without the barrel's rotation, so a second full-strength cone
+  lay along each turret's own axis. It lit the sea, the hull's underside and the light rim of
+  the shell's background sprite, which showed as white (with aberration: red, green, blue)
+  stretches along the hull. `ItemPrefab::is_turret_light` now decides for the static scene,
+  the per-frame items and the turrets alike. The rim itself is in the texture and is drawn by
+  the original too; at the ambient light alone it is nearly black.
+- §4.4 volumes: the shape of `light_volume.rs` follows the corrected rules (rays 6 units
+  apart at the far end, square around the texture, rim normals per axis, linear fade).
+  Light colours come from a buffer each frame, so `set_color` acts at once.
+- §4.7 casters: `view/casters.rs` builds them from the simulation and replaces them when a
+  wall section breaks or is repaired and when ports dock (`LightFrame::casters`). The tunnel
+  between docked ports is a hull of the frame (`LightFrame::tunnels`): ambient, water, air.
+- §4.5: `lightmapscale` sizes the light, highlight, limb light and sight maps. Limb glow
+  sprites have their map (`character-rendering.md` §7). Silhouettes skip the focused
+  character and include held items in black. Halo and gap glow use the ambient of the moment.
+- §8.3 as corrected: square, alpha only, cached noise.
+- §5.2 obstructed vision: `view/vision.rs`, `Simulation::obstructed_vision`; the sight
+  overlay has a strength (`LosView::alpha`) for §5.5, which still needs the camera
+  transition.
+- §6.3–6.4: the band follows the wave columns and vanishes in full rooms; the scene is
+  sampled with wrapping.
+- Structures' `<light>` children are drawn (`SceneBuilder::structure_lights`).
+- GPU tests: `abyssal-render/tests/lighting_gpu.rs`.

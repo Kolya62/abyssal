@@ -75,6 +75,23 @@ pub struct MiniMapLibrary {
     pub room_names: HashMap<Entity, String>,
 }
 
+impl Simulation {
+    /// The room name (a text key, may be empty) of a hull, docking tunnels
+    /// included.
+    pub fn room_name_key(&self, hull: EntityId) -> Option<&str> {
+        let world = self.world();
+        let names = &world.get_resource::<MiniMapLibrary>()?.room_names;
+        let indexed = world.resource::<EntityIndex>().get(hull);
+        // The id of a tunnel's room is not in the index.
+        let entity = indexed.filter(|e| names.contains_key(e)).or_else(|| {
+            let hulls = &world.resource::<EntityOrder>().hulls;
+            let has_id = |e: Entity| world.get::<GameId>(e).is_some_and(|g| g.0 == hull);
+            hulls.iter().copied().find(|&e| has_id(e))
+        })?;
+        names.get(&entity).map(String::as_str)
+    }
+}
+
 fn bool_attr(el: &abyssal_xml::Element, name: &str) -> Option<bool> {
     el.attributes
         .iter()

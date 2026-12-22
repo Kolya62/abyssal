@@ -764,6 +764,13 @@ Consequences:
   placement must take the hand decision first (or pass it along); deciding afterwards always
   gives the right hand.
 
+**Draw depth [client].** Detaching happens on every drop of an attachable holdable, not only
+when it comes off a wall, and at load for one that lies about (§8.5, §8.6). So every attachable
+item that is not attached is drawn at `spritedepthwhendropped` (default 0.55) instead of its own
+sprite depth, plus the tie-break of `map-entity-prefabs.md`; attached ones and items that cannot
+be attached keep their sprite depth. The placement preview uses the sprite depth. Vanilla: 110
+holdables set the attribute.
+
 Example (two-handed SMG dropped, facing right; limb positions illustrative, near the
 §14.8 (2) pose): left hand limb (0.548, 1.395), left arm limb (0.430, 1.420) → offset
 ((0.548 − 0.430)/2, (1.395 − 1.420)/2.5) = (0.059, −0.010) → the item appears at (0.607,
@@ -1203,8 +1210,13 @@ with the data in `crates/abyssal-content/src/prefabs/weapons.rs` (`HoldableDef`,
   (`view/audio/mod.rs`, from the tick's `InteractionEvent::Used`).
 - §12: `hold::saved_attributes` gives the saved attributes (no save writer exists yet).
 
-Hooks / not yet: the pusher body (§6.5), aim wobble (0; needs hand damage and the
-`AimWobble` stat), the rope cases (§5.2 step 4, §5.3), remote cursor smoothing (§6.8, no
+The aim wobble (§6.6) is `place::wobble`, from the hands' damage and the `AimWobble` stat of what is
+worn on them (once per sprite on the limb), with the game time (2026-12-22).
+
+The pusher (§6.5): `weapons/hold/pusher.rs` (2026-12-22; a body of its own per held shield, taken away while its
+holder is out of action).
+
+Hooks / not yet: the rope cases (§5.2 step 4, §5.3), remote cursor smoothing (§6.8, no
 network), secondary use (§7.2 depth editing and flipping), attach-as prefabs, structures with
 `allowattachitems`, level cells, outpost modules, other teams, `limitedattachable` (refused:
 no `MaxAttachableCount` stat), the attached-state message/required-item swap (§8.3, §8.5),
@@ -1276,5 +1288,8 @@ Measured on the real vanilla ragdoll (2026-12-21, `hold_poses_install`): every i
 as predicted (flashlight idle and pipe = torso angle τ ≈ ∓0.05 rad, revolver and SMG aimed
 level = 0, both facings); item centres: flashlight idle 2 px, SMG 4 px, revolver **9 px
 below** the §14.8 (1) prediction (the hand does not reach the stretched IK target against
-gravity). The revolver offset is the remaining candidate for "held crooked"; compare with the
-original's screenshot (§14.8 (1)) before changing the hand IK (`animation.md` §7.2).
+gravity). Checked against the reference 2026-12-22: arm angles, stiffnesses (100, 100 and 10 ×
+strength × mass) and the rotation torque are the same there. That torque is proportional to the
+error, so a stretched arm hangs until torque and weight balance; the prediction of §14.8 (1) leaves
+the weight out and is about 9 px too high for a one-handed, stretched pose. Nothing to change in
+the hand IK. UNVERIFIED only as a picture: the original's screenshot of §14.8 (1).

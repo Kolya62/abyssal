@@ -7,7 +7,7 @@
 //! Rules: `docs/specs/level-ruins-wrecks.md` §2.1, §2.3–§2.5;
 //! `docs/specs/outpost-generation.md` §3.4 (the ruin generator itself is
 //! `abyssal_sim::outpost`); `docs/specs/submarine-format.md` §7.2 (the
-//! horizontal flip, geometry only here).
+//! horizontal flip, on the records).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use abyssal_content::outposts::params::{LocationType, OutpostGenerationParams};
 use abyssal_sim::outpost::dock::own_borders;
 use abyssal_sim::outpost::{self, OutpostRequest};
 use abyssal_sim::sim::docking::placement::port_def;
-use abyssal_sim::{EntityId, EntityKind, Submarine};
+use abyssal_sim::{EntityId, EntityKind, Submarine, flip_x};
 
 use super::graph::CellType;
 use super::math::{IPoint, Rect, Vec2, rect_intersection_world};
@@ -55,22 +55,10 @@ pub fn kept_ruin_params(
     candidates
 }
 
-/// Geometry-only horizontal flip of a submarine record about its local
-/// x = 0 (`submarine-format.md` §7.2 "mirror" rule for every entity; the
-/// component flips and body rebuild are not modelled on the records).
-pub fn flip_x_geometry(sub: &mut Submarine) {
-    let sx = sub.position[0];
-    for e in &mut sub.entities {
-        let cx = e.rect.x as f32 + e.rect.w as f32 / 2.0;
-        let rel = (sx + cx) - sx;
-        e.rect.x += (-2.0 * rel) as i32;
-    }
-}
-
 /// Gap → linked hull ids of one submarine (`hull-water.md` §4.3 probe
 /// points; first hull in list order containing the point, edges
 /// included).
-fn gap_hulls(sub: &Submarine) -> HashMap<EntityId, Vec<EntityId>> {
+pub(super) fn gap_hulls(sub: &Submarine) -> HashMap<EntityId, Vec<EntityId>> {
     let hulls: Vec<&abyssal_sim::MapEntity> = sub
         .entities
         .iter()
@@ -222,7 +210,7 @@ impl Late<'_, '_, '_, '_> {
         let body_slot = self.g.level.bodies.len();
         self.g.level.submarine_body_slots.push((s, body_slot));
         if self.g.level.mirrored {
-            flip_x_geometry(&mut self.world.submarines[s]);
+            flip_x(&mut self.world.submarines[s], self.content.prefabs);
         }
         let borders = own_borders(&self.world.submarines[s], self.content.prefabs);
         let pos = self.world.submarines[s].position;
@@ -268,11 +256,12 @@ impl Late<'_, '_, '_, '_> {
                 position_type: PositionType::Ruin,
                 cave: None,
                 ruin: Some(ruin_index),
+                submarine: None,
                 is_valid: true,
             });
         }
-        // Step 10 (crush depth of the walls) belongs to the simulation's
-        // wall records (`wall-damage.md`); not modelled here.
+        // Step 10: the crush depth of what is docked to the ruin.
+        self.linked_crush_depth(s);
         self.g.level.ruins.push(Ruin {
             slot,
             submarine: Some(s),

@@ -187,6 +187,11 @@ pub struct ControllerDef {
     pub can_be_selected_by_characters: bool,
     /// `SelectingKicksCharacterOut`.
     pub selecting_kicks_character_out: bool,
+    /// `kickoutcharactermsg`: hover text while somebody is inside.
+    pub kick_out_msg: String,
+    /// `putothercharactermsg`: hover text while dragging somebody who can be
+    /// put inside.
+    pub put_other_msg: String,
     /// `SpawnItemOnSelected` (identifier, empty = none).
     pub spawn_item_on_selected: String,
     /// `IsSecondaryItem`.
@@ -329,6 +334,8 @@ pub struct InteractionDef {
     pub grab_when_selected: bool,
     /// `disableitemusagewhenselected`.
     pub disable_item_usage_when_selected: bool,
+    /// `allowdeselectwhenidling` (default true): an idle bot lets go of it.
+    pub allow_deselect_when_idling: bool,
     /// `focusonselected`.
     pub focus_on_selected: bool,
     /// `offsetonselected`.
@@ -343,6 +350,9 @@ pub struct InteractionDef {
     pub components: Vec<ComponentInteraction>,
     /// Content errors (reported, not fatal).
     pub errors: Vec<String>,
+    /// `<SkillRequirementHint>` children: what a bot should know to use the
+    /// item (`ai-objectives.md` §10.11).
+    pub skill_hints: Vec<SkillRequirement>,
 }
 
 impl Default for InteractionDef {
@@ -357,6 +367,7 @@ impl Default for InteractionDef {
             triggers: Vec::new(),
             grab_when_selected: false,
             disable_item_usage_when_selected: false,
+            allow_deselect_when_idling: true,
             focus_on_selected: false,
             offset_on_selected: 0.0,
             is_shootable: false,
@@ -364,6 +375,7 @@ impl Default for InteractionDef {
             require_aim_to_secondary_use: true,
             components: Vec::new(),
             errors: Vec::new(),
+            skill_hints: Vec::new(),
         }
     }
 }
@@ -460,7 +472,12 @@ pub fn parse_requirements(el: &Element, errors: &mut Vec<String>) -> Vec<ItemReq
 }
 
 fn parse_skills(el: &Element) -> Vec<SkillRequirement> {
-    el.children_named("requiredskill")
+    skill_list(el, "requiredskill")
+}
+
+/// Children `name` with a skill `identifier` and `level`.
+fn skill_list(el: &Element, name: &str) -> Vec<SkillRequirement> {
+    el.children_named(name)
         .filter_map(|c| {
             let identifier = c.attr("identifier")?.trim().to_lowercase();
             (!identifier.is_empty()).then(|| SkillRequirement {
@@ -520,6 +537,8 @@ fn parse_controller(el: &Element, errors: &mut Vec<String>) -> ControllerDef {
         allow_putting_in_other_characters: bool_or(el, "allowputtinginothercharacters", false),
         can_be_selected_by_characters: bool_or(el, "canbeselectedbycharacters", true),
         selecting_kicks_character_out: bool_or(el, "selectingkickscharacterout", false),
+        kick_out_msg: str_or(el, "kickoutcharactermsg").to_owned(),
+        put_other_msg: str_or(el, "putothercharactermsg").to_owned(),
         spawn_item_on_selected: str_or(el, "spawnitemonselected").trim().to_owned(),
         is_secondary_item: bool_or(el, "issecondaryitem", false),
         force_user_to_stay_attached: bool_or(el, "forceusertostayattached", false),
@@ -685,6 +704,7 @@ pub fn parse_interaction(
         triggers,
         grab_when_selected: bool_or(el, "grabwhenselected", has_container && !has_body),
         disable_item_usage_when_selected: bool_or(el, "disableitemusagewhenselected", false),
+        allow_deselect_when_idling: bool_or(el, "allowdeselectwhenidling", true),
         focus_on_selected: bool_or(el, "focusonselected", false),
         offset_on_selected: f32_or(el, "offsetonselected", 0.0),
         is_shootable,
@@ -692,6 +712,7 @@ pub fn parse_interaction(
         require_aim_to_secondary_use: bool_or(el, "requireaimtosecondaryuse", true),
         components: comps,
         errors,
+        skill_hints: skill_list(el, "skillrequirementhint"),
     }
 }
 

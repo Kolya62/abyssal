@@ -119,6 +119,15 @@ pub struct ItemDurabilityDef {
     pub added_repair_speed_multiplier: f32,
     /// `cannotrepairfail` (as a repair tool, §7.2 step 3.2).
     pub cannot_repair_fail: bool,
+    /// `ImpactTolerance`: harder blows register (§5.6; 0 = none does).
+    pub impact_tolerance: f32,
+    /// `ImpactDamage`: condition lost per unit of a registered blow.
+    pub impact_damage: f32,
+    /// `ImpactDamageProbability`: the chance that a hard blow registers.
+    pub impact_damage_probability: f32,
+    /// `receivesubmarineimpacts`: blows on the hull reach it although it
+    /// has no moving body.
+    pub receives_submarine_impacts: bool,
 }
 
 impl ItemDurabilityDef {
@@ -150,6 +159,10 @@ impl ItemDurabilityDef {
             on_damaged_threshold: f("ondamagedthreshold", 0.0),
             added_repair_speed_multiplier: f("addedrepairspeedmultiplier", 0.0),
             cannot_repair_fail: b("cannotrepairfail"),
+            impact_tolerance: f("impacttolerance", 0.0).max(0.0),
+            impact_damage: f("impactdamage", 0.0),
+            impact_damage_probability: f("impactdamageprobability", 1.0),
+            receives_submarine_impacts: b("receivesubmarineimpacts"),
         }
     }
 }

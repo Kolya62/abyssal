@@ -21,8 +21,7 @@ const OVERLOAD_COOLDOWN: f32 = 5.0;
 const START_GRACE: f64 = 5.0;
 const EXTRA_LOAD_HOLD: f64 = 1.0;
 const EXTRA_LOAD_DECAY: f32 = 1000.0;
-/// Event intensity without an event manager (§7.3 step 6).
-const DEFAULT_INTENSITY: f32 = 0.5;
+
 const NETWORK_CHARGE_THRESHOLD: f32 = 0.05;
 
 impl PowerNet {
@@ -345,7 +344,7 @@ impl PowerNet {
             };
             if fire_probability > 0.0
                 && range_f32(rng, 0.0, 1.0)
-                    < lerp(fire_probability, fire_probability * 0.1, DEFAULT_INTENSITY)
+                    < lerp(fire_probability, fire_probability * 0.1, self.intensity)
             {
                 let item = &self.items[i];
                 self.fires.push(FireRequest {
@@ -464,7 +463,9 @@ impl PowerNet {
                 }
             }
             Role::Distributor(_, dist) => {
-                if let Some(k) = ratio_index
+                // `power.md` §9: not while it is broken.
+                if !broken
+                    && let Some(k) = ratio_index
                     && let Some(v) = parse_signal_f32(value)
                     && let Some(g) = dist.groups.get_mut(k)
                 {

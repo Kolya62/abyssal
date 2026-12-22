@@ -467,6 +467,35 @@ fn floor_impact_example() {
     assert!(ch.knockback_cooldown > 4.9);
 }
 
+/// §6.7.6 steps 3–5: a diver between the sinking submarine and the floor
+/// slows it down and is crushed; what is hurt comes off the dead body.
+#[test]
+fn a_limb_between_the_submarine_and_the_floor_is_crushed() {
+    let prefabs = prefabs();
+    let chars = characters();
+    let w = world(&prefabs, 3500.0);
+    let mut sim = sim_with(&w, &prefabs, level_at(500.0), &[level_floor()]);
+    let diver = sim
+        .spawn_character(&chars, "Dummy", [100.0, -560.0])
+        .expect("spawns");
+    let mut dead = false;
+    for _ in 0..90 {
+        sim.world_mut()
+            .resource_mut::<Physics>()
+            .0
+            .set_submarine_velocity(0, Vec2::new(0.0, -2.0));
+        sim.tick();
+        if !sim.character_alive(diver) {
+            dead = true;
+            break;
+        }
+    }
+    assert!(dead, "crushed");
+    let v = sim.physics().submarine_velocity(0);
+    assert!(v.y > -1.9, "slowed down: {v:?}");
+    assert_eq!(sim.severed_joints(diver).as_deref(), Some("0"));
+}
+
 /// A sub moving into a level wall at 5 m/s: impact 15, the crew is thrown
 /// toward the wall (+x), sound range lerp(2000, 10 000, 6) = 50 000.
 #[test]

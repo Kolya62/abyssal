@@ -20,9 +20,10 @@ use abyssal_physics::Vec2;
 use crate::physics::category;
 
 use super::anim::{
-    AnimState, Animator, LEFT, RIGHT, clamp_lo_wins, move_limb, pull, rotate, round_to_step,
-    smooth_v, step_event, stop_climbing, torque,
+    AnimState, Animator, LEFT, RIGHT, clamp_lo_wins, limb_any, move_limb, pull, rotate,
+    round_to_step, smooth_v, step_event, stop_climbing, torque,
 };
+use super::math::mul;
 use super::ragdoll::{Ragdoll, apply_capped_force, pose};
 use super::update::Cx;
 use super::{Character, DISPLAY_TO_SIM};
@@ -53,6 +54,25 @@ pub(crate) fn foot_rungs(fy: f32, step: f32, slide: bool) -> (f32, f32) {
     }
 }
 
+/// The limb that serves as `t` on a ladder (§10): with several limbs of one
+/// type, first the one whose secondary type says so, then one of the type
+/// without a secondary use.
+fn climbing_limb(rd: &Ragdoll, t: LimbType) -> Option<usize> {
+    let doubled = rd
+        .limbs
+        .iter()
+        .enumerate()
+        .any(|(i, l)| rd.limbs[..i].iter().any(|o| o.limb_type == l.limb_type));
+    if !doubled {
+        return rd.limb_of_type(t);
+    }
+    let find = |f: &dyn Fn(&super::ragdoll::Limb) -> bool| {
+        rd.limbs.iter().position(|l| !l.severed && f(l))
+    };
+    find(&|l| l.secondary_type == t)
+        .or_else(|| find(&|l| l.limb_type == t && l.secondary_type == LimbType::None))
+}
+
 /// One climbing tick (§10).
 pub(crate) fn climb(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, anim: &mut Animator) {
     if ch.incapacitated {
@@ -67,7 +87,7 @@ pub(crate) fn climb(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, anim: &mu
     rd.on_ground = false;
     rd.ignore_platforms = true;
     // 1.
-    let fast = anim.moving_fast(rd);
+    let fast = !anim.slow_climber && anim.moving_fast(rd);
     let t = if fast {
         AnimationType::Run
     } else {
@@ -106,22 +126,24 @@ pub(crate) fn climb(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, anim: &mu
     let torso_h = rd.torso_height.unwrap_or(0.0);
     let head_h = rd.head_height.unwrap_or(0.0);
     // 6.
-    let both_feet_severed = [LimbType::LeftFoot, LimbType::RightFoot]
+    // Both feet lost (not: never had any): the torso hangs freely.
+    let feet_lost = [LimbType::LeftFoot, LimbType::RightFoot]
         .iter()
-        .all(|&t| rd.limb_of_type(t).is_none());
-    if !both_feet_severed {
-        if let Some(torso) = rd.limb_of_type(LimbType::Torso) {
-            let target = Vec2::new(lx - 0.35 * bm, bottom + torso_h);
-            move_limb(cx.solver, &rd.limbs[torso], target, k, false);
-        }
-        if let Some(head) = rd.limb_of_type(LimbType::Head) {
-            let target = Vec2::new(lx - 0.2 * bm, bottom + head_h);
-            move_limb(cx.solver, &rd.limbs[head], target, k, false);
-        }
-        pull(cx.solver, c.body, Vec2::new(lx - 0.1 * bm, cp.y), k, None);
+        .all(|&t| climbing_limb(rd, t).is_none() && limb_any(rd, t).is_some());
+    let head = climbing_limb(rd, LimbType::Head);
+    if !feet_lost && let Some(torso) = climbing_limb(rd, LimbType::Torso) {
+        let target = Vec2::new(lx - 0.35 * bm, bottom + torso_h);
+        move_limb(cx.solver, &rd.limbs[torso], target, k, false);
     }
-    // 7. Hands (aiming with a pose-controlling item is an item hook).
+    if let Some(head) = head {
+        let target = Vec2::new(lx - 0.2 * bm, bottom + head_h);
+        move_limb(cx.solver, &rd.limbs[head], target, k, false);
+    }
+    pull(cx.solver, c.body, Vec2::new(lx - 0.1 * bm, cp.y), k, None);
+    // 7. Hands: one that aims a pose-controlling item lets go of the rung
+    // while the climber rests.
     let mv = rd.movement;
+    let aims = anim.aims(cx.time);
     let mut hy = bottom + torso_h + 0.1 * mv.y - top;
     if fast {
         hy -= step;
@@ -130,13 +152,17 @@ pub(crate) fn climb(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, anim: &mu
     let (ry, ly) = hand_rungs(hy, step, slide);
     let right_x = lx + if slide { 0.75 * width } else { 0.0 };
     let left_x = lx - width * if slide { 1.0 } else { 0.5 };
-    for (side, target) in [
+    for (n, (side, target)) in [
         (RIGHT, Vec2::new(right_x, ry + top)),
         (LEFT, Vec2::new(left_x, ly + top)),
-    ] {
-        let hand = rd
-            .limb_of_type(side.hand)
-            .or_else(|| rd.limb_of_type(side.arm));
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if aims && anim.hand.controls_pose[n] && mv.y.abs() <= 0.01 {
+            continue;
+        }
+        let hand = climbing_limb(rd, side.hand).or_else(|| climbing_limb(rd, side.arm));
         if let Some(h) = hand {
             move_limb(
                 cx.solver,
@@ -161,25 +187,25 @@ pub(crate) fn climb(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, anim: &mu
         LimbType::RightLeg,
     ]
     .iter()
-    .all(|&t| rd.limb_of_type(t).is_some());
+    .all(|&t| climbing_limb(rd, t).is_some());
     if fy > -height - 0.2 && legs_complete {
         let (lfy, rfy) = foot_rungs(fy, step, slide);
         let left_target = Vec2::new(if slide { fx - 0.5 * width } else { fx }, lfy + top);
         let right_target = Vec2::new(fx, rfy + top);
-        let hip_ref = rd
-            .limb_of_type(LimbType::Waist)
-            .or_else(|| rd.limb_of_type(LimbType::Torso))
+        let hip_ref = climbing_limb(rd, LimbType::Waist)
+            .or_else(|| climbing_limb(rd, LimbType::Torso))
+            .or_else(|| rd.main_limb())
             .map(|i| pose(cx.solver, rd.limbs[i].body).angle);
         for (n, (side, target)) in [(LEFT, left_target), (RIGHT, right_target)]
             .into_iter()
             .enumerate()
         {
-            let (Some(foot), Some(shin)) = (rd.limb_of_type(side.foot), rd.limb_of_type(side.shin))
+            let (Some(foot), Some(shin)) =
+                (climbing_limb(rd, side.foot), climbing_limb(rd, side.shin))
             else {
                 continue;
             };
-            let leg = rd.limb_of_type(side.thigh).unwrap_or(shin);
-            let leg_angle = pose(cx.solver, rd.limbs[leg].body).angle;
+            let leg_angle = pose(cx.solver, rd.limbs[shin].body).angle;
             if hip_ref.is_some_and(|r| (leg_angle - r).abs() > PI) {
                 continue;
             }
@@ -221,17 +247,41 @@ pub(crate) fn climb(cx: &mut Cx<'_>, ch: &Character, rd: &mut Ragdoll, anim: &mu
         }
     }
     let m = super::anim::mass(cx.solver, c.body);
+    // From outside the climber is carried along with the submarine.
+    let carried = ladder
+        .sub
+        .filter(|_| rd.hull.is_none())
+        .map_or(Vec2::ZERO, |s| cx.env.sub(s).velocity);
     apply_capped_force(
         cx.solver,
         c.body,
-        Vec2::new(f.x * 20.0 * m, f.y * 20.0 * m),
+        mul(mul(f, 20.0) + mul(carried, 50.0), m),
         64.0,
     );
-    // 10. Head (humanoids; aiming and item use are hooks).
+    // 10. Head (humanoids).
     if ch.humanoid
-        && let Some(head) = rd.limb_of_type(LimbType::Head)
+        && let Some(head) = head
     {
-        let target = if tm.y < 0.0 { 0.0 } else { FRAC_PI_4 * dir };
+        if aims {
+            super::humanoid::look_at_cursor(cx, ch, rd, params.common.head_torque);
+            return;
+        }
+        let hp = pose(cx.solver, rd.limbs[head].body).position;
+        let used = anim
+            .hand
+            .used
+            .filter(|_| anim.state == AnimState::UsingItemWhileClimbing);
+        let target = if let Some(u) = used {
+            let d = Vec2::new(
+                (u[0] - o[0]) * DISPLAY_TO_SIM - hp.x,
+                (u[1] - o[1]) * DISPLAY_TO_SIM - hp.y,
+            );
+            super::anim::wrap_pi(super::anim::angle_of(mul(d, dir)) - FRAC_PI_4 * dir)
+        } else if tm.y < 0.0 {
+            0.0
+        } else {
+            FRAC_PI_4 * dir
+        };
         rotate(
             cx.solver,
             rd.limbs[head].body,

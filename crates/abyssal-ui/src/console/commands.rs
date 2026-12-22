@@ -163,6 +163,26 @@ pub const COMMANDS: &[CommandDef] = &[
         "ballastflora infect [identifier] / ballastflora growthwarp [amount]: infects a random ballast pump of the main submarine, or makes every ballast flora grow on consecutive ticks for the next [amount] branches.",
         true,
     ),
+    c(
+        &["growthdelay"],
+        "growthdelay [seconds]: how often plants try to grow.",
+        true,
+    ),
+    c(
+        &["growfaster"],
+        "growfaster [multiplier]: how fast plants grow; 1 is normal, 1000 the most.",
+        true,
+    ),
+    c(
+        &["setplanthealthvisible"],
+        "setplanthealthvisible [0-100]: sets the health of every plant in view, in percent.",
+        true,
+    ),
+    c(
+        &["settainted"],
+        "settainted [true/false]: taints or cleans the genetic material under the cursor.",
+        true,
+    ),
     c(&["disablecrewai"], "Turns the crew AI off.", true),
     c(&["enablecrewai"], "Turns the crew AI on.", true),
     c(&["disableenemyai"], "Turns the monster AI off.", true),
@@ -240,6 +260,26 @@ pub const COMMANDS: &[CommandDef] = &[
     c(
         &["setskill"],
         "setskill [skill/all] [level/max] [character]: sets skill levels.",
+        true,
+    ),
+    c(
+        &["givetalent"],
+        "givetalent [talent] [character]: gives a talent.",
+        true,
+    ),
+    c(
+        &["unlocktalents"],
+        "unlocktalents [all/job] [character]: gives every talent of a job.",
+        true,
+    ),
+    c(
+        &["togglecampaignteleport"],
+        "togglecampaignteleport: a double click on the campaign map takes the crew to a location; with Alt held its level is loaded at once.",
+        true,
+    ),
+    c(
+        &["giveexperience"],
+        "giveexperience [amount] [character]: gives experience.",
         true,
     ),
     c(

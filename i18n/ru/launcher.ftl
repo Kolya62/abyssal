@@ -71,7 +71,6 @@ card-language = Язык
 game-supported = Поддерживаемая версия
 content-summary = Пакетов: { $packages }, отклонено: { $refused }
 status-checking = Проверка…
-about-title = Об Abyssal
 gfx-resolution-auto = Автоматически (монитор: { $size })
 lang-auto = Язык системы ({ $name })
 gfx-frame-limit = Ограничение FPS при выключенной вертикальной синхронизации (0 — без ограничения)

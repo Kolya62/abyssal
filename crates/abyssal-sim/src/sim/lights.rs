@@ -13,6 +13,8 @@
 //! component's active flag in the [`PowerNet`]; its colour lives in the
 //! signal part (`signals::logic::LightInputs`).
 
+use abyssal_content::status_effects::conditional::check_conditionals;
+use abyssal_content::status_effects::{Comparison, LogicOp};
 use abyssal_core::random::range_f32;
 use bevy_ecs::prelude::{Component, Entity, World};
 
@@ -31,6 +33,8 @@ const FADE: f32 = 0.1;
 // min(strength × factor × 10, 10) s (§12).
 const EMP_FLICKER_SCALE: f32 = 10.0;
 const EMP_FLICKER_MAX: f32 = 10.0;
+/// The character property holding the obstruction of its vision.
+const VISION: &str = "obstructvisionamount";
 
 /// The per-tick state of one light component.
 #[derive(Debug, Clone, PartialEq)]
@@ -56,6 +60,16 @@ pub struct LightState {
     pub is_static: bool,
     /// A zap blanked the light this tick and should be heard (§13).
     pub zapped: bool,
+    /// Range (saved with the item, §3.1).
+    pub range: f32,
+    /// It casts shadows (saved).
+    pub cast_shadows: bool,
+    /// It lies behind the submarines (saved).
+    pub draw_behind_subs: bool,
+    /// The wearable whose sprite it is nested in, when it follows it.
+    wearable: Option<usize>,
+    /// That wearable was worn at the last update.
+    worn: bool,
 }
 
 /// The light components of an item, in component order.
@@ -77,6 +91,12 @@ pub struct LightView {
     pub brightness: f32,
     /// Current colour (`LightColor`, changed by `set_color`).
     pub color: [u8; 4],
+    /// Range.
+    pub range: f32,
+    /// Casts shadows.
+    pub cast_shadows: bool,
+    /// Behind the submarines.
+    pub draw_behind_subs: bool,
 }
 
 /// Builds the light states of an item after its power and signal parts
@@ -135,7 +155,11 @@ pub(crate) fn build(
             && turret.is_none()
             && !on_active
             && !conditioned.contains(&k);
+        let loaded = item.lights.iter().find(|l| l.light == n);
         lights.0.push(LightState {
+            range: loaded.map_or(def.range, |l| l.range),
+            cast_shadows: loaded.map_or(def.cast_shadows, |l| l.cast_shadows),
+            draw_behind_subs: loaded.map_or(def.draw_behind_subs, |l| l.draw_behind_subs),
             component: k,
             light: n,
             device,
@@ -145,6 +169,10 @@ pub(crate) fn build(
             visible: true,
             is_static,
             zapped: false,
+            wearable: def
+                .parent
+                .filter(|&p| inherits && prefab.wearables.iter().any(|w| w.component == p)),
+            worn: false,
         });
     }
     world.entity_mut(entity).insert(lights);
@@ -223,10 +251,40 @@ fn parent_active(
             .get(parent)
             .map(|c| c.name.to_ascii_lowercase())
     });
-    if name.is_some_and(|n| matches!(n.as_str(), "holdable" | "meleeweapon" | "throwable")) {
-        return Some(false);
+    match name.as_deref() {
+        Some("holdable" | "meleeweapon" | "throwable") => return Some(false),
+        // A wearable is active while it is worn (§6.5).
+        Some("wearable") => return Some(worn(world, e, parent)),
+        _ => {}
     }
     super::misc_items::component_active(world, e, parent)
+}
+
+/// Item `e` is worn with its wearable component `k`.
+fn worn(world: &World, e: Entity, k: usize) -> bool {
+    let Some(id) = world.get::<GameId>(e) else {
+        return false;
+    };
+    world
+        .get_resource::<Inventories>()
+        .zip(super::inventory::EcsFacts::new(world))
+        .is_some_and(|(s, facts)| s.is_worn(&facts, id.0, Some(k)))
+}
+
+/// A light nested in a wearable's sprite follows its parent (§6.5): lit
+/// when the item is put on, off when it is taken off. Returns whether it is
+/// worn; `None` for other lights.
+fn follow_wearable(world: &mut World, e: Entity, index: usize) -> Option<bool> {
+    let state = world.get::<ItemLights>(e)?.0.get(index)?;
+    let (k, parent, before) = (state.component, state.wearable?, state.worn);
+    let now = worn(world, e, parent);
+    if now != before {
+        if let Some(mut l) = world.get_mut::<ItemLights>(e) {
+            l.0[index].worn = now;
+        }
+        set_on(world, e, k, now);
+    }
+    Some(now)
 }
 
 fn device_on(world: &World, e: Entity, index: usize) -> bool {
@@ -370,6 +428,7 @@ pub(crate) fn update(world: &mut World, e: Entity, k: usize) {
     {
         s.zapped = false;
     }
+    let on_body = follow_wearable(world, e, index);
     let Some(d) = world.get::<ItemLights>(e).and_then(|l| l.0[index].device) else {
         return;
     };
@@ -405,7 +464,7 @@ pub(crate) fn update(world: &mut World, e: Entity, k: usize) {
     let (in_container, v, owner) = visibility(world, id);
     let hidden = in_container && !v && owner.is_none();
     // Step 7.
-    let body = body_enabled(world, e, id);
+    let body = on_body.unwrap_or(false) || body_enabled(world, e, id);
     let is_static = world
         .get::<ItemLights>(e)
         .is_some_and(|l| l.0[index].is_static);
@@ -462,14 +521,81 @@ pub(crate) fn emp(world: &mut World, e: Entity, strength_factor: f32) {
     }
 }
 
+/// Obstructed vision fades by 1 per second (`world-rendering.md` §5.2);
+/// suits and afflictions set it again every tick.
+pub(crate) fn recover_vision(bags: Option<bevy_ecs::prelude::ResMut<super::effects::PropBags>>) {
+    let Some(mut bags) = bags else { return };
+    for ((_, name), v) in &mut bags.0 {
+        if name == VISION
+            && let super::effects::Value::Float(a) = v
+        {
+            *a = (*a - STEP).max(0.0);
+        }
+    }
+}
+
 impl super::Simulation {
+    /// How much a character's vision is obstructed, 0-1 (diving suits,
+    /// masks, some afflictions; `world-rendering.md` §5.2).
+    pub fn obstructed_vision(&self, id: EntityId) -> f32 {
+        let world = self.world();
+        let amount = || {
+            let e = world.get_resource::<super::EntityIndex>()?.get(id)?;
+            let bags = world.get_resource::<super::effects::PropBags>()?;
+            let key = (super::effects::Target::Character(e), VISION.to_owned());
+            match bags.0.get(&key)? {
+                super::effects::Value::Float(a) => Some(*a),
+                _ => None,
+            }
+        };
+        amount().unwrap_or(0.0)
+    }
+
+    /// Whether a limb light's conditionals hold (`character-rendering.md`
+    /// §7): checked against limb `limb` of the character, or the character
+    /// itself.
+    pub fn limb_conditionals_hold(
+        &self,
+        character: EntityId,
+        limb: Option<usize>,
+        list: &[Comparison],
+        op: LogicOp,
+    ) -> bool {
+        if list.is_empty() {
+            return true;
+        }
+        let world = self.world();
+        let Some(e) = world
+            .get_resource::<super::EntityIndex>()
+            .and_then(|i| i.get(character))
+        else {
+            return false;
+        };
+        let target = match limb.map(u16::try_from) {
+            Some(Ok(k)) => super::effects::Target::Limb(e, k),
+            _ => super::effects::Target::Character(e),
+        };
+        check_conditionals(&super::effects::WorldEnv { world }, Some(target), list, op)
+    }
+
     /// Every light component of every item with its drawing state, in item
     /// list order (`light-component.md` §8–§9).
     pub fn item_lights(&self) -> Vec<LightView> {
+        self.light_views(&self.world().resource::<super::EntityOrder>().items)
+    }
+
+    /// The lights of some items.
+    pub fn lights_of(&self, items: &[EntityId]) -> Vec<LightView> {
+        let index = self.world().resource::<super::EntityIndex>();
+        let items: Vec<Entity> = items.iter().filter_map(|&i| index.get(i)).collect();
+        self.light_views(&items)
+    }
+
+    fn light_views(&self, items: &[Entity]) -> Vec<LightView> {
         let world = self.world();
         let net = world.resource::<PowerNet>();
         let mut out = Vec::new();
-        for &e in &world.resource::<super::EntityOrder>().items {
+        for &e in items {
             let (Some(id), Some(lights)) = (world.get::<GameId>(e), world.get::<ItemLights>(e))
             else {
                 continue;
@@ -497,6 +623,9 @@ impl super::Simulation {
                     enabled: on && !broken && s.visible,
                     brightness: s.brightness,
                     color,
+                    range: s.range,
+                    cast_shadows: s.cast_shadows,
+                    draw_behind_subs: s.draw_behind_subs,
                 });
             }
         }

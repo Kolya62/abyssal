@@ -120,9 +120,14 @@ pub(crate) fn game_id(world: &World, e: Entity) -> Option<EntityId> {
         .or_else(|| world.get::<Character>(e).map(|c| c.id))
 }
 
-/// An item's position in its submarine's frame (sub-local).
+/// An item's position in its submarine's frame (sub-local): that of its
+/// body while it flies or sticks somewhere, else its place in a container
+/// or its rectangle's centre.
 pub(crate) fn item_local_position(world: &World, e: Entity) -> Option<[f32; 2]> {
     let id = game_id(world, e)?;
+    if let Some((p, _)) = crate::sim::weapons::own_body_pose(world, e) {
+        return Some(p);
+    }
     if let Some(p) = world
         .get_resource::<ContainedPoses>()
         .and_then(|c| c.0.get(&id))
@@ -134,8 +139,10 @@ pub(crate) fn item_local_position(world: &World, e: Entity) -> Option<[f32; 2]> 
 
 /// An item's world position.
 pub(crate) fn item_world_position(world: &World, e: Entity) -> [f32; 2] {
-    let sub = world.get::<SubIndex>(e).map_or(0, |s| s.0);
-    let o = sub_origin(world, sub);
+    // Outside every submarine the rectangle is in world coordinates.
+    let o = world
+        .get::<SubIndex>(e)
+        .map_or([0.0; 2], |s| sub_origin(world, s.0));
     let p = item_local_position(world, e).unwrap_or([0.0; 2]);
     [o[0] + p[0], o[1] + p[1]]
 }

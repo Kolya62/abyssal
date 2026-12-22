@@ -37,7 +37,7 @@ pub const MAX_DECALS_PER_HULL: usize = 10;
 /// Base alpha at or below which a decal is removed (§6.3).
 pub const REMOVE_ALPHA: f32 = 0.001;
 /// Background section size (§4.6).
-const SECTION_SIZE: i32 = 16;
+pub(crate) const SECTION_SIZE: i32 = 16;
 /// Divisor of the cleaning size modifier (§8.1).
 const CLEAN_DIVISOR: f32 = 10_000.0;
 /// The `cleanhulls` cleaning value (§8.2).
@@ -753,6 +753,23 @@ pub fn build(
     }
 }
 
+/// §8.1 for one section: its decals, then its paint. Returns whether a
+/// decal was cleaned.
+pub(crate) fn clean_section(
+    world: &mut World,
+    hull: Entity,
+    prefabs: &DecalPrefabs,
+    section: usize,
+    v: f32,
+) -> bool {
+    if let Some(mut p) = world.get_mut::<super::hull_paint::HullPaint>(hull) {
+        p.clean(section, v);
+    }
+    world
+        .get_mut::<HullDecals>(hull)
+        .is_some_and(|mut d| d.clean_section(prefabs, section, v))
+}
+
 /// Adds the decal systems: requests and timers right after the hull stage
 /// (every hull's fires have run, as in the original's per-hull order where
 /// a hull's decals update after its fires and nothing else touches them),
@@ -987,16 +1004,14 @@ impl Simulation {
             .unwrap_or_default()
     }
 
-    /// Cleans background section `section` of a hull by `v < 0` (§8.1,
-    /// decal part). Returns whether a decal was cleaned.
+    /// Cleans background section `section` of a hull by `v < 0` (§8.1).
+    /// Returns whether a decal was cleaned.
     pub fn clean_hull_section(&mut self, hull: EntityId, section: usize, v: f32) -> bool {
         let prefabs = self.decal_prefabs();
         let Some(e) = self.world().resource::<EntityIndex>().get(hull) else {
             return false;
         };
-        self.world_mut()
-            .get_mut::<HullDecals>(e)
-            .is_some_and(|mut d| d.clean_section(&prefabs, section, v))
+        clean_section(self.world_mut(), e, &prefabs, section, v)
     }
 
     /// `cleanhulls` (§8.2): every section of every hull with −100.
@@ -1008,10 +1023,8 @@ impl Simulation {
                 continue;
             };
             let n = ((rect.w / SECTION_SIZE).max(0) * (rect.h / SECTION_SIZE).max(0)) as usize;
-            if let Some(mut d) = self.world_mut().get_mut::<HullDecals>(e) {
-                for section in 0..n {
-                    d.clean_section(&prefabs, section, CLEAN_ALL_VALUE);
-                }
+            for section in 0..n {
+                clean_section(self.world_mut(), e, &prefabs, section, CLEAN_ALL_VALUE);
             }
         }
     }

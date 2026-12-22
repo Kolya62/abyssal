@@ -161,6 +161,16 @@ pub struct SubInfo {
     pub game_version: String,
     /// The PNG bytes of `previewimage`.
     pub preview_png: Option<Vec<u8>>,
+    /// `SoldByFaction`: only these factions sell it (empty: any).
+    pub sold_by: Vec<String>,
+    /// `MinReputationToBuy` (0).
+    pub min_reputation: f32,
+    /// `ismanuallyoutfitted`.
+    pub manually_outfitted: bool,
+    /// `noitems`: everything was moved out of it.
+    pub no_items: bool,
+    /// `lowfuel`.
+    pub low_fuel: bool,
 }
 
 /// Decodes standard base64 (padding optional, whitespace ignored).
@@ -214,6 +224,11 @@ impl SubInfo {
     pub fn from_root(path: &Path, root: &Element) -> Self {
         let attr = |n: &str| root.attr(n);
         let int = |n: &str, d: i32| attr(n).and_then(|v| values::parse_i32(v).ok()).unwrap_or(d);
+        let flag = |n: &str| {
+            attr(n)
+                .and_then(|v| values::parse_bool(v).ok())
+                .unwrap_or(false)
+        };
         let price = int("price", 1000);
         let tier = attr("tier")
             .and_then(|v| values::parse_i32(v).ok())
@@ -275,6 +290,15 @@ impl SubInfo {
                 .unwrap_or_default(),
             game_version: attr("gameversion").unwrap_or("0.0.0.0").to_owned(),
             preview_png,
+            sold_by: attr("soldbyfaction")
+                .map(|v| values::identifier_list(v).map(str::to_owned).collect())
+                .unwrap_or_default(),
+            min_reputation: attr("minreputationtobuy")
+                .and_then(|v| values::parse_f32(v).ok())
+                .unwrap_or(0.0),
+            manually_outfitted: flag("ismanuallyoutfitted"),
+            no_items: flag("noitems"),
+            low_fuel: flag("lowfuel"),
         }
     }
 

@@ -26,7 +26,9 @@ use super::{
 };
 use crate::EntityId;
 use crate::sim::characters::Character;
-use crate::sim::characters::health::{AfflictionRegistry, AttackAffliction, Healths, with_healths};
+use crate::sim::characters::health::{
+    AfflictionRegistry, AttackAffliction, Blow, Healths, LimbHit, deal, with_healths,
+};
 use crate::sim::components::{GameId, ItemCondition, ItemRef, StructureRef, Unsynced};
 use crate::sim::fire::{self, FireStart};
 use crate::sim::inventory::{Inventories, InventoryDefs, Placements};
@@ -272,7 +274,7 @@ fn matches_rule(world: &World, rule: &RequiredItem, item: Entity) -> bool {
         return false;
     }
     if let Some(c) = world.get::<ItemCondition>(item) {
-        if rule.exclude_broken && c.value <= 0.0 {
+        if rule.exclude_broken && !rule.require_empty && c.value <= 0.0 {
             return false;
         }
         if rule.exclude_full_condition && crate::sim::inventory::nearly_equal(c.value, c.max) {
@@ -315,10 +317,8 @@ fn rule_passes(world: &World, rule: &RequiredItem, entity: Option<Entity>) -> bo
             items.iter().any(|&i| matches_rule(world, rule, i))
         }
         RelatedItemType::Container => {
-            if is_char {
-                return false;
-            }
-            match target::container_item(world, e) {
+            let container = (!is_char).then(|| target::container_item(world, e));
+            match container.flatten() {
                 Some(c) => matches_rule(world, rule, c),
                 None => rule.match_on_empty || rule.require_empty,
             }
@@ -330,19 +330,31 @@ fn rule_passes(world: &World, rule: &RequiredItem, entity: Option<Entity>) -> bo
             let Some(cid) = target::game_id(world, e) else {
                 return false;
             };
-            let items = target::character_items(world, e);
+            let empty_will_do = rule.match_on_empty || rule.require_empty;
+            let picked = rule.kind == RelatedItemType::Picked;
             let store = world.get_resource::<Inventories>();
-            let found = items.iter().any(|&i| {
-                let equipped = rule.kind == RelatedItemType::Picked
-                    || target::game_id(world, i)
+            let mut items = target::character_items(world, e);
+            if picked && rule.target_slot >= 0 {
+                items.retain(|&i| target::slot_in(world, e, i) == Some(rule.target_slot as usize));
+            }
+            if picked && items.is_empty() {
+                return empty_will_do;
+            }
+            let found = items.into_iter().find(|&i| {
+                let worn = || {
+                    target::game_id(world, i)
                         .zip(store)
-                        .is_some_and(|(iid, s)| s.has_equipped(cid, iid, None));
-                equipped && matches_rule(world, rule, i)
+                        .is_some_and(|(iid, s)| s.has_equipped(cid, iid, None))
+                };
+                (picked || worn()) && matches_rule(world, rule, i)
             });
-            found
-                || (rule.kind == RelatedItemType::Equipped
-                    && (rule.match_on_empty || rule.require_empty)
-                    && items.is_empty())
+            match found {
+                Some(i) => {
+                    let used_up = world.get::<ItemCondition>(i).is_none_or(|c| c.value <= 0.0);
+                    !rule.require_empty || used_up
+                }
+                None => !picked && empty_will_do,
+            }
         }
     }
 }
@@ -798,7 +810,14 @@ pub fn apply_effect_list(
     {
         return;
     }
-    if !required_items_pass(world, &def, entity) || !conditions_pass(world, &def, &filtered) {
+    if !required_items_pass(world, &def, entity) {
+        if def.play_sound_on_required_item_failure && !def.sounds.is_empty() {
+            let pos = self::position(world, &def, entity, &filtered, position);
+            hook(world, eff, entity, pos, HookKind::Alarm);
+        }
+        return;
+    }
+    if !conditions_pass(world, &def, &filtered) {
         return;
     }
     if def.has_duration() && !def.stackable {
@@ -973,10 +992,15 @@ fn hook(
     kind: HookKind,
 ) {
     let user = state_user(world, eff.key);
+    let source_limb = world
+        .get_resource::<EffectStates>()
+        .and_then(|s| s.0.get(&eff.key)?.source_limb);
     let h = EffectHook {
         effect: eff.def.clone(),
+        key: eff.key,
         entity,
         user,
+        source_limb,
         position,
         kind,
     };
@@ -984,6 +1008,8 @@ fn hook(
     // Explosions, `<Use>`, `<Remove>` and item spawns are carried out by
     // the weapons module (`attacks-and-explosions.md` §8).
     crate::sim::weapons::effect_hook(world, &h);
+    // The rest belongs to characters, events and the AI.
+    super::actions::carry_out(world, &h);
 }
 
 /// The core apply (§5.3).
@@ -1078,7 +1104,7 @@ pub(crate) fn core_apply(
             if def.sever_limbs {
                 hook(world, eff, entity, pos, HookKind::SeverLimbs(t));
             }
-            if def.hide_limb.is_some() && matches!(t, Target::Limb(..)) {
+            if def.hide_limb.is_some() {
                 hook(world, eff, entity, pos, HookKind::HideLimb(t));
             }
         }
@@ -1151,9 +1177,12 @@ pub(crate) fn core_apply(
             }
             if !def.talent_triggers.is_empty() && ch_like {
                 hook(world, eff, entity, pos, HookKind::TalentTriggers(t));
+                if let Some(c) = t.character().filter(|_| !target::removed(world, t)) {
+                    crate::sim::talents::effect_triggers(world, c, &def.talent_triggers);
+                }
             }
             if !def.trigger_animations.is_empty() && ch_like {
-                hook(world, eff, entity, pos, HookKind::TriggerAnimations(t));
+                trigger_animations(world, &def, t);
             }
             if let Target::Item(e) = t
                 && (!def.add_tags.is_empty() || !def.remove_tags.is_empty())
@@ -1170,6 +1199,10 @@ pub(crate) fn core_apply(
                 || !def.event_targets.is_empty();
             if authority {
                 hook(world, eff, entity, pos, HookKind::AuthorityActions(t));
+            }
+            // Experience, refund points and talents (§11.6).
+            if authority && let Some(c) = t.character().filter(|_| !target::removed(world, t)) {
+                crate::sim::talents::effect_gifts(world, c, &def);
             }
             // `<GiveSkill>` (§11.6, `character-info.md` §4.6).
             if !def.give_skills.is_empty()
@@ -1193,6 +1226,7 @@ pub(crate) fn core_apply(
     // 12. Recipes, events (authority).
     if !def.unlock_recipes.is_empty() {
         hook(world, eff, entity, pos, HookKind::UnlockRecipes);
+        crate::sim::talents::unlock_recipes(world, &def.unlock_recipes);
     }
     if !def.trigger_events.is_empty() {
         let entities: Vec<Target> = targets.iter().copied().filter(|t| t.is_entity()).collect();
@@ -1200,7 +1234,7 @@ pub(crate) fn core_apply(
     }
     // 13. Spawns (authority, with an entity).
     if entity.is_some() {
-        spawn_characters(world, eff, entity, pos);
+        spawn_characters(world, eff, entity, &targets, pos);
         if !spawn_items(world, eff, entity, &targets, pos) {
             // Decision D1: a broken count range aborts the application.
             return;
@@ -1226,7 +1260,13 @@ pub(crate) fn core_apply(
     reset_interval(world, eff, entity);
 }
 
-fn spawn_characters(world: &mut World, eff: &EffectRef, entity: Option<Entity>, pos: [f32; 2]) {
+fn spawn_characters(
+    world: &mut World,
+    eff: &EffectRef,
+    entity: Option<Entity>,
+    targets: &[Target],
+    pos: [f32; 2],
+) {
     let def = &eff.def;
     if def.spawn_characters.is_empty() {
         return;
@@ -1242,11 +1282,18 @@ fn spawn_characters(world: &mut World, eff: &EffectRef, entity: Option<Entity>, 
             eff,
             entity,
             pos,
-            HookKind::SpawnCharacter(i as usize),
+            HookKind::SpawnCharacter {
+                entry: i as usize,
+                targets: targets.to_vec(),
+            },
         );
     } else {
         for i in 0..def.spawn_characters.len() {
-            hook(world, eff, entity, pos, HookKind::SpawnCharacter(i));
+            let kind = HookKind::SpawnCharacter {
+                entry: i,
+                targets: targets.to_vec(),
+            };
+            hook(world, eff, entity, pos, kind);
         }
     }
 }
@@ -1452,16 +1499,7 @@ pub(crate) fn apply_property(
 // ---------------------------------------------------------------------
 
 fn character_stat(world: &World, ch: Entity, stat: &str) -> f32 {
-    let Some(id) = world.get::<Character>(ch).map(|c| c.id) else {
-        return 0.0;
-    };
-    let (Some(h), Some(reg)) = (
-        world.get_resource::<Healths>().and_then(|h| h.0.get(&id)),
-        world.get_resource::<AfflictionRegistry>(),
-    ) else {
-        return 0.0;
-    };
-    h.stat(&reg.0, stat)
+    crate::sim::info::stat_value(world, ch, stat)
 }
 
 /// The multiplier of §7.1 for one template on one target character.
@@ -1508,6 +1546,24 @@ fn multiplier(
             .map_or(1.0, |s| s.attack_multiplier);
         m *= a;
     }
+    // A failed repair hurts more or less by the difficulty (`repair.md`
+    // §7.2); its stun stays.
+    if def.action == ActionType::OnFailure
+        && prefab.is_some_and(|p| !p.is_type("stun"))
+        && let StateKey::Item(item, i) = eff.key
+        && let (Some(r), Some(fx)) = (
+            world.get::<crate::sim::repair::ItemRepair>(item),
+            world.get::<ItemFx>(item),
+        )
+        && fx
+            .effects
+            .components
+            .iter()
+            .enumerate()
+            .any(|(k, c)| r.unit(k).is_some() && c.effects.contains(&i))
+    {
+        m *= crate::sim::difficulty::rules(world).repair_fail;
+    }
     if def.multiply_afflictions_by_max_vitality {
         let id = world.get::<Character>(target_char).map(|c| c.id);
         let max = id
@@ -1526,8 +1582,8 @@ fn multiplier(
     {
         if p.is_buff {
             m *= 1.0 + character_stat(world, u, "buffitemapplyingmultiplier");
-        } else if p.identifier.eq_ignore_ascii_case("organdamage") {
-            // The `poisoned` affliction tag check needs talents (hook).
+        } else if p.identifier.eq_ignore_ascii_case("organdamage") && poisoned(world, target_char) {
+            m *= 1.0 + character_stat(world, u, "poisonmultiplier");
         }
     }
     if t.divide_by_limb_count
@@ -1546,6 +1602,19 @@ fn multiplier(
         }
     }
     m
+}
+
+/// Some active affliction effect is tagged `poisoned`.
+fn poisoned(world: &World, ch: Entity) -> bool {
+    let health = world
+        .get::<Character>(ch)
+        .and_then(|c| world.get_resource::<Healths>()?.0.get(&c.id));
+    let reg = world.get_resource::<AfflictionRegistry>();
+    health.zip(reg).is_some_and(|(h, r)| {
+        h.afflictions()
+            .filter_map(|(a, _)| a.active(r.0.prefabs.get(a.prefab)?))
+            .any(|e| e.tag.eq_ignore_ascii_case("poisoned"))
+    })
 }
 
 fn templates_for(
@@ -1615,6 +1684,36 @@ fn afflictions_immediate(
         .map(|rd| rd.limbs.iter().map(|l| (l.limb_type, l.severed)).collect())
         .unwrap_or_default();
     let onsevered = def.action == ActionType::OnSevered;
+    // The user's talents can change what each limb gets.
+    if crate::sim::talents::change_damage_of(world, user) {
+        for (template, limb_specific) in &templates {
+            for (k, &(lt, severed)) in rd_limbs.iter().enumerate() {
+                let valid = only_limb.is_none_or(|only| only == k)
+                    && (!severed || (only_limb.is_some() && onsevered))
+                    && (def.target_limbs.is_empty() || def.target_limbs.contains(&lt));
+                if !valid {
+                    continue;
+                }
+                let blow = Blow {
+                    limb: k,
+                    templates: std::slice::from_ref(template),
+                    multiplier: 1.0,
+                    attacker: user,
+                    recalc: allow_stacking,
+                    hit: LimbHit::default(),
+                };
+                deal(world, ch, &blow);
+                if !limb_specific {
+                    break;
+                }
+            }
+        }
+        return;
+    }
+    // Damage that is left after resistances, per hit, for limbs that can
+    // come off (`prosthetics.md` §2.2 effect route).
+    let mut cuts: Vec<(usize, f32)> = Vec::new();
+    let cuts_limbs = def.sever_limbs_probability > 0.0;
     with_healths(world, &[ch], |hc, _, _, _, _| {
         for (template, limb_specific) in &templates {
             for (k, &(lt, severed)) in rd_limbs.iter().enumerate() {
@@ -1628,7 +1727,7 @@ fn afflictions_immediate(
                 if !valid {
                     continue;
                 }
-                hc.health.damage_limb(
+                let result = hc.health.damage_limb(
                     hc.reg,
                     hc.rng,
                     hc.body,
@@ -1640,12 +1739,36 @@ fn afflictions_immediate(
                     user,
                     allow_stacking,
                 );
+                if cuts_limbs && result.damage > 0.0 {
+                    let left = hc
+                        .health
+                        .damage_after_resistances(hc.reg, &result, Some(lt));
+                    cuts.push((k, left));
+                }
                 if !limb_specific {
                     break;
                 }
             }
         }
     });
+    let attacker = user.and_then(|u| world.resource::<crate::sim::EntityIndex>().get(u));
+    // Damage of a tick counts as damage of a second.
+    let per = if def.disable_delta_time || dt <= 0.0 {
+        1.0
+    } else {
+        1.0 / dt
+    };
+    for (limb, damage) in cuts.into_iter().filter(|(_, d)| *d > 0.0) {
+        let attempt = crate::sim::characters::sever::Attempt {
+            limb,
+            probability: def.sever_limbs_probability,
+            damage: damage * per,
+            allow_beheading: def.allow_beheading,
+            by_damage: true,
+            attacker,
+        };
+        crate::sim::characters::sever::attempt(world, ch, &attempt);
+    }
 }
 
 /// Afflictions of a duration entry for one tick (§7.3).
@@ -1672,6 +1795,9 @@ pub(crate) fn afflictions_duration(
         Target::Limb(_, k) => Some(k as usize),
         _ => None,
     };
+    let mut found = None;
+    let list: Vec<AttackAffliction> = templates.iter().map(|(t, _)| t.clone()).collect();
+    let talents = crate::sim::talents::change_damage_of(world, entry_user);
     with_healths(world, &[ch], |hc, _, _, _, _| {
         let k = match (limb, point) {
             (Some(k), _) => Some(k),
@@ -1680,12 +1806,25 @@ pub(crate) fn afflictions_duration(
             }
             (None, None) => hc.body.main_limb,
         };
-        let Some(k) = k else { return };
-        let list: Vec<AttackAffliction> = templates.iter().map(|(t, _)| t.clone()).collect();
+        found = k;
+        let Some(k) = k.filter(|_| !talents) else {
+            return;
+        };
         hc.health.damage_limb(
             hc.reg, hc.rng, hc.body, hc.out, k, &list, 0.0, 1.0, entry_user, true,
         );
     });
+    if let Some(limb) = found.filter(|_| talents) {
+        let blow = Blow {
+            limb,
+            templates: &list,
+            multiplier: 1.0,
+            attacker: entry_user,
+            recalc: true,
+            hit: LimbHit::default(),
+        };
+        deal(world, ch, &blow);
+    }
 }
 
 /// Reductions on one target (§7.4).
@@ -1723,7 +1862,22 @@ pub(crate) fn reductions(
         Target::Limb(_, k) => Some(k as usize),
         _ => None,
     };
+    let healer =
+        state_user(world, eff.key).and_then(|u| world.resource::<crate::sim::EntityIndex>().get(u));
+    let list: Vec<(String, f32)> = list
+        .into_iter()
+        .map(|(key, amount)| {
+            let place = match limb {
+                Some(k) => LimbOf::Limb(k),
+                None => LimbOf::All,
+            };
+            let amount = with_talents(world, healer, ch, &key, amount, place);
+            (key, amount)
+        })
+        .collect();
+    let mut healed = 0.0;
     with_healths(world, &[ch], |hc, _, _, _, _| {
+        let before = hc.health.vitality;
         let health_index = limb
             .and_then(|k| hc.body.limbs.get(k))
             .and_then(|l| l.health_index);
@@ -1738,7 +1892,96 @@ pub(crate) fn reductions(
                 None => hc.health.reduce(hc.reg, *amount, Some(key), None, hc.out),
             }
         }
-        // Medical skill, karma and the AI's "healed by" notice are hooks
-        // (talents, AI).
+        healed = if hc.health.dead {
+            0.0
+        } else {
+            hc.health.vitality - before
+        };
     });
+    // The AI's "healed by" notice is a hook; the medical skill
+    // (`character-health.md` §15.4).
+    if let Some(u) = healer.filter(|_| eff.def.can_give_medical_skill) {
+        crate::sim::info::skills::healing_gain(world, u, ch, healed);
+    }
+}
+
+/// Where afflictions are reduced.
+#[derive(Clone, Copy)]
+enum LimbOf {
+    All,
+    Limb(usize),
+}
+
+/// What the healer's talents make of a reduction (`character-health.md`
+/// §7.5): they see the share of each matching affliction.
+fn with_talents(
+    world: &mut World,
+    healer: Option<Entity>,
+    target: Entity,
+    key: &str,
+    amount: f32,
+    place: LimbOf,
+) -> f32 {
+    use crate::sim::talents::{self, AbilityObject};
+    use abyssal_content::talents::program::Trigger;
+    let Some(healer) = healer.filter(|_| talents::wanted(world, Trigger::OnReduceAffliction))
+    else {
+        return amount;
+    };
+    let mut n = 0;
+    with_healths(world, &[target], |hc, _, _, _, _| {
+        let health_index = match place {
+            LimbOf::All => None,
+            LimbOf::Limb(k) => hc.body.limbs.get(k).and_then(|l| l.health_index),
+        };
+        n = hc
+            .health
+            .afflictions()
+            .filter(|(a, l)| {
+                let there = matches!(place, LimbOf::All) || (l.is_some() && *l == health_index);
+                there && hc.reg.prefabs[a.prefab].matches(key)
+            })
+            .count();
+    });
+    if n == 0 || amount <= 0.0 {
+        return amount;
+    }
+    let mut object = AbilityObject {
+        character: Some(target),
+        ..AbilityObject::value(amount / n as f32)
+    };
+    talents::raise(world, healer, Trigger::OnReduceAffliction, &mut object);
+    object.value.unwrap_or_default() * n as f32
+}
+
+/// Reduces an affliction or a type of them on all limbs, by a character
+/// whose talents may change the amount.
+pub(crate) fn reduce_all_limbs(
+    world: &mut World,
+    target: Entity,
+    key: &str,
+    amount: f32,
+    healer: Option<Entity>,
+) {
+    let amount = with_talents(world, healer, target, key, amount, LimbOf::All);
+    with_healths(world, &[target], |hc, _, _, _, _| {
+        hc.health.reduce(hc.reg, amount, Some(key), None, hc.out);
+    });
+}
+
+/// `<TriggerAnimation>`s on a character (§11.6): requests the temporary
+/// animations (`animation.md` §3.9). The species' files were loaded with the
+/// content; a missing one was reported then.
+pub(crate) fn trigger_animations(world: &mut World, def: &StatusEffectDef, t: Target) {
+    let Some(mut rd) = t
+        .character()
+        .and_then(|e| world.get_mut::<crate::sim::characters::Ragdoll>(e))
+    else {
+        return;
+    };
+    for a in &def.trigger_animations {
+        if let Some(kind) = abyssal_content::characters::AnimationType::parse_name(&a.kind) {
+            rd.anim.request_animation(kind, &a.file, a.priority);
+        }
+    }
 }

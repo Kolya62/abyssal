@@ -50,7 +50,7 @@ const CAVE_FILE: &str = r#"<CaveGenerationParameters>
   </Cave>
 </CaveGenerationParameters>"#;
 
-fn content() -> LevelGenContent {
+pub(super) fn content() -> LevelGenContent {
     let level = Document::parse(LEVEL_FILE).unwrap();
     let cave = Document::parse(CAVE_FILE).unwrap();
     let c = LevelGenContent::build(
@@ -67,14 +67,14 @@ fn content() -> LevelGenContent {
     c
 }
 
-fn streams() -> SyncedStreams {
+pub(super) fn streams() -> SyncedStreams {
     SyncedStreams {
         synced: MtRandom::from_u32(12345),
         client_only: None,
     }
 }
 
-fn data(content: &LevelGenContent, seed: &str, params: &str) -> LevelData {
+pub(super) fn data(content: &LevelGenContent, seed: &str, params: &str) -> LevelData {
     LevelData {
         seed: seed.to_owned(),
         level_type: LevelType::LocationConnection,
@@ -147,7 +147,7 @@ fn check_offsets(trace: &[rng::Draw]) -> Vec<usize> {
     out
 }
 
-fn count(trace: &[rng::Draw], tag: &str) -> usize {
+pub(super) fn count(trace: &[rng::Draw], tag: &str) -> usize {
     trace.iter().filter(|d| d.tag == tag).count()
 }
 
@@ -799,7 +799,7 @@ fn build(seed: &str, tweak: impl FnOnce(&mut LevelGenerationParams)) -> (Level, 
 
 /// The value of `Check` drawn as the `k`-th draw after a reseed with
 /// `hash`.
-fn check_after(hash: i32, k: usize) -> i32 {
+pub(super) fn check_after(hash: i32, k: usize) -> i32 {
     let mut mt = MtRandom::new(hash).unwrap();
     for _ in 0..k {
         mt.next_double();
@@ -858,12 +858,21 @@ fn later_stages_follow_the_resets_and_draw_counts() {
             "{seed}"
         );
         // Stages 18–23: each check right after its reset (no outposts,
-        // wrecks, beacon, objects or resources in the fixture).
+        // wrecks, beacon or objects in the fixture); the resource stage draws
+        // its path points even without resources: a distance each and a roll
+        // where the chance is below 1.
+        let points = count(&trace, "resources.path_distance");
+        let rolls = count(&trace, "resources.path_roll");
+        assert_eq!(level.contents.path_points.len(), points);
+        assert!(points > rolls && rolls > 0);
         assert_eq!(ch(CheckStage::Outposts), check_after(h, 0));
         assert_eq!(ch(CheckStage::TopAndBottom), check_after(h, 0));
         assert_eq!(ch(CheckStage::PlaceLevelObjects), check_after(h, 0));
-        assert_eq!(ch(CheckStage::GenerateItems), check_after(h, 0));
-        assert_eq!(ch(CheckStage::Finish), check_after(h, 1));
+        assert_eq!(
+            ch(CheckStage::GenerateItems),
+            check_after(h, points + rolls)
+        );
+        assert_eq!(ch(CheckStage::Finish), check_after(h, points + rolls + 1));
         // The extra walls are in the §25 order and have bodies.
         let kinds: Vec<ExtraWallKind> = level.extra_walls.iter().map(|w| w.kind).collect();
         let mut sorted = kinds.clone();
@@ -1288,6 +1297,55 @@ fn level_objects_draw_seven_per_simple_placement() {
         assert_eq!(o.sprite_index, 0);
         assert!(o.position[2] >= 0.0 && o.position[2] <= 1.0);
     }
+}
+
+/// `level-objects.md` §4.9: nest objects stand on the cave's walls near the
+/// nest, only of the kind for nests, up to its maximum; the seed alone
+/// decides them.
+#[test]
+fn nest_objects_grow_near_the_nest() {
+    let doc = Document::parse(
+        r#"<levelobjects>
+             <egg identifier="egg" spawnpos="NestWall" commonness="1" maxcount="4" minsurfacewidth="10">
+               <sprite texture="r.png" sourcerect="0,0,10,10"/><trigger position="0,5"/></egg>
+             <rock identifier="rock" spawnpos="Wall" commonness="9">
+               <sprite texture="r.png" sourcerect="0,0,10,10"/></rock></levelobjects>"#,
+    )
+    .unwrap();
+    let none = |_: &str| -> Option<std::path::PathBuf> { None };
+    let reg = abyssal_content::level_objects::LevelObjectPrefabs::build(&[
+        abyssal_content::level_objects::LevelObjectFile {
+            root: &doc.root,
+            priority: 0,
+            resolve: &none,
+        },
+    ]);
+    let (level, _) = build("testseed", |_| {});
+    let cave = (0..level.caves.len())
+        .find(|&c| !level.caves[c].tunnels.is_empty())
+        .expect("a cave");
+    let tunnel = &level.tunnels[level.caves[cave].tunnels[0]];
+    let middle = &level.geometry.cells[tunnel.cells[tunnel.cells.len() / 2]];
+    let centre = level.geometry.edges[middle.edges[0]].p1.trunc();
+    let nest = |radius: f32, amount: i32| {
+        let mut s = streams();
+        let mut rng = LevelRng::new(&mut s, "testseed", false);
+        level
+            .nest_objects(&reg, cave, centre, radius, amount, &mut rng)
+            .unwrap()
+    };
+    let eggs = nest(6000.0, 3);
+    assert_eq!(eggs.len(), 3);
+    for e in &eggs {
+        assert_eq!(reg.prefabs[e.prefab].identifier, "egg");
+        assert_eq!((e.parent_cave, e.triggers.len()), (None, 1));
+        let p = Vec2::new(e.position[0], e.position[1]);
+        // On an edge that comes within the radius (edges are short).
+        assert!(p.distance(centre.to_vec2()) < 6000.0 + 3000.0, "{p:?}");
+    }
+    assert_eq!(nest(6000.0, 3), eggs);
+    assert_eq!(nest(6000.0, 20).len(), 4, "the maximum count");
+    assert!(nest(0.0, 5).is_empty(), "no wall that near");
 }
 
 /// `sonar-level-content.md` §4.2–§4.3 on a fixture level: from a main

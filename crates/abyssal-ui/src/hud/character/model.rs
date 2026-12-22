@@ -21,6 +21,9 @@ pub struct HudCamera {
     pub position: [f32; 2],
     /// Screen pixels per world unit.
     pub zoom: f32,
+    /// How far the view is turned (rad, clockwise on screen, `camera.md`
+    /// §3.3): only positions turn, not what is drawn at them.
+    pub rotation: f32,
     /// Screen size.
     pub screen: [f32; 2],
 }
@@ -30,6 +33,7 @@ impl Default for HudCamera {
         Self {
             position: [0.0; 2],
             zoom: 1.0,
+            rotation: 0.0,
             screen: [1920.0, 1080.0],
         }
     }
@@ -38,18 +42,23 @@ impl Default for HudCamera {
 impl HudCamera {
     /// World point → screen pixel.
     pub fn to_screen(&self, p: [f32; 2]) -> [f32; 2] {
+        let x = (p[0] - self.position[0]) * self.zoom;
+        let y = (self.position[1] - p[1]) * self.zoom;
+        let (s, c) = self.rotation.sin_cos();
         [
-            (p[0] - self.position[0]) * self.zoom + self.screen[0] / 2.0,
-            (self.position[1] - p[1]) * self.zoom + self.screen[1] / 2.0,
+            x * c - y * s + self.screen[0] / 2.0,
+            x * s + y * c + self.screen[1] / 2.0,
         ]
     }
 
     /// Screen pixel → world point.
     pub fn to_world(&self, s: [f32; 2]) -> [f32; 2] {
         let z = self.zoom.max(f32::EPSILON);
+        let (x, y) = (s[0] - self.screen[0] / 2.0, s[1] - self.screen[1] / 2.0);
+        let (sin, cos) = self.rotation.sin_cos();
         [
-            self.position[0] + (s[0] - self.screen[0] / 2.0) / z,
-            self.position[1] - (s[1] - self.screen[1] / 2.0) / z,
+            self.position[0] + (x * cos + y * sin) / z,
+            self.position[1] - (y * cos - x * sin) / z,
         ]
     }
 }
@@ -148,6 +157,13 @@ pub struct HudHealth {
     pub main_limb_health: Option<usize>,
     /// `<MedUISilhouette>`.
     pub silhouette: Option<SheetIcon>,
+    /// `<MedUIExtra>`: the animation over the head's slot of the
+    /// prosthesis panel.
+    pub extra: Option<SheetIcon>,
+    /// The limb health a prosthetic slot type belongs to.
+    pub prosthetic_limbs: Vec<(u32, usize)>,
+    /// The viewer may use the prosthesis panel (`inventory.md` §6.13).
+    pub panel_access: bool,
     /// The health uses a window (`usehealthwindow`).
     pub uses_window: bool,
     /// No hull, or the hull's lethal pressure is above 0.
@@ -193,6 +209,8 @@ pub struct FocusCharacter {
     pub name: String,
     /// Name colour (§12.2).
     pub name_color: Color,
+    /// `PlayHint` applies (a friendly pet).
+    pub can_play: bool,
     /// `GrabHint` applies.
     pub can_grab: bool,
     /// `HealHint` applies.
@@ -238,6 +256,32 @@ pub struct OtherCharacter {
     /// The character offers a campaign interaction: the name tag is drawn
     /// at full alpha (§12.3).
     pub interaction: bool,
+    /// The mood of a pet (`pets.md` §9).
+    pub mood: Option<MoodIcon>,
+}
+
+/// The icon above a pet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MoodIcon {
+    /// Its style (`PetIcon.…`).
+    pub style: &'static str,
+    /// The head's draw position (world).
+    pub head: [f32; 2],
+}
+
+/// The mark of an aimed sprayer (§13.4).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SprayModel {
+    /// `<Crosshair>`.
+    pub crosshair: Option<Icon>,
+    /// `<CrosshairPointer>`.
+    pub pointer: Option<Icon>,
+    /// Mean centre of the marked sections (world, drawn frame).
+    pub center: [f32; 2],
+    /// Width of one section (world px).
+    pub section: f32,
+    /// Sections across.
+    pub across: u8,
 }
 
 /// A held ranged weapon's crosshair data (§13.3).
@@ -295,6 +339,8 @@ pub struct HudLines {
     pub more: String,
     /// `hudbutton.healthinterface` with `[key]`.
     pub health_tooltip: String,
+    /// `PlayHint` with `[key]`.
+    pub play_hint: String,
     /// `GrabHint` with `[key]`.
     pub grab_hint: String,
     /// `HealHint` with `[key]`.
@@ -343,6 +389,8 @@ pub struct CharHudModel {
     pub others: Vec<OtherCharacter>,
     /// The held weapon's crosshair.
     pub crosshair: Option<CrosshairModel>,
+    /// The held sprayer's mark on the wall (§13.4).
+    pub spray: Option<SprayModel>,
     /// Items the controlled character carries (recursively).
     pub carried: Vec<CarriedItem>,
     /// Treatment item looks by identifier (lower case).

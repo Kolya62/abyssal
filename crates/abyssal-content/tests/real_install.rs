@@ -208,7 +208,14 @@ fn characters_load_without_errors() {
     );
     assert!(c.errors.is_empty(), "{:#?}", c.errors);
     assert!(c.deferred_errors.is_empty(), "{:#?}", c.deferred_errors);
-    assert!(c.warnings.is_empty(), "{:#?}", c.warnings);
+    // Vanilla 1.15.40.0 names a file it does not have; the original finds
+    // out only when a crawler turns (`afflictions.md` §7.2.1).
+    let unexpected: Vec<_> = c
+        .warnings
+        .iter()
+        .filter(|(_, w)| !w.starts_with("Crawlerhusk: husk appendage"))
+        .collect();
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
     eprintln!(
         "{} species, {} ragdoll instances, {} animation instances",
         c.species.len(),

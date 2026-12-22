@@ -345,8 +345,8 @@ a direction u is disrupted when dot(u, direction) > 1 − strength for any entry
 **Timing.** A timer decreases by dt every HUD update. For each active ping in turn, if the
 timer is ≤ 0, the list is rebuilt for that ping with source T and **world radius
 w = (R × state ÷ Z) ÷ S = range × state ÷ Z²** (reproduce: the radius shrinks with Z²).
-After the ping loop, a timer ≤ 0 is reset to 0.2 s. With no active pings the timer stays
-≤ 0 and the first new ping rebuilds immediately. When the passive branch runs
+After the ping loop, a timer ≤ 0 is reset to 0.2 s, whether a ping ran or not. When the
+passive branch runs
 (§3.1 step 15) and there are no active pings, the list is **cleared**.
 
 **Rebuild** (clears the list first; then repeats the following **once per active ping**,
@@ -972,6 +972,17 @@ For `ledger/map.toml` (`source = "reference"`, status `studying`):
 
 ## Implementation status (Abyssal)
 
+2026-12-22: §8.2 start and end location markers with §8.8 distances (path length over the
+submarine path graph, cached; the refresh times are spread by the game time, not drawn from
+the random stream) in `crates/abyssal/src/view/machines.rs` (`location_markers`) and
+`hud/machines/sonar.rs` (`draw_marker`); §9 ice-spire warning, its flag and the bot's voice
+line. An outpost counts as an entrance (label `sonarlabel.outpostentrance`) when a connection
+level placed a pre-built file for it. Not yet: the location types' `showsonarmarker`
+(not read by the location type content; in vanilla only `EndLocation` sets it to false),
+§8.3 and §8.4 markers. The mineral markers of §8.6 are drawn from
+`Simulation::mineral_clusters` (`mineral_markers`; the name shows under the mouse). The mission markers of §8.5 are drawn from
+`Simulation::mission_markers`; their distance cache is keyed by the place in that list.
+
 2026-12-21, with levels: §4.1 step 3, §4.2, §4.3 and the §4.4 line routine for **active**
 pings from the transducer centre (Q = T, L = range ÷ Z, strength 2) —
 `crates/abyssal-world/src/level/sonar.rs` (`sonar_lines`: top and bottom lines, LV-6 with
@@ -979,11 +990,17 @@ depth 7 including the extra walls' live translation and destroyed state, solid s
 edges, line step 350, z step 3 × (|facing| + 1), Destructible type) and
 `crates/abyssal-ui/src/hud/machines/sonar.rs` (`level_line_blips`: throttle, range and
 annulus tests in unzoomed units, columns with growing b' over the whole line, sector and
-display visibility, replacement square int(200 ÷ Z), Destructible colours). Not yet: passive
-pings (they need AI targets), disruptions (§3.7, direction test always passes), other subs in
-a level (§5), markers, warnings and the other §3 parts. Tests: `level_line_walks_the_ping_annulus`
+display visibility, replacement square int(200 ÷ Z), Destructible colours). Tests: `sonar_ping.rs`
 (abyssal-ui), `sonar_lines_draw_the_near_faces_of_level_walls` (fixture level), install test
 `sonar_draws_level_lines_around_the_start`.
+
+2026-12-22 (parity audit SN1–SN10): the other submarines and docked borders of §4.1 steps 1–2
+and §5 (`Simulation::structure_echoes`, `sonar_frame`), currents, spores and the drift outside
+the level (§3.4–§3.6), disruption (§3.7), distant creatures (§3.8), passive pings
+(`machine-interfaces.md` §7.5). The simulation and the level give the sources
+(`sim/sonar_view.rs`, `level_triggers.rs` `sonar_objects`), `view/machines.rs` gathers them per
+frame, `hud/machines/sonar_ping.rs` makes the blips. Tests: `sonar_ping.rs`,
+`tests/submarine_parity.rs` (`submarines_echo_a_ping`, `a_wall_sonar_feels_its_room`).
 
 2026-12-20, without levels (`crates/abyssal-ui/src/hud/machines/sonar.rs`,
 `crates/abyssal-sim/src/sim/sonar_view.rs`):
@@ -999,5 +1016,4 @@ a level (§5), markers, warnings and the other §3 parts. Tests: `level_line_wal
 - §8.1: `play --sub` counts as a session; with no level, AI-target labels or missions,
   there are no markers to draw yet.
 - The outline lines use the vanilla `LineSprite`, 4 px.
-Not yet (need levels or systems): §2–§6 level content and other subs, passive pings and
-long-range blips (AI targets), §8.2–§8.8 markers, §9 warnings.
+

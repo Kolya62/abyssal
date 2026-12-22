@@ -739,11 +739,14 @@ rules must pass. Rule types (RelatedItem; default type from the element name: fo
 - Contained: the entity item's own inventory holds a matching item (recursively through
   contained containers; `targetslot`, `excludebroken` default true, `excludefullcondition`;
   `matchonempty`/`requireempty` accept or require emptiness); no item → fail.
-- Container: the entity item's container matches (no container → `matchonempty` or
-  `requireempty`).
+- Container: the entity item's container matches (no container, or a character → `matchonempty`
+  or `requireempty`).
 - Equipped: the character has a matching item equipped (no character → fail; none found →
   `matchonempty` or `requireempty`).
-- Picked: the character's inventory (or one slot) holds a matching item.
+- Picked: the character's inventory (or only `targetslot`) holds a matching item; nothing at
+  all there, or no inventory → `matchonempty` or `requireempty`; only other items → fail.
+- With `requireempty` broken items match too, and the first match (Equipped, Picked) passes
+  only when its condition is 0.
 - None/Invalid: pass.
 Matching = not excluded (identifier or tag), slot type if set, then identifier or tag listed,
 or variant-of identifier listed (`allowvariants` default true).
@@ -1234,8 +1237,10 @@ probability. On success, spawn `count` times:
   position + `Vector(spread)` (unsynced). When spawned:
   - a rope component attaches to the source body's limb (if the source body belongs to a
     limb) **[server]** with a component event;
-  - rotation: per `rotationtype` — None: `rotation`; This: the source body's transform of
-    `rotation`, else the item body's, else from the item's rotation and horizontal flip;
+  - rotation: per `rotationtype` — None: `rotation`; This: `rotation`, minus π when the source
+    body, else the item's body, faces left (only the flip counts, **not** the angle the body has);
+    without any body from the item's rotation and horizontal flip. The source body is the limb that executes the
+    effect (attacks and effects of a limb). A body that faces left always counts as its angle minus π;
     Target: angle from the spawn origin to the entity (origin = source body position (+ the
     user's submarine position if any), else the entity position); Limb: the source body's
     rotation; Collider: the item body's rotation, else the user's collider rotation + π/2;
@@ -1243,7 +1248,8 @@ probability. On success, spawn `count` times:
     unchanged);
     then with a user: += `rotation` × user direction; then += `Range(−aimspread, aimspread)`
     (drawn before the switch, unsynced);
-  - projectile → shot from the source entity's position by the user, ignoring the user's
+  - projectile → shot from the source entity's position itself (the `spread` scatter does not
+    move it) by the user, ignoring the user's
     bodies unless it damages its user; a limb attack source applies the attacker's natural
     ranged attack multiplier; the projectile's submarine = the source's (`projectiles.md`);
   - else with a body: flipped direction if the parent item is flipped on exactly one axis,
@@ -1800,6 +1806,14 @@ requested by the health update. Public entry points for systems that come later:
 `effects::apply_item_effects`, `apply_component_effects` (§4.2 with user, attack
 multiplier, character, limb, use target), `apply_effect_list`, `apply_effect_single`.
 
+Carried out since 2026-12-22 (`effects/actions.rs`, `effects/limbs.rs`, `sim/spawner.rs`): character
+spawns (§10.2), drop, drop contained, remove character, hiding limbs, AI triggers, force-say,
+triggered events and event targets, auto-injection (`item-containers.md` §7.2) and `setactive`.
+Limb effects (§4.5) and the characters' OnDamaged (with `requiredafflictions` and
+`onlyplayertriggered`) and limbs' OnSevered run too. Properties read by their systems:
+`InDetectable` (`ai-core.md` §4.5), `AITurretPriority`, `IsDangerous`, `CameraShake`,
+`InvisibleTimer`, the steering's `DisableControls`.
+
 Reported as hooks (`EffectHooks`, one tick, in order; `HookKind`): explosions (§11.1),
 `<Use>` (§11.3), drop / drop contained / remove items / remove characters (§11.4),
 severing and hiding limbs (§11.5), AI triggers, talent triggers, trigger animations,
@@ -1809,10 +1823,9 @@ count and character spawns (§10), client presentation (sounds and particle emit
 
 Not wired yet (need systems that do not exist): OnUse/OnSecondaryUse from item use (the
 interaction work reports these as trigger points), OnSuccess/OnFailure, OnTreatment,
-OnImpact, OnDamaged (attacks; with `requiredafflictions` or `onlyplayertriggered` it never
-passes because the last attack result and players are not tracked), OnEating, OnSevered,
+OnImpact, OnEating,
 OnOpen/OnClose (doors), OnProduceSpawned, OnDeconstructing/OnDeconstructed,
-OnEquippedAsProsthetic, OnLatched, OnAbility, limb effects (§4.5), attack effects (§4.7),
+OnEquippedAsProsthetic, OnLatched, OnAbility, attack effects (§4.7),
 scripted event and level trigger effects, characters' OnFire, the §14 network event, §7.5
 treatment registration and severing by damage.
 

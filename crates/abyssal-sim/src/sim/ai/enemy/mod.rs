@@ -22,15 +22,23 @@
 //! and the [`EnemyEvent`] outbox (`world-audio.md` §8.3).
 
 pub mod attack;
+pub mod bounds;
+pub mod circle;
+pub(crate) mod eating;
+mod hiding;
 pub mod latch;
+pub mod patrol;
 pub mod perception;
+pub(crate) mod player;
 pub mod reactions;
 pub mod restrictions;
 pub mod states;
 pub mod swarm;
 #[cfg(test)]
 mod tests;
+pub mod triggers;
 pub mod walls;
+mod weapon;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -43,10 +51,11 @@ use abyssal_physics::Vec2;
 use bevy_ecs::prelude::{Entity, Resource, World};
 
 use super::body::{Body, collider_size, look_ahead, origin};
+pub use super::exit::EscapeState;
 use super::steering::Steering;
 use crate::EntityId;
 use crate::sim::characters::health::Healths;
-use crate::sim::characters::{Character, Ragdoll};
+use crate::sim::characters::{Character, Ragdoll, blink};
 use crate::sim::water::HullState;
 use crate::sim::weapons::CompiledAttack;
 use crate::sim::{EntityOrder, STEP, Simulation, Unsynced};
@@ -61,6 +70,8 @@ const STATE_RESET_TIME: f32 = 10.0;
 const PLAY_DEAD_COOLDOWN: f32 = 60.0;
 const VISIBLE_RESET: f32 = 0.5;
 const INDOOR_SWIM_CAP: f32 = 5.0;
+const DROP_INTERVAL: f64 = 5.0;
+const DROP_TIME: f32 = 1.0;
 const STEERING_BUFFER: [f32; 2] = [500.0, 5000.0];
 /// Wall section length (px).
 pub const SECTION: f32 = crate::sim::walls::SECTION_SIZE as f32;
@@ -161,19 +172,6 @@ pub struct WallTarget {
     pub point: [f32; 2],
 }
 
-/// The escape search state (`ai-core.md` §3.8).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct EscapeState {
-    /// Target gap.
-    pub gap: Option<Entity>,
-    /// All gaps searched.
-    pub searched: bool,
-    /// Retry timer.
-    pub timer: f32,
-    /// Unreachable gaps.
-    pub unreachable: Vec<Entity>,
-}
-
 /// The enemy AI controller of one character.
 #[derive(Debug, Clone)]
 pub struct Enemy {
@@ -193,6 +191,20 @@ pub struct Enemy {
     pub swarm_def: Option<SwarmParams>,
     /// Has pet behaviour.
     pub pet: bool,
+    /// Its needs and its owner, for a pet.
+    pub pet_state: Option<crate::sim::pets::Pet>,
+    /// AI triggers that hold it (§11.5).
+    pub triggers: Vec<triggers::Active>,
+    /// AI triggers another one has overridden: they never launch again.
+    pub spent_triggers: Vec<triggers::TriggerKey>,
+    /// A husk (`husk`).
+    pub husk: bool,
+    /// Limp drop down a ladder shaft (§13.7): time in it (s).
+    drop_time: f32,
+    /// When the last drop ended (simulation time, s).
+    dropped_at: f64,
+    /// `pathfinderpriority`.
+    pub path_priority: f32,
     /// Enabled (false without AI parameters).
     pub enabled: bool,
     /// State.
@@ -246,6 +258,16 @@ pub struct Enemy {
     pub reach_timer: f32,
     /// Sweep time (§8.7).
     pub sweep_time: f32,
+    /// The circling attack (§8.7.1).
+    pub circle: circle::Circle,
+    /// The patrol (§13.2).
+    pub patrol: patrol::Patrol,
+    /// Seconds until a held weapon may shoot (§8.10).
+    pub aim_timer: f32,
+    /// Phase of the swaying aim (§8.10).
+    sway_time: f32,
+    /// Seconds until the tail hides in a shelter (§13.3).
+    tail_timer: Option<f32>,
     /// Capabilities.
     pub caps: Caps,
     /// Sizes.
@@ -255,7 +277,7 @@ pub struct Enemy {
     /// Swarm members (including itself).
     pub swarm: Vec<Entity>,
     /// Damage others did to it (decays, `ai-core.md` findings).
-    pub attackers: Vec<(Entity, f32)>,
+    pub attackers: Attackers,
     /// Line-of-sight cache (timer, value, target).
     los: (f32, bool),
     /// Reverse flag.
@@ -292,13 +314,21 @@ pub struct Enemy {
     pub margin: f32,
     /// The observe timer.
     pub observe_timer: f32,
-    /// Escape when outside the level: return timer (no level: unused).
+    /// Seconds it still swims back into its zone (§13.6), and where to.
     pub return_timer: f32,
+    return_dir: Vec2,
     /// The creature's hull at its last decision (`None` = outside).
     pub inside_hint: Option<Entity>,
 }
 
 impl Enemy {
+    /// Obstacle avoidance with the creature's own look-ahead
+    /// (`ai-pathfinding.md` §6.4).
+    pub fn avoid(&mut self, world: &mut World, body: &Body, weight: f32) {
+        let look_ahead = self.sizes.look_ahead;
+        super::rays::avoid(world, body, &mut self.steering, look_ahead, weight);
+    }
+
     /// The current entry.
     pub fn current(&self) -> Option<&abyssal_content::characters::ai::TargetParams> {
         self.entry.and_then(|i| self.params.targets.get(i))
@@ -353,6 +383,20 @@ impl Enemy {
     }
 }
 
+/// What sort of creature an enemy AI steers; unlike the controller it can
+/// be asked for while that creature decides.
+#[derive(bevy_ecs::prelude::Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Creature {
+    /// A pet.
+    pub pet: bool,
+    /// A husk.
+    pub husk: bool,
+    /// What it is doing (`AIState` of conditionals).
+    pub state: AiState,
+    /// It hangs on something (`IsLatched`).
+    pub latched: bool,
+}
+
 /// Every enemy controller by character entity.
 #[derive(Resource, Debug, Default)]
 pub struct EnemyAis(pub HashMap<Entity, Enemy>);
@@ -391,6 +435,37 @@ pub struct Attacked {
     pub damage: f32,
 }
 
+/// Who hurt a character lately and how much (`ai-core.md` findings), the
+/// latest last.
+pub type Attackers = Vec<(Entity, f32)>;
+
+/// The attackers of characters without an enemy AI: whoever protects them
+/// goes for those (§4.3 Protect).
+#[derive(Resource, Debug, Default)]
+pub struct HumanAttackers(pub HashMap<Entity, Attackers>);
+
+/// Remembers an attack: at most five attackers, the latest last.
+pub(crate) fn add_attacker(list: &mut Attackers, attacker: Entity, damage: f32) {
+    const KEPT: usize = 4;
+    let before = match list.iter().position(|x| x.0 == attacker) {
+        Some(i) => list.remove(i).1,
+        None => 0.0,
+    };
+    while list.len() > KEPT {
+        list.remove(0);
+    }
+    list.push((attacker, before + damage));
+}
+
+/// Attackers are forgotten bit by bit.
+fn fade_attackers(list: &mut Attackers, dt: f32) {
+    for a in list.iter_mut() {
+        let rate = if a.1 < 2.0 { 0.5 } else { 1.0 };
+        a.1 = (a.1 - rate * dt).max(0.0);
+    }
+    list.retain(|a| a.1 > 0.0);
+}
+
 /// Queue of damage reports (filled by the attack code).
 #[derive(Resource, Debug, Default)]
 pub struct AiAttacked(pub Vec<Attacked>);
@@ -401,6 +476,22 @@ pub enum EnemyEvent {
     /// Play an `Attack` sound (min gap 3 s on the client).
     AttackSound {
         /// The monster.
+        character: EntityId,
+    },
+    /// A pet is glad or not: it was fed or played with (`pets.md` §5, §7).
+    PetSound {
+        /// The pet.
+        character: EntityId,
+        /// `Happy`, else `Unhappy`.
+        happy: bool,
+        /// Part of the sound interval that has to be over (`world-audio.md`
+        /// §8.2).
+        interval: f32,
+    },
+    /// The `Idle` sound of somebody who has just turned into a husk
+    /// (`afflictions.md` §7.2).
+    IdleSound {
+        /// The husk.
         character: EntityId,
     },
     /// A character took damage from an attack (`Damage` sound, min gap 2 s).
@@ -422,6 +513,12 @@ pub struct EnemyEvents(pub Vec<EnemyEvent>);
 pub fn report_attack(world: &mut World, victim: Entity, attacker: Option<Entity>, damage: f32) {
     // The human AI's attack responses (`ai-human.md` §6.4).
     super::report_human_attack(world, victim, attacker, damage);
+    if let Some(a) = attacker.filter(|_| damage > 0.0)
+        && world.get::<Creature>(victim).is_none()
+        && let Some(mut all) = world.get_resource_mut::<HumanAttackers>()
+    {
+        add_attacker(all.0.entry(victim).or_default(), a, damage);
+    }
     if let Some(mut q) = world.get_resource_mut::<AiAttacked>() {
         q.0.push(Attacked {
             victim,
@@ -605,7 +702,18 @@ pub(crate) fn on_spawn(
         params,
         latch_def: def.latch.clone(),
         swarm_def: def.swarm.clone(),
-        pet: def.pet,
+        pet: def.pet.is_some(),
+        pet_state: def.pet.clone().map(crate::sim::pets::Pet::new),
+        triggers: Vec::new(),
+        spent_triggers: Vec::new(),
+        husk: prefab.params.husk,
+        drop_time: 0.0,
+        dropped_at: f64::NEG_INFINITY,
+        path_priority: prefab
+            .element
+            .attr("pathfinderpriority")
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .map_or(1.0, |p| p.clamp(0.0, 1.0)),
         enabled,
         state: AiState::Idle,
         prev_state: AiState::Idle,
@@ -634,6 +742,11 @@ pub(crate) fn on_spawn(
         fallback: None,
         reach_timer: 0.0,
         sweep_time: 0.0,
+        circle: circle::Circle::default(),
+        patrol: patrol::Patrol::default(),
+        aim_timer: 0.0,
+        sway_time: 0.0,
+        tail_timer: None,
         caps,
         sizes,
         latch: latch::Latch::default(),
@@ -659,6 +772,7 @@ pub(crate) fn on_spawn(
         margin: 0.0,
         observe_timer: 0.0,
         return_timer: 0.0,
+        return_dir: Vec2::ZERO,
         inside_hint: None,
     };
     if !en.enabled {
@@ -676,6 +790,17 @@ pub(crate) fn on_spawn(
     world
         .entity_mut(e)
         .insert(super::targets::AiTarget::character(vis, noise));
+    // Pets and creatures of the human group are friends of the crew
+    // (`pets.md` §2).
+    if en.pet || en.group.eq_ignore_ascii_case("human") {
+        crate::sim::spawner::set_team(world, e, abyssal_content::jobs::Team::FriendlyNpc);
+    }
+    world.entity_mut(e).insert(Creature {
+        pet: en.pet,
+        husk: en.husk,
+        state: AiState::Idle,
+        latched: false,
+    });
     if let Some(mut ais) = world.get_resource_mut::<EnemyAis>() {
         ais.0.insert(e, en);
     }
@@ -699,6 +824,7 @@ pub(crate) fn insert_resources(world: &mut World) {
     world.insert_resource(EnemyAis::default());
     world.insert_resource(EnemySettings::default());
     world.insert_resource(AiAttacked::default());
+    world.insert_resource(HumanAttackers::default());
     world.insert_resource(EnemyEvents::default());
 }
 
@@ -711,6 +837,14 @@ pub fn health_pct(world: &World, e: Entity) -> Option<f32> {
         return Some(0.0);
     }
     Some(h.vitality / h.max_vitality * 100.0)
+}
+
+/// Crush depth (m).
+pub fn crush_depth(world: &World, e: Entity) -> f32 {
+    world
+        .get::<Character>(e)
+        .and_then(|c| world.get_resource::<Healths>()?.0.get(&c.id))
+        .map_or(f32::INFINITY, |h| h.params.crush_depth)
 }
 
 /// Current vitality.
@@ -755,6 +889,12 @@ pub(crate) fn decisions(world: &mut World) {
         reactions::on_attacked(world, r.victim, &mut en, r.attacker, r.damage);
         world.resource_mut::<EnemyAis>().0.insert(r.victim, en);
     }
+    if let Some(mut all) = world.get_resource_mut::<HumanAttackers>() {
+        for list in all.0.values_mut() {
+            fade_attackers(list, dt);
+        }
+        all.0.retain(|_, list| !list.is_empty());
+    }
     let disabled = world
         .get_resource::<EnemySettings>()
         .is_some_and(|s| s.disabled);
@@ -773,11 +913,7 @@ pub(crate) fn decisions(world: &mut World) {
             en.active_attack = (t - dt > 0.0).then_some((m, t - dt));
         }
         en.attack_event_timer += dt;
-        for a in &mut en.attackers {
-            let rate = if a.1 < 2.0 { 0.5 } else { 1.0 };
-            a.1 = (a.1 - rate * dt).max(0.0);
-        }
-        en.attackers.retain(|a| a.1 > 0.0);
+        fade_attackers(&mut en.attackers, dt);
         let controlled = world.get::<Character>(e).is_none_or(|c| c.input.is_some())
             || world
                 .get_resource::<crate::sim::crew::CrewState>()
@@ -785,6 +921,10 @@ pub(crate) fn decisions(world: &mut World) {
                     s.controlled.is_some()
                         && s.controlled == world.get::<Character>(e).map(|c| c.id)
                 });
+        // A pet's needs, whether it can act or not (`pets.md` §4).
+        if en.pet {
+            crate::sim::pets::update(world, e, &mut en);
+        }
         let runs = world.get::<Character>(e).is_some_and(|c| {
             c.enabled && !c.removed && c.alive && !c.incapacitated && c.stun <= 0.0
         });
@@ -794,6 +934,16 @@ pub(crate) fn decisions(world: &mut World) {
             }
         } else if en.enabled && !disabled && !controlled {
             decide(world, e, &mut en);
+        }
+        if let Some(mut c) = world.get_mut::<Creature>(e) {
+            let now = Creature {
+                state: en.state,
+                latched: en.latch.attached,
+                ..*c
+            };
+            if *c != now {
+                *c = now;
+            }
         }
         world.resource_mut::<EnemyAis>().0.insert(e, en);
     }
@@ -819,11 +969,15 @@ fn decide(world: &mut World, e: Entity, en: &mut Enemy) {
     if let Some(mut ch) = world.get_mut::<Character>(e) {
         ch.ragdoll_input = false;
     }
-    // 5. Platforms (§13.7, without ladders).
-    if let Some(mut rd) = world.get_mut::<Ragdoll>(e) {
-        let tm = rd.target_movement;
-        rd.ignore_platforms = tm.y < -0.5 && tm.y.abs() > tm.x.abs();
+    if let Some(mut st) = world.get_mut::<crate::sim::interaction::Interactor>(e) {
+        st.input.aim.held = false;
+        st.input.shoot.held = false;
+        st.input.use_key.held = false;
     }
+    // 5. Ladders and platforms (§13.7).
+    ladders_and_platforms(world, e, &body, en, dt);
+    // 6. AI triggers run out.
+    triggers::update(en, dt);
     // 7. State reset in Idle/Patrol.
     if en.states_changed && matches!(en.state, AiState::Idle | AiState::Patrol) {
         en.reset_timer -= dt;
@@ -877,7 +1031,7 @@ fn decide(world: &mut World, e: Entity, en: &mut Enemy) {
         }
         if en.target_timer > 0.0 {
             en.target_timer -= dt;
-        } else if en.avoid_timer <= 0.0 {
+        } else if en.avoid_timer <= 0.0 || (!en.triggers.is_empty() && en.return_timer <= 0.0) {
             perception::update_targets(world, e, &body, en);
         }
     }
@@ -898,9 +1052,67 @@ fn decide(world: &mut World, e: Entity, en: &mut Enemy) {
     }
     en.through_gap = false;
     swarm::update(world, e, &body, en);
+    bounds::keep_inside(world, &body, en);
     // 13. Movement.
     movement(world, e, &body, en);
     sync_flags(world, e, en);
+}
+
+/// §13.7: drop through platforms toward a lower node when the fall is
+/// harmless; a creature that cannot climb goes limp to fall down a ladder
+/// shaft, for up to 1 s every 5 s.
+fn ladders_and_platforms(world: &mut World, e: Entity, body: &Body, en: &mut Enemy, dt: f32) {
+    let Some(tm) = world.get::<Ragdoll>(e).map(|r| r.target_movement) else {
+        return;
+    };
+    let mut ignore = tm.y < -0.5 && -tm.y > tm.x.abs();
+    let graph = world
+        .get_resource::<super::WaypointGraph>()
+        .map(|g| g.0.clone());
+    let path = en.steering.path.as_ref().filter(|_| en.steering.indoor);
+    let nodes = graph.as_ref().zip(path).and_then(|(g, p)| {
+        let node = |n: Option<usize>| n.and_then(|n| g.nodes.get(n));
+        Some((node(p.current())?, node(p.next())))
+    });
+    let mut limp = false;
+    let mut vertical = false;
+    if let Some((node, next)) = nodes {
+        let o = origin(world, node.sub);
+        let mine = origin(world, body.sub);
+        let at = [node.pos[0] + o[0] - mine[0], node.pos[1] + o[1] - mine[1]];
+        if at[1] < body.bottom {
+            let drop = (at[1] - body.pos[1]).abs() * 0.01;
+            ignore = drop < body.impact_tolerance / 2.0;
+            if ignore
+                && !body.can_climb
+                && node.ladder.is_some()
+                && (at[0] - body.pos[0]).abs() < body.longest() / 2.0
+            {
+                let now = crate::sim::minimap::total_time(world);
+                if en.dropped_at < now - DROP_INTERVAL {
+                    limp = true;
+                    en.drop_time += dt;
+                    if en.drop_time > DROP_TIME {
+                        en.dropped_at = now;
+                    }
+                } else {
+                    en.drop_time = 0.0;
+                }
+            }
+        }
+        vertical =
+            body.climbing && node.ladder.is_some() && next.is_some_and(|n| n.ladder == node.ladder);
+    }
+    if let Some(mut rd) = world.get_mut::<Ragdoll>(e) {
+        rd.ignore_platforms = ignore;
+        if vertical {
+            let y = if tm.y == 0.0 { 0.0 } else { tm.y.signum() };
+            rd.target_movement = Vec2::new(0.0, y);
+        }
+    }
+    if limp && let Some(mut ch) = world.get_mut::<Character>(e) {
+        ch.ragdoll_input = true;
+    }
 }
 
 /// Writes the animation hooks (reverse, flip permission, §7.7).
@@ -963,22 +1175,31 @@ fn choose_manager(world: &World, body: &Body, en: &mut Enemy, dt: f32) {
 
 /// §3 step 13: the steering update and the movement limits.
 fn movement(world: &mut World, e: Entity, body: &Body, en: &mut Enemy) {
-    let (humanoid, mult, can_run) = world.get::<Ragdoll>(e).map_or((false, 1.0, true), |rd| {
-        let run = if rd.in_water || !rd.params.can_walk {
-            rd.anim.swim_fast.is_some()
-        } else {
-            rd.anim.run.is_some()
-        };
-        (body.humanoid, rd.anim.speed_multiplier, run)
-    });
+    let (humanoid, slow, can_run) =
+        world
+            .get::<Ragdoll>(e)
+            .map_or((false, [0.0, 1.0], true), |rd| {
+                let run = if rd.in_water || !rd.params.can_walk {
+                    rd.anim.swim_fast.is_some()
+                } else {
+                    rd.anim.run.is_some()
+                };
+                let slow = [rd.anim.penalties.reduction, rd.anim.speed_multiplier];
+                (body.humanoid, slow, run)
+            });
     let speed = body.speeds[usize::from(en.run && can_run)];
-    let steering = en.steering.update(speed.max(1.0), false);
+    let inverted = super::steering_inverted(world, e);
+    let steering = en.steering.update(speed.max(1.0), inverted);
+    if en.steering.indoor {
+        let settled = super::nav::door_settled(world, &en.steering);
+        en.steering.indoor_timers(settled);
+    }
     let with = if en.use_steering_length {
         steering.length()
     } else {
         speed
     };
-    let mut tm = super::controller::ai_movement(steering, with, body.in_water, humanoid, mult);
+    let mut tm = super::controller::ai_movement(steering, with, body.in_water, humanoid, slow);
     if body.hull.is_some() && body.in_water && tm.length() > INDOOR_SWIM_CAP {
         tm = (INDOOR_SWIM_CAP / tm.length()) * tm;
     }
@@ -998,6 +1219,10 @@ pub fn set_state(world: &mut World, e: Entity, en: &mut Enemy, state: AiState) {
     if en.state == AiState::Eat {
         crate::sim::characters::drag::release(world, e);
     }
+    hiding::leave(world, e, en, state);
+    if (en.state == AiState::PlayDead) != (state == AiState::PlayDead) {
+        blink::pause(world, e, state == AiState::PlayDead);
+    }
     en.prev_state = en.state;
     if en.latch.attached || en.latch.target_body.is_some() {
         latch::detach(world, e, en, None, true);
@@ -1009,6 +1234,8 @@ pub fn set_state(world: &mut World, e: Entity, en: &mut Enemy, state: AiState) {
         en.reset_timer = STATE_RESET_TIME * rand(world, 0.75, 1.25);
     }
     en.reach_timer = 0.0;
+    en.sway_time = 0.0;
+    en.circle.interrupt();
     if state != AiState::Idle {
         en.play_dead_timer = PLAY_DEAD_COOLDOWN;
     }
@@ -1019,6 +1246,9 @@ pub fn set_state(world: &mut World, e: Entity, en: &mut Enemy, state: AiState) {
         ev.0.push(EnemyEvent::AttackSound { character: id });
     }
     en.state = state;
+    if let Some(mut c) = world.get_mut::<Creature>(e) {
+        c.state = state;
+    }
 }
 
 /// The selected-target setter (§4.2, `ai-core.md` §3.4); returns whether
@@ -1056,6 +1286,8 @@ pub fn on_target_changed(world: &mut World, e: Entity, en: &mut Enemy) {
             en.observe_timer = t * rand(world, 0.75, 1.25);
         }
         en.reach_timer = 0.0;
+        en.sway_time = 0.0;
+        en.circle.interrupt();
     }
 }
 
@@ -1238,14 +1470,7 @@ impl Simulation {
             .iter()
             .filter_map(|&m| super::items::entity_of(world, m))
             .collect();
-        let mut ais = world.resource_mut::<EnemyAis>();
-        for e in &ents {
-            if let Some(en) = ais.0.get_mut(e)
-                && en.swarm_def.is_some()
-            {
-                en.swarm.clone_from(&ents);
-            }
-        }
+        form_swarm(world, &ents);
     }
 
     /// Reports damage to a character's AI as an attack would (`OnAttacked`,
@@ -1265,6 +1490,20 @@ impl Simulation {
             .get_resource_mut::<EnemyEvents>()
             .map(|mut e| std::mem::take(&mut e.0))
             .unwrap_or_default()
+    }
+}
+
+/// Makes characters one swarm, those that swarm at all (§16.2).
+pub(crate) fn form_swarm(world: &mut World, members: &[Entity]) {
+    let Some(mut ais) = world.get_resource_mut::<EnemyAis>() else {
+        return;
+    };
+    for e in members {
+        if let Some(en) = ais.0.get_mut(e)
+            && en.swarm_def.is_some()
+        {
+            en.swarm = members.to_vec();
+        }
     }
 }
 

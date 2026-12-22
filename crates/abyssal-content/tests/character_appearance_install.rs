@@ -78,7 +78,7 @@ fn vanilla_ragdoll_looks() {
                         DeformKind::Custom { .. } => "custom",
                         DeformKind::Noise { .. } => "noise",
                         DeformKind::JointBend => "bendjoint",
-                        DeformKind::Positional => "reacttotriggerers",
+                        DeformKind::Positional { .. } => "reacttotriggerers",
                     };
                     *counts.entry(kind).or_default() += 1;
                 }

@@ -20,18 +20,30 @@ use bevy_ecs::prelude::{Entity, World};
 use super::body::Body;
 use super::brain::Brain;
 use super::nav::{Nav, SeekOptions};
+use super::objectives::loops::{LoopKind, LoopTag};
 use super::objectives::{
+    carry::MoveItem,
     combat::Combat,
-    diving::{FindDivingGear, MoveItem},
+    diving::FindDivingGear,
+    escape::Escape,
+    gardening::Tend,
     get_item::GetItem,
+    go_back::GoBack,
     goto::GoTo,
     idle::Idle,
+    loading::LoadItem,
     loops::LoopObj,
     operate::Operate,
+    prepare::{GetItems, Prepare},
+    rescue::Rescue,
     safety::FindSafety,
+    scrapping::ScrapItem,
+    stowing::StowItem,
     tasks::ExtinguishFire,
     tasks::FixLeak,
     tasks::RepairItem,
+    trip::Trip,
+    watch::{InspectNoises, Search},
 };
 use super::pathfinder::Graph;
 use super::summary::Summary;
@@ -40,6 +52,8 @@ use crate::EntityId;
 // Matches original behaviour: devotion (ai-human.md §9.3, §11.2).
 const DEVOTION_RATE: f32 = 5.0;
 const MAX_DEVOTION: f32 = 10.0;
+/// How long a forced highest priority lasts (s).
+const FORCE_TIME: f32 = 1.0;
 
 /// The context of one bot's decision.
 pub struct Cx<'a> {
@@ -77,6 +91,8 @@ pub struct OrderFacts {
     pub current_identifier: String,
     /// Current priority.
     pub current_priority: f32,
+    /// The current order's go-to (follow, wait).
+    pub goto: Option<Box<GoTo>>,
 }
 
 impl OrderFacts {
@@ -115,6 +131,29 @@ impl Cx<'_> {
         super::say(self.world, self.body.id, identifier, args, delay, interval);
     }
 
+    /// Queues a speech line with its own cool-down key or fallback text.
+    pub fn say_line(&mut self, line: &super::Line<'_>) {
+        super::say_line(self.world, self.body.id, line, None);
+    }
+
+    /// The bot belongs to one of the player teams.
+    pub fn on_player_team(&self) -> bool {
+        use abyssal_content::jobs::Team;
+        matches!(
+            crate::sim::info::team_of(self.world, self.body.e),
+            Team::Team1 | Team::Team2
+        )
+    }
+
+    /// The bot speaks of its work: the crew, and the people of an outpost
+    /// the player owns.
+    pub fn speaks(&self) -> bool {
+        use abyssal_content::jobs::Team;
+        self.on_player_team()
+            || (crate::sim::info::team_of(self.world, self.body.e) == Team::FriendlyNpc
+                && crate::sim::npcs::team1_outpost_level(self.world))
+    }
+
     /// Queues a speech line about a hull (fills `[roomname]`).
     pub fn say_at(
         &mut self,
@@ -138,6 +177,17 @@ impl Cx<'_> {
     /// Path seek toward a host-frame point (m) with weight 1.
     pub fn seek_path(&mut self, target: abyssal_physics::Vec2, opts: &SeekOptions<'_>) {
         self.nav().seek(target, 1.0, opts);
+    }
+
+    /// Obstacle avoidance of a swimmer (`ai-pathfinding.md` §6.4).
+    pub fn avoid(&mut self, look_ahead: f32, weight: f32) {
+        super::rays::avoid(
+            self.world,
+            &self.body,
+            &mut self.brain.steering,
+            look_ahead,
+            weight,
+        );
     }
 
     /// The bot's entity.
@@ -180,6 +230,30 @@ pub enum Kind {
     FindDivingGear(Box<FindDivingGear>),
     /// Move an item into a container (`ai-objectives.md` §13).
     MoveItem(Box<MoveItem>),
+    /// Escape from handcuffs (`ai-objectives.md` §16).
+    Escape(Box<Escape>),
+    /// Return to the own submarine.
+    Return(Box<GoBack>),
+    /// Treat one character (`ai-objectives.md` §8.2).
+    Rescue(Box<Rescue>),
+    /// Put a loose item where it belongs (§17.3).
+    Stow(Box<StowItem>),
+    /// Bring an item to a machine (§17.4).
+    Load(Box<LoadItem>),
+    /// Take an item apart (§17.5).
+    Scrap(Box<ScrapItem>),
+    /// Tend the plants of one planter (§17.8).
+    Tend(Box<Tend>),
+    /// Get ready with the items of an order (§14).
+    Prepare(Box<Prepare>),
+    /// Get several items (§11.4).
+    GetItems(Box<GetItems>),
+    /// Look where an enemy was heard (§15).
+    Noises(Box<InspectNoises>),
+    /// Search a character for stolen items (§17.6).
+    Search(Box<Search>),
+    /// A swim round the neighbourhood (§17.7).
+    Trip(Box<Trip>),
     /// An order whose systems do not exist yet: it says "cannot do".
     Unsupported,
 }
@@ -194,7 +268,7 @@ pub enum Tag {
     /// Go to.
     GoTo,
     /// A loop (tag of the loop kind).
-    Loop(super::objectives::loops::LoopTag),
+    Loop(LoopTag),
     /// Fix leak.
     FixLeak,
     /// Extinguish fire.
@@ -211,6 +285,30 @@ pub enum Tag {
     FindDivingGear,
     /// Move item.
     MoveItem,
+    /// Escape from handcuffs.
+    Escape,
+    /// Return.
+    Return,
+    /// Treat a character.
+    Rescue,
+    /// Put an item away.
+    Stow,
+    /// Load an item.
+    Load,
+    /// Take an item apart.
+    Scrap,
+    /// Tend a planter.
+    Tend,
+    /// Get ready.
+    Prepare,
+    /// Get several items.
+    GetItems,
+    /// Inspect noises.
+    Noises,
+    /// Search a character.
+    Search,
+    /// A trip outside.
+    Trip,
     /// Unsupported.
     Unsupported,
 }
@@ -240,10 +338,14 @@ pub struct Objective {
     pub checked: bool,
     /// An order objective (in the current-orders list).
     pub is_order: bool,
+    /// An order that is over once this objective completes.
+    pub dismiss_when_done: bool,
     /// The order priority (set by the manager for orders).
     pub order_priority: f32,
     /// One-shot boost for orders.
     pub force_highest: bool,
+    /// How long the boost stays without a new one (s).
+    force_left: f32,
     /// Temporary force walk (cleared at each priority calculation).
     pub force_walk: bool,
     /// Subobjectives.
@@ -267,11 +369,31 @@ impl Objective {
             completed: false,
             checked: false,
             is_order: false,
+            dismiss_when_done: false,
             order_priority: 0.0,
             force_highest: false,
+            force_left: 0.0,
             force_walk: false,
             subs: Vec::new(),
             kind,
+        }
+    }
+
+    /// Asks for the highest order priority at the next sort; lasts a second.
+    pub fn force(&mut self) {
+        if !self.force_highest {
+            self.force_highest = true;
+            self.force_left = FORCE_TIME;
+        }
+    }
+
+    /// The order priority query (§11.9): `busy` = the type goes first while
+    /// it has subobjectives.
+    pub fn rank(&self, busy: bool) -> f32 {
+        if self.force_highest || (busy && !self.subs.is_empty()) {
+            super::manager::HIGHEST_ORDER
+        } else {
+            self.order_priority
         }
     }
 
@@ -291,6 +413,18 @@ impl Objective {
             Kind::Combat(_) => Tag::Combat,
             Kind::FindDivingGear(_) => Tag::FindDivingGear,
             Kind::MoveItem(_) => Tag::MoveItem,
+            Kind::Escape(_) => Tag::Escape,
+            Kind::Return(_) => Tag::Return,
+            Kind::Rescue(_) => Tag::Rescue,
+            Kind::Stow(_) => Tag::Stow,
+            Kind::Load(_) => Tag::Load,
+            Kind::Scrap(_) => Tag::Scrap,
+            Kind::Tend(_) => Tag::Tend,
+            Kind::Prepare(_) => Tag::Prepare,
+            Kind::GetItems(_) => Tag::GetItems,
+            Kind::Noises(_) => Tag::Noises,
+            Kind::Search(_) => Tag::Search,
+            Kind::Trip(_) => Tag::Trip,
         }
     }
 
@@ -298,7 +432,7 @@ impl Objective {
     pub fn concurrent(&self) -> bool {
         matches!(
             self.kind,
-            Kind::FindSafety(_) | Kind::Combat(_) | Kind::ExtinguishFire(_)
+            Kind::FindSafety(_) | Kind::Combat(_) | Kind::ExtinguishFire(_) | Kind::Stow(_)
         )
     }
 
@@ -306,8 +440,13 @@ impl Objective {
     pub fn multiple(&self) -> bool {
         matches!(
             self.kind,
-            Kind::Operate(_) | Kind::GetItem(_) | Kind::FixLeak(_) | Kind::RepairItem(_)
-        ) || matches!(&self.kind, Kind::Loop(l) if l.tag() == super::objectives::loops::LoopTag::Repair)
+            Kind::Operate(_)
+                | Kind::GetItem(_)
+                | Kind::GetItems(_)
+                | Kind::FixLeak(_)
+                | Kind::RepairItem(_)
+                | Kind::Stow(_)
+        ) || matches!(&self.kind, Kind::Loop(l) if l.tag() == LoopTag::Repair)
             || matches!(self.kind, Kind::ExtinguishFire(_))
     }
 
@@ -321,6 +460,8 @@ impl Objective {
                 | Kind::Combat(_)
                 | Kind::FindSafety(_)
                 | Kind::FindDivingGear(_)
+                | Kind::Trip(_)
+                | Kind::Idle(_)
         )
     }
 
@@ -330,6 +471,7 @@ impl Objective {
             Kind::FindSafety(_)
             | Kind::FixLeak(_)
             | Kind::ExtinguishFire(_)
+            | Kind::Rescue(_)
             | Kind::FindDivingGear(_) => true,
             Kind::Loop(l) => l.force_run(),
             _ => false,
@@ -339,14 +481,21 @@ impl Objective {
     /// Keeps diving gear on (§9.1, `ai-human.md` §7.4; per type in
     /// `ai-objectives.md`).
     pub fn keeps_gear(&self, cx: &Cx<'_>) -> bool {
-        use super::objectives::loops::LoopTag;
         match &self.kind {
             Kind::FindSafety(_)
             | Kind::FindDivingGear(_)
             | Kind::FixLeak(_)
             | Kind::ExtinguishFire(_)
+            | Kind::Rescue(_)
+            | Kind::Stow(_)
+            | Kind::Prepare(_)
+            | Kind::GetItems(_)
             | Kind::Combat(_) => true,
-            Kind::Loop(l) => matches!(l.tag(), LoopTag::FixLeaks | LoopTag::PumpWater),
+            Kind::Trip(t) => t.outside(),
+            Kind::Loop(l) => matches!(
+                l.tag(),
+                LoopTag::FixLeaks | LoopTag::PumpWater | LoopTag::Rescue | LoopTag::Cleanup
+            ),
             Kind::RepairItem(r) => super::objectives::item_hull(cx.world, r.item).is_none(),
             Kind::GoTo(g) => g.keeps_gear(cx),
             _ => false,
@@ -356,13 +505,90 @@ impl Objective {
     /// Ignores unsafe hulls (§9.1).
     pub fn ignores_unsafe(&self) -> bool {
         matches!(self.kind, Kind::FindSafety(_) | Kind::Combat(_))
-            || matches!(&self.kind, Kind::Loop(l) if l.tag() == super::objectives::loops::LoopTag::FightIntruders)
+            || matches!(&self.kind, Kind::Loop(l) if matches!(
+                l.tag(),
+                LoopTag::FightIntruders | LoopTag::FindThieves
+            ))
+    }
+
+    /// Takes held items away when they are not needed (§9.1).
+    pub fn tidies_hands(&self) -> bool {
+        match &self.kind {
+            Kind::Idle(_) | Kind::Operate(_) | Kind::Escape(_) => true,
+            Kind::Loop(l) => matches!(l.tag(), LoopTag::PumpWater | LoopTag::ChargeBatteries),
+            _ => false,
+        }
+    }
+
+    /// Hands it needs (§9.1).
+    fn hands(&self) -> Hands {
+        match &self.kind {
+            Kind::ExtinguishFire(_)
+            | Kind::FixLeak(_)
+            | Kind::Stow(_)
+            | Kind::Search(_)
+            | Kind::Rescue(_) => Hands::Both,
+            Kind::Loop(l) => match l.tag() {
+                LoopTag::Extinguish
+                | LoopTag::FixLeaks
+                | LoopTag::Load
+                | LoopTag::Deconstruct
+                | LoopTag::Gardening
+                | LoopTag::FindThieves => Hands::Both,
+                LoopTag::Repair | LoopTag::PumpWater | LoopTag::ChargeBatteries => Hands::One,
+                LoopTag::Rescue | LoopTag::Cleanup | LoopTag::FightIntruders => Hands::Any,
+            },
+            Kind::GetItem(_)
+            | Kind::GetItems(_)
+            | Kind::MoveItem(_)
+            | Kind::FindDivingGear(_)
+            | Kind::Load(_)
+            | Kind::Scrap(_)
+            | Kind::Tend(_)
+            | Kind::Operate(_)
+            | Kind::Prepare(_)
+            | Kind::RepairItem(_) => Hands::One,
+            _ => Hands::Any,
+        }
+    }
+
+    /// Submarines it is done in (§9.1).
+    fn places(&self) -> Places {
+        match &self.kind {
+            Kind::Idle(_)
+            | Kind::FindSafety(_)
+            | Kind::GoTo(_)
+            | Kind::Combat(_)
+            | Kind::Escape(_)
+            | Kind::Return(_)
+            | Kind::Operate(_)
+            | Kind::Rescue(_)
+            | Kind::ExtinguishFire(_)
+            | Kind::FixLeak(_)
+            | Kind::Trip(_) => Places::Any,
+            Kind::Loop(l) if matches!(l.kind, LoopKind::FightIntruders { anywhere: true }) => {
+                Places::Any
+            }
+            Kind::Loop(l) => match l.tag() {
+                LoopTag::Extinguish | LoopTag::Rescue => Places::Any,
+                LoopTag::FixLeaks | LoopTag::Repair | LoopTag::Deconstruct => Places::Friendly,
+                _ => Places::Own,
+            },
+            Kind::RepairItem(_) | Kind::Scrap(_) | Kind::Tend(_) => Places::Friendly,
+            _ => Places::Own,
+        }
     }
 
     /// Allowed outside a submarine.
     pub fn allowed_outside(&self) -> bool {
         match &self.kind {
-            Kind::FindSafety(_) | Kind::Combat(_) => true,
+            Kind::FindSafety(_)
+            | Kind::Combat(_)
+            | Kind::Return(_)
+            | Kind::Escape(_)
+            | Kind::Rescue(_)
+            | Kind::Trip(_) => true,
+            Kind::Loop(l) => l.tag() == LoopTag::Rescue,
             Kind::GoTo(g) => g.allow_outside,
             _ => false,
         }
@@ -490,25 +716,87 @@ impl Kind {
             Kind::Combat(s) => s.reset(),
             Kind::FindDivingGear(s) => s.reset(),
             Kind::MoveItem(s) => s.reset(),
+            Kind::Escape(s) => s.reset(),
+            Kind::Return(s) => s.reset(),
+            Kind::Rescue(s) => s.reset(),
+            Kind::Stow(s) => s.reset(),
+            Kind::Load(s) => s.reset(),
+            Kind::Scrap(s) => s.reset(),
+            Kind::Tend(s) => s.reset(),
+            Kind::Prepare(s) => s.reset(),
+            Kind::GetItems(s) => s.reset(),
+            Kind::Noises(s) => s.reset(),
+            Kind::Search(s) => s.reset(),
+            Kind::Trip(s) => s.reset(),
             Kind::Taken | Kind::Unsupported => {}
         }
     }
 }
 
-/// Is the objective allowed here (§9.2, the parts with data: hands and
-/// the submarine context; outposts do not exist yet)?
+/// Hands an objective needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hands {
+    Any,
+    One,
+    Both,
+}
+
+/// Submarines an objective is done in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Places {
+    /// The own team's.
+    Own,
+    /// Those of friendly NPCs too.
+    Friendly,
+    Any,
+}
+
+/// Is the objective allowed here (§9.2)?
 pub fn allowed(o: &Objective, cx: &Cx<'_>) -> bool {
+    use abyssal_content::jobs::Team;
     if matches!(o.kind, Kind::Unsupported) {
         return false;
     }
-    let one_hand = !matches!(o.kind, Kind::Idle(_) | Kind::FindSafety(_) | Kind::GoTo(_));
-    if one_hand && cx.body.hands_disabled {
+    // Creatures that never had hands need none.
+    let handless = cx
+        .world
+        .get::<crate::sim::characters::Ragdoll>(cx.me())
+        .is_none_or(|r| {
+            use abyssal_content::characters::LimbType::{LeftHand, RightHand};
+            !r.limbs
+                .iter()
+                .any(|l| matches!(l.limb_type, LeftHand | RightHand))
+        });
+    let hands = match o.hands() {
+        _ if handless => true,
+        Hands::Any => true,
+        Hands::One => !cx.body.hands_disabled,
+        Hands::Both => {
+            !super::objectives::combat::handcuffed(cx.world, cx.me())
+                && super::arms::has_both_hands(cx.world, cx.me())
+        }
+    };
+    if !hands {
         return false;
     }
-    if cx.body.sub.is_none() {
+    let Some(sub) = cx.body.sub else {
         return o.allowed_outside();
+    };
+    let places = o.places();
+    if places == Places::Any || super::conduct::is_escorted(cx.world, cx.me()) {
+        return true;
     }
-    true
+    let team = super::conduct::sub_team(cx.world, sub);
+    let mine = crate::sim::info::team_of(cx.world, cx.me());
+    let kind = crate::sim::events::world::submarine_type(cx.world, sub).unwrap_or_default();
+    let outpost =
+        kind.eq_ignore_ascii_case("outpost") || kind.eq_ignore_ascii_case("outpostmodule");
+    (places == Places::Friendly && team == Team::FriendlyNpc)
+        // The people of an outpost the player owns.
+        || (outpost && team == Team::Team1 && mine == Team::FriendlyNpc)
+        || team == mine
+        // A submarine nobody was given (test scenes).
+        || (team == Team::None && matches!(kind, "" | "Player" | "player"))
 }
 
 /// The raw priority rule of the type (§9.3).
@@ -528,8 +816,22 @@ pub fn raw_priority(o: &mut Objective, cx: &mut Cx<'_>) -> f32 {
         Kind::ExtinguishFire(s) => s.priority(o, cx),
         Kind::RepairItem(s) => s.priority(o, cx),
         Kind::Operate(s) => s.priority(o, cx),
-        Kind::GetItem(_) | Kind::FindDivingGear(_) | Kind::MoveItem(_) => default_priority(o),
+        Kind::GetItem(_)
+        | Kind::GetItems(_)
+        | Kind::FindDivingGear(_)
+        | Kind::MoveItem(_)
+        | Kind::Scrap(_) => default_priority(o),
+        Kind::Rescue(s) => s.priority(o, cx),
+        Kind::Stow(s) => s.priority(o, cx),
+        Kind::Load(s) => s.priority(o, cx),
+        Kind::Tend(s) => s.priority(o, cx),
+        Kind::Prepare(s) => s.priority(o),
+        Kind::Noises(s) => s.priority(o),
+        Kind::Search(s) => s.priority(o, cx),
+        Kind::Trip(_) => super::objectives::trip::PRIORITY,
         Kind::Combat(s) => s.priority(o, cx),
+        Kind::Escape(s) => s.priority(cx),
+        Kind::Return(s) => s.priority(o),
         Kind::Taken | Kind::Unsupported => 0.0,
     })
 }
@@ -537,7 +839,7 @@ pub fn raw_priority(o: &mut Objective, cx: &mut Cx<'_>) -> f32 {
 /// The default rule: order priority for orders, else base + devotion.
 pub fn default_priority(o: &Objective) -> f32 {
     if o.is_order {
-        o.order_priority
+        o.rank(false)
     } else {
         o.base_priority + o.devotion
     }
@@ -553,10 +855,29 @@ pub fn recalculate(o: &mut Objective, cx: &mut Cx<'_>) -> f32 {
     p
 }
 
+/// The objective is no longer the current one.
+pub fn deselect(o: &mut Objective, cx: &mut Cx<'_>) {
+    o.devotion = 0.0;
+    take_kind(o, |k, o| match k {
+        Kind::Idle(_) => Idle::deselected(o, cx),
+        Kind::Operate(s) => s.deselected(o, cx),
+        Kind::Loop(l) => l.deselected(o, cx),
+        Kind::Rescue(_) | Kind::Search(_) => {
+            crate::sim::characters::drag::release(cx.world, cx.body.e);
+        }
+        _ => {}
+    });
+}
+
 /// Per-tick update (devotion, loops' timers), also when not current.
 /// `first_of_current` = the objective is current or the first child of
 /// the current one; `waiting` = the manager's wait timer runs.
 pub fn update(o: &mut Objective, cx: &mut Cx<'_>, current: bool, waiting: bool) {
+    if o.force_left > 0.0 {
+        o.force_left -= cx.dt;
+    } else {
+        o.force_highest = false;
+    }
     if !o.is_order && !waiting && current && !matches!(o.kind, Kind::Idle(_)) {
         o.devotion = (o.devotion + DEVOTION_RATE * cx.dt).min(MAX_DEVOTION);
     }
@@ -570,6 +891,9 @@ pub fn update(o: &mut Objective, cx: &mut Cx<'_>, current: bool, waiting: bool) 
     take_kind(o, |k, o| match k {
         Kind::Loop(s) => s.update(o, cx),
         Kind::FindSafety(s) => s.update(o, cx, waiting),
+        Kind::Escape(s) => s.update(cx),
+        Kind::Noises(s) => s.update(o, cx),
+        Kind::Trip(s) => s.update(o, cx),
         _ => {}
     });
 }
@@ -643,7 +967,18 @@ fn act(k: &mut Kind, o: &mut Objective, cx: &mut Cx<'_>) {
         Kind::Combat(s) => s.act(o, cx),
         Kind::FindDivingGear(s) => s.act(o, cx),
         Kind::MoveItem(s) => s.act(o, cx),
-        Kind::Taken => {}
+        Kind::Escape(s) => s.act(cx),
+        Kind::Return(s) => s.act(o, cx),
+        Kind::Rescue(s) => s.act(o, cx),
+        Kind::Stow(s) => s.act(o, cx),
+        Kind::Load(s) => s.act(o, cx),
+        Kind::Scrap(s) => s.act(o, cx),
+        Kind::Tend(s) => s.act(o, cx),
+        Kind::Prepare(s) => s.act(o, cx),
+        Kind::GetItems(s) => s.act(o, cx),
+        Kind::Search(s) => s.act(o, cx),
+        Kind::Trip(s) => s.act(o, cx),
+        Kind::Taken | Kind::Noises(_) => {}
         Kind::Unsupported => o.abandon = true,
     }
 }
@@ -659,13 +994,25 @@ fn completed(k: &mut Kind, o: &mut Objective, cx: &mut Cx<'_>) -> bool {
         Kind::Combat(s) => s.completed(cx),
         Kind::FindDivingGear(s) => s.completed(cx),
         Kind::MoveItem(s) => s.completed(cx),
+        Kind::Return(s) => s.completed(cx),
+        Kind::Rescue(s) => s.completed(cx),
+        Kind::Stow(s) => s.completed(o, cx),
+        Kind::Load(s) => s.done,
+        Kind::Scrap(s) => s.completed(o, cx),
+        Kind::Tend(s) => s.completed(),
+        Kind::Prepare(s) => s.done,
+        Kind::GetItems(s) => s.completed(o),
+        Kind::Search(s) => s.done,
+        Kind::Trip(s) => s.done,
         _ => false,
     }
 }
 
 fn on_completed(k: &mut Kind, o: &mut Objective, cx: &mut Cx<'_>) {
-    if let Kind::GoTo(s) = k {
-        s.on_completed(o, cx);
+    match k {
+        Kind::GoTo(s) => s.on_completed(o, cx),
+        Kind::Rescue(s) => s.on_completed(cx),
+        _ => {}
     }
 }
 
@@ -686,6 +1033,7 @@ fn on_child_done(
         return true;
     }
     match k {
+        Kind::Idle(s) => s.on_child_done(child, done),
         Kind::Loop(s) => s.on_child_done(o, cx, child, done),
         Kind::GoTo(s) => s.on_child_done(o, cx, child, done),
         Kind::FindDivingGear(s) => s.on_child_done(o, cx, child, done),
@@ -697,6 +1045,17 @@ fn on_child_done(
         Kind::GetItem(s) => s.on_child_done(o, cx, child, done),
         Kind::Combat(s) => s.on_child_done(o, cx, child, done),
         Kind::FindSafety(s) => s.on_child_done(o, cx, child, done),
+        Kind::Return(s) => s.on_child_done(cx, child, done),
+        Kind::Rescue(s) => s.on_child_done(o, cx, child, done),
+        Kind::Stow(s) => s.on_child_done(o, cx, child, done),
+        Kind::Load(s) => s.on_child_done(o, cx, child, done),
+        Kind::Scrap(s) => s.on_child_done(o, cx, child, done),
+        Kind::Tend(s) => s.on_child_done(o, cx, child, done),
+        Kind::Prepare(s) => s.on_child_done(o, child, done),
+        Kind::GetItems(s) => s.on_child_done(o, done),
+        Kind::Noises(s) => s.on_child_done(child),
+        Kind::Search(s) => s.on_child_done(o, cx, child, done),
+        Kind::Trip(s) => s.on_child_done(cx, child, done),
         _ => false,
     }
 }

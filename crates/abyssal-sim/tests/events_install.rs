@@ -330,3 +330,21 @@ fn basics_tutorial_runs_two_minutes_without_stalling() {
         "a tick took {slowest:?}"
     );
 }
+
+/// Writing on the wall of a ruin starts its event and is its target.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn alien_writing_starts_its_event() {
+    let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR to a game install");
+    let l = load(&install);
+    let mut sim = sim_with(&l, &install, &["Content/Tutorials/BasicsTutorial.sub"]);
+    let item = sim
+        .spawn_item_at("alienwriting_alienwriting2", [0.0, 0.0], Some(0))
+        .expect("the writing");
+    for _ in 0..30 {
+        sim.tick();
+    }
+    assert!(sim.event_state("alienwriting2").is_some());
+    let targets = sim.event_targets("alienwriting2", "alienwriting2");
+    assert_eq!(targets.len(), 1, "item {}", item.0);
+}

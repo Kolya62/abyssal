@@ -103,14 +103,35 @@ Path abbreviations used in all parts: `S/` = `Barotrauma/BarotraumaShared/Shared
   then removes experience worth `reset count` levels by a rule that sometimes removes two
   levels and sometimes none (`01-experience.md` §6.3).
 
+## Status in Abyssal (2026-12-22)
+
+Implemented for single player; the dispatcher's design is ADR 0028.
+
+| What | Where |
+|---|---|
+| Programs of talents, stat names, records, tree rules (`01`, `02` §1–§8) | `crates/abyssal-content/src/talents.rs`, `talents/` |
+| Bodies, triggers, conditions, abilities, item stats, resets (`02` §7–§10, `03`, `04`, `05`) | `crates/abyssal-sim/src/sim/talents/` |
+| Mission rewards, standing, prices, free upgrades, recipes, locations | `crates/abyssal-world/src/campaign/talents.rs`, `store/price.rs`, `services/refit` |
+| Saving and loading | `crates/abyssal-world/src/round/crew.rs`, `campaign/capture.rs` (`<itemstats>`) |
+| Character tab (`06`) | `crates/abyssal-ui/src/hud/tab_menu/talents.rs`, `character.rs`; `crates/abyssal/src/view/tab_menu.rs` |
+| Console commands | `crates/abyssal/src/view/console.rs` |
+
+Combining genetic materials (`genetics.md` §3) raises its two triggers and reads its two stats since
+2026-12-22. Not done: everything of `07-multiplayer.md`.
+
+Deviations: an empty `<itemstats />` is written only when a talent touched the item or the
+source had one (`05` §5.4); messages show in the player's HUD and not over other crew
+members (`06` §6); the icons of extra talents shrink instead of being scrolled, and the
+texts of the reset popup shrink when a translation is too long (user rule on text).
+
 ## Implementation order (phases)
 
 Abyssal-internal design: talent instances are ECS data on the character entity in
 `abyssal-sim` (one component holding the instances with their mutable state); prefab-level
 parsed ability programs live in `abyssal-content` (immutable, shared); triggers are calls
 from the systems that own the fire sites (attacks, repairs, missions, …) into one
-dispatcher, on the simulation thread only (`AGENTS.md` §4). An ADR is needed before code
-for the dispatcher shape (proposed: a `TalentEvents` queue is **not** acceptable for
+dispatcher, on the simulation thread only (`AGENTS.md` §4). The shape of the dispatcher is
+ADR 0028 (a requirement of it: a `TalentEvents` queue is **not** acceptable for
 value-modifying triggers such as `OnAttack` or `OnGainMissionMoney`, which must run
 synchronously inside the caller; use a direct function call with `&mut World` access
 from the caller's system).

@@ -11,7 +11,7 @@ use super::*;
 use crate::input::MouseButton;
 use crate::style::StyleRegistry;
 
-struct Keys;
+pub(super) struct Keys;
 
 impl MenuTexts for Keys {
     fn game(&self, key: &str) -> String {
@@ -19,6 +19,8 @@ impl MenuTexts for Keys {
             "reputationformat" => "[reputationname] ([reputationvalue])".into(),
             "reputationneutral" => "Neutral".into(),
             "talentmenu.points" => "Talent Points: [amount]".into(),
+            "talentprogress" => "[amount]/[max]".into(),
+            "talentprogresscompleted" => "completed".into(),
             "timeonmission.valueplural" => "[worldsteps] work shifts".into(),
             "timeonmission.valuesingular" => "[worldsteps] work shift".into(),
             "reputationrecovery.tooltip" => "below [threshold]".into(),
@@ -30,7 +32,7 @@ impl MenuTexts for Keys {
     }
 }
 
-fn menu(w: u32, h: u32) -> TabMenu {
+pub(super) fn menu(w: u32, h: u32) -> TabMenu {
     let res = UiResources {
         styles: Arc::new(StyleRegistry::build(&[])),
         fonts: Arc::new(HashMap::new()),
@@ -54,7 +56,7 @@ fn skill(id: &str, level: f32, effective: f32) -> SkillView {
     }
 }
 
-fn member(id: u16, name: &str, job: &str) -> MemberView {
+pub(super) fn member(id: u16, name: &str, job: &str) -> MemberView {
     MemberView {
         id,
         name: name.into(),
@@ -68,8 +70,7 @@ fn member(id: u16, name: &str, job: &str) -> MemberView {
         trait_name: Some("Calm".into()),
         skills: vec![skill("helm", 70.0, 70.0), skill("weapons", 40.0, 50.4)],
         alive: true,
-        experience: 0,
-        talent_points: 0,
+        talents: None,
     }
 }
 
@@ -87,7 +88,7 @@ fn sub() -> SubView {
     }
 }
 
-fn test_model() -> TabMenuModel {
+pub(super) fn test_model() -> TabMenuModel {
     TabMenuModel {
         mode: GameMode::Test,
         level_loaded: false,
@@ -100,13 +101,16 @@ fn test_model() -> TabMenuModel {
         sub: Some(sub()),
         trees: vec![TalentTreeView {
             job: "captain".into(),
+            rules: Arc::default(),
             subtrees: vec![
                 SubTreeView {
+                    identifier: String::new(),
                     name: "Primary".into(),
                     primary: true,
                     stages: vec![vec![talent("a"), talent("b")], vec![talent("c")]],
                 },
                 SubTreeView {
+                    identifier: String::new(),
                     name: "Spec".into(),
                     primary: false,
                     stages: vec![vec![talent("d")]],
@@ -118,13 +122,15 @@ fn test_model() -> TabMenuModel {
     }
 }
 
-fn talent(id: &str) -> TalentView {
+pub(super) fn talent(id: &str) -> TalentView {
     TalentView {
         identifier: id.into(),
         name: id.into(),
         description: String::new(),
         icon: None,
         color_override: None,
+        tracked: None,
+        showcase: None,
     }
 }
 
@@ -149,7 +155,7 @@ fn faction(id: &str, order: i32, value: f32, start: f32) -> FactionView {
     }
 }
 
-fn campaign_model() -> TabMenuModel {
+pub(super) fn campaign_model() -> TabMenuModel {
     TabMenuModel {
         mode: GameMode::Campaign,
         level_loaded: true,
@@ -175,7 +181,7 @@ fn press(input: TabMenuInput) -> TabMenuInput {
     TabMenuInput { dt: 0.016, ..input }
 }
 
-fn open(m: &mut TabMenu, model: &TabMenuModel) {
+pub(super) fn open(m: &mut TabMenu, model: &TabMenuModel) {
     let out = m.update(
         model,
         &press(TabMenuInput {
@@ -620,12 +626,14 @@ fn near(a: Rect, b: Rect) -> bool {
 fn tree_model(specs: usize, primary_slots: usize) -> TabMenuModel {
     let stage = |n: usize| (0..n).map(|i| talent(&format!("t{i}"))).collect::<Vec<_>>();
     let mut subtrees = vec![SubTreeView {
+        identifier: String::new(),
         name: "Primary".into(),
         primary: true,
         stages: vec![stage(primary_slots), stage(2)],
     }];
     for i in 0..specs {
         subtrees.push(SubTreeView {
+            identifier: String::new(),
             name: format!("Spec {i}"),
             primary: false,
             stages: vec![stage(1), stage(2), stage(1), stage(1)],
@@ -634,6 +642,7 @@ fn tree_model(specs: usize, primary_slots: usize) -> TabMenuModel {
     TabMenuModel {
         trees: vec![TalentTreeView {
             job: "captain".into(),
+            rules: Arc::default(),
             subtrees,
         }],
         ..test_model()

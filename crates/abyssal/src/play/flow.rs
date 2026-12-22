@@ -18,13 +18,11 @@ use abyssal_config::Settings;
 use abyssal_content::characters::CharacterPrefabs;
 use abyssal_content::prefabs::MapPrefabs;
 use abyssal_l10n::TextStore;
-use abyssal_ui::InputEvent;
 use abyssal_ui::screens::loading::LoadingScreen;
 use abyssal_ui::screens::new_game::StartRequest;
 use abyssal_ui::screens::pause_menu::SessionMode;
 use abyssal_world::round::{BuiltRound, RoundBuilderImpl, RoundContent, RoundTexts, TestSetup};
 use abyssal_world::session::{MemberAppearance, NewCampaignSetup};
-use crossbeam_channel::Receiver;
 use winit::event_loop::EventLoopProxy;
 
 pub use abyssal_world::flow::{FlowCommand, FlowEvent, FlowState, JobMode, RoundMode};
@@ -77,10 +75,15 @@ pub struct Screens {
     pub rate_hz: super::GuiRate,
     /// The menu's sound system, if one runs.
     pub sound: Option<SoundSystem>,
+    /// The picture behind the round summary.
+    pub backdrop: Option<abyssal_content::prefabs::SpriteDef>,
+    /// The summary of the last round, open over the one that starts
+    /// (`round-flow.md` §11 step 3).
+    pub summary: Option<Box<abyssal_ui::screens::round_summary::RoundSummaryUi>>,
     /// The debug console's `tracing` feed.
     pub console_log: Option<abyssal_core::logging::ConsoleLog>,
     /// Window events.
-    pub input: Receiver<InputEvent>,
+    pub input: super::input_queue::InputQueue,
     /// Frames to the render thread.
     pub frames: triple_buffer::Input<Frame>,
     /// Events to the main thread.
@@ -194,7 +197,7 @@ pub fn session_mode(round: &BuiltRound) -> SessionMode {
         RoundMode::Campaign => SessionMode::SinglePlayerCampaign {
             friendly_outpost: round.info.friendly_outpost,
             crew_dead: false,
-            saving_disallowed: false,
+            saving_disallowed: round.campaign.missions.disallow_saving(),
         },
         RoundMode::Test => crate::view::pause::TEST_MODE,
     }
@@ -305,6 +308,13 @@ pub fn run(
             }
             FlowState::Summary { .. } | FlowState::GameOver => {
                 if super::summary::run(&mut screens, &mut flow, &closing)
+                    == super::summary::SummaryExit::Closed
+                {
+                    break;
+                }
+            }
+            FlowState::CampaignEnd => {
+                if super::ending::run(&mut screens, &mut flow, &closing)
                     == super::summary::SummaryExit::Closed
                 {
                     break;

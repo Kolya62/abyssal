@@ -6,26 +6,38 @@
 //! talent trees from the content, the `InfoTab` key and drawing.
 //! Rules: docs/specs/tab-menu.md.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use abyssal_config::Settings;
+use abyssal_content::jobs::CharacterInfo;
 use abyssal_content::talents::{SubTreeKind, TalentContent};
 use abyssal_l10n::TextStore;
 use abyssal_platform::CaseInsensitiveResolver;
 use abyssal_sim::{EntityId, Simulation};
 use abyssal_ui::hud::inventory::Icon;
 use abyssal_ui::hud::tab_menu::{
-    GameMode, JobView, MemberView, SkillView, SubTreeView, SubView, TabMenu, TabMenuInput,
-    TabMenuModel, TalentTreeView, TalentView,
+    GameMode, JobView, MemberTalents, MemberView, SkillView, SubTreeView, SubView, TabMenu,
+    TabMenuInput, TabMenuModel, TalentAction, TalentTreeView, TalentView,
 };
 use abyssal_ui::screens::main_menu::MenuTexts;
+use abyssal_ui::screens::sub_preview::PreviewKeys;
 use abyssal_ui::{Color, InputEvent, Key, Rect, UiDrawList, UiResources, UiSound};
 use abyssal_xml::Element;
 
+use super::sub_preview::{PreviewSource, SubPreview};
+
 /// Game texts of the active language.
-struct Texts(TextStore);
+pub(super) struct Texts(TextStore);
+
+#[cfg(test)]
+impl Texts {
+    /// The texts of a language (tests).
+    pub(super) fn of(content: &crate::play::Content, language: &str) -> Self {
+        Self(TextStore::build(&content.text_files, language))
+    }
+}
 
 impl MenuTexts for Texts {
     fn game(&self, key: &str) -> String {
@@ -63,9 +75,22 @@ pub struct TabMenuView {
     escape: bool,
     model: TabMenuModel,
     trees: Vec<TalentTreeView>,
+    talents: Arc<TalentContent>,
+    /// Talents outside the tree of a crew member's job.
+    extra: HashMap<String, TalentView>,
     resolve: Box<super::screen_effects::ContentResolve>,
     sizes: HashMap<PathBuf, Option<[f32; 2]>>,
     job_icons: HashMap<String, Option<Icon>>,
+    factions: Arc<abyssal_content::factions::FactionPrefabs>,
+    /// The full-screen preview of the submarine (§5.1a) and what it needs.
+    preview: Option<SubPreview>,
+    source: PreviewSource,
+    resources: UiResources,
+    size: (u32, u32),
+    /// Codes of the keys held down, and the names of the movement keys:
+    /// left, right, up, down.
+    held: HashSet<String>,
+    movement: [String; 4],
 }
 
 impl TabMenuView {
@@ -89,7 +114,7 @@ impl TabMenuView {
             inventory_scale: g.inventory_scale,
             text_scale: g.text_scale,
         };
-        let menu = TabMenu::new(resources, size)?;
+        let menu = TabMenu::new(resources.clone(), size)?;
         let root = content.install_root.clone();
         let resolver = CaseInsensitiveResolver::new();
         let resolve: Box<super::screen_effects::ContentResolve> =
@@ -103,17 +128,28 @@ impl TabMenuView {
             escape: false,
             model: TabMenuModel::default(),
             trees: Vec::new(),
+            talents: Arc::clone(&content.talents),
+            extra: HashMap::new(),
             resolve,
             sizes: HashMap::new(),
             job_icons: HashMap::new(),
+            factions: Arc::clone(&content.factions),
+            preview: None,
+            source: PreviewSource {
+                prefabs: Arc::clone(&content.prefabs),
+                root: Arc::from(content.install_root.as_path()),
+            },
+            resources,
+            size,
+            held: HashSet::new(),
+            movement: ["Left", "Right", "Up", "Down"].map(|k| settings.controls.binding(k)),
         };
         view.trees = view.talent_trees(&content.talents);
         view.model.sub = main_sub(content, sub);
         Ok(view)
     }
 
-    /// Talent trees with resolved names, descriptions and icons (D3: all
-    /// locked).
+    /// Talent trees with resolved names, descriptions and icons.
     fn talent_trees(&mut self, talents: &TalentContent) -> Vec<TalentTreeView> {
         let mut out = Vec::new();
         for tree in &talents.trees {
@@ -122,6 +158,7 @@ impl TabMenuView {
                 .subtrees
                 .iter()
                 .map(|s| SubTreeView {
+                    identifier: s.identifier.clone(),
                     name: s.display_name(&|k| self.texts.game_opt(k)),
                     primary: s.kind == SubTreeKind::Primary,
                     // Slots (§8.3): sorted talents, then showcases; no
@@ -132,7 +169,17 @@ impl TabMenuView {
                         .map(|o| {
                             o.slots(&has)
                                 .iter()
-                                .map(|id| self.talent_view(talents, id))
+                                .map(|id| {
+                                    let mut v = self.talent_view(talents, id);
+                                    v.showcase = o.showcase(id).map(|c| {
+                                        c.talents
+                                            .iter()
+                                            .filter(|t| has(t))
+                                            .map(|t| self.talent_view(talents, t))
+                                            .collect()
+                                    });
+                                    v
+                                })
                                 .collect()
                         })
                         .collect(),
@@ -141,6 +188,7 @@ impl TabMenuView {
             out.push(TalentTreeView {
                 job: tree.job.clone(),
                 subtrees,
+                rules: Arc::clone(tree),
             });
         }
         out
@@ -154,6 +202,8 @@ impl TabMenuView {
                 description: String::new(),
                 icon: None,
                 color_override: None,
+                tracked: None,
+                showcase: None,
             };
         };
         let text = |k: &str| self.texts.game_opt(k);
@@ -167,6 +217,34 @@ impl TabMenuView {
             color_override: p
                 .color_override
                 .map(|c| Color::rgba(c[0], c[1], c[2], c[3])),
+            tracked: p.tracked_stat.clone(),
+            showcase: None,
+        }
+    }
+
+    /// What the talent area reads of a crew member.
+    fn member_talents(&mut self, info: &CharacterInfo) -> MemberTalents {
+        let talents = Arc::clone(&self.talents);
+        let job = info.job.as_ref().map(|j| j.identifier());
+        let tree = job.and_then(|j| talents.tree(j));
+        let mut extra = Vec::new();
+        for id in info.talents.extra(tree.map(|t| &**t)) {
+            if talents.talent(id).is_none_or(|p| p.hidden_extra) {
+                continue;
+            }
+            let view = match self.extra.get(id) {
+                Some(v) => v.clone(),
+                None => {
+                    let v = self.talent_view(&talents, id);
+                    self.extra.insert(id.to_owned(), v.clone());
+                    v
+                }
+            };
+            extra.push(view);
+        }
+        MemberTalents {
+            info: Arc::new(info.clone()),
+            extra,
         }
     }
 
@@ -176,6 +254,37 @@ impl TabMenuView {
 
     /// Feeds one window event.
     pub fn event(&mut self, ev: &InputEvent) {
+        if let InputEvent::Resized(w, h) = ev {
+            self.size = (*w, *h);
+        }
+        if let InputEvent::Key {
+            code: Some(c),
+            pressed,
+            ..
+        } = ev
+        {
+            let c = c.to_lowercase();
+            if *pressed {
+                self.held.insert(c);
+            } else {
+                self.held.remove(&c);
+            }
+        }
+        if let Some(p) = &mut self.preview {
+            p.event(ev);
+            let escape = matches!(
+                ev,
+                InputEvent::Key {
+                    key: Key::Escape,
+                    pressed: true,
+                    ..
+                }
+            );
+            self.escape |= escape;
+            if !matches!(ev, InputEvent::Resized(..)) {
+                return;
+            }
+        }
         self.menu.event(ev);
         if let InputEvent::Key {
             key,
@@ -193,9 +302,78 @@ impl TabMenuView {
         }
     }
 
+    /// Closes the menu (the round ended).
+    pub fn close(&mut self) {
+        self.preview = None;
+        self.menu.close();
+    }
+
     /// The menu is open.
     pub fn is_open(&self) -> bool {
         self.menu.is_open()
+    }
+
+    /// Reads the campaign part of the model while the menu is open or about
+    /// to open (`button`: its button was clicked). Call before
+    /// [`Self::update`].
+    pub fn update_campaign(&mut self, round: &abyssal_world::round::RoundView<'_>, button: bool) {
+        if !self.is_open() && !button && !self.hit(&self.binding) {
+            return;
+        }
+        let Self {
+            texts,
+            language,
+            resolve,
+            sizes,
+            factions,
+            model,
+            ..
+        } = self;
+        // Content paths, or files that are already resolved.
+        let find = |raw: &str| {
+            let p = Path::new(raw);
+            if p.is_absolute() {
+                Some(p.to_path_buf())
+            } else {
+                resolve(raw)
+            }
+        };
+        let views = super::tab_campaign::views(
+            round,
+            &mut super::tab_campaign::Sources {
+                text: &|k| texts.game_opt(k),
+                icon: &mut |el| super::crew::sprite_icon(el, &find, sizes),
+                factions,
+                colon: &|label, value| {
+                    abyssal_ui::hud::machines::frame::label_value(label, value, language)
+                },
+            },
+        );
+        model.level_loaded = views.is_some();
+        model.mode = if views.is_some() {
+            GameMode::Campaign
+        } else {
+            GameMode::Test
+        };
+        (model.campaign, model.mission) = views.unzip();
+    }
+
+    /// The campaign tabs' data (tests).
+    #[cfg(test)]
+    pub(super) fn campaign_model(&self) -> &TabMenuModel {
+        &self.model
+    }
+
+    /// The menu itself (tests).
+    #[cfg(test)]
+    pub(super) fn menu(&self) -> &TabMenu {
+        &self.menu
+    }
+
+    /// Opens a tab (tests).
+    #[cfg(test)]
+    pub(super) fn select(&mut self, tab: abyssal_ui::hud::tab_menu::Tab) {
+        self.menu.select(tab, &self.model, &self.texts);
     }
 
     fn hit(&self, name: &str) -> bool {
@@ -207,7 +385,7 @@ impl TabMenuView {
     #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
-        sim: &Simulation,
+        sim: &mut Simulation,
         heads: &dyn Fn(EntityId) -> Option<(Arc<Path>, [f32; 4])>,
         text_focus: bool,
         paused: bool,
@@ -215,7 +393,9 @@ impl TabMenuView {
         button: bool,
         dt: f32,
     ) -> TabFrame {
-        self.build_model(sim, heads);
+        let mut sounds = self.update_preview(dt);
+        let shown = self.is_open() || button || self.hit(&self.binding);
+        self.build_model(sim, heads, shown);
         let input = TabMenuInput {
             info_tab: self.hit(&self.binding),
             escape: self.escape,
@@ -230,9 +410,78 @@ impl TabMenuView {
         self.hits.clear();
         self.escape = false;
         let out = self.menu.update(&self.model, &input, &self.texts);
+        for action in &out.talents {
+            match action {
+                TalentAction::Unlock { character, talents } => {
+                    for t in talents {
+                        sim.give_talent(EntityId(*character), t);
+                    }
+                }
+                TalentAction::Reset { character } => {
+                    sim.reset_talents(EntityId(*character));
+                }
+            }
+        }
+        if self.menu.take_preview() {
+            self.open_preview();
+        }
+        sounds.extend(out.sounds);
         TabFrame {
-            sounds: out.sounds,
+            sounds,
             open: out.open,
+        }
+    }
+
+    /// Opens the full-screen preview of the submarine (§5.1a).
+    pub(super) fn open_preview(&mut self) {
+        let Some(sub) = &self.model.sub else { return };
+        let res = self.resources.clone();
+        match SubPreview::open(
+            &self.source,
+            res,
+            self.size,
+            &self.texts,
+            &sub.info,
+            sub.vanilla,
+        ) {
+            Ok(p) => self.preview = Some(p),
+            Err(e) => tracing::error!("submarine preview: {e}"),
+        }
+    }
+
+    /// The open preview (tests).
+    #[cfg(test)]
+    pub(super) fn preview(&mut self) -> Option<&mut SubPreview> {
+        self.preview.as_mut()
+    }
+
+    /// One frame of the preview; its sounds.
+    fn update_preview(&mut self, dt: f32) -> Vec<UiSound> {
+        let Some(p) = &mut self.preview else {
+            return Vec::new();
+        };
+        let held = |name: &str| self.held.contains(&name.to_lowercase());
+        let axis = |minus: usize, plus: usize| {
+            let on = |k: usize| f32::from(u8::from(held(&self.movement[k])));
+            on(plus) - on(minus)
+        };
+        let keys = PreviewKeys {
+            direction: [axis(0, 1), axis(2, 3)],
+            fast: held("LeftShift"),
+            slow: held("LeftControl"),
+        };
+        let closed = p.update(&self.texts, dt, keys, std::mem::take(&mut self.escape));
+        let sounds = p.take_sounds();
+        if closed {
+            self.preview = None;
+        }
+        sounds
+    }
+
+    /// Draws the preview above everything but the cursor.
+    pub fn draw_preview(&mut self, list: &mut UiDrawList) {
+        if let Some(p) = &mut self.preview {
+            p.draw(list, false);
         }
     }
 
@@ -252,6 +501,7 @@ impl TabMenuView {
         &mut self,
         sim: &Simulation,
         heads: &dyn Fn(EntityId) -> Option<(Arc<Path>, [f32; 4])>,
+        shown: bool,
     ) {
         let crew = sim.crew_content();
         let mut members = Vec::new();
@@ -320,13 +570,10 @@ impl TabMenuView {
                 }),
                 skills,
                 alive: state.alive && !state.removed,
-                // Experience and talents are phase 5 (character-info.md §14).
-                experience: 0,
-                talent_points: 0,
+                // Closed, the menu needs them only for the dot.
+                talents: (shown || sim.controlled() == Some(id)).then(|| self.member_talents(info)),
             });
         }
-        self.model.mode = GameMode::Test;
-        self.model.level_loaded = false;
         self.model.controlled = sim.controlled().map(|c| c.0);
         self.model.crew = members;
         self.model.trees.clone_from(&self.trees);
@@ -346,13 +593,9 @@ impl TabMenuView {
         selected: [bool; 3],
         command_disabled: bool,
     ) {
-        let points = self
-            .model
-            .controlled
-            .and_then(|c| self.model.member(c))
-            .map_or(0, |m| m.talent_points);
+        let dot = self.model.talent_dot();
         self.menu
-            .draw_top_buttons(list, rects, selected, command_disabled, points);
+            .draw_top_buttons(list, rects, selected, command_disabled, dot);
     }
 }
 

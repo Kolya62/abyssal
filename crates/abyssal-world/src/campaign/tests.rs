@@ -8,6 +8,8 @@
 
 #![allow(clippy::unwrap_used)]
 
+use std::collections::HashMap;
+
 use abyssal_core::random::MtRandom;
 use abyssal_formats::save::archive::SubEntry;
 use abyssal_formats::save::session::{Campaign, MetaValue, Metadata};
@@ -320,6 +322,8 @@ fn world_steps_age_locations_recover_reputation_and_change_types() {
         content: &content,
         stores: &stores,
         texts: &texts,
+        round_location: None,
+        passed_levels: 0,
     };
     let mut m = map();
     // L2 is discovered (left of nothing further) and will change.
@@ -397,7 +401,9 @@ fn record_sub() -> Submarine {
         manually_outfitted: false,
         hull_decals: Vec::new(),
         docked_at_load: None,
+        left_here: false,
         id_offset: 1,
+        context: Default::default(),
     }
 }
 
@@ -419,6 +425,7 @@ fn item(id: u16, identifier: &str, place: ItemPlace, cond: f32) -> ItemSave {
         id_card: None,
         containers: Vec::new(),
         placed: None,
+        stats: None,
     }
 }
 
@@ -453,7 +460,17 @@ fn an_unchanged_submarine_regenerates_byte_for_byte() {
         ),
         item(4, "rod", ItemPlace::Free, 80.0),
     ]);
-    let r = regenerate_sub(&entry(), &record_sub(), 0, &items, &|_| Vec::new()).unwrap();
+    let r = regenerate_sub(
+        &entry(),
+        &[record_sub()],
+        0,
+        &items,
+        &HashMap::new(),
+        None,
+        &|_| Vec::new(),
+        &mut |_| {},
+    )
+    .unwrap();
     assert_eq!(text(&r.entry), SUB_DOC);
 }
 
@@ -496,7 +513,17 @@ fn regeneration_updates_drops_and_adds_items() {
             100.0,
         ),
     ]);
-    let r = regenerate_sub(&entry(), &record_sub(), 0, &items, &|_| Vec::new()).unwrap();
+    let r = regenerate_sub(
+        &entry(),
+        &[record_sub()],
+        0,
+        &items,
+        &HashMap::new(),
+        None,
+        &|_| Vec::new(),
+        &mut |_| {},
+    )
+    .unwrap();
     let t = text(&r.entry);
     assert!(
         !t.contains("identifier=\"rod\""),
@@ -512,8 +539,8 @@ fn regeneration_updates_drops_and_adds_items() {
         "new item appended: {t}"
     );
     assert!(!t.contains("ID=\"9\""), "the held item is not in the sub");
-    assert_eq!(r.ids.written(EntityId(5)), 8);
-    assert_eq!(r.ids.written(EntityId(3)), 4);
+    assert_eq!(r.written(0, EntityId(5)), Some(8));
+    assert_eq!(r.written(0, EntityId(3)), Some(4));
     // The original loads it: the document parses and every ID is unique.
     let doc = Document::parse(&t).unwrap();
     let mut ids: Vec<&str> = doc

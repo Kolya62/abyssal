@@ -257,7 +257,8 @@ matches any existing target.
 
 ## 5. Triggers (ability effect types)
 
-Order = the original enum order (an interoperability fact for mods; the numeric values
+Order = the original enum order, except that `OnAttackResult` stands before `OnAttacked`
+there (the order is an interoperability fact for mods; the numeric values
 are not saved or sent). "Recv" = whose talents are checked; "Obj" = ability object with
 its fields; "Uses" = vanilla effect groups of that type (182 effect groups in total;
 `None` 81).
@@ -298,11 +299,11 @@ its fields; "Uses" = vanilla effect groups of that type (182 effect groups in to
 | `OnItemDeconstructed` | per deconstructed item, with a user | user | item, character = user | `fabricators.md` | 0 |
 | `OnItemDeconstructedByAlly` | same | each friendly crew member of the user | same | same | 0 |
 | `OnItemDeconstructedMaterial` | same, after the ally pass | user | value = output multiplier (1; truncated to an integer after), item prefab | same | 3 |
-| `OnItemDeconstructedInventory` | per deconstructed item, before outputs spawn | user | item = the deconstructor, item prefab = the deconstructed one | same | 0 |
+| `OnItemDeconstructedInventory` | per product of a deconstructed item, before it spawns (corrected 2026-12-22: not once per item) | user | item = the deconstructor, item prefab = the deconstructed one | same | 0 |
 | `OnStopTinkering` | tinkering ends | the fixer | none | `repair.md` | 0 |
 | `OnItemPicked` | a pick with picking time > 0 starts | picker | value = picking time, item prefab | `inventory.md` | 1 |
 | `OnItemSelected` | the primary selected item is set to an item | the character | item | `interaction.md` | 1 |
-| `OnGeneticMaterialCombinedOrRefined` | genetic material combined/refined in a deconstructor | user | none | (genetic material, not specified) | 0 |
+| `OnGeneticMaterialCombinedOrRefined` | genetic material combined/refined in a deconstructor | user | none | `genetics.md` §3 | 0 |
 | `OnCrewGeneticMaterialCombinedOrRefined` | same | friendly crew of the user | none | same | 0 |
 | `AfterSubmarineAttacked` | a structure of a submarine takes damage > 0 from an attacker | **every** character in the world | character = attacker, submarine | `wall-damage.md` | 1 |
 | `OnApplyTreatment` | a medical item is applied to a character by a user | user | character = target, user, item, target limb | `medical-treatment.md` | 3 |

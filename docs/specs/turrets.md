@@ -624,10 +624,18 @@ ahead by at most 10 (unit as in the AI spec).
 - **Charge sprites**: rotation = firing rotation + π/2, interpolated towards + their
   charge rotation by charge ratio; offset = charge offset × ratio × scale rotated by that
   rotation; drawn at pivot − (recoil, if it is the barrel sprite) − offset.
-- **Spinning barrels** (chaingun): n copies placed around a circle offset along the
-  barrel by `SpinningBarrelDistance`, tinted towards grey/black by phase, depth +0.001
-  for the front half; spin speed from the charge (client code; exact constants
-  UNVERIFIED, read `C/Items/Components/Turret.cs` when implementing).
+- **Spinning barrels** (chaingun, settled 2026-12-22): every `<SpinningBarrelSprite>` is repeated `spriteamount`
+  times (default 1). Common turn (degrees): += 360 × charge ratio × 3 × dt, mod 360, every update. Barrel i of
+  n is at a = (360 × i ÷ n + turn) mod 360. With t = |a − 180| ÷ 180 it is drawn at the pivot minus smoothstep(t) ×
+  `SpinningBarrelDistance` × scale along the sprite's x axis (barrel rotation + π/2, no recoil);
+  depth = item depth + (sprite − base sprite) + 0.001 for a ≤ 180 (behind); colour = sprite colour lerped by 0.8 to a grey
+  between black and (128, 128, 128) at |(a + 90) mod 360 − 180| ÷ 180. Hidden like the barrel when broken.
+- **Charge particles** (`<ParticleEmitterCharge>`): only while winding up, every update, at the firing position, angle and
+  rotation as for the launch, size × clamp(charge ratio, 0.1, 1), colour = the active ammunition's colour for
+  the emitter's `id`, else the emitter's own. When the barrel sprite has a charge movement, the position is first
+  turned about the pivot by the charge rotation × ratio, then moved by the charge offset, like the sprite.
+- **Ammunition colours** (`<TurretAmmo><ParticleEmitterColor id color>`): replace the colour of the turret's emitters with
+  that `id`; launch particles use the last launched ammunition (§8 step 1).
 - **Lights**: child light components (whose parent is the turret) are detached from the
   turret's active state, rotated with the barrel (light rotation = barrel rotation − item
   rotation; light source rotation = −barrel rotation) and get × 10 priority.
@@ -831,11 +839,21 @@ data in `crates/abyssal-content/src/prefabs/weapons.rs` (`TurretParams`, `Turret
 - §11: `trigger_in` (character sender → direct fire; none → generic use), `position_in`,
   `position_out` in whole degrees. Turrets update in the weapons' item-stage system.
 
-Not yet (hooks): auto-operate (§12, needs the AI), skill gain, talents and tinkering
-(their terms are 0), flips (§3.5), the prefab's allowed-links filter (every linked item
+Parity audit package S1 (2026-12-22): the turret's own container is used too (§7.2 step 3), links without a container are
+not; the "missing required items" flag starts anew in every launch attempt. Tests: `tests/weapons_parity.rs`
+(`a_turret_uses_its_own_container`, `a_charging_turret_reports_its_charge_and_ammunition`).
+
+Auto-operate (§12, 2026-12-22): `weapons/auto_turret.rs`, for a Thalamus and for every turret with `AutoOperate`
+(alien turrets in ruins); the setting is switched by `toggle_auto_operate` and `set_auto_operate`. Turret-target items
+count (§12 step 4), friends are told by `FriendlyTag` and `FriendlyTeamType`. The mirrored barrel and the fixed
+firing position of flipped turrets (§3.5): `turret.rs` `map_loaded`, drawn by `view/turrets.rs`.
+
+Bots at a turret (2026-12-22, parity audit A3): `weapons/gunner.rs` (`ai-objectives.md` §5.5).
+
+Not yet (hooks): talents and tinkering
+(their terms are 0), the prefab's allowed-links filter (every linked item
 is a loader candidate), lights turned with the barrel, ropes, network events, removal of
-unwired auto-operate connections, recoil/charge/spinning barrel drawing, crosshair and HUD
-indicators. Broken turrets do not update (§16); the direct fire path has no condition
+unwired auto-operate connections. Broken turrets do not update (§16); the direct fire path has no condition
 check, as specified.
 
 Tests: unit tests (`turret.rs`: §5.2 rotation example bit-close for 3 ticks, unskilled
@@ -893,7 +911,10 @@ Client drawing (2026-12-20, from §3 and §13 only; `crates/abyssal/src/view/ite
   `particles::tests::attached_particle_turns_with_the_barrel`,
   `attachment_frames_hulls_fixed_firing_and_children`.
 
-Not yet (client): spinning barrels (constants UNVERIFIED), the ammunition check of the
+- Spinning barrels (`items/turret.rs::spinning`), charge particles and ammunition colours (`view/weapons.rs`)
+  (2026-12-22); the charge ratio counts the ammunition's `MaxChargeTimeMultiplier`.
+
+Not yet (client): the ammunition check of the
 crosshair dimming, HUD power/charge/ammo indicators and their flashes, `HudTint`, the
 rotation-limit indicator (not in §13), light flicker and the brightness fade of the
 searchlight, shadowed directional lights (volumes ignore origin and rotation).

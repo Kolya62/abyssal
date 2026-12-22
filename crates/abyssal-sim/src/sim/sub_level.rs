@@ -68,6 +68,11 @@ const DEPTH_RATIO_SPAN: f32 = 500.0;
 const DEPTH_CHANCE: (f32, f32) = (0.1, 1.0);
 const DEPTH_DAMAGE: (f32, f32) = (50.0, 500.0);
 const DEPTH_DAMAGE_RANGE: f32 = 100.0;
+// Matches original behaviour: a limb between the sub and a wall slows the
+// sub above the first closing speed (m/s) and is hurt above the second
+// (physics.md §6.7.6 step 5).
+const PINNED_MIN: f32 = 0.001;
+const CRUSH_MIN: f32 = 0.1;
 // Matches original behaviour: world-audio.md §9 sound values.
 const COLLISION_SOUND_FACTOR: f32 = 10.0;
 const COLLISION_RANGE: (f32, f32) = (2000.0, 10_000.0);
@@ -100,6 +105,28 @@ pub struct LevelImpact {
 /// Level impacts waiting for the next submarine update.
 #[derive(Resource, Debug, Default)]
 pub struct LevelImpacts(pub Vec<LevelImpact>);
+
+/// One begin contact between two submarine bodies, as `sub` sees it
+/// (§6.7.10).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SubmarineHit {
+    /// Submarine index.
+    pub sub: usize,
+    /// The submarine it touched.
+    pub other: usize,
+    /// Own body velocity − the other's at the touch (m/s).
+    pub velocity: Vec2,
+    /// First world-manifold point (world, sim).
+    pub point: Vec2,
+    /// Contact normal turned to point toward the other submarine.
+    pub normal: Vec2,
+    /// Record order among every impact the step queued (§6.8.6).
+    pub seq: u64,
+}
+
+/// Impacts between submarines waiting for the next submarine update.
+#[derive(Resource, Debug, Default)]
+pub struct SubmarineHits(pub Vec<SubmarineHit>);
 
 /// The next record number of the impact queue (§6.8.6): limb and level
 /// records share it, so they are processed in event order.
@@ -229,18 +256,26 @@ pub(crate) fn build(world: &mut World, records: &crate::World) {
         sizes,
     });
     world.insert_resource(LevelImpacts::default());
+    world.insert_resource(SubmarineHits::default());
     world.insert_resource(ImpactRecordCounter::default());
     world.insert_resource(LevelSounds::default());
     world.insert_resource(LevelCameraShakes::default());
     world.insert_resource(LevelIceImpacts::default());
 }
 
-/// The contact listener layer that queues the submarine bodies' level
-/// impacts (§6.7.5) around another listener.
+/// What a step queued besides the limb records.
+#[derive(Debug, Default)]
+pub(crate) struct Queued {
+    level: Vec<LevelImpact>,
+    subs: Vec<SubmarineHit>,
+}
+
+/// The contact listener layer that queues the submarine bodies' impacts on
+/// the level and on each other (§6.7.5) around another listener.
 pub(crate) struct LevelContacts<'a, L: ContactListener + ?Sized> {
     inner: &'a mut L,
     subs: &'a HashMap<BodyHandle, usize>,
-    out: &'a mut Vec<LevelImpact>,
+    out: &'a mut Queued,
     seq: &'a Cell<u64>,
 }
 
@@ -250,7 +285,7 @@ impl<'a, L: ContactListener + ?Sized> LevelContacts<'a, L> {
     pub(crate) fn new(
         inner: &'a mut L,
         subs: &'a HashMap<BodyHandle, usize>,
-        out: &'a mut Vec<LevelImpact>,
+        out: &'a mut Queued,
         seq: &'a Cell<u64>,
     ) -> Self {
         Self {
@@ -274,10 +309,11 @@ impl<'a, L: ContactListener + ?Sized> LevelContacts<'a, L> {
         let Some(fixture) = world.fixture(other) else {
             return;
         };
-        if fixture.user_data & TAG_MASK != LEVEL_CELL_TAG {
+        let other_body = fixture.body();
+        let other_sub = self.subs.get(&other_body).copied();
+        if other_sub.is_none() && fixture.user_data & TAG_MASK != LEVEL_CELL_TAG {
             return;
         }
-        let other_body = fixture.body();
         let wall = world
             .body(other_body)
             .filter(|b| b.user_data & TAG_MASK == LEVEL_WALL_TAG)
@@ -288,7 +324,7 @@ impl<'a, L: ContactListener + ?Sized> LevelContacts<'a, L> {
         };
         let wm = world.world_manifold(contact).unwrap_or_default();
         // The manifold normal points from fixture A to fixture B; turned to
-        // point from the level toward the sub.
+        // point from what was hit toward the sub.
         let normal = if c.body_a() == body {
             -wm.normal
         } else {
@@ -296,7 +332,18 @@ impl<'a, L: ContactListener + ?Sized> LevelContacts<'a, L> {
         };
         let seq = self.seq.get();
         self.seq.set(seq + 1);
-        self.out.push(LevelImpact {
+        if let Some(other) = other_sub {
+            self.out.subs.push(SubmarineHit {
+                sub,
+                other,
+                velocity: v(body) - v(other_body),
+                point: wm.points[0],
+                normal: -normal,
+                seq,
+            });
+            return;
+        }
+        self.out.level.push(LevelImpact {
             sub,
             velocity: v(body) - v(other_body),
             point: wm.points[0],
@@ -372,12 +419,8 @@ impl<L: ContactListener + ?Sized> ContactListener for LevelContacts<'_, L> {
     }
 }
 
-/// Submarine bodies by handle (for [`LevelContacts`]); empty without a
-/// level.
+/// Submarine bodies by handle (for [`LevelContacts`]).
 pub(crate) fn submarine_bodies(world: &World) -> HashMap<BodyHandle, usize> {
-    if world.get_resource::<LevelState>().is_none() {
-        return HashMap::new();
-    }
     let Some(physics) = world.get_resource::<Physics>() else {
         return HashMap::new();
     };
@@ -393,15 +436,20 @@ pub(crate) fn next_record(world: &World) -> u64 {
         .map_or(0, |c| c.0)
 }
 
-/// Stores the level impacts a step recorded and the next record number.
-pub(crate) fn queue(world: &mut World, impacts: Vec<LevelImpact>, next: u64) {
+/// Stores the impacts a step recorded and the next record number.
+pub(crate) fn queue(world: &mut World, impacts: Queued, next: u64) {
     if let Some(mut c) = world.get_resource_mut::<ImpactRecordCounter>() {
         c.0 = next;
     }
-    if !impacts.is_empty()
+    if !impacts.level.is_empty()
         && let Some(mut q) = world.get_resource_mut::<LevelImpacts>()
     {
-        q.0.extend(impacts);
+        q.0.extend(impacts.level);
+    }
+    if !impacts.subs.is_empty()
+        && let Some(mut q) = world.get_resource_mut::<SubmarineHits>()
+    {
+        q.0.extend(impacts.subs);
     }
 }
 
@@ -465,6 +513,7 @@ fn to_display(p: Vec2) -> [f32; 2] {
 enum Record {
     Limb(LimbHit),
     Level(LevelImpact),
+    Sub(SubmarineHit),
 }
 
 impl Record {
@@ -472,6 +521,7 @@ impl Record {
         match self {
             Record::Limb(h) => h.sub,
             Record::Level(h) => h.sub,
+            Record::Sub(h) => h.sub,
         }
     }
 
@@ -479,6 +529,7 @@ impl Record {
         match self {
             Record::Limb(h) => h.seq,
             Record::Level(h) => h.seq,
+            Record::Sub(h) => h.seq,
         }
     }
 }
@@ -532,6 +583,14 @@ pub(crate) fn submarine_level_update(world: &mut World) {
                 .unwrap_or_default()
                 .into_iter()
                 .map(Record::Level),
+        )
+        .chain(
+            world
+                .get_resource_mut::<SubmarineHits>()
+                .map(|mut q| std::mem::take(&mut q.0))
+                .unwrap_or_default()
+                .into_iter()
+                .map(Record::Sub),
         )
         .collect();
     records.sort_by_key(Record::seq);
@@ -590,6 +649,7 @@ pub(crate) fn submarine_level_update(world: &mut World) {
             match r {
                 Record::Limb(hit) => limb_record(world, &input, hit, &mut out),
                 Record::Level(hit) => level_record(world, &input, hit, &mut out),
+                Record::Sub(hit) => submarine_record(world, &input, hit, &mut out),
             }
         }
         // Step 2: static bodies stop here.
@@ -625,6 +685,11 @@ pub(crate) fn submarine_level_update(world: &mut World) {
             }
             Record::Level(h) => {
                 if let Some(mut q) = world.get_resource_mut::<LevelImpacts>() {
+                    q.0.push(h);
+                }
+            }
+            Record::Sub(h) => {
+                if let Some(mut q) = world.get_resource_mut::<SubmarineHits>() {
                     q.0.push(h);
                 }
             }
@@ -721,13 +786,234 @@ fn limb_record(world: &mut World, input: &Inputs, hit: &LimbHit, out: &mut Out) 
         let body = physics.0.submarine_body(hit.sub)?;
         limb_impact(world, physics.0.solver(), body, hit)
     });
-    let Some((impact, dir)) = found else {
+    if let Some((impact, dir)) = found {
+        for t in input.targets(hit.sub) {
+            apply_impact_call(world, input, t, impact, dir, hit.point, false, out);
+        }
+    }
+    pinned_limb(world, input, hit, out);
+}
+
+/// Level contacts of a body with their normals turned away from the cells
+/// (§6.7.6 step 4, §6.7.10 step 4).
+fn away_from_level(world: &World, body: BodyHandle) -> Vec<Vec2> {
+    let Some(physics) = world.get_resource::<Physics>() else {
+        return Vec::new();
+    };
+    let Some(at) = physics.0.solver().body(body).map(|b| b.position()) else {
+        return Vec::new();
+    };
+    let at = to_display(at);
+    let runtime = world
+        .get_resource::<LevelState>()
+        .and_then(|l| l.runtime.as_ref());
+    physics
+        .0
+        .level_contacts(body)
+        .into_iter()
+        .map(|c| {
+            let toward_body = match runtime.and_then(|r| r.cell_centre(c.cell)) {
+                Some(centre) => {
+                    c.normal.x * (at[0] - centre[0]) + c.normal.y * (at[1] - centre[1]) >= 0.0
+                }
+                None => c.from_level,
+            };
+            if toward_body { c.normal } else { -c.normal }
+        })
+        .collect()
+}
+
+/// §6.7.6 steps 3–5: a limb between the submarine and the level slows the
+/// submarine down and is crushed.
+fn pinned_limb(world: &mut World, input: &Inputs, hit: &LimbHit, out: &mut Out) {
+    let Some((limb_body, character_mass)) = world.get::<Ragdoll>(hit.character).and_then(|rd| {
+        let l = rd.limbs.iter().find(|l| l.id == hit.limb)?;
+        Some((l.body, rd.mass))
+    }) else {
         return;
     };
-    for t in input.targets(hit.sub) {
-        apply_impact_call(world, input, t, impact, dir, hit.point, false, out);
+    let normals = away_from_level(world, limb_body);
+    if normals.is_empty() {
+        return;
     }
-    // Limbs pinned against level cells (§6.7.6 steps 3–5): not done.
+    let count = normals.len() as f32;
+    let mut sum = Vec2::ZERO;
+    for n in normals {
+        sum += n;
+        let impact = -dot(hit.velocity, n) / 2.0 / count;
+        apply_impact_call(world, input, hit.sub, impact, n, hit.point, false, out);
+    }
+    let average = (1.0 / count) * sum;
+    let Some((body, velocity, mass)) = body_state(world, hit.sub) else {
+        return;
+    };
+    let into_wall = -dot(velocity, average);
+    if into_wall <= PINNED_MIN {
+        return;
+    }
+    let slower = velocity - (into_wall / velocity.length()) * velocity;
+    if !slower.is_valid() {
+        return;
+    }
+    set_velocity(world, body, slower);
+    if into_wall <= CRUSH_MIN || character_mass <= 0.0 {
+        return;
+    }
+    crush(
+        world,
+        hit.character,
+        hit.limb,
+        into_wall * mass / character_mass,
+        to_display(hit.point),
+    );
+}
+
+/// The damage of a limb crushed between a submarine and the level; the limbs
+/// of whoever dies of it come off there.
+fn crush(world: &mut World, character: Entity, limb: usize, amount: f32, at: [f32; 2]) {
+    use super::characters::health::{AttackAffliction, Blow, LimbHit as At, deal_with};
+    let blunt = {
+        let mut blunt = None;
+        with_healths(world, &[character], |hc, _, _, _, _| {
+            blunt = hc.health.known.blunttrauma;
+        });
+        blunt
+    };
+    let Some(blunt) = blunt else {
+        return;
+    };
+    let templates = [AttackAffliction::new(blunt, amount)];
+    let blow = Blow {
+        limb,
+        templates: &templates,
+        multiplier: 1.0,
+        attacker: None,
+        recalc: true,
+        hit: At {
+            point: Some(at),
+            ..At::default()
+        },
+    };
+    let mut heard = None;
+    let mut dead = false;
+    deal_with(world, character, &blow, 0.0, |hc, r, _| {
+        heard = hc.health.heard(hc.reg, r);
+        dead = hc.health.dead;
+    });
+    if let Some(sound) = heard {
+        super::weapons::event(
+            world,
+            super::weapons::WeaponEvent::LimbSound {
+                position: at,
+                sound,
+            },
+        );
+    }
+    if !dead {
+        return;
+    }
+    let joints: Vec<usize> = world
+        .get::<Ragdoll>(character)
+        .map(|rd| {
+            let touches = |j: &super::characters::ragdoll::LimbJoint| {
+                !j.severed && (j.limb_a == limb || j.limb_b == limb)
+            };
+            (0..rd.joints.len())
+                .filter(|&i| rd.joints[i].as_ref().is_some_and(touches))
+                .collect()
+        })
+        .unwrap_or_default();
+    for j in joints {
+        super::characters::sever::break_joint(world, character, j);
+    }
+}
+
+/// The body of a submarine with its velocity and mass.
+fn body_state(world: &World, sub: usize) -> Option<(BodyHandle, Vec2, f32)> {
+    let p = &world.get_resource::<Physics>()?.0;
+    let body = p.submarine_body(sub)?;
+    let b = p.solver().body(body)?;
+    Some((body, b.linear_velocity(), b.mass()))
+}
+
+fn set_velocity(world: &mut World, body: BodyHandle, velocity: Vec2) {
+    if let Some(mut p) = world.get_resource_mut::<Physics>()
+        && let Err(e) = p.0.solver_mut().set_linear_velocity(body, velocity)
+    {
+        tracing::warn!("submarine velocity rejected: {e}");
+    }
+}
+
+/// §6.7.10 for a record of another submarine.
+fn submarine_record(world: &mut World, input: &Inputs, hit: &SubmarineHit, out: &mut Out) {
+    // Step 1: out of the level above its top.
+    let above = |world: &World| {
+        let top = input.level.as_ref().map(|l| l.height)?;
+        let y = world
+            .get_resource::<Physics>()?
+            .0
+            .submarine_world_position(hit.sub)?[1];
+        Some(y > top)
+    };
+    if above(world) == Some(true) {
+        return;
+    }
+    // Step 2: what is docked counts.
+    let total = |sub: usize| -> f32 {
+        input
+            .targets(sub)
+            .into_iter()
+            .filter_map(|s| Some(body_state(world, s)?.2))
+            .sum()
+    };
+    let (own, others) = (total(hit.sub), total(hit.other));
+    if own + others <= 0.0 {
+        return;
+    }
+    let ratio = others / (own + others);
+    let n = hit.normal;
+    // Step 3.
+    let impact = dot(hit.velocity, n) / 2.0 * ratio;
+    for t in input.targets(hit.sub) {
+        apply_impact_call(world, input, t, impact, n, hit.point, true, out);
+    }
+    // Step 4: crushed between the other submarine and the level.
+    let Some((body, _, _)) = body_state(world, hit.sub) else {
+        return;
+    };
+    let walls = away_from_level(world, body);
+    if walls.is_empty() {
+        return;
+    }
+    let count = walls.len() as f32;
+    let mut sum = Vec2::ZERO;
+    for c in walls {
+        sum += c;
+        let impact = dot(hit.velocity, c) / 2.0 * ratio / count;
+        apply_impact_call(world, input, hit.sub, impact, c, hit.point, true, out);
+    }
+    // Step 5: the other one is stopped by it.
+    let average = (1.0 / count) * sum;
+    let Some((other, velocity, _)) = body_state(world, hit.other) else {
+        return;
+    };
+    let pressing = -dot(velocity, average);
+    if pressing <= 0.0 {
+        return;
+    }
+    let mut velocity = velocity;
+    if velocity.length_squared() > 0.0001 {
+        velocity -= (pressing / velocity.length()) * velocity;
+        set_velocity(world, other, velocity);
+    }
+    let impact = dot(velocity, n);
+    for t in input.targets(hit.other) {
+        apply_impact_call(world, input, t, impact, n, hit.point, true, out);
+    }
+}
+
+fn dot(a: Vec2, b: Vec2) -> f32 {
+    a.x * b.x + a.y * b.y
 }
 
 /// §6.8.1 steps 1–7 for a level record.
@@ -769,7 +1055,7 @@ fn level_record(world: &mut World, input: &Inputs, hit: &LevelImpact, out: &mut 
 }
 
 /// One `ApplyImpact` call (§6.7.7) on submarine `sub`: the crew (steps
-/// 1–4), then its own ranged structure damage at the point (step 6,
+/// 1–4), its items (step 5), then its own ranged structure damage at the point (step 6,
 /// applied at once) and its collision sound (§6.8.7).
 #[allow(clippy::too_many_arguments)]
 fn apply_impact_call(
@@ -786,14 +1072,11 @@ fn apply_impact_call(
         return;
     }
     let applied = world.resource_scope(|world, mut physics: Mut<Physics>| {
-        let Some(centre) = physics
+        let centre = physics
             .0
             .submarine_body(sub)
             .and_then(|b| physics.0.solver().body(b))
-            .map(|b| b.position())
-        else {
-            return false;
-        };
+            .map(|b| b.position())?;
         apply_impact(
             world,
             physics.0.solver_mut(),
@@ -805,9 +1088,11 @@ fn apply_impact_call(
             &mut out.hits,
         )
     });
-    if !applied {
+    let Some(impulse) = applied else {
         return;
-    }
+    };
+    // Step 5: what lies about and what hangs on the walls.
+    super::item_impacts::submarine_impact(world, sub, impact, impulse);
     let at = to_display(point);
     let range = impact * IMPACT_RANGE_FACTOR;
     let damage = if structure_damage {
@@ -971,6 +1256,36 @@ fn set_timer(
     }
 }
 
+/// Level wall damage of weapons and explosions
+/// (`attacks-and-explosions.md` §6.4, §9.5): every destructible level wall
+/// within `range` takes the full `amount`; a broken one is heard.
+pub(crate) fn blast_level_walls(world: &mut World, position: [f32; 2], range: f32, amount: f32) {
+    let broken = damage_level_walls(world, position, range, amount);
+    walls_broke(world, broken);
+}
+
+/// One wall takes `amount` at a point (a shot, a tool).
+pub(crate) fn hit_level_wall(world: &mut World, wall: usize, position: [f32; 2], amount: f32) {
+    let broken = with_runtime(world, |runtime, scene, bodies, rng| {
+        runtime.damage_wall(scene, bodies, wall, position, amount, rng)
+    });
+    walls_broke(world, broken.flatten().into_iter().collect());
+}
+
+fn walls_broke(world: &mut World, broken: Vec<[f32; 2]>) {
+    if broken.is_empty() {
+        return;
+    }
+    world
+        .get_resource_or_insert_with(LevelSounds::default)
+        .0
+        .extend(
+            broken
+                .into_iter()
+                .map(|position| LevelSound::LevelWallBroken { position }),
+        );
+}
+
 /// Level wall damage of ranged structure damage (§4.4) through the level
 /// runtime.
 fn damage_level_walls(
@@ -979,28 +1294,69 @@ fn damage_level_walls(
     range: f32,
     amount: f32,
 ) -> Vec<[f32; 2]> {
-    if world.get_resource::<LevelState>().is_none() {
-        return Vec::new();
-    }
+    with_runtime(world, |runtime, scene, bodies, rng| {
+        runtime.damage_walls_in_range(scene, bodies, position, range, amount, rng)
+    })
+    .unwrap_or_default()
+}
+
+/// Works on the level's walls; `None` without them.
+fn with_runtime<R>(
+    world: &mut World,
+    f: impl FnOnce(
+        &mut dyn crate::sim::level::LevelRuntime,
+        &mut crate::PhysicsScene,
+        &[Option<BodyHandle>],
+        &mut abyssal_core::random::MtRandom,
+    ) -> R,
+) -> Option<R> {
+    world.get_resource::<LevelState>()?;
     world.resource_scope(|world, mut level: Mut<LevelState>| {
         let LevelState {
             bodies, runtime, ..
         } = &mut *level;
-        let Some(runtime) = runtime.as_mut() else {
-            return Vec::new();
-        };
+        let runtime = runtime.as_mut()?;
         world.resource_scope(|world, mut physics: Mut<Physics>| {
             let mut rng = world.resource_mut::<Unsynced>();
-            runtime.damage_walls_in_range(
-                &mut physics.0,
-                bodies,
-                position,
-                range,
-                amount,
-                &mut rng.0,
-            )
+            Some(f(runtime.as_mut(), &mut physics.0, bodies, &mut rng.0))
         })
     })
+}
+
+/// Tells the physics whose each submarine is (`physics.md` §6.4: a rising
+/// submarine lifts a helpless enemy off itself).
+pub(crate) fn note_sub_sides(world: &mut World) {
+    use super::ai::conduct::sub_team;
+    use super::characters::{Character, Ragdoll};
+    let count = {
+        let physics = &world.resource::<Physics>().0;
+        if physics.dynamic_submarines() < 2 {
+            return;
+        }
+        physics.submarine_count()
+    };
+    let mut able = vec![Vec::new(); count];
+    for &e in &world.resource::<EntityOrder>().characters {
+        if let (Some(ch), Some(rd)) = (world.get::<Character>(e), world.get::<Ragdoll>(e))
+            && ch.alive
+            && !ch.incapacitated
+            && let Some(list) = rd.sub.and_then(|s| able.get_mut(s))
+        {
+            list.push(super::info::team_of(world, e));
+        }
+    }
+    let sides = able
+        .iter()
+        .enumerate()
+        .map(|(i, able)| {
+            let team = sub_team(world, i);
+            crate::physics::SubSide {
+                team,
+                helpless: !able.contains(&team),
+            }
+        })
+        .collect();
+    world.resource_mut::<Physics>().0.set_sub_sides(sides);
 }
 
 impl super::Simulation {

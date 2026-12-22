@@ -114,8 +114,8 @@ pub struct LauncherState {
     pub monitors: Vec<MonitorInfo>,
     /// The game's own texts in the current language (from the scan).
     game_texts: Option<abyssal_l10n::TextStore>,
-    /// Title art for the current language: (language, texture).
-    banner: Option<(String, Option<egui::TextureHandle>)>,
+    /// The boat's picture: loaded or not decodable.
+    picture: Option<Option<egui::TextureHandle>>,
 }
 
 impl LauncherState {
@@ -151,11 +151,43 @@ impl LauncherState {
             monitor_size: None,
             monitors: Vec::new(),
             game_texts: None,
-            banner: None,
+            picture: None,
         };
         state.rescan();
         state.save();
         state
+    }
+
+    /// A state without an install, files or background work.
+    #[cfg(test)]
+    pub(crate) fn for_tests(language: &str) -> Self {
+        Self {
+            settings_path: PathBuf::from("/nowhere/config.toml"),
+            saved: Settings::default(),
+            l10n: Localizer::new(Some(language)),
+            settings: Settings::default(),
+            broken_settings: None,
+            tab: Tab::Play,
+            install: Err("/a/rather/long/path/to/a/folder/that/is/not/the/game".to_owned()),
+            pending_scan: None,
+            scan: None,
+            gpus: Some(Vec::new()),
+            pending_gpus: None,
+            status: None,
+            exe: PathBuf::new(),
+            quit: false,
+            monitor_size: None,
+            monitors: Vec::new(),
+            game_texts: None,
+            picture: None,
+        }
+    }
+
+    /// Shows a finished scan.
+    #[cfg(test)]
+    pub(crate) fn show_scan(&mut self, scan: ScanResult) {
+        self.scan = Some(scan);
+        self.rebuild_game_texts();
     }
 
     /// Re-detects the install from the settings and rescans packages.
@@ -202,18 +234,14 @@ impl LauncherState {
         }
     }
 
-    /// The title art from the game install in the current language, loaded
-    /// once per language.
-    pub fn banner(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
-        let language = self.l10n.language().original.to_owned();
-        if self.banner.as_ref().is_none_or(|(l, _)| *l != language) {
-            let texture = self.install.as_ref().ok().and_then(|install| {
-                crate::theme::title_image(&install.root, &language)
-                    .map(|image| ctx.load_texture("title", image, egui::TextureOptions::LINEAR))
-            });
-            self.banner = Some((language, texture));
-        }
-        self.banner.as_ref().and_then(|(_, t)| t.clone())
+    /// The boat's picture, loaded once.
+    pub fn picture(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
+        self.picture
+            .get_or_insert_with(|| {
+                crate::theme::picture()
+                    .map(|image| ctx.load_texture("boat", image, egui::TextureOptions::LINEAR))
+            })
+            .clone()
     }
 
     /// Sets the UI language (the original's identifier), or `None` to follow

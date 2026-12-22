@@ -153,8 +153,11 @@ fn swarm_steering() {
         1000.0,
         0.0,
     );
-    assert!(v.x < 0.0 && v.y == 0.0);
-    // Exactly on top: +x.
+    assert!(
+        (v.x + 0.5).abs() < 1e-6 && v.y == 0.0,
+        "half a metre: {v:?}"
+    );
+    // Exactly on top.
     let v = swarm::steering(
         [0.0, 0.0],
         &[([0.0, 0.0], tm), ([0.0, 0.0], tm)],
@@ -163,7 +166,7 @@ fn swarm_steering() {
         0.0,
     );
     assert!(v.x > 0.0 || v == Vec2::ZERO);
-    // Far from the centre: seek it with weight (d − max) / 10.
+    // Far from the centre: seek it with weight (d − max) / 10, in metres.
     let v = swarm::steering(
         [0.0, 0.0],
         &[
@@ -175,7 +178,7 @@ fn swarm_steering() {
         1000.0,
         0.0,
     );
-    assert!((v.x - 110.0).abs() < 1e-3, "{v:?}");
+    assert!((v.x - 1.1).abs() < 1e-5, "{v:?}");
     // Cohesion adds the average target movement × cohesion.
     let v = swarm::steering(
         [0.0, 0.0],

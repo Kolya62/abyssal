@@ -167,6 +167,13 @@ pub fn read_gameplay(e: &Element, g: &mut GameplaySettings) {
         parse_bool,
         &mut g.tutorial_skip_warning,
     );
+    if let Some(ids) = e.child("ignoredhints").and_then(|h| h.attr("identifiers")) {
+        g.ignored_hints = ids
+            .split(',')
+            .map(|i| i.trim().to_lowercase())
+            .filter(|i| !i.is_empty())
+            .collect();
+    }
     // Every child of the first <tutorials> counts (tutorials.md §4.2).
     if let Some(t) = e.child("tutorials") {
         for child in &t.children {

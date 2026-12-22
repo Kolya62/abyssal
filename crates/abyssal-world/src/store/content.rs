@@ -189,6 +189,8 @@ pub struct StoreContent {
     pub buyable_categories: u32,
     /// The settings of a type without a `<Store>` element.
     default_settings: StoreSettings,
+    /// Daily specials the crew's talents add (§3.6).
+    pub extra_specials: i32,
 }
 
 impl StoreContent {
@@ -221,6 +223,7 @@ impl StoreContent {
                 .collect(),
             buyable_categories,
             default_settings: StoreSettings::default(),
+            extra_specials: 0,
         }
     }
 

@@ -8,6 +8,7 @@
 //! explosions, tools, fires, withering, self-destruction, regeneration,
 //! anger), §12 (toxins), §13 (removal, kill, removing the flora).
 
+use abyssal_content::talents::stats::StatType;
 use abyssal_core::random;
 use bevy_ecs::prelude::{Entity, World};
 
@@ -94,9 +95,9 @@ pub(super) fn damage(
     let mut amount = amount;
     // 6.
     if kind == AttackType::Fire {
-        if attacker.is_some() {
-            // `BallastFloraDamageMultiplier` (talents): none yet.
-            amount *= 1.0;
+        if let Some(a) = attacker {
+            let stat = StatType::BallastFloraDamageMultiplier.key();
+            amount *= 1.0 + crate::sim::info::stat_value(world, a, stat);
         }
         if in_water(world, f, i) {
             amount *= 1.0 - f.props.submerged_water_resistance;

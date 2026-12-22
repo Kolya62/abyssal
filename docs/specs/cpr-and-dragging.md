@@ -126,8 +126,7 @@ Setting C.selected to a new value (a no-op if unchanged):
 | A held character becomes attached to a controller (teleport finished) → its holder lets go | `Controller` update |
 | Held character removed: every holder's selection cleared | character removal |
 
-"Lock hands" is a timer: setting true adds 1 s (cap 10), false subtracts 0.5 s; hands are locked
-while the timer > 0. Handcuffs set it every tick (items spec).
+"Lock hands" is a counter, see §2.6.
 
 ### 2.5 Reach check (each tick, `Control`)
 
@@ -136,6 +135,41 @@ C's world positions > 200² **and** T's distance to its closest limb from C's po
 T's coordinate space) > 2 m)) → release. Closest-limb distance = min over non-severed limbs of
 (|point − limb position| − the limb body's max extent), early 0. So a long creature held by one
 end stays held while any of its limbs is within 2 m.
+
+### 2.6 Locked hands (handcuffs)
+
+State: a counter in [0, 10], 0 at spawn; the hands are **locked** while it is > 0. The property
+`LockHands` reads that and writes per call, not per second: true adds 1 and releases whoever the
+character holds (§2.4); false subtracts 0.5.
+
+- Vanilla `handcuffs` (tag `handlocker`, worn in both hand slots at once) write true every tick
+  through an `OnWearing` effect on the character, so the hands lock on the first tick.
+- At the end of the character's control step a living character writes false. That step is not
+  reached while it is stunned, incapacitated, ragdolled or disabled: the counter then keeps its
+  value. Net +0.5 per tick while cuffed; after removal a full counter needs 20 ticks to unlock.
+
+While locked:
+
+| Effect | Rule |
+|---|---|
+| "Both hands disabled" (also true when both hands are lost) | cannot interact with items or characters, use ladders, treat, open doors (bots), equip or unequip (bots); the selected item is deselected |
+| Pose | hands behind the back, `animation.md` §5 step 9 |
+| Being dragged | anyone with a hand left can drag the character, conscious or not |
+| Own inventory | locked in the HUD, tooltip `handcuffed` (lost hands: `inventorylocked.handslost`): the wearer cannot take the cuffs off |
+| Inventory seen by others | accessible as if knocked down, so another character can remove the cuffs |
+| Controllers that force the user to stay | a locked user is not checked for still selecting the item, like a stunned one |
+| Bots | arrested enemies are no targets for auto-operated turrets; a cuffed bot does not break free of dragging; in combat it retreats |
+| Death | held items are not dropped, so the cuffs stay on |
+
+"Is handcuffed" (AI targeting, arrests) is a different test: a human with a `handlocker` item
+equipped, whatever the counter says. Moving, running and jumping are not limited.
+
+Getting rid of the cuffs: only somebody else can take them off (or a prisoner bot by its escape
+objective, `ai-objectives.md` §16). There is no struggle action and guards never release anybody.
+NPCs do not react to a theft of `handcuffs` that the taker wears.
+
+Status (2026-12-22): `Ragdoll::lock_hands`, tests in `dragging_install.rs`. Not done: the turret,
+"does not break free" and death rows (those behaviours do not exist yet).
 
 ## 3. Humanoid drag step (every tick while holding, before the animation switch)
 
@@ -484,8 +518,9 @@ Implemented (2026-12-21) from this spec only:
 Not yet (hooks):
 
 - §5 network fields and the treatment event (no networking yet).
-- §6 putting a held character into a controller (needs the attached teleport of
-  `interaction.md` §9.4 step 6); `Controller` select still only stops dragging.
+- §6: done 2026-12-22 (`interaction/controller.rs` `put_inside`, `spawn_check`; test
+  `the_helpless_are_put_into_machines`). A deconstructor does not yet harm whom it holds
+  (`fabricators.md` §4.9: the linked character); when it is through, it lets them go.
 - Lock hands / handcuffs, pets, the friendly-access bot rule, ropes.
 - AI rescue (CPR by bots), karma, achievements, "forgive the attacker", scripting hooks.
 - Eating: `OnEating` effects, `healthregenerationwheneating`, dropping the eaten character's

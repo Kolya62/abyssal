@@ -242,6 +242,11 @@ const ITEMS: &str = r#"<Items>
       </Containable>
     </ItemContainer></Item>
   <Item identifier="fuelrod" tags="smallitem,reactorfuel"><Sprite texture="f.png" sourcerect="0,0,4,4"/></Item>
+  <Item identifier="puff" tags="smallitem"><Sprite texture="f.png" sourcerect="0,0,4,4"/>
+    <Body width="4" height="4" density="15"/></Item>
+  <Item identifier="gasvent"><Sprite texture="c.png" sourcerect="0,0,8,8"/>
+    <EntitySpawnerComponent/>
+    <ConnectionPanel><input name="set_state"/><input name="trigger_in"/><output name="state_out"/></ConnectionPanel></Item>
   <Item identifier="load"><Sprite texture="c.png" sourcerect="0,0,8,8"/>
     <Powered isactive="true" powerconsumption="1000"/>
     <ConnectionPanel><input name="power_in"/></ConnectionPanel></Item>
@@ -412,6 +417,66 @@ fn coil_scene(cap_attrs: &str) -> Simulation {
 /// §9.1 / §11 items 1–3: with the trigger held the coil fires every 34
 /// ticks; the arcs are visible for 16 updates; one supercapacitor holds 7
 /// discharges of 10 000 (charges 17.222221 … 0.55555534).
+/// §13: things appear in the area on time and on a signal, up to the limits.
+#[test]
+fn a_spawner_fills_its_area() {
+    let vent = |values: &str| {
+        format!(
+            r#"<Item ID="5" name="" identifier="gasvent" rect="-4,4,8,8">
+                 <EntitySpawnerComponent itemidentifier="puff" onlyspawnwhencrewinrange="false"
+                   spawnareashape="Circle" spawnarearadius="150" {values}/></Item>"#
+        )
+    };
+    let puffs = |sim: &Simulation| {
+        let world = sim.world();
+        let all = &world.resource::<abyssal_sim::sim::EntityOrder>().items;
+        let at = |&e: &bevy_ecs::entity::Entity| {
+            (abyssal_sim::sim::ai::items::identifier(world, e)? == "puff")
+                .then(|| abyssal_sim::sim::ai::items::world_pos(world, e))?
+        };
+        all.iter().filter_map(at).collect::<Vec<_>>()
+    };
+    let run = |sim: &mut Simulation, seconds: u32| {
+        for _ in 0..60 * seconds {
+            sim.tick();
+        }
+    };
+    // One a second, three in all.
+    let mut sim = build(&vent(
+        r#"spawntimerrange="1,1" spawnamountrange="1,1" maximumamount="3""#,
+    ));
+    run(&mut sim, 2);
+    let first = puffs(&sim);
+    assert_eq!(first.len(), 1, "after a second and a bit");
+    assert!(first[0][0].abs() <= 150.0 && first[0][1] <= 150.0);
+    run(&mut sim, 8);
+    assert_eq!(puffs(&sim).len(), 3, "no more in all");
+    // Only two at a time in the area.
+    let mut sim = build(&vent(
+        r#"spawntimerrange="1,1" spawnamountrange="1,1" maximumamount="0" maximumamountinarea="2""#,
+    ));
+    run(&mut sim, 6);
+    assert_eq!(puffs(&sim).len(), 2, "{:?}", puffs(&sim));
+    // By signal only, and not while switched off.
+    let mut sim = build(&vent(
+        r#"spawntimerrange="-1,-1" spawnamountrange="2,2" maximumamount="0""#,
+    ));
+    let id = item_id(&sim, "gasvent");
+    run(&mut sim, 3);
+    assert!(puffs(&sim).is_empty());
+    for (state, count) in [("0", 0), ("1", 2)] {
+        assert!(sim.deliver_signal(id, "set_state", state));
+        assert!(sim.deliver_signal(id, "trigger_in", "1"));
+        run(&mut sim, 1);
+        assert_eq!(puffs(&sim).len(), count);
+    }
+    // It wants company by default.
+    let mut sim =
+        build(&vent(r#"spawntimerrange="1,1""#).replace(r#"onlyspawnwhencrewinrange="false""#, ""));
+    run(&mut sim, 3);
+    assert!(puffs(&sim).is_empty(), "nobody is here");
+}
+
 #[test]
 fn discharge_cycle_and_battery_draw() {
     let mut sim = coil_scene(r#"Charge="20""#);

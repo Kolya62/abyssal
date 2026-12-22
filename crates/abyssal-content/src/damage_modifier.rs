@@ -119,6 +119,16 @@ impl DamageModifier {
                 .any(|t| t.eq_ignore_ascii_case(affliction_type))
     }
 
+    /// Whether it counts for a type of affliction as a whole (hit
+    /// particles, §5.5 step 4): listed, or no types are listed.
+    pub fn matches_type(&self, affliction_type: &str) -> bool {
+        self.types.is_empty()
+            || self
+                .types
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case(affliction_type))
+    }
+
     /// The multiplier this modifier applies with `penetration` (§5.5 step
     /// 3): a deflecting multiplier below 1 is raised towards 1 (not
     /// clamped).

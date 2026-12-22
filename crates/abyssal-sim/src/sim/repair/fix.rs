@@ -8,6 +8,8 @@
 
 use abyssal_content::prefabs::interaction::{ItemRequirement, RequirementKind};
 use abyssal_content::status_effects::ActionType;
+use abyssal_content::talents::program::Trigger;
+use abyssal_content::talents::stats::{AbilityFlag, StatType};
 use abyssal_core::random::range_f32;
 use bevy_ecs::prelude::{Entity, World};
 
@@ -26,6 +28,7 @@ use crate::sim::interaction::{Interactor, act};
 use crate::sim::inventory::{Inventories, InventoryDefs, Placements};
 use crate::sim::machines::{PumpState, ReactorState};
 use crate::sim::power::{PowerNet, PoweredKind};
+use crate::sim::talents::{AbilityObject, raise, raise_plain};
 use crate::sim::{EntityIndex, GameId, ItemCondition, ItemRef, Unsynced};
 
 // Matches original behaviour: unpowered electrical safety threshold
@@ -56,11 +59,36 @@ fn with_unit<R>(
     r.unit_mut(k).map(f)
 }
 
+/// The repair stats and flags of a character's talents, with what the
+/// component adds.
 fn stats(world: &World, character: Entity) -> RepairStats {
-    world
+    let own = world
         .get::<RepairStats>(character)
         .cloned()
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let stat = |s: StatType| crate::sim::info::stat_value(world, character, s.key());
+    let flag =
+        |f: AbilityFlag| crate::sim::characters::drag::ability_flag(world, character, f.key());
+    RepairStats {
+        repair_speed: own.repair_speed + stat(StatType::RepairSpeed),
+        mechanical_repair_speed: own.mechanical_repair_speed
+            + stat(StatType::MechanicalRepairSpeed),
+        electrical_repair_speed: own.electrical_repair_speed
+            + stat(StatType::ElectricalRepairSpeed),
+        max_repair_mechanical: own.max_repair_mechanical
+            + stat(StatType::MaxRepairConditionMultiplierMechanical),
+        max_repair_electrical: own.max_repair_electrical
+            + stat(StatType::MaxRepairConditionMultiplierElectrical),
+        can_tinker: own.can_tinker || flag(AbilityFlag::CanTinker),
+        can_tinker_fabricators: own.can_tinker_fabricators
+            || flag(AbilityFlag::CanTinkerFabricatorsAndDeconstructors),
+        tinkering_duration: own.tinkering_duration + stat(StatType::TinkeringDuration),
+        tinkering_strength: own.tinkering_strength + stat(StatType::TinkeringStrength),
+        tinkering_damage: own.tinkering_damage + stat(StatType::TinkeringDamage),
+        tinkering_powers_devices: own.tinkering_powers_devices
+            || flag(AbilityFlag::TinkeringPowersDevices),
+        traitor: own.traitor,
+    }
 }
 
 /// Degree of success of `character` for this unit (§2.4).
@@ -275,7 +303,13 @@ pub(crate) fn start(
         tracing::warn!("repair: start refused (dead character or no action)");
         return false;
     }
-    // Step 1: "stopped tinkering" talents (hook).
+    // Step 1: "stopped tinkering" talents.
+    if u.action == RepairAction::Tinker
+        && action != RepairAction::Tinker
+        && let Some(fixer) = u.fixer
+    {
+        raise_plain(world, fixer, Trigger::OnStopTinkering);
+    }
     // Step 2.
     let tool = best_tool(world, e, k, character);
     let item_id = game_id(world, e);
@@ -365,7 +399,10 @@ pub(crate) fn stop(world: &mut World, e: Entity, k: usize, character: Entity) ->
         };
         apply_item_effects(world, tool, ActionType::OnSuccess, &args);
     }
-    // "Stopped tinkering" talents: hook. The item-use animation stops.
+    if u.action == RepairAction::Tinker {
+        raise_plain(world, character, Trigger::OnStopTinkering);
+    }
+    // The item-use animation stops.
     use_item::stop_use_item(world, character);
     with_unit(world, e, k, |u| {
         u.fixer = None;
@@ -518,8 +555,8 @@ fn prepare(world: &mut World, e: Entity, k: usize, character: Entity) -> Option<
         }
     }
     let tool = u.repair_item.map(|t| added_repair_speed(world, t));
-    // The repaired item's `RepairSpeed` quality is 0 without `Quality`.
-    let f = math::fix_duration(&u.def, degree, talents, tool, 0.0);
+    let quality = crate::sim::weapons::quality_modifier(world, e, "repairspeed");
+    let f = math::fix_duration(&u.def, degree, talents, tool, quality);
     let m = if u.def.requires_skill("mechanical") {
         1.0 + s.max_repair_mechanical
     } else if u.def.requires_skill("electrical") {
@@ -610,6 +647,14 @@ fn complete(world: &mut World, e: Entity, k: usize, character: Entity) {
         Vec::new()
     };
     crate::sim::info::skills::on_repaired(world, character, &skills);
+    if u.was_broken {
+        raise(
+            world,
+            character,
+            Trigger::OnRepairComplete,
+            &mut AbilityObject::item(e),
+        );
+    }
     if let (Some(item), Some(ch)) = (game_id(world, e), game_id(world, character)) {
         push_event(
             world,

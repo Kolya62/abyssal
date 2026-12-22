@@ -11,10 +11,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::sim::talents::item_stats;
 use abyssal_content::characters::CharacterPrefabs;
 use abyssal_content::characters::ragdoll::LimbType;
 use abyssal_content::prefabs::MapPrefabs;
 use abyssal_content::prefabs::inventory::InventoryDef;
+use abyssal_content::prefabs::recipes::CATEGORIES;
+use abyssal_content::talents::stats::{ItemStat, StatType};
 use abyssal_physics::{NoListener, Vec2};
 use bevy_ecs::prelude::{Entity, Resource, World};
 
@@ -183,17 +186,45 @@ impl Facts for EcsFacts<'_> {
             .map_or(0, |q| q.0)
     }
 
+    fn extra_stack(&self, owner: Owner, def: &InventoryDef, base: i32) -> i32 {
+        match owner {
+            Owner::Item { item, .. } => self.entity(item).map_or(base, |e| {
+                item_stats::added(self.world, e, ItemStat::ExtraStackSize, base as f32) as i32
+            }),
+            Owner::Character(c) => {
+                let info = self
+                    .entity(c)
+                    .and_then(|e| self.world.get::<crate::sim::info::Info>(e));
+                let Some(info) = info else {
+                    return base;
+                };
+                let stat = StatType::InventoryExtraStackSize;
+                let saved = &info.0.talents.saved;
+                CATEGORIES
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| def.categories & (1 << i) != 0)
+                    .fold(base, |sum, (_, c)| sum + saved.with_all(stat, c) as i32)
+            }
+        }
+    }
+
     fn loose_body(&self, item: EntityId) -> bool {
         let Some(physics) = self.world.get_resource::<Physics>() else {
             return false;
         };
-        physics.0.body(item).is_some_and(|b| {
-            physics
-                .0
-                .solver()
-                .body(b)
-                .is_some_and(|body| body.is_enabled())
-        })
+        // The free body, or its own one while it flies or sticks somewhere.
+        let own = || {
+            let e = self.world.get_resource::<EntityIndex>()?.get(item)?;
+            let w = self.world.get::<crate::sim::weapons::Weapon>(e)?;
+            w.body.filter(|_| w.melee.is_none()).map(|b| b.handle)
+        };
+        physics
+            .0
+            .body(item)
+            .or_else(own)
+            .and_then(|b| physics.0.solver().body(b))
+            .is_some_and(|body| body.is_enabled())
     }
 
     fn has_hand(&self, character: EntityId, right: bool) -> bool {
@@ -219,6 +250,15 @@ impl Facts for EcsFacts<'_> {
                     && !replaced(i)
                     && format!("{:?}", l.limb_type).eq_ignore_ascii_case(limb)
             })
+        })
+    }
+
+    fn refuses_combining(&self, item: EntityId) -> bool {
+        self.entity(item).is_some_and(|e| {
+            let w = self.world;
+            w.get::<crate::sim::genetics::Gene>(e).is_some()
+                || (w.get::<crate::sim::gardening::Planter>(e).is_some()
+                    && !crate::sim::gardening::planter::placed(w, e))
         })
     }
 
@@ -435,14 +475,19 @@ pub fn flush_events(world: &mut World) {
     }
     for event in &events {
         match *event {
-            InventoryEvent::Placed { item, .. } => set_body(world, item, false, None),
+            InventoryEvent::Placed { item, .. } => {
+                if let Some(e) = world.resource::<EntityIndex>().get(item) {
+                    crate::sim::weapons::projectile::picked_up(world, e);
+                }
+                set_body(world, item, false, None);
+            }
             InventoryEvent::Dropped {
                 item,
                 dropper,
                 set_transform,
                 left_hand,
             } => {
-                let target = if set_transform {
+                let mut target = if set_transform {
                     dropper.and_then(|d| drop_position(world, d, left_hand))
                 } else {
                     None
@@ -451,11 +496,15 @@ pub fn flush_events(world: &mut World) {
                 // where it was first).
                 if world.resource::<Inventories>().parent(item).is_none() {
                     give_body(world, item, dropper);
+                    if set_transform && dropper.is_none() {
+                        target = place_in_container(world, item);
+                    }
                 }
                 set_body(world, item, true, target);
                 world.resource_mut::<ContainedPoses>().0.remove(&item);
             }
             InventoryEvent::Taken { item, user } => {
+                crate::sim::supplies::cargo::taken(world, item);
                 crate::sim::ai::theft::queue_take(world, item, user);
             }
             InventoryEvent::SetCondition { item, value } => {
@@ -518,6 +567,21 @@ fn set_body(world: &mut World, item: EntityId, enabled: bool, at: Option<[f32; 2
     {
         tracing::warn!("item {}: body move failed: {e}", item.0);
     }
+    // What moved when it was picked up lies still when it is let go.
+    if enabled {
+        let _ = solver.set_linear_velocity(body, Vec2::ZERO);
+        let _ = solver.set_angular_velocity(body, 0.0);
+    }
+    // An item that hung still in the open level is free once somebody has it.
+    if !enabled
+        && solver
+            .body(body)
+            .is_some_and(|b| b.body_type() == abyssal_physics::BodyType::Kinematic)
+        && let Err(e) =
+            solver.set_body_type(body, abyssal_physics::BodyType::Dynamic, &mut NoListener)
+    {
+        tracing::warn!("item {}: body type change failed: {e}", item.0);
+    }
     if let Err(e) = solver.set_enabled(body, enabled, &mut NoListener) {
         tracing::warn!("item {}: body state change failed: {e}", item.0);
     }
@@ -527,29 +591,40 @@ fn glam_vec(p: [f32; 2]) -> Vec2 {
     Vec2::new(p[0], p[1])
 }
 
-/// An item dropped without a free body (loaded in a container or attached
-/// to a wall, spawned in an inventory) gets one in the dropper's submarine
-/// (`holdable.md` §10, `inventory.md` §8.3).
+/// A dropped item belongs to the dropper's submarine, or to the open water
+/// when the dropper is outside (`physics.md` §6.9.5), whatever it was in
+/// before; one without a free body (loaded in a container or attached to a
+/// wall, spawned in an inventory) gets it (`holdable.md` §10, `inventory.md`
+/// §8.3).
 fn give_body(world: &mut World, item: EntityId, dropper: Option<EntityId>) {
-    if world
-        .get_resource::<Physics>()
-        .is_none_or(|p| p.0.body(item).is_some())
-    {
+    if world.get_resource::<Physics>().is_none() {
         return;
     }
     let Some(e) = world.resource::<EntityIndex>().get(item) else {
         return;
     };
-    let sub = dropper
+    let dropped_in = dropper
         .and_then(|d| world.resource::<EntityIndex>().get(d))
         .and_then(|d| world.get::<Ragdoll>(d))
-        .and_then(|rd| rd.sub)
-        .or_else(|| world.get::<SubIndex>(e).map(|s| s.0));
-    let Some(sub) = sub else {
-        return;
-    };
-    world.entity_mut(e).insert(SubIndex(sub));
+        .map(|rd| rd.sub);
+    let sub = dropped_in.unwrap_or_else(|| world.get::<SubIndex>(e).map(|s| s.0));
+    crate::sim::item_bodies::change_space(world, e, item, sub);
     crate::sim::item_bodies::ensure_body(world, item, None, 0.0);
+    crate::sim::item_bodies::let_go(world, e);
+}
+
+/// Where an item lay in the container it fell out of (solver units).
+fn place_in_container(world: &World, item: EntityId) -> Option<[f32; 2]> {
+    let p = world.resource::<ContainedPoses>().0.get(&item)?.position;
+    let e = world.resource::<EntityIndex>().get(item)?;
+    let hidden = match world.get::<SubIndex>(e) {
+        Some(s) => world.get_resource::<Physics>()?.0.hidden_position(s.0)?,
+        None => [0.0; 2],
+    };
+    Some([
+        (p[0] + hidden[0]) * crate::physics::DISPLAY_TO_SIM,
+        (p[1] + hidden[1]) * crate::physics::DISPLAY_TO_SIM,
+    ])
 }
 
 /// Where a dropped item goes (`inventory.md` §8.3, solver units): at the
@@ -610,6 +685,9 @@ fn body_pose(world: &World, item: EntityId, defs: &InventoryDefs) -> Option<([f3
         return Some((t.position, t.rotation));
     }
     let e = world.resource::<EntityIndex>().get(item)?;
+    if let Some(pose) = crate::sim::weapons::own_body_pose(world, e) {
+        return Some(pose);
+    }
     let prefab = world.get::<ItemRef>(e)?.prefab;
     if !defs.0.get(prefab).is_some_and(|d| d.has_body) {
         return None;
@@ -791,10 +869,8 @@ pub fn refresh_positions(world: &mut World, inv: InvId, depth: usize) {
                 h: r.h,
             };
         }
-        if let Some(s) = sub
-            && let Some(mut si) = world.get_mut::<SubIndex>(ce)
-        {
-            *si = s;
+        if world.get::<SubIndex>(ce) != sub.as_ref() {
+            crate::sim::item_bodies::set_sub(world, ce, sub.map(|s| s.0));
         }
         nested.extend(
             world
@@ -1008,13 +1084,21 @@ fn auto_inject(world: &mut World, inv: InvId, item: EntityId, character: EntityI
         .has_equipped(character, item, None);
     if alive && health <= threshold && equipped {
         let mut store = world.resource_mut::<Inventories>();
-        for i in slots {
+        for &i in &slots {
             store
                 .events
                 .push(InventoryEvent::AutoInject { item: i, character });
         }
         if let Some(c) = store.inv_mut(inv).container_mut() {
             c.inject_cooldown = 1.0;
+        }
+        // §7.2 step 2: genes take effect.
+        let index = world.resource::<EntityIndex>();
+        if let Some(wearer) = index.get(character) {
+            let genes: Vec<Entity> = slots.iter().filter_map(|&i| index.get(i)).collect();
+            for g in genes {
+                crate::sim::genetics::equip(world, g, wearer);
+            }
         }
     }
 }
@@ -1196,6 +1280,47 @@ pub(crate) fn with_world_inventories<R>(
     result
 }
 
+/// The inventory of a character by its species ([`Simulation::create_character_inventory`]).
+pub(crate) fn create_character_inventory(
+    world: &mut World,
+    prefabs: &CharacterPrefabs,
+    id: EntityId,
+    seed: &str,
+) -> bool {
+    let species = {
+        let Some(e) = world.resource::<EntityIndex>().get(id) else {
+            return false;
+        };
+        let Some(ch) = world.get::<Character>(e) else {
+            return false;
+        };
+        ch.species.clone()
+    };
+    let Some(layout) = prefabs.get(&species).and_then(|p| p.inventory_layout(seed)) else {
+        return false;
+    };
+    for e in &layout.errors {
+        tracing::error!("{species}: {e}");
+    }
+    if !world.contains_resource::<Inventories>() {
+        return false;
+    }
+    let mut store = world.resource_mut::<Inventories>();
+    if store.character_inventory(id).is_some() {
+        return false;
+    }
+    store.create_character(
+        id,
+        CharacterSlots {
+            types: layout.slots,
+            accessible_when_alive: layout.accessible_when_alive,
+            accessible_by_owner: layout.accessible_by_owner,
+        },
+    );
+    store.revision += 1;
+    true
+}
+
 impl Simulation {
     /// Runs an inventory operation with the world's facts, then applies its
     /// events. `None` when the inventories are not built.
@@ -1232,40 +1357,7 @@ impl Simulation {
         id: EntityId,
         seed: &str,
     ) -> bool {
-        let species = {
-            let world = self.world();
-            let Some(e) = world.resource::<EntityIndex>().get(id) else {
-                return false;
-            };
-            let Some(ch) = world.get::<Character>(e) else {
-                return false;
-            };
-            ch.species.clone()
-        };
-        let Some(layout) = prefabs.get(&species).and_then(|p| p.inventory_layout(seed)) else {
-            return false;
-        };
-        for e in &layout.errors {
-            tracing::error!("{species}: {e}");
-        }
-        let world = self.world_mut();
-        if !world.contains_resource::<Inventories>() {
-            return false;
-        }
-        let mut store = world.resource_mut::<Inventories>();
-        if store.character_inventory(id).is_some() {
-            return false;
-        }
-        store.create_character(
-            id,
-            CharacterSlots {
-                types: layout.slots,
-                accessible_when_alive: layout.accessible_when_alive,
-                accessible_by_owner: layout.accessible_by_owner,
-            },
-        );
-        store.revision += 1;
-        true
+        create_character_inventory(self.world_mut(), prefabs, id, seed)
     }
 
     /// Picks an item up with its first usable pickable component
@@ -1400,6 +1492,12 @@ impl Simulation {
     /// `hmg`, `assaultrifle`, …) ends up worn on the back and is not held.
     /// Use [`Simulation::hold_item`] to put an item into the hands.
     pub fn equip_item(&mut self, character: EntityId, item: EntityId) -> bool {
+        // Bots do not put away what they came with in their hands.
+        if let Some(e) = crate::sim::ai::items::entity_of(self.world(), item) {
+            self.world_mut()
+                .entity_mut(e)
+                .insert(crate::sim::ai::unequip::StaysEquipped);
+        }
         self.with_inventories(|s, f| {
             let Some(inv) = s.character_inventory(character) else {
                 return false;

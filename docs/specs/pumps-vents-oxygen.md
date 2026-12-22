@@ -277,6 +277,7 @@ fractional value.
     below** the hull's surface emits; while positive, every "pump in" emitter emits;
     velocity scaled by lerp(0.5, 1, current flow / max flow), rotated and mirrored with
     the item. Emitters draw from the unsynced stream (`random.md` §3.1).
+    Code: `crates/abyssal/src/view/machine_particles.rs` (2026-12-22).
 
 The pump does not read the gap data and moves water only in its own hull; the gaps carry
 it on (`hull-water.md` §7). Pumping **in** draws from an unlimited outside reservoir, and
@@ -415,8 +416,11 @@ submarine; skipped permanently when the spec is empty. Steps:
 2. Remove **every** existing link of the vent (both directions) except links to vents that
    are themselves already auto-linked (so the result does not depend on which of two
    auto-linking vents loads first).
-3. For every item of the vent's submarine **and its connected submarines of the same
-   type** (docked ones; an outpost the sub is docked to is a different type), in global
+3. For every item of the vent's submarine (the call also asks for connected submarines of
+   the same type, but a submarine's items run their map-loaded step before its linked
+   submarines are loaded and docked, and a shuttle's before it docks, so no submarine is
+   connected yet; only a vent created in play could find some, and no vanilla item with
+   the spec can be mounted in play), in global
    item-list order, other than the vent itself, whose prefab identifier or any tag is in
    the spec: append it to the vent's link list and the vent to its link list. (Link lists
    are plain lists; a pair can end up linked twice when two auto-linking vents match each

@@ -32,6 +32,8 @@ const SIGNAL_HOLD: f64 = 1.0;
 const CORRECT_TURBINE_STEP: f32 = 20.0;
 const TEMPERATURE_SPEED: f32 = 10.0;
 const AUTO_SPEED: f32 = 2.0;
+/// Bots at least this good steer by hand (§11).
+const MANUAL_SKILL: f32 = 0.5;
 const RAPID_SPEED: f32 = 100.0;
 const RAPID_WINDOW: f64 = 5.0;
 const RAPID_STEP_TICKS: f32 = 10.0;
@@ -118,6 +120,17 @@ pub struct FuelItem {
     pub reactor_fuel: bool,
 }
 
+/// What a bot does at the reactor (§11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReactorJob {
+    /// Keep it running.
+    PowerUp,
+    /// Turn it off.
+    ShutDown,
+    /// Make it melt down.
+    BlowUp,
+}
+
 /// A signal target with the game time it arrived (§7.2).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct SignalTarget {
@@ -136,10 +149,18 @@ pub struct ReactorState {
     pub power_on: bool,
     /// `AutoTemp`.
     pub auto_temp: bool,
-    /// `LastUserWasPlayer`.
+    /// `LastUserWasPlayer` (saved).
     pub last_user_was_player: bool,
+    /// The last user of this round is a player (not saved).
+    player_operates: bool,
+    /// The bot at the controls (§11).
+    ai_user: Option<Entity>,
+    /// It is told to blow the reactor up.
+    blowing_up: bool,
     max_power_output: f32,
     fuel_consumption_rate: f32,
+    /// The item's talent stats: output and fuel consumption (1 = none).
+    pub talents: [f32; 2],
     /// `AvailableFuel`: sum added by the container this tick (§3.1).
     pub available_fuel: f32,
     meltdown_delay: f32,
@@ -189,9 +210,13 @@ impl ReactorState {
             power_on: false,
             auto_temp: false,
             last_user_was_player: false,
+            player_operates: false,
+            ai_user: None,
+            blowing_up: false,
             // Matches original behaviour: declared defaults (§16).
             max_power_output: 10_000.0,
             fuel_consumption_rate: 0.2,
+            talents: [1.0; 2],
             available_fuel: 0.0,
             meltdown_delay: 120.0,
             fire_delay: 30.0,
@@ -402,23 +427,82 @@ impl ReactorState {
             None => {
                 self.skill = 0.0;
                 self.last_user_was_player = false;
+                self.player_operates = false;
             }
             Some((success, player)) => {
                 self.skill = success.min(1.0);
                 self.last_user_was_player = player;
+                self.player_operates = player;
             }
         }
     }
 
-    /// P: max output × the "reactor max output" talent stat (no talents:
-    /// 1, §2.4).
-    pub fn effective_max_output(&self) -> f32 {
-        self.max_power_output
+    /// The bot at the controls (§11), until [`Self::release_ai`].
+    pub fn ai_user(&self) -> Option<Entity> {
+        self.ai_user
     }
 
-    /// r: fuel consumption rate × the talent stat (1 without talents).
+    /// The bot left (§4.1 step 2): automatic control goes on again, unless
+    /// it was told to blow the reactor up.
+    pub fn release_ai(&mut self) {
+        if !self.blowing_up {
+            self.auto_temp = true;
+        }
+        self.blowing_up = false;
+        self.ai_user = None;
+    }
+
+    /// A bot of skill `success` works the controls for one AI step (§11,
+    /// the numbers of the summary), once the player's claim is settled; `override_control`:
+    /// it acts on an order. Returns whether the job is done.
+    pub fn ai_operate(
+        &mut self,
+        user: Entity,
+        success: f32,
+        job: ReactorJob,
+        override_control: bool,
+        output: f32,
+        load: f32,
+    ) -> bool {
+        self.set_last_user(Some((success, false)));
+        self.ai_user = Some(user);
+        self.blowing_up = job == ReactorJob::BlowUp;
+        match job {
+            ReactorJob::BlowUp => {
+                self.power_on = true;
+                self.target_fission_rate = 100.0;
+                self.target_turbine_output = 0.0;
+                self.auto_temp = false;
+                false
+            }
+            ReactorJob::ShutDown => {
+                self.power_on = false;
+                self.target_fission_rate = 0.0;
+                self.target_turbine_output = 0.0;
+                true
+            }
+            ReactorJob::PowerUp => {
+                self.power_on = true;
+                if override_control || !self.auto_temp {
+                    // The unskilled leave it to the automatic control.
+                    self.auto_temp = self.skill < MANUAL_SKILL;
+                    if !self.auto_temp {
+                        self.auto_control(1.0, 1.0, true, output, load);
+                    }
+                }
+                false
+            }
+        }
+    }
+
+    /// P: max output × the "reactor max output" talent stat (§2.4).
+    pub fn effective_max_output(&self) -> f32 {
+        self.max_power_output * self.talents[0]
+    }
+
+    /// r: fuel consumption rate × the talent stat.
     pub fn effective_fuel_rate(&self) -> f32 {
-        self.fuel_consumption_rate
+        self.fuel_consumption_rate * self.talents[1]
     }
 
     /// heat(f) of §4.3 with the captured fuel A.
@@ -467,9 +551,9 @@ impl ReactorState {
     /// a game session is assumed to exist).
     pub fn base_update(&mut self, dt: f32, now: f64, round_time: f64, output: f32, load: f32) {
         self.previous_fuel = self.available_fuel;
-        // Step 2 (an AI user walking away) needs the crew AI: hook.
+        // Step 2 (an AI user walking away): the caller, `release_ai`.
         if round_time < RAPID_WINDOW
-            && !self.last_user_was_player
+            && !self.player_operates
             && self.power_on
             && self.auto_temp
             && !self.signal_controlled(now)
@@ -481,9 +565,7 @@ impl ReactorState {
             self.target_fission_rate = 0.0;
             self.target_turbine_output = 0.0;
         } else if self.auto_temp {
-            // The operator is the last AI user; without crew AI there is
-            // none.
-            self.auto_control(AUTO_SPEED, dt, false, output, load);
+            self.auto_control(AUTO_SPEED, dt, self.ai_user.is_some(), output, load);
         }
         let f = self.fission_rate;
         self.set_fission_rate(f + (nmin(self.target_fission_rate, self.available_fuel) - f) * dt);

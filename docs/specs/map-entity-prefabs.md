@@ -158,7 +158,7 @@ overrides.
 | `nameidentifier` | identifier | text key `EntityName.<x>` instead of `EntityName.<identifier>` |
 | `fallbacknameidentifier` | identifier | fallback text key `EntityName.<x>` |
 | `description`, `descriptionidentifier` | string / identifier | tooltip only |
-| `category` | `MapEntityCategory` flags | structures default `Structure`, items `Misc`; unparseable → default silently; `Thalamus` → `Wrecked` with subcategory `Thalamus` |
+| `category` | `MapEntityCategory` flags | structures default `Structure`, items `Misc`; the list is parsed as a whole: one unknown name (vanilla: "Weapons,Machine") → default, silently; `Thalamus` → `Wrecked` with subcategory `Thalamus` |
 | `subcategory` | string, "" | editor grouping only |
 | `tags` | list | see below |
 | `allowedlinks` | identifier list | editor linking only |

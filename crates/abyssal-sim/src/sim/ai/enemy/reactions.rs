@@ -6,8 +6,8 @@
 //! Rules: docs/specs/ai-enemy.md §10 (`OnAttacked`), §11.1–§11.3 (changing
 //! and restoring target entries), §11.6 (entry reset).
 //!
-//! Not implemented: AI triggers (§11.5), monster missions (§11.4), pet
-//! owners' reactions (§10 step 8).
+//! Monster missions (§11.4) are in [`crate::sim::missions`], AI triggers
+//! (§11.5) in [`super::triggers`].
 
 use abyssal_content::characters::ai::{AiState, TargetParams};
 use bevy_ecs::prelude::{Entity, World};
@@ -19,7 +19,37 @@ use crate::sim::characters::{Character, Ragdoll};
 // Matches original behaviour: §10, §11 constants.
 const REACTION: [f32; 2] = [0.1, 0.3];
 const STATE_RESET: f32 = 10.0;
-const ATTACKERS_KEPT: usize = 4;
+
+fn id(world: &World, e: Entity) -> Option<crate::EntityId> {
+    world.get::<Character>(e).map(|c| c.id)
+}
+
+/// Tells the campaign that somebody hit a monster that attacks a submarine
+/// (`missions.md` §7.9): the crew there may be thankful.
+fn report_help(world: &mut World, en: &Enemy, attacker: Option<Entity>, damage: f32) {
+    let attacks = matches!(
+        en.state,
+        AiState::Attack | AiState::Aggressive | AiState::PassiveAggressive
+    );
+    let (Some(by), Some(prey), true) = (attacker, en.selected, attacks && damage > 0.0) else {
+        return;
+    };
+    let sub = match world.get::<Ragdoll>(prey) {
+        Some(r) => r.sub,
+        None => world.get::<crate::sim::SubIndex>(prey).map(|s| s.0),
+    };
+    let by = id(world, by);
+    if let (Some(prey_sub), Some(attacker)) = (sub, by) {
+        crate::sim::campaign::push_event(
+            world,
+            crate::sim::campaign::CampaignEvent::MonsterAttacked {
+                attacker,
+                damage,
+                prey_sub,
+            },
+        );
+    }
+}
 
 /// `OnAttacked` (§10).
 pub fn on_attacked(
@@ -29,19 +59,17 @@ pub fn on_attacked(
     attacker: Option<Entity>,
     damage: f32,
 ) {
-    // Attackers list (`ai-core.md` findings): trimmed to 4 before adding.
+    if let (Some(me), Some(by)) = (id(world, e), attacker.and_then(|a| id(world, a))) {
+        world
+            .get_resource_or_insert_with(crate::sim::presentation::MonsterHits::default)
+            .0
+            .push((me, by));
+    }
+    report_help(world, en, attacker, damage);
     if let Some(a) = attacker
         && damage > 0.0
     {
-        match en.attackers.iter_mut().find(|x| x.0 == a) {
-            Some(x) => x.1 += damage,
-            None => {
-                while en.attackers.len() > ATTACKERS_KEPT {
-                    en.attackers.remove(0);
-                }
-                en.attackers.push((a, damage));
-            }
-        }
+        super::add_attacker(&mut en.attackers, a, damage);
     }
     // 1.
     let r = super::rand(world, REACTION[0], REACTION[1]);
@@ -102,7 +130,7 @@ pub fn on_attacked(
             .get::<Character>(a)
             .map(|c| c.species.to_lowercase())
             .unwrap_or_default();
-        let husk = species.contains("husk");
+        let husk = is_husk(world, a, &species);
         let has_species_entry = en.params.targets.iter().any(|p| p.tag == species);
         let human = species == "human";
         if en.params.attack_when_provoked && can_attack {
@@ -119,7 +147,7 @@ pub fn on_attacked(
                 AiState::Escape
             };
             if husk {
-                change_tag(world, en, "husk", state, None, false, true);
+                change_tag(world, en, "husk", state, Some(100.0), false, true);
             } else if let Some(other) = world.get_resource::<EnemyAis>().and_then(|x| x.0.get(&a)) {
                 let (theirs, mine) = (other.params.combat_strength, en.params.combat_strength);
                 let tag = if theirs > mine {
@@ -130,10 +158,10 @@ pub fn on_attacked(
                     "equal"
                 };
                 if !en.params.targets.iter().any(|p| p.tag == tag) {
-                    change_target_state(world, en, a, state, None);
+                    change_target_state(world, en, a, state, Some(100.0));
                 }
             } else {
-                change_target_state(world, en, a, state, None);
+                change_target_state(world, en, a, state, Some(100.0));
             }
         } else if can_attack && human {
             let aggressive = en
@@ -172,6 +200,10 @@ pub fn on_attacked(
         set_state(world, e, en, AiState::Flee);
         en.avoid_timer = en.params.min_flee_time * super::rand(world, 0.75, 1.25);
         super::select_target(world, e, en, a, None);
+    }
+    // 8. A bot takes an attack on its pet as one on itself.
+    if let Some(owner) = en.pet_state.as_ref().and_then(|p| p.owner) {
+        crate::sim::ai::report_human_attack(world, owner, attacker, damage);
     }
 }
 
@@ -290,7 +322,7 @@ pub fn reset_original(en: &mut Enemy) {
             .iter()
             .any(|p| p.tag == tag && p.element.is_none())
         {
-            en.params.targets.retain(|p| p.element.is_some());
+            super::triggers::remove_entries(en, |_, p| p.element.is_none());
             en.entry = None;
         }
         let Some(i) = en.params.targets.iter().position(|p| p.tag == tag) else {
@@ -304,5 +336,14 @@ pub fn reset_original(en: &mut Enemy) {
             en.state = AiState::Idle;
             en.prev_state = AiState::Idle;
         }
+    }
+}
+
+/// The attacker is a husk: by its species' data, else by its name (human
+/// husks steered by another AI).
+fn is_husk(world: &World, a: Entity, species: &str) -> bool {
+    match world.get_resource::<EnemyAis>().and_then(|x| x.0.get(&a)) {
+        Some(o) => o.husk,
+        None => species.contains("husk"),
     }
 }

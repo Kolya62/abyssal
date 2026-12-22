@@ -11,19 +11,42 @@
 //! §8.2, §12.7.
 
 pub mod capture;
+pub mod creatures;
+pub mod ending;
+pub mod event_history;
+pub mod event_requests;
+pub mod facts;
+pub mod header;
+pub mod leave;
+pub mod linked;
+pub mod live;
+pub mod mission_action;
+pub mod orders;
+pub mod origins;
+pub mod path_notice;
+mod radiation;
 pub mod reputation;
 pub mod round_end;
 pub mod round_state;
 pub mod summary;
+pub mod talents;
+pub mod teleport;
 pub mod transition;
 pub mod world_step;
 
+#[cfg(test)]
+mod capture_tests;
 #[cfg(test)]
 mod tests;
 
 /// The target game version as written into regenerated documents
 /// (`save-format.md` §12.6).
 pub const TARGET_VERSION: &str = "1.15.40.0";
+
+/// [`TARGET_VERSION`] as a number.
+pub fn target_version() -> abyssal_sim::submarine::Version {
+    abyssal_sim::submarine::parse_version(TARGET_VERSION).unwrap_or_default()
+}
 
 pub use round_state::{CampaignRound, RoundNotice, SessionSignal};
 pub use summary::RoundSummary;

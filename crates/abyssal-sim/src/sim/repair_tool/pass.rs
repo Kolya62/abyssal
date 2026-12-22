@@ -7,7 +7,7 @@
 //!
 //! Rules: `docs/specs/repair-tool.md` §4.5 (spaces), §6 (the pass).
 
-use abyssal_content::prefabs::repair_tool::{RepairToolDef, RepairToolDefs};
+use abyssal_content::prefabs::repair_tool::{RepairToolDef, UsableIn};
 use abyssal_content::status_effects::ActionType;
 use abyssal_core::random::range_f32;
 use abyssal_physics::{BodyHandle, FixtureHandle, Vec2, World as Solver};
@@ -19,10 +19,13 @@ use super::ray::{self, Ray};
 use crate::physics::{DISPLAY_TO_SIM, category};
 use crate::sim::characters::{Character, Ragdoll};
 use crate::sim::effects::ItemFx;
+use crate::sim::effects::triggers::item_in_water;
 use crate::sim::fire::{self, FireStart, Fires};
+use crate::sim::gardening::Tends;
+use crate::sim::gardening::planter::{self, Planter, Supply};
 use crate::sim::water::HullState;
 use crate::sim::weapons;
-use crate::sim::{EntityOrder, ItemCondition, Physics, Unsynced, WallState};
+use crate::sim::{EntityOrder, ItemCondition, LocalRect, Physics, SubIndex, Unsynced, WallState};
 
 // Matches original behaviour: repair-tool.md §1.
 const OUTSIDE_SEARCH_FACTOR: f32 = 5.0;
@@ -41,7 +44,6 @@ pub(crate) struct Ctx<'a> {
     /// The tool.
     pub def: &'a RepairToolDef,
     /// Every tool of the prefab and its quality stats.
-    pub defs: &'a RepairToolDefs,
     /// The user.
     pub user: Option<Entity>,
     /// Degree of success.
@@ -67,7 +69,7 @@ pub(crate) fn run(world: &mut World, ctx: &Ctx<'_>, r: &Ray) -> f32 {
         .and_then(|u| world.get::<Ragdoll>(u).and_then(|rd| rd.sub))
         .or_else(|| {
             world
-                .get::<crate::sim::SubIndex>(ctx.item)
+                .get::<SubIndex>(ctx.item)
                 .map(|s| s.0)
                 .filter(|_| ctx.frame_space.is_some())
         });
@@ -195,7 +197,7 @@ fn pass(
         }
         fire::extinguish_at(world, &points, ctx.hull, def.extinguish_amount);
     }
-    // §6.6 watering and fertilizing: hook (no planters yet).
+    water_plants(world, ctx, r, mask);
     // §6.7: authority only; drawn every pass.
     let authority = world.get_resource::<Fires>().is_none_or(|f| f.authority);
     if authority {
@@ -215,6 +217,77 @@ fn pass(
         }
     }
     last_fraction
+}
+
+/// §6.6: planters under the spray get water and fertilizer, and the one a
+/// bot is tending in any case.
+fn water_plants(world: &mut World, ctx: &Ctx<'_>, r: &Ray, mask: u32) {
+    let def = ctx.def;
+    let wrong_place = def.usable_in == UsableIn::Air && item_in_water(world, ctx.item);
+    let supply = Supply {
+        water: if wrong_place {
+            0.0
+        } else {
+            def.water_amount * ctx.dt
+        },
+        fertilizer: def.fertilizer_amount * ctx.dt,
+    };
+    let Some(sub) = world.get::<SubIndex>(ctx.item).map(|s| s.0) else {
+        return;
+    };
+    if supply.water <= 0.0 && supply.fertilizer <= 0.0 {
+        return;
+    }
+    let tended = ctx
+        .user
+        .and_then(|u| world.get::<Tends>(u))
+        .filter(|t| t.tool == ctx.item)
+        .map(|t| t.planter);
+    let planters: Vec<Entity> = world
+        .resource::<EntityOrder>()
+        .items
+        .iter()
+        .copied()
+        .filter(|&p| {
+            world.get::<Planter>(p).is_some()
+                && world.get::<SubIndex>(p).map(|s| s.0) == Some(sub)
+                && planter::placed(world, p)
+                && (tended == Some(p) || under_spray(world, p, sub, r, def.range, mask))
+        })
+        .collect();
+    for p in planters {
+        planter::supply(world, p, supply, ctx.user);
+    }
+}
+
+/// The planter is below the spray point, within range, with nothing between.
+fn under_spray(world: &World, planter: Entity, sub: usize, r: &Ray, range: f32, mask: u32) -> bool {
+    let Some(rect) = world.get::<LocalRect>(planter).map(|r| r.0) else {
+        return false;
+    };
+    let o = weapons::sub_origin(world, sub);
+    let (left, top) = (o[0] + rect.x as f32, o[1] + rect.y as f32);
+    let [x, y] = r.world_start;
+    if x <= left || x >= left + rect.w as f32 || top >= y || y - top > range {
+        return false;
+    }
+    let any = |_: &Solver, _: FixtureHandle| true;
+    let filter = PickFilter {
+        mask: Some(mask),
+        ignore_sensors: true,
+        ignored: &r.ignored,
+        custom: &any,
+        allow_inside: false,
+    };
+    let from = weapons::to_space(world, Some(sub), r.world_start);
+    let to = weapons::to_space(
+        world,
+        Some(sub),
+        weapons::item_world_position(world, planter),
+    );
+    world
+        .get_resource::<Physics>()
+        .is_none_or(|p| pick::closest(p.0.solver(), from, to, &filter).0.is_none())
 }
 
 /// The tool's OnUse/OnSuccess effects can sever limbs (§6.2).

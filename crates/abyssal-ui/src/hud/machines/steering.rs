@@ -9,7 +9,7 @@
 //! §6.3–§6.5.
 
 use super::frame::{item_frame_margin, item_frame_offset, limit_string, normalize};
-use super::model::{SteeringAction, SteeringModel};
+use super::model::{LevelEnd, SteeringAction, SteeringDestination, SteeringModel};
 use super::widgets::{indicator, light, named};
 use super::{Ctx, MachineAction};
 use crate::color::Color;
@@ -22,6 +22,16 @@ use crate::ui::{Layout, NodeId, StyleRef, Ui, UiEvent, UiSound};
 const BOX_W: f32 = 0.33;
 const BOX_H: f32 = 0.32;
 const DOCK_BUTTON_SPRITE: [f32; 2] = [149.0, 52.0];
+/// Nudge distance at zoom 1 (px, §6.5).
+const NUDGE: f32 = 500.0;
+/// Directions of the nudge buttons (up, down, left, right; y up).
+const NUDGE_DIRECTIONS: [[f32; 2]; 4] = [[0.0, 1.0], [0.0, -1.0], [-1.0, 0.0], [1.0, 0.0]];
+/// The radio boxes' destinations, top to bottom.
+const DESTINATIONS: [SteeringDestination; 3] = [
+    SteeringDestination::Maintain,
+    SteeringDestination::Level(LevelEnd::Start),
+    SteeringDestination::Level(LevelEnd::End),
+];
 
 /// Built steering interface.
 #[derive(Debug, Clone)]
@@ -143,7 +153,10 @@ impl SteeringUi {
         let names = [
             t("SteeringMaintainPos"),
             m.level_names[0].clone().unwrap_or_default(),
-            m.level_names[1].clone().unwrap_or_default(),
+            m.level_names[1]
+                .clone()
+                .filter(|_| !m.outpost_level)
+                .unwrap_or_default(),
         ];
         let mut radios = Vec::new();
         for (k, anchor) in [Anchor::TopCenter, Anchor::Center, Anchor::BottomCenter]
@@ -338,6 +351,23 @@ impl SteeringUi {
         s
     }
 
+    /// The labels of the steering control box and the docking button.
+    #[cfg(test)]
+    pub(crate) fn texts(&self, ui: &Ui) -> Vec<(&'static str, NodeId)> {
+        let [maintain, start, end] = self.radios;
+        [
+            ("manual", self.manual_light),
+            ("autopilot", self.auto_light),
+            ("maintain", maintain),
+            ("start", start),
+            ("end", end),
+            ("dock", self.dock_button),
+        ]
+        .into_iter()
+        .map(|(n, id)| (n, ui.tick_box_label(id).unwrap_or(id)))
+        .collect()
+    }
+
     /// Named elements for layout tests.
     #[cfg(test)]
     pub(crate) fn named(&self) -> Vec<(&'static str, NodeId)> {
@@ -347,6 +377,8 @@ impl SteeringUi {
             ("manual_light", self.manual_light),
             ("autopilot_light", self.auto_light),
             ("maintain_radio", self.radios[0]),
+            ("start_radio", self.radios[1]),
+            ("end_radio", self.radios[2]),
             ("status_box", self.status),
             ("docking_box", self.docking),
             ("dock_button", self.dock_button),
@@ -386,7 +418,7 @@ impl SteeringUi {
         events: &[UiEvent],
         ctx: &mut Ctx<'_>,
     ) {
-        let disabled = *ctx.disable_controls;
+        let disabled = *ctx.disable_controls || m.disabled;
         let item = ctx.item;
         let k = self.component;
         for ev in events {
@@ -405,12 +437,27 @@ impl SteeringUi {
                         SteeringAction::ToggleDocking,
                     ));
                 }
-                UiEvent::Toggled(id, on) if id == self.radios[0] => {
-                    ctx.actions.push(MachineAction::Steering(
-                        item,
-                        k,
-                        SteeringAction::MaintainPos(on),
-                    ));
+                // One group: a click on the selected box (toggled off
+                // here) changes nothing; the mirroring below ticks it again.
+                UiEvent::Toggled(id, true) => {
+                    if let Some(i) = self.radios.iter().position(|r| *r == id) {
+                        ctx.actions.push(MachineAction::Steering(
+                            item,
+                            k,
+                            SteeringAction::Destination(DESTINATIONS[i]),
+                        ));
+                    }
+                }
+                UiEvent::Clicked(id) => {
+                    if let Some(i) = self.nudges.iter().position(|n| *n == id) {
+                        let by = NUDGE / if m.zoom > 0.0 { m.zoom } else { 1.0 };
+                        let d = NUDGE_DIRECTIONS[i];
+                        ctx.actions.push(MachineAction::Steering(
+                            item,
+                            k,
+                            SteeringAction::Nudge([d[0] * by, d[1] * by]),
+                        ));
+                    }
                 }
                 _ => {}
             }

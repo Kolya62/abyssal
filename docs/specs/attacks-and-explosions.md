@@ -602,12 +602,22 @@ certain). Consequence: a long wall with one breached section near the blast coun
   camera shake × max((shake range − distance) ÷ shake range, 0). Screen colour: lerp from
   transparent to the colour by max((colour range − distance) ÷ colour range, 0), faded
   over the duration.
-- **Particles** (plain range): shockwave; underwater explosion sized clamp(range ÷ 150,
-  0.5, 10); about range × 0.025 flame/smoke particles placed randomly within 0.3 × range
-  (clamped into the hull), about range × 0.1 rising bubbles within 0.5 × range (with
-  extra underwater explosions for the first range × 0.02), sparks at 800–1500 px/s,
-  debris at 800–2000 px/s. All client-only, unsynced randomness; exact counts and
-  prefabs: read `C/Map/Explosion.cs` when implementing the renderer (UNVERIFIED details).
+- **Particles** (plain range R, settled 2026-12-22; client-only, unsynced randomness). Under water
+  = no hull, or below the hull's surface. A counter i runs from 0 while i < the limit given.
+  - `shockwave` at the centre, when switched on.
+  - Under water with `underwaterbubble`: one `underwaterexplosion` at the centre, size × clamp(R ÷ 150, 0.5,
+    10), no start delay.
+  - **Not** under water, with flames or smoke, i < R × 0.025: distance share d = 0 for the first and for
+    R ≤ 100, else the square root of a uniform number (more of them far out); position = centre + R × d × 0.3 in
+    a random direction, clamped into the hull less the flame's collision radius (never past
+    the hull's centre). With flames an `explosionfire`: start delay d × s, size × (0.2 + 0.8 × s), s = clamp(R ÷
+    1000, 0, 1). (The original means to shrink them outwards, but its upper size limit is 0 below R =
+    2000 px and the lower limit wins, so all have one size; reproduce.) With smoke an `explosionsmoke` or a
+    `smoke`, evenly drawn, normal size, at the same place.
+  - i < R × 0.1: under water with bubbles a `risingbubbles` at a random direction and distance up to 0.5 ×
+    R, and for i < R × 0.02 an `underwaterexplosion` at the same place, size × clamp(R ÷ 300, 0.5, 2) × (0.8 to
+    1.2); with sparks a `spark` from the centre at 800–1500 px/s; with debris an `explosiondebris`
+    at 800–2000 px/s. A frag grenade (750 px): 19 flames, 19 smoke, 75 sparks.
 - **Flash**: a light source of range = flash range (or 2 × range) and colour at the
   centre, dimmed out after the flash duration.
 - **Tinnitus**: §9.3 step 5. **Decal**: §9.1. **Sounds**: explosion sounds are played by
@@ -827,18 +837,25 @@ far from the origin is reproduced (w = 0 → no sectored modifier). Test: health
 `explosion_sectors_face_the_explosion` (right armoured, left/above not, quantised away at
 262 144 px, kept at 65 536 px).
 
-Not yet (hooks): quality and talent multipliers (factors 1), level walls and level
-objects, ballast flora, decals, EMP light flicker, tinnitus, attack logs and karma, screen
-colour in the view.
+Parity audit package S1 (2026-12-22): the attack impulse goes to the hit limb (cap 32 m/s) and in full to the
+main limb (cap 64 m/s) at the mirrored hit point (§6.1); capped impulses take the cap away before
+they turn the body, spin at most 16 rad/s; attack effects run with their executing entity (attacker or victim)
+and at its place for hits on a chosen limb, nearby targets included; destructible level walls take the level
+wall damage (§9.5) and are heard breaking. Tests: `tests/weapons_parity.rs`.
+
+Item quality raises radius and damage of explosions, launchers included (2026-12-22).
+
+Speed (2026-12-22): a crushed hull breaks in many places in one tick and every breach is an explosion; that tick
+worked 223 ms in the journey test (`monsters_come_on_the_way`, hydrothermal wastes), 37 ms now. The characters'
+surroundings are read once per explosion (`characters::keep_env`), ragdoll parameters are shared, and items out of reach
+are sorted out by the places they had at the tick's first explosion (`ItemPlaces`).
+
+Not yet (hooks): attack logs and karma, the OnEating variant of §5.1.
 
 Client (§10, `crates/abyssal/src/view/weapons.rs::explosion_spawns`, camera shake in
-`view/camera_link.rs`): shockwave; under water an underwater explosion sized clamp(range ÷
-150, 0.5, 10); round(range × 0.025) (1–40) flame and smoke particles within 0.3 × range,
-clamped into the hull of the centre; round(range × 0.1) (≤ 60) rising bubbles within 0.5 ×
-range with an extra underwater explosion for the first round(range × 0.02); min(count, 20)
-sparks (800–1500 px/s) and debris (800–2000 px/s); the flash as a per-frame light fading
-linearly over its duration; camera shake per §10. Counts and rounding beyond the summary are
-Abyssal's (UNVERIFIED, see §10). Not yet: screen colour, decals (no decal system), tinnitus.
+`view/camera_link.rs`): the particles of §10 exactly (2026-12-22); the flash as a per-frame light fading
+linearly over its duration; camera shake per §10; the screen colour (`view/screen_flash.rs`) and the tinnitus of a hurt
+head (`WeaponEvent::Tinnitus`) since 2026-12-22.
 
 Tests: unit tests (`explosion.rs`: §11 examples 2, 3, 5; `attack.rs`: per-dt rule, extents
 of §8.5 and the crowbar), fixture test `tests/weapons.rs::explosion_falls_off_and_pushes`

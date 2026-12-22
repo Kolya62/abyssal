@@ -7,6 +7,7 @@
 //! Rules: docs/specs/debug-console.md §4.8, §10, §13, §18 decisions 1–2.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use abyssal_l10n::TextStore;
 use abyssal_sim::sim::HullState;
@@ -98,6 +99,8 @@ pub enum ViewAction {
     /// Open a store of the current location (temporary debug opening,
     /// `store.md` §9.1).
     OpenStore(Option<String>),
+    /// Allow or forbid jumping about the campaign map.
+    CampaignTeleport,
 }
 
 /// A character as the targeting rule sees it (§4.8).
@@ -292,6 +295,97 @@ fn ballast_flora(core: &mut ConsoleCore, cx: &mut Ctx<'_>, args: &[String]) {
     }
 }
 
+// Matches original behaviour: the fastest growth (`growables.md` §23).
+const FASTEST_GROWTH: f32 = 1000.0;
+
+/// The commands about plants (`growables.md` §23).
+fn garden(core: &mut ConsoleCore, cx: &mut Ctx<'_>, command: &str, args: &[String]) {
+    let value = args
+        .first()
+        .and_then(|a| a.trim().parse::<f32>().ok())
+        .filter(|v| v.is_finite());
+    let Some(value) = value else {
+        core.fail("console-garden-number", &[]);
+        return;
+    };
+    let shown = value.to_string();
+    match command {
+        "growthdelay" => {
+            cx.sim.garden_mut().tick_delay = value;
+            core.say(
+                "console-garden-delay",
+                &[("value", &shown)],
+                colors::LIME_GREEN,
+            );
+        }
+        "growfaster" if value <= 0.0 => core.fail("console-garden-number", &[]),
+        "growfaster" => {
+            let speed = value.min(FASTEST_GROWTH);
+            cx.sim.garden_mut().speed = speed;
+            core.say(
+                "console-garden-speed",
+                &[("value", &speed.to_string())],
+                colors::LIME_GREEN,
+            );
+        }
+        _ => {
+            let percent = value.clamp(0.0, 100.0);
+            let [[l, t], [r, b]] = cx.view;
+            let plants: Vec<(EntityId, EntityId)> = cx
+                .sim
+                .plants()
+                .iter()
+                .map(|p| (p.planter, p.seed))
+                .collect();
+            let mut changed = 0;
+            for (planter, seed) in plants {
+                let seen = cx
+                    .sim
+                    .item_world_position(planter)
+                    .is_some_and(|[x, y]| x >= l && x <= r && y <= t && y >= b);
+                if seen
+                    && cx
+                        .sim
+                        .edit_plant(seed, |p| p.set_health(p.max_health() * percent / 100.0))
+                {
+                    changed += 1;
+                }
+            }
+            core.say(
+                "console-garden-health",
+                &[
+                    ("count", &changed.to_string()),
+                    ("value", &percent.to_string()),
+                ],
+                colors::LIME_GREEN,
+            );
+        }
+    }
+}
+
+/// `settainted` (`genetics.md` §10).
+fn set_tainted(core: &mut ConsoleCore, cx: &mut Ctx<'_>, args: &[String]) {
+    let focused = cx
+        .controlled
+        .and_then(|c| cx.sim.interaction(c))
+        .and_then(|i| i.focused_item);
+    let gene = focused
+        .or(cx.slot_item)
+        .filter(|&i| cx.sim.gene(i).is_some());
+    let Some(gene) = gene else {
+        core.fail("console-tainted-no-gene", &[]);
+        return;
+    };
+    let tainted = parse_flag(args.first()).unwrap_or(true);
+    cx.sim.set_gene_tainted(gene, tainted);
+    let line = if tainted {
+        "console-tainted-on"
+    } else {
+        "console-tainted-off"
+    };
+    core.say(line, &[], colors::YELLOW);
+}
+
 /// Parses `true`/`false` (ignoring case).
 fn parse_flag(a: Option<&String>) -> Option<bool> {
     match a.map(|s| s.to_lowercase()) {
@@ -332,6 +426,9 @@ pub struct ViewConsole {
     ragdolled: HashSet<EntityId>,
     frozen: HashSet<EntityId>,
     affliction_names: Vec<(String, String)>,
+    /// Talents and jobs with their display names.
+    talent_names: Vec<(String, String)>,
+    job_names: Vec<(String, String)>,
     command_names: Vec<String>,
 }
 
@@ -339,6 +436,8 @@ pub struct ViewConsole {
 pub struct ArgLists<'a> {
     items: &'a [ItemEntry],
     afflictions: &'a [(String, String)],
+    talents: &'a [(String, String)],
+    jobs: &'a [(String, String)],
     commands: &'a [String],
 }
 
@@ -354,6 +453,10 @@ pub struct Ctx<'a> {
     pub cursor: [f32; 2],
     /// The main sub's position in simulation world space.
     pub main_sub: [f32; 2],
+    /// Top left and bottom right of the view in simulation world space.
+    pub view: [[f32; 2]; 2],
+    /// The item in the inventory slot under the cursor.
+    pub slot_item: Option<EntityId>,
     /// Settings file (`savebinds`).
     pub settings: &'a mut abyssal_config::Settings,
     /// Where settings are saved.
@@ -375,6 +478,22 @@ impl ViewConsole {
             .iter()
             .map(|p| (p.identifier.clone(), p.name.clone()))
             .collect();
+        let game = |k: &str| texts.get(k).map(abyssal_l10n::unescape);
+        let talent_names = content
+            .talents
+            .talents
+            .iter()
+            .map(|t| (t.identifier.clone(), t.display_name(&game)))
+            .collect();
+        let job_names = content
+            .talents
+            .trees
+            .iter()
+            .map(|t| {
+                let name = game(&format!("JobName.{}", t.job));
+                (t.job.clone(), name.unwrap_or_else(|| t.job.clone()))
+            })
+            .collect();
         let command_names = window
             .core
             .commands()
@@ -394,6 +513,8 @@ impl ViewConsole {
             ragdolled: HashSet::new(),
             frozen: HashSet::new(),
             affliction_names,
+            talent_names,
+            job_names,
         }
     }
 
@@ -439,6 +560,8 @@ impl ViewConsole {
             ArgLists {
                 items: &self.items,
                 afflictions: &self.affliction_names,
+                talents: &self.talent_names,
+                jobs: &self.job_names,
                 commands: &self.command_names,
             },
         )
@@ -580,6 +703,10 @@ impl ViewConsole {
                 cx.sim.kill_ballast_flora();
             }
             "ballastflora" => ballast_flora(core, cx, args),
+            "growthdelay" | "growfaster" | "setplanthealthvisible" => {
+                garden(core, cx, inv.command, args);
+            }
+            "settainted" => set_tainted(core, cx, args),
             "godmode" => {
                 let ids = resolve_many(core, cx, args);
                 let remove = parse_flag(args.get(1)) == Some(true);
@@ -603,6 +730,10 @@ impl ViewConsole {
                 }
             }
             "giveaffliction" => self.give_affliction(cx, args),
+            "givetalent" => self.give_talent(cx, args),
+            "unlocktalents" => self.unlock_talents(cx, args),
+            "giveexperience" => give_experience(core, cx, args),
+            "togglecampaignteleport" => actions.push(ViewAction::CampaignTeleport),
             "ragdoll" => {
                 if let Some(id) = resolve_one(core, cx, args)
                     && !self.ragdolled.remove(&id)
@@ -639,7 +770,10 @@ impl ViewConsole {
                 let items: Vec<(EntityId, f32)> =
                     q.iter(world).map(|(g, c)| (g.0, c.max)).collect();
                 for (id, max) in items {
-                    cx.sim.set_item_condition(id, max);
+                    // The condition of a gene is its quality.
+                    if cx.sim.gene(id).is_none() {
+                        cx.sim.set_item_condition(id, max);
+                    }
                 }
             }
             "fixhulls" => actions.push(ViewAction::FixWalls),
@@ -800,6 +934,98 @@ impl ViewConsole {
                 .apply_affliction(id, &identifier, strength, None, true);
         }
     }
+
+    /// `givetalent` (`talents/06-ui.md` §7).
+    fn give_talent(&mut self, cx: &mut Ctx<'_>, args: &[String]) {
+        let core = &mut self.window.core;
+        let Some(wanted) = args.first() else { return };
+        let Some((id, name)) = self
+            .talent_names
+            .iter()
+            .find(|(i, n)| i.eq_ignore_ascii_case(wanted) || same_name(n, wanted))
+        else {
+            core.fail("console-talent-unknown", &[("name", wanted)]);
+            return;
+        };
+        if let Some(c) = resolve_one(core, cx, &args[1..]) {
+            cx.sim.give_talent(c, id);
+            let who = name_of(cx.sim, c);
+            let words = [("name", who.as_str()), ("talent", name.as_str())];
+            core.say("console-talent-given", &words, colors::YELLOW);
+        }
+    }
+
+    /// `unlocktalents`: every talent of a job, or of all.
+    fn unlock_talents(&mut self, cx: &mut Ctx<'_>, args: &[String]) {
+        let core = &mut self.window.core;
+        let crew = cx.sim.crew_content();
+        let trees = match args.first().filter(|a| !a.eq_ignore_ascii_case("all")) {
+            None => crew.talents.trees.clone(),
+            Some(wanted) => {
+                let is = |j: &&(String, String)| same_name(&j.1, wanted);
+                let job = self.job_names.iter().find(is).map(|(id, _)| id.clone());
+                let job = job.or_else(|| {
+                    let by_id = crew.jobs.get(wanted)?;
+                    Some(by_id.identifier.clone())
+                });
+                let Some(job) = job else {
+                    core.fail("console-talent-job-unknown", &[("name", wanted)]);
+                    return;
+                };
+                let Some(tree) = crew.talents.tree(&job) else {
+                    core.fail("console-talent-no-tree", &[("name", wanted)]);
+                    return;
+                };
+                vec![Arc::clone(tree)]
+            }
+        };
+        let Some(c) = resolve_one(core, cx, args.get(1..).unwrap_or_default()) else {
+            return;
+        };
+        let who = name_of(cx.sim, c);
+        let stages = trees
+            .iter()
+            .flat_map(|t| &t.subtrees)
+            .flat_map(|s| &s.stages);
+        for id in stages.flat_map(|s| &s.talents) {
+            cx.sim.give_talent(c, id);
+            let name = self
+                .talent_names
+                .iter()
+                .find(|(i, _)| i.eq_ignore_ascii_case(id))
+                .map_or(id.as_str(), |(_, n)| n);
+            let words = [("name", who.as_str()), ("talent", name)];
+            core.say("console-talent-given", &words, colors::YELLOW);
+        }
+    }
+}
+
+/// Display names compared in any case.
+fn same_name(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+/// `giveexperience` (`talents/06-ui.md` §7).
+fn give_experience(core: &mut ConsoleCore, cx: &mut Ctx<'_>, args: &[String]) {
+    let Some(value) = args.first() else {
+        core.say("console-experience-missing", &[], colors::RED);
+        return;
+    };
+    let Some(c) = resolve_one(core, cx, &args[1..]) else {
+        return;
+    };
+    if cx.sim.character_info(c).is_none() {
+        core.say("console-experience-no-info", &[], colors::RED);
+        return;
+    }
+    let Ok(amount) = value.replace(',', "").parse::<i32>() else {
+        core.say("console-experience-bad", &[("value", value)], colors::RED);
+        return;
+    };
+    cx.sim.give_experience(c, amount);
+    let (who, amount) = (name_of(cx.sim, c), amount.to_string());
+    let words = [("name", who.as_str()), ("amount", amount.as_str())];
+    core.say("console-experience-given", &words, colors::YELLOW);
 }
 
 impl ArgLists<'_> {
@@ -843,6 +1069,15 @@ impl ArgLists<'_> {
                 vec![],
                 names,
             ],
+            "givetalent" => {
+                vec![self.talents.iter().map(|(_, n)| n.clone()).collect(), names]
+            }
+            "unlocktalents" => {
+                let mut jobs = vec!["all".to_owned()];
+                jobs.extend(self.jobs.iter().map(|(_, n)| n.clone()));
+                vec![jobs, names]
+            }
+            "giveexperience" => vec![vec![], names],
             "objective" => vec![
                 ["add", "complete", "fail", "remove"]
                     .map(String::from)

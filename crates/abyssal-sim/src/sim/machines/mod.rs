@@ -16,11 +16,13 @@
 //! each solve ([`MachineDraw`](super::power::MachineDraw)). Item link lists
 //! are kept in [`ItemLinks`] because vent auto-linking edits them.
 
+pub mod autopilot;
 pub mod devices;
 pub mod engine;
 pub mod hulls;
 pub mod oxygen;
 pub mod power_up;
+pub(crate) mod propeller;
 pub mod pump;
 pub mod reactor;
 pub mod sonar;
@@ -45,8 +47,8 @@ pub use hulls::HullRect;
 pub use oxygen::{OxygenGeneratorState, VentShare, VentState};
 pub use pump::PumpState;
 pub use reactor::ReactorState;
-pub use sonar::{SonarState, TransducerState};
-pub use steering::SteeringState;
+pub use sonar::{LinkedTransducer, SonarState, TransducerState};
+pub use steering::{Destination, SteeringState};
 
 use super::water::{GapState, HullState};
 use super::{
@@ -256,8 +258,8 @@ fn auto_link(
                 links.unlink(vent, other);
             }
         }
-        // Docked submarines of the same type are not modelled: only the
-        // vent's own submarine is searched.
+        // Only the vent's own submarine: a submarine's items link before
+        // its shuttles dock (§4.2).
         for &(item, item_sub, identifier, tags) in items {
             if item == vent || item_sub != sub {
                 continue;

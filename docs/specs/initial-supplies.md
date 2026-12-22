@@ -895,6 +895,10 @@ how many can be put, should contain); the placer `abyssal-sim/src/sim/supplies/`
 `--supplies-seed <n>` (reseeds the synced stream first), `--supplies=campaign`
 (campaign filters and the campaign setting's start item set).
 
+Since 2026-12-22 campaign saves carry `initialsuppliesspawned` (`campaign/round_end.rs`), and the
+round start gets the real number of owned submarines (§4 step 2, `round/mod.rs`); before that every
+save and load filled the submarine again.
+
 Tests: `crates/abyssal-sim/tests/supplies.rs` (§12.3 trace: 14 draws, contents and
 draw values exact; §7.2 classification; §7.4 secondary fallback; autofill, full-container
 removal with draw counts, fit failure without removal; §7.6 quality draw and reuse, player
@@ -914,9 +918,8 @@ Harbor); §11 is corrected to these numbers (the earlier 551 / 684 came from a s
 script that did not merge variants or apply overrides).
 
 Deviations and hooks:
-- §5.3 crates in a hull stand on the hull's bottom plus half the crate's height; the ray
-  test against floor structures is not modelled (vanilla start items use a cargo
-  waypoint, so crates stand at the waypoint).
+- §5.3: the floor under the place is found by a ray (`start_items.rs` `cargo_position`,
+  2026-12-22), and crates standing on shelves are used (§7.5).
 - Wi-Fi team of created items, server spawn events, the low-fuel refresh, the
   `autoitemplacerdebug` toggle (the per-pass list is logged at debug level), extra cargo
   and cargo delivery of §9.2 leftovers (returned to the caller) are hooks.

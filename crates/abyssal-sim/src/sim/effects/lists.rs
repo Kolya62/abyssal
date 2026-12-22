@@ -105,17 +105,7 @@ fn process_duration(world: &mut World) {
                 reductions(world, &entry.effect, entry.entity, t, STEP, true);
             }
             if !def.trigger_animations.is_empty() && t.character().is_some() {
-                let pos = target::target_position(world, t).unwrap_or([0.0; 2]);
-                push_hook(
-                    world,
-                    EffectHook {
-                        effect: def.clone(),
-                        entity: entry.entity,
-                        user: entry.user,
-                        position: pos,
-                        kind: HookKind::TriggerAnimations(t),
-                    },
-                );
+                super::apply::trigger_animations(world, &def, t);
             }
         }
         if !def.sounds.is_empty() || !def.particle_emitters.is_empty() {
@@ -124,8 +114,10 @@ fn process_duration(world: &mut World) {
                 world,
                 EffectHook {
                     effect: def.clone(),
+                    key: entry.effect.key,
                     entity: entry.entity,
                     user: entry.user,
+                    source_limb: None,
                     position: pos,
                     kind: HookKind::Presentation {
                         play_sound: entry.timer == entry.duration,

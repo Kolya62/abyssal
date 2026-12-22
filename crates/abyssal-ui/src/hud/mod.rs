@@ -6,6 +6,7 @@
 pub mod character;
 pub mod crew;
 pub mod events;
+pub mod hints;
 pub mod inventory;
 pub mod machines;
 pub mod tab_menu;

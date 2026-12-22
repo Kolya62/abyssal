@@ -167,3 +167,28 @@ fn remora_reactor_powers_the_docked_drone() {
     assert!(peak > 3000.0, "the drone's load is on the grid: {peak}");
     assert!(r.output > 0.0, "{r:?}");
 }
+
+/// The shuttle's terminal knows the drone docked to its submarine, over
+/// wires in Kastrull and over radio in Remora (`engine-steering.md` §11).
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn terminals_know_their_drones() {
+    for name in ["Kastrull", "Remora"] {
+        let (world, prefabs) = load(name);
+        let mut sim = Simulation::new(&world, &prefabs, SimOptions::default());
+        for _ in 0..5 {
+            sim.tick();
+        }
+        let docked: Vec<(EntityId, Vec<usize>)> = sim
+            .items_with_tag("navterminal")
+            .into_iter()
+            .filter(|&t| sim.submarine_of_item(t) == Some(0))
+            .map(|t| (t, sim.docked_at_terminal(t)))
+            .collect();
+        eprintln!("{name}: {docked:?}");
+        assert!(
+            docked.iter().any(|(_, d)| !d.is_empty()),
+            "{name}: {docked:?}"
+        );
+    }
+}

@@ -621,6 +621,54 @@ pub struct ProjectileDef {
 // Matches original behaviour: hitscan absolute max range (projectiles §2).
 pub const HITSCAN_MAX_RANGE: f32 = 50_000.0;
 
+/// Auto-operate settings of a turret (turrets §2.1, §12).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AutoAim {
+    /// `RandomAimAmount` (degrees).
+    pub random_amount: f32,
+    /// `RandomAimMinTime`, `RandomAimMaxTime` (s).
+    pub random_time: [f32; 2],
+    /// `RandomMovement`.
+    pub random_movement: bool,
+    /// `AimDelay`.
+    pub aim_delay: bool,
+    /// `TargetCharacters`.
+    pub characters: bool,
+    /// `TargetMonsters`.
+    pub monsters: bool,
+    /// `TargetHumans`.
+    pub humans: bool,
+    /// `TargetSubmarines`.
+    pub submarines: bool,
+    /// `TargetItems`.
+    pub items: bool,
+    /// `FriendlyTag`: species or group it leaves alone.
+    pub friendly_tag: String,
+    /// `FriendlyTeamType` (or the older `FriendlyTeam`): whose friend it is;
+    /// empty = its submarine's team.
+    pub team: String,
+    /// `AICurrentTargetPriorityMultiplier` (1.1).
+    pub current_priority: f32,
+    /// `AIMinAimDistance` (px, −1 = none): bots aim no closer.
+    pub min_distance: f32,
+    /// `AIMaxActiveProjectiles` (−1 = no limit): bots wait for these to end.
+    pub max_active: i32,
+    /// `AIKeepAimingWhenProjectilesActive`: bots go on aiming without power
+    /// or ammunition while a shot is under way.
+    pub keep_aiming: bool,
+}
+
+/// The barrel position of a turret that was loaded mirrored (turrets §3.5);
+/// `limits` in degrees, `width` = the item's width without its scale (px).
+/// One that turns all the way round keeps its barrel.
+pub fn mirrored_barrel(barrel: [f32; 2], limits: [f32; 2], width: f32) -> [f32; 2] {
+    if limits[0].abs() < 0.05 && (limits[1] - 360.0).abs() < 0.05 {
+        barrel
+    } else {
+        [width - barrel[0], barrel[1]]
+    }
+}
+
 /// `<Turret>` (turrets §2.1). Angles in degrees as written.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TurretParams {
@@ -678,6 +726,8 @@ pub struct TurretParams {
     pub max_angle_offset: f32,
     /// `AutoOperate`.
     pub auto_operate: bool,
+    /// How it aims by itself (§12).
+    pub auto: AutoAim,
     /// `AllowAutoOperateWithWiring`.
     pub allow_auto_operate_with_wiring: bool,
     /// `PowerConsumption`: energy per shot (§10).
@@ -978,6 +1028,30 @@ pub fn parse_turret(el: &Element, component: usize) -> TurretParams {
         ai_range: f32_or(el, "airange", 3500.0),
         max_angle_offset: f32_or(el, "maxangleoffset", 10.0).clamp(0.0, 180.0),
         auto_operate: bool_or(el, "autooperate", false),
+        auto: AutoAim {
+            random_amount: f32_or(el, "randomaimamount", 0.0),
+            random_time: [
+                f32_or(el, "randomaimmintime", 0.0),
+                f32_or(el, "randomaimmaxtime", 0.0),
+            ],
+            random_movement: bool_or(el, "randommovement", false),
+            aim_delay: bool_or(el, "aimdelay", false),
+            characters: bool_or(el, "targetcharacters", true),
+            monsters: bool_or(el, "targetmonsters", true),
+            humans: bool_or(el, "targethumans", true),
+            submarines: bool_or(el, "targetsubmarines", true),
+            friendly_tag: str_or(el, "friendlytag").trim().to_owned(),
+            items: bool_or(el, "targetitems", true),
+            team: match str_or(el, "friendlyteam").trim() {
+                // The old attribute's "none" meant the submarine's own team.
+                old if !old.is_empty() && !old.eq_ignore_ascii_case("none") => old.to_owned(),
+                _ => str_or(el, "friendlyteamtype").trim().to_owned(),
+            },
+            current_priority: f32_or(el, "aicurrenttargetprioritymultiplier", 1.1),
+            min_distance: f32_or(el, "aiminaimdistance", -1.0),
+            max_active: i32_or(el, "aimaxactiveprojectiles", -1),
+            keep_aiming: bool_or(el, "aikeepaimingwhenprojectilesactive", false),
+        },
         allow_auto_operate_with_wiring: bool_or(el, "allowautooperatewithwiring", false),
         power_consumption: f32_or(el, "powerconsumption", 0.0),
         recoil_distance: f32_or(el, "recoildistance", 0.0),

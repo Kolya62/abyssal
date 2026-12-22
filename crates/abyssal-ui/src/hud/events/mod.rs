@@ -13,8 +13,8 @@
 //!
 //! Message boxes of each type are shown one at a time, oldest first
 //! (`gui-layout.md` §10.10): the tutorial boxes form one queue, the
-//! conversation dialogs (type `InGame`) another, default-style boxes a
-//! third.
+//! conversation dialogs and the notifications (type `InGame`) another,
+//! default-style boxes a third.
 
 pub mod conversation;
 pub mod markers;
@@ -204,6 +204,11 @@ pub struct EventHud {
     pub tutorial: Vec<TutorialBox>,
     /// Conversation dialogs in creation order (only the first is shown).
     pub dialogs: Vec<ConversationBox>,
+    /// Notifications in creation order. They share a queue with the dialogs:
+    /// only the oldest box of both is shown.
+    pub notices: Vec<TutorialBox>,
+    /// The order given to the next in-game box.
+    next_order: u64,
     /// The tooltip of the close button: (rect, text).
     tooltip: Option<(Rect, String)>,
     /// Display name of the close key (`None`: both bindings are mouse
@@ -212,6 +217,7 @@ pub struct EventHud {
     /// The localized `Close` text.
     pub close_text: String,
     layouts: Vec<message_box::TutorialLayout>,
+    notice_layout: Option<message_box::TutorialLayout>,
     geometry: Option<conversation::DialogGeometry>,
     mouse: [f32; 2],
 }
@@ -220,6 +226,27 @@ impl EventHud {
     /// Opens a tutorial box (it waits behind earlier ones).
     pub fn open_box(&mut self, b: TutorialBox) {
         self.tutorial.push(b);
+    }
+
+    /// Opens a notification ([`TutorialBox::notification`]): it waits behind
+    /// older notifications and an open dialog.
+    pub fn notify(&mut self, mut b: TutorialBox) {
+        b.in_game.get_or_insert_default().order = self.order();
+        self.notices.push(b);
+    }
+
+    fn order(&mut self) -> u64 {
+        self.next_order += 1;
+        self.next_order
+    }
+
+    /// The oldest in-game box is a notification (else a dialog, if any).
+    fn notice_first(&self) -> bool {
+        let notice = self.notices.first().and_then(|b| b.in_game.as_ref());
+        match (notice, self.dialogs.first()) {
+            (Some(n), Some(d)) => n.order < d.order,
+            (n, _) => n.is_some(),
+        }
     }
 
     /// `MessageBoxAction type="close"`: closes every box with the tag,
@@ -236,6 +263,7 @@ impl EventHud {
     /// dialogs included (no animation). True when a dialog was dropped.
     pub fn clear(&mut self) -> bool {
         self.tutorial.clear();
+        self.notices.clear();
         let had = !self.dialogs.is_empty();
         self.dialogs.clear();
         had
@@ -272,6 +300,7 @@ impl EventHud {
                     ConversationBox::new(row, dialog_type, continue_conversation, hide_close);
                 d.set_sprite(sprite);
                 d.fade_to_black = fade_to_black;
+                d.order = self.order();
                 self.dialogs.push(d);
             }
         }
@@ -294,66 +323,39 @@ impl EventHud {
     /// Advances the boxes and handles the frame's input.
     pub fn update(&mut self, ui: &mut Ui, input: &EventInput<'_>) -> EventOutput {
         let mut out = EventOutput::default();
-        let (sw, sh) = ui.screen();
-        let screen = [sw as f32, sh as f32];
-        let sc = ui.scale();
-        let g = sc.scale;
         self.tooltip = None;
         self.mouse = input.mouse;
         // Tutorial boxes: only the first is shown and updated.
         self.layouts.clear();
         if let Some(b) = self.tutorial.first_mut() {
-            let layout = message_box::tutorial_layout(b, sw, sc.y_scale, &mut |t, w| {
-                wrap_rich(ui, "Font", t, w)
-            });
-            let rest = message_box::rest_y(input.inventory_top, layout.size[1], g);
-            let frame = message_box::frame_rect(&b.slide, layout.size, screen, rest);
-            if frame.contains(input.mouse) {
-                out.mouse_on_ui = true;
-            }
-            let close = layout
-                .close
-                .map(|r| Rect::new(frame.x + r.x, frame.y + r.y, r.w, r.h));
-            if let (Some(c), Some(key)) = (close, &self.close_key_name) {
-                self.tooltip = c
-                    .contains(input.mouse)
-                    .then(|| (c, format!("{} ({key})", self.close_text)));
-            }
-            if !b.slide.closing {
-                if let Some(c) = close
-                    && input.clicked
-                    && c.contains(input.mouse)
-                {
-                    out.sounds.push(UiSound::Select);
-                    b.close();
-                } else if close.is_some() && input.close_key && b.slide.fully_open() {
-                    // The key presses the button (no sound) and flashes it.
-                    b.button_flash = Some(message_box::green_flash(ui));
-                    b.close();
-                } else if let Some(cond) = &b.close_on {
-                    let fired = match cond {
-                        CloseOn::Input(name) => (input.input_held)(name),
-                        CloseOn::World(kind, value) => (input.condition)(*kind, value),
-                    };
-                    if fired {
-                        b.flash = Some(message_box::green_flash(ui));
-                        b.close();
-                    }
+            match update_box(ui, b, input, &mut out) {
+                Some((layout, close)) => {
+                    self.set_close_tooltip(close, input.mouse);
+                    self.layouts.push(layout);
+                }
+                None => {
+                    self.tutorial.remove(0);
                 }
             }
-            for f in [&mut b.flash, &mut b.button_flash].into_iter().flatten() {
-                f.left -= input.dt;
-            }
-            if b.slide.update(input.dt) {
-                self.tutorial.remove(0);
-            } else {
-                self.layouts.push(layout);
+        }
+        // The oldest in-game box: a notification or a dialog.
+        self.notice_layout = None;
+        let notice_first = self.notice_first();
+        if notice_first && let Some(b) = self.notices.first_mut() {
+            match update_box(ui, b, input, &mut out) {
+                Some((layout, close)) => {
+                    self.set_close_tooltip(close, input.mouse);
+                    self.notice_layout = Some(layout);
+                }
+                None => {
+                    self.notices.remove(0);
+                }
             }
         }
         // The conversation dialog.
         self.geometry = None;
         out.conversation_open = !self.dialogs.is_empty();
-        if let Some(d) = self.dialogs.first_mut() {
+        if !notice_first && let Some(d) = self.dialogs.first_mut() {
             let mut geo = conversation::geometry(ui, d, input.inventory_top, &mut |ui, t, w| {
                 wrap_rich(ui, "Font", t, w)
             });
@@ -405,6 +407,15 @@ impl EventHud {
         out
     }
 
+    /// The close button's tooltip while the mouse is on it.
+    fn set_close_tooltip(&mut self, close: Option<Rect>, mouse: [f32; 2]) {
+        if let (Some(c), Some(key)) = (close, &self.close_key_name)
+            && c.contains(mouse)
+        {
+            self.tooltip = Some((c, format!("{} ({key})", self.close_text)));
+        }
+    }
+
     /// Draws the shown boxes (after the HUD, before the cursor).
     pub fn draw(&mut self, ui: &mut Ui, list: &mut UiDrawList, inventory_top: i32) {
         let (sw, sh) = ui.screen();
@@ -416,7 +427,14 @@ impl EventHud {
             let rest = message_box::rest_y(inventory_top, size[1], g) as i32;
             conversation::draw(ui, list, d, geo, mouse, rest);
         }
-        if let (Some(b), Some(layout)) = (self.tutorial.first(), self.layouts.first()) {
+        let shown = [
+            (self.notices.first(), self.notice_layout.as_ref()),
+            (self.tutorial.first(), self.layouts.first()),
+        ];
+        for (b, layout) in shown {
+            let (Some(b), Some(layout)) = (b, layout) else {
+                continue;
+            };
             let rest = message_box::rest_y(inventory_top, layout.size[1], g);
             let frame = message_box::frame_rect(&b.slide, layout.size, screen, rest);
             let hover = layout
@@ -437,6 +455,65 @@ impl EventHud {
     pub fn shown_box(&self) -> Option<&TutorialBox> {
         self.tutorial.first()
     }
+}
+
+/// One frame of a shown tutorial or in-game box: input, conditions and the
+/// slide. Returns the layout and the close button on screen, or `None` once
+/// the box is gone.
+fn update_box(
+    ui: &mut Ui,
+    b: &mut TutorialBox,
+    input: &EventInput<'_>,
+    out: &mut EventOutput,
+) -> Option<(message_box::TutorialLayout, Option<Rect>)> {
+    let screen = ui.screen();
+    let sc = ui.scale();
+    let layout = message_box::tutorial_layout(b, screen, sc.y_scale, &mut |t, w| {
+        wrap_rich(ui, "Font", t, w)
+    });
+    let rest = message_box::rest_y(input.inventory_top, layout.size[1], sc.scale);
+    let area = [screen.0 as f32, screen.1 as f32];
+    let frame = message_box::frame_rect(&b.slide, layout.size, area, rest);
+    let hovered = frame.contains(input.mouse);
+    out.mouse_on_ui |= hovered;
+    let close = layout
+        .close
+        .map(|r| Rect::new(frame.x + r.x, frame.y + r.y, r.w, r.h));
+    if !b.slide.closing {
+        // Notifications close by themselves.
+        let expired = b.slide.fully_open()
+            && !hovered
+            && b.in_game.as_mut().is_some_and(|g| {
+                g.shown += input.dt;
+                g.shown >= message_box::IN_GAME_TIME
+            });
+        if expired {
+            b.close();
+        } else if let Some(c) = close
+            && input.clicked
+            && c.contains(input.mouse)
+        {
+            out.sounds.push(UiSound::Select);
+            b.close();
+        } else if close.is_some() && input.close_key && b.slide.fully_open() {
+            // The key presses the button (no sound) and flashes it.
+            b.button_flash = Some(message_box::green_flash(ui));
+            b.close();
+        } else if let Some(cond) = &b.close_on {
+            let fired = match cond {
+                CloseOn::Input(name) => (input.input_held)(name),
+                CloseOn::World(kind, value) => (input.condition)(*kind, value),
+            };
+            if fired {
+                b.flash = Some(message_box::green_flash(ui));
+                b.close();
+            }
+        }
+    }
+    for f in [&mut b.flash, &mut b.button_flash].into_iter().flatten() {
+        f.left -= input.dt;
+    }
+    (!b.slide.update(input.dt)).then_some((layout, close))
 }
 
 /// Shared texture handle type of the markers.

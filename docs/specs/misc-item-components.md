@@ -1211,12 +1211,98 @@ counting items per component. Owner = the spec that specifies the component's be
 | `Growable` | 4 (Winterhalter seeds) | 1 | `growables.md` |
 | `PowerDistributor` | 2 | 2 | `power.md` §9 |
 | `InfestableVentComponent` (DLC) | 113 elements | 10 | Home & Harbor DLC spec (later); ignored without the DLC (§7) |
-| `ConditionalResourceGeneratorComponent` (DLC) | 11 elements | 11 | Home & Harbor DLC spec (later); its type is **not** in the reference repo's DLC folder (which has the base and creature generators only), so its behaviour needs the DLC assembly (AGENTS.md §2.1, decompilation with a ledger reason) |
+| `ConditionalResourceGeneratorComponent` (DLC) | 11 elements | 11 | Home & Harbor DLC spec (later); its type is in the reference repo, `DLC/Home & Harbor/SharedSource/Items/ConditionalResourceGeneratorComponent.cs` (corrected 2026-12-22), so nothing needs decompiling |
 
 Not covered by any spec yet: `Holdable` (attach part), `RepairTool`, `MiniMap`,
 and the DLC components. (`LightComponent`: `light-component.md`, 2026-12-21.)
 
 ---
+
+## 13. `EntitySpawnerComponent`
+
+Sources: `S/Items/Components/EntitySpawnerComponent.cs`; `Content/Items/Alien/alienitems.xml`
+(the bare component), `Content/Items/Assemblies/Alien/GasCloudVent.xml` (its only use with values:
+toxin clouds of a ruin's gas vent). Mods use it for creatures.
+
+### 13.1 Data (all saved, all editable)
+
+| Attribute | Default | Meaning |
+|---|---|---|
+| `itemidentifier`, `speciesname` | empty | What appears; commas separate several, one is drawn each time. Species win over items |
+| `onlyspawnwhencrewinrange` | true | A living character of a player team must be in the crew area |
+| `crewareashape`, `spawnareashape` | Rectangle | `Rectangle` or `Circle` |
+| `crewareabounds`, `spawnareabounds` | 500,500 | Size of the rectangle, centred on item + offset |
+| `crewarearadius`, `spawnarearadius` | 500 | Radius of the circle |
+| `crewareaoffset`, `spawnareaoffset` | 0,0 | Offset from the item's centre (world, y up) |
+| `spawntimerrange` | 10,40 | Seconds between attempts; both negative: only by signal |
+| `spawnamountrange` | 1,3 | Least and most per attempt |
+| `maximumamount` | 8 | In all, 0 = no limit. The count is not saved: it starts again after loading |
+| `maximumamountinarea` | 8 | Alive or lying in the area, 0 = no limit |
+| `maximumamountrangepadding` | 500 | Widens the spawn area for that count |
+| `canspawn` | true | Switched on |
+| `preloadcharacter` | false | The first creature is made at the start and waits, disabled |
+| `affectedbypvpspawnmonsterssetting` | false | PvP only |
+
+### 13.2 Update (Items stage, always active; not when broken)
+
+Every tick `state_out` := 1 or 0 (`canspawn`). Then, on the authority, when the interval is not
+switched off: a goal is drawn once from the range (unsynced), the timer counts up, and once it is
+**beyond** the goal there is one attempt, a new goal and the timer at 0, also when the attempt failed.
+
+### 13.3 Signals (they replace the generic inputs)
+
+`set_state`: `canspawn` := value is not `0`. `toggle` (not `0`): inverts it. `trigger_in` (not `0`):
+one attempt at once.
+
+### 13.4 An attempt
+
+Nothing happens when it is switched off, the total is reached, nobody of the crew is in the crew area
+(if needed), neither species nor item is set (unless the area limit is 0), or the area holds the
+allowed number: living characters of the species, or items of the kind in the item's own submarine.
+**Quirk**: the whole attribute is compared, so with a comma list nothing is ever counted.
+Else a number is drawn from `[least, most)` (integers, `least` when equal), at least 1; for each a
+point (circle: angle and distance evenly, so more in the middle; rectangle: evenly) and a kind.
+Items go through the spawn queue into the item's submarine, creatures into the character queue.
+
+### 13.5 Implementation (2026-12-22)
+
+`sim/misc_items/area_spawner.rs`; creatures through `sim/spawner.rs` `queue_creature`. Not done:
+`preloadcharacter` (the creature is made when it is needed; no vanilla item sets it), the PvP switch (phase 6).
+
+## 14. `RemoteController`
+
+Sources: `S/Items/Components/RemoteController.cs`, `C/Items/Components/RemoteController.cs`,
+`S/Characters/Character.cs` (interaction check), `C/Items/Item.cs` (HUD of an item). Vanilla: one item,
+the engineer's `reactorpda` (target `reactor`, only in the own submarine, drawn when equipped).
+
+### 14.1 Data (prefab only)
+
+`target` (tag or identifier), `onlyinownsub` (false), `range` (10,000 px).
+
+### 14.2 The target
+
+The closest item in list order (a later one wins a tie) within range of the control that is not hidden
+or closed to the player's team and has the tag or identifier. With `onlyinownsub`: only in the
+submarine the control is in, whose team must be the user's; none in open water. The original looks for it
+when the control is equipped or selected, and again when the target is gone or too far or the control
+changes submarines; Abyssal looks each time it is needed, which gives the same item unless a closer one
+appears meanwhile.
+
+### 14.3 Reach
+
+The target counts as in reach (distance 0) while its control is in a hand or selected, after the checks
+on hidden and locked items, inventories, wires and "cannot be interacted with at all". So the inventory
+of the target (fuel rods) can be used as well.
+
+### 14.4 Interface
+
+The interfaces of the target are those it shows when selected (`interaction.md` §14.2: selectable
+components, required items, highest `hudpriority`), updated and drawn like those of an equipped item
+(`character-hud.md` §13.8): they never close by themselves and do not hold the character in place.
+
+### 14.5 Implementation (2026-12-22)
+
+`sim/remote.rs`, `Who::remote` in `sim/interaction/reach.rs`, `view/machines.rs` `equipped_frame`.
 
 ## UNVERIFIED (needs the running game)
 

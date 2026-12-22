@@ -12,6 +12,118 @@ use abyssal_xml::{Element, color, values};
 
 use crate::prefab_files::{PrefabSource, Shape, active};
 
+/// The level type an [`AutomaticMission`] takes place in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutomaticMissionPlace {
+    /// Inside a location.
+    Outpost,
+    /// Between two locations.
+    LocationConnection,
+}
+
+/// A mission a faction creates by itself (`missions.md` §4.6).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AutomaticMission {
+    /// `missiontag`: prefabs with it are the candidates.
+    pub tag: String,
+    /// `leveltype`.
+    pub place: AutomaticMissionPlace,
+    /// `minreputation`, `maxreputation`.
+    pub reputation: [f32; 2],
+    /// `minprobability`, `maxprobability` (default: `probability`).
+    pub probability: [f32; 2],
+    /// `MaxDistanceFromFactionOutpost` (`None` = unlimited).
+    pub max_from_faction_outpost: Option<i32>,
+    /// `MaxDistanceFromCurrentLocation`: 0 = the level being entered.
+    pub max_from_current: i32,
+    /// `DisallowBetweenOtherFactionOutposts`.
+    pub only_between_own_outposts: bool,
+}
+
+impl AutomaticMission {
+    fn read(el: &Element, faction: &str, errors: &mut Vec<String>) -> Self {
+        let mut bad = |name: &str, e: String| {
+            errors.push(format!(
+                "faction \"{faction}\": AutomaticMission {name}: {e}"
+            ));
+        };
+        let mut f = |name: &str, default: f32| match el.attr(name) {
+            None => default,
+            Some(v) => values::parse_f32(v).unwrap_or_else(|e| {
+                bad(name, e.to_string());
+                default
+            }),
+        };
+        let reputation = [f("minreputation", 0.0), f("maxreputation", 0.0)];
+        let probability = f("probability", 0.0);
+        let probability = [
+            f("minprobability", probability),
+            f("maxprobability", probability),
+        ];
+        let mut i = |name: &str| {
+            let v = el.attr(name)?;
+            values::parse_i32(v)
+                .map_err(|e| bad(name, e.to_string()))
+                .ok()
+        };
+        let max_from_faction_outpost = i("maxdistancefromfactionoutpost");
+        let max_from_current = i("maxdistancefromcurrentlocation").unwrap_or(0);
+        if reputation[0] > reputation[1] {
+            bad("minreputation", "larger than maxreputation".to_owned());
+        }
+        Self {
+            tag: el.attr("missiontag").unwrap_or("").trim().to_owned(),
+            place: match el.attr("leveltype").map(str::trim) {
+                Some(v) if v.eq_ignore_ascii_case("outpost") => AutomaticMissionPlace::Outpost,
+                _ => AutomaticMissionPlace::LocationConnection,
+            },
+            reputation,
+            probability,
+            max_from_faction_outpost,
+            max_from_current,
+            only_between_own_outposts: el
+                .attr("disallowbetweenotherfactionoutposts")
+                .is_some_and(|v| values::parse_bool(v).unwrap_or(false)),
+        }
+    }
+}
+
+/// An NPC a faction offers for hire (`campaign-map.md` §9.3).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HireableNpc {
+    /// NPC set (`from`, else `npcsetidentifier`).
+    pub npc_set: String,
+    /// NPC (`identifier`, else `npcidentifier`).
+    pub npc: String,
+    /// `minreputation` (0).
+    pub min_reputation: f32,
+}
+
+impl HireableNpc {
+    fn read(el: &Element, faction: &str, errors: &mut Vec<String>) -> Self {
+        let id = |names: [&str; 2]| {
+            names
+                .iter()
+                .find_map(|n| el.attr(n))
+                .unwrap_or("")
+                .trim()
+                .to_owned()
+        };
+        Self {
+            npc_set: id(["from", "npcsetidentifier"]),
+            npc: id(["identifier", "npcidentifier"]),
+            min_reputation: el.attr("minreputation").map_or(0.0, |v| {
+                values::parse_f32(v).unwrap_or_else(|e| {
+                    errors.push(format!(
+                        "faction \"{faction}\": Hireable minreputation: {e}"
+                    ));
+                    0.0
+                })
+            }),
+        }
+    }
+}
+
 /// One `<Faction>` (§7.2).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FactionPrefab {
@@ -37,6 +149,10 @@ pub struct FactionPrefab {
     pub secondary_controlled_outpost_percentage: f32,
     /// `opposingfaction` (empty).
     pub opposing_faction: String,
+    /// `<AutomaticMission>` children in order (`missions.md` §4.6).
+    pub automatic_missions: Vec<AutomaticMission>,
+    /// `<Hireable>` children in order (`campaign-map.md` §9.3).
+    pub hireables: Vec<HireableNpc>,
     /// `name` attribute (else the text `faction.<id>`).
     pub name: Option<String>,
     /// `description` attribute (else `faction.<id>.description`).
@@ -80,6 +196,14 @@ impl FactionPrefab {
         let start_outpost = el
             .attr("startoutpost")
             .is_some_and(|v| values::parse_bool(v).unwrap_or(false));
+        let automatic_missions = el
+            .children_named("automaticmission")
+            .map(|c| AutomaticMission::read(c, &identifier, errors))
+            .collect();
+        let hireables = el
+            .children_named("hireable")
+            .map(|c| HireableNpc::read(c, &identifier, errors))
+            .collect();
         let text = |name: &str| el.attr(name).map(str::to_owned);
         let icon = el.child("icon").cloned();
         let icon_color = icon
@@ -96,6 +220,8 @@ impl FactionPrefab {
             recovery_per_world_step,
             controlled_outpost_percentage,
             secondary_controlled_outpost_percentage,
+            automatic_missions,
+            hireables,
             opposing_faction: el.attr("opposingfaction").unwrap_or("").trim().to_owned(),
             name: text("name"),
             description: text("description"),

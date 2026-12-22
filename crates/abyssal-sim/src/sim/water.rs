@@ -107,9 +107,16 @@ pub struct HullState {
     pub linked: Vec<Entity>,
     /// Wet room (no effect on the simulation, §2.10).
     pub is_wet_room: bool,
+    /// Idle crew does not stop here: wet rooms and docking tunnels.
+    pub avoid_staying: bool,
 }
 
 impl HullState {
+    /// Nobody should stop here (`AvoidStaying`): marked so, or a wet room.
+    pub fn is_passage(&self) -> bool {
+        self.avoid_staying || self.is_wet_room
+    }
+
     /// State at load time (§2.9): water through the setter, then the
     /// load-time move puts surface, draw surface and pressure at the level.
     pub fn from_record(h: &Hull, rect: &Rect, sub: usize) -> Self {
@@ -136,6 +143,7 @@ impl HullState {
             gaps: Vec::new(),
             linked: Vec::new(),
             is_wet_room: h.is_wet_room,
+            avoid_staying: h.is_wet_room,
         };
         state.set_oxygen(h.oxygen);
         state.set_water(h.water);
@@ -323,6 +331,8 @@ pub struct GapState {
     pub smoothed_force: [f32; 2],
     /// Opened timer (§5.3).
     pub opened_timer: f32,
+    /// Seconds until the opening is looked out of again (§5.4).
+    pub barrier_timer: f32,
     /// Ticks since the last run (§5.1).
     pub counter: u32,
     /// Water moved through this gap this tick.
@@ -330,6 +340,10 @@ pub struct GapState {
     /// Overlap reduction 0…1 (§4.7).
     pub overlap: f32,
     overlap_dirty: bool,
+    /// The gaps that reduced this one's flow at the last look (§4.7).
+    overlapping: Vec<Entity>,
+    /// `open` changed: the gaps in `overlapping` have to look again (§4.6).
+    open_changed: bool,
     /// Global creation index (ties in §4.7).
     pub creation: u32,
     /// "Higher surface" for the client's flow particles, gap-local
@@ -361,10 +375,13 @@ impl GapState {
             flow_force: [0.0; 2],
             smoothed_force: [0.0; 2],
             opened_timer: OPENED_TIME,
+            barrier_timer: 0.0,
             counter: 0,
             water_moved: 0.0,
             overlap: 0.0,
             overlap_dirty: true,
+            overlapping: Vec::new(),
+            open_changed: false,
             creation,
             higher_surface: 0.0,
             lower_surface: 0.0,
@@ -398,6 +415,7 @@ impl GapState {
         let value = value.clamp(0.0, 1.0);
         if (value - self.open).abs() > 1e-4 * value.abs().max(self.open.abs()).max(1.0) {
             self.overlap_dirty = true;
+            self.open_changed = true;
         }
         self.open = value;
     }
@@ -710,9 +728,18 @@ fn update_gaps(
     mut gaps: Query<&mut GapState>,
 ) {
     let depth: &[bool] = depth.as_deref().map_or(&[], |d| d.0.as_slice());
+    let mut look_again: Vec<Entity> = Vec::new();
     for mut g in &mut gaps {
         g.water_moved = 0.0;
         g.emission = None;
+        if std::mem::take(&mut g.open_changed) {
+            look_again.extend_from_slice(&g.overlapping);
+        }
+    }
+    for e in look_again {
+        if let Ok(mut g) = gaps.get_mut(e) {
+            g.overlap_dirty = true;
+        }
     }
     let mut shuffled = order.gaps.clone();
     random::shuffle(&mut rng.0, &mut shuffled);
@@ -762,12 +789,14 @@ fn update_gap(
     let dt = STEP * gap.counter as f32;
     gap.counter = 0;
     // Step 1.
-    if let Some(r) = reduction {
+    if let Some((r, by)) = reduction {
         gap.overlap = r;
+        gap.overlapping = by;
         gap.overlap_dirty = false;
     }
-    // Step 2 (the outside collider of step 3 needs a level).
+    // Step 2 (step 3: `sim::gap_barriers`).
     gap.flow_force = [0.0; 2];
+    gap.barrier_timer -= dt;
     // Step 4.
     if gap.open == 0.0 || gap.links.is_empty() {
         gap.smoothed_force = [0.0; 2];
@@ -812,9 +841,17 @@ fn update_gap(
     }
 }
 
-/// §4.7: reduction from more open gaps covering the same opening.
-fn overlap_reduction(e: Entity, gaps: &Query<&mut GapState>, hulls: &Query<&mut HullState>) -> f32 {
-    let Ok(me) = gaps.get(e) else { return 0.0 };
+/// §4.7: reduction from more open gaps covering the same opening, and which
+/// ones they are.
+fn overlap_reduction(
+    e: Entity,
+    gaps: &Query<&mut GapState>,
+    hulls: &Query<&mut HullState>,
+) -> (f32, Vec<Entity>) {
+    let mut by = Vec::new();
+    let Ok(me) = gaps.get(e) else {
+        return (0.0, by);
+    };
     let mut reduction = 0.0f32;
     for &h in &me.links {
         let Ok(hull) = hulls.get(h) else { continue };
@@ -842,6 +879,7 @@ fn overlap_reduction(e: Entity, gaps: &Query<&mut GapState>, hulls: &Query<&mut 
                         w as f32 / a.w as f32
                     };
                     reduction += fraction * other.open;
+                    by.push(o);
                 }
             }
             if reduction >= 1.0 {
@@ -850,7 +888,7 @@ fn overlap_reduction(e: Entity, gaps: &Query<&mut GapState>, hulls: &Query<&mut 
             }
         }
     }
-    reduction
+    (reduction, by)
 }
 
 /// World y of a sub-local height.
@@ -1476,6 +1514,7 @@ mod tests {
                 room_name: String::new(),
                 ambient_light: [0; 4],
                 ballast_flora: None,
+                paint: String::new(),
             },
             &rect,
             0,

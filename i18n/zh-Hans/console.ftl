@@ -226,3 +226,41 @@ console-ballastflora-unknown = 不存在压载植物“{ $name }”。
 console-ballastflora-growthwarp = 压载植物加速生长：接下来的 { $amount } 根枝条在连续的帧中生长。
 # review
 console-ballastflora-usage = 用法：ballastflora infect [标识符] | ballastflora growthwarp [数量]
+
+# Talents and experience (docs/specs/talents/06-ui.md §7).
+# review
+console-talent-unknown = 找不到天赋“{ $name }”。
+# review
+console-talent-given = { $name } 获得了天赋“{ $talent }”。
+# review
+console-talent-job-unknown = 找不到职业“{ $name }”。
+# review
+console-talent-no-tree = 职业“{ $name }”没有天赋。
+# review
+console-experience-missing = 请输入经验值数量。
+# review
+console-experience-no-info = 该角色无法获得经验值。
+# review
+console-experience-bad = “{ $value }”不是整数。
+# review
+console-experience-given = { $name }：已获得 { $amount } 点经验值
+# review
+console-garden-number = 请输入一个数字。
+# review
+console-garden-delay = 植物每 { $value } 秒尝试生长一次。
+# review
+console-garden-speed = 植物的生长速度：{ $value } 倍。
+# review
+console-garden-health = 已将 { $count } 株植物的生命值设为 { $value }%。
+# review
+console-tainted-no-gene = 光标下没有遗传物质。
+# review
+console-tainted-on = 该遗传物质现已被污染。
+# review
+console-tainted-off = 该遗传物质现已洁净。
+# review
+console-campaign-teleport-on = 战役地图传送已开启。双击地点即可前往；按住 Alt 会立即加载。
+# review
+console-campaign-teleport-off = 战役地图传送已关闭。
+# review
+console-no-campaign = 没有战役。

@@ -112,7 +112,7 @@ impl App {
             .with_min_inner_size(winit::dpi::LogicalSize::new(760.0, 520.0));
         let window = Arc::new(
             event_loop
-                .create_window(attributes)
+                .create_window(crate::icon::named(attributes))
                 .map_err(|e| LauncherError::Window(e.to_string()))?,
         );
         // The launcher always picks the GPU automatically, so a bad GPU setting
@@ -161,7 +161,7 @@ impl App {
         let window = Arc::clone(view.surface.window());
         let raw = view.input.take_egui_input(&window);
         let state = &mut self.state;
-        let output = view.egui.run_ui(raw, |ui| crate::ui::draw(ui, state));
+        let mut output = view.egui.run_ui(raw, |ui| crate::ui::draw(ui, state));
         view.input
             .handle_platform_output(&window, output.platform_output);
         let primitives = view.egui.tessellate(output.shapes, output.pixels_per_point);
@@ -202,9 +202,9 @@ impl App {
                         resolve_target: None,
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Clear(wgpu::Color {
-                                r: 0.02,
-                                g: 0.03,
-                                b: 0.05,
+                                r: 0.50,
+                                g: 0.58,
+                                b: 0.47,
                                 a: 1.0,
                             }),
                             store: wgpu::StoreOp::Store,
@@ -249,6 +249,8 @@ impl App {
         for id in &output.textures_delta.free {
             view.renderer.free_texture(id);
         }
+        // Applied above; egui checks in debug builds that none is lost.
+        output.textures_delta.clear();
         if self.state.busy() || self.screenshot.is_some() {
             window.request_redraw();
         }

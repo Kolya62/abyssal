@@ -153,8 +153,9 @@ pub enum PendingTypeChange {
     },
 }
 
-/// A mission identifier or tag a location unlocks initially (§3.8). The
-/// missions system instantiates it; the map only makes the synced pick.
+/// A mission identifier or tag a location unlocks initially (§3.8): the
+/// pick, which generation draws on the synced stream. `missions::settle`
+/// unlocks it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InitialMission {
     /// A mission by identifier.
@@ -228,13 +229,14 @@ pub struct Location {
     pub forbid_type_changes: bool,
     /// Portrait id (drawing only; not saved).
     pub portrait_id: i32,
-    /// Initial missions picked on the synced stream and waiting for the
-    /// missions system (not saved).
+    /// Initial missions picked by generation or a type change and not
+    /// unlocked yet (`missions::settle`; not saved).
     pub initial_missions: Vec<InitialMission>,
+    /// The missions offered here (`missions.md` §4.1).
+    pub missions: super::missions::LocationMissions,
     /// Stores, store keys and lifetime supply (`store.md` §3).
     pub stores: crate::store::LocationStores,
-    /// The element this was loaded from: unknown attributes and children,
-    /// and the opaque `missions` children.
+    /// The element this was loaded from: unknown attributes and children.
     pub source: Option<RawElement>,
 }
 
@@ -274,6 +276,7 @@ impl Location {
             forbid_type_changes: false,
             portrait_id: 0,
             initial_missions: Vec::new(),
+            missions: super::missions::LocationMissions::default(),
             stores: crate::store::LocationStores::default(),
             source: None,
         }
@@ -288,9 +291,24 @@ impl Location {
             && !self.is_critically_radiated(radiation)
     }
 
+    /// Radiation has reached the location (§12).
+    pub fn is_radiated(&self, radiation: Option<&Radiation>) -> bool {
+        radiation.is_some_and(|r| r.enabled && r.amount > self.position[0])
+    }
+
     /// Turns in radiation above the threshold, when the map has radiation (§12).
     pub fn is_critically_radiated(&self, radiation: Option<&Radiation>) -> bool {
         radiation.is_some_and(|r| self.turns_in_radiation > r.critical_threshold)
+    }
+
+    /// Nothing may change the type now (§9.4 "Applying"): the location, its
+    /// type or one of its missions forbids it.
+    pub fn type_changes_blocked(&self, content: &MapContent) -> bool {
+        self.forbid_type_changes
+            || content
+                .location_type(&self.location_type)
+                .is_some_and(|t| t.disallow_location_type_changes)
+            || self.missions.block_type_changes()
     }
 
     /// The `type` value written by the type key.

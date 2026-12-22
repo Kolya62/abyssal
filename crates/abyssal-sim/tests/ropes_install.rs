@@ -204,6 +204,9 @@ fn humpback_harpoon_rope_pulls_a_crawler() {
     for _ in 0..60 {
         h.sim.tick();
     }
+    // The crawler only gets reeled in: its own leap at the shooter would end
+    // the test early (the rope snaps when the spear passes the shooter).
+    h.sim.set_enemy_ai_enabled(false);
     let gun = h
         .sim
         .spawn_item_in_inventory(human, "harpoongun")

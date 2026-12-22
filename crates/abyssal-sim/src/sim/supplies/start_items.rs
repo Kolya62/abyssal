@@ -369,13 +369,20 @@ pub(super) fn cargo_position(
         .resource::<SupplyLibrary>()
         .prefabs
         .get(crate_prefab)?
-        .height
+        .sprite_height
         / 2.0;
-    // The floor is the hull's bottom: the ray test against floor
-    // structures is not modelled (deviation, spec §5.3).
-    let y = rect.bottom() as f32 + half;
     let o = origin(world, sub);
-    Some([o[0] + x, o[1] + y])
+    // Where a floor structure is higher than the hull's bottom, the item
+    // stands on that.
+    let bottom = rect.bottom() as f32;
+    let middle = rect.y as f32 - (rect.h / 2) as f32;
+    let floor = {
+        let spaces = crate::sim::interaction::reach::Spaces::capture(world);
+        let point = |y: f32| spaces.to_solver([o[0] + x, o[1] + y], Some(sub));
+        crate::sim::interaction::reach::ray(world, point(middle), point(bottom))
+            .map_or(bottom, |hit| middle + (bottom - middle) * hit.fraction)
+    };
+    Some([o[0] + x, o[1] + floor.max(bottom) + half])
 }
 
 /// Puts a crate on the first item in the hull tagged `cargocontainer` (not

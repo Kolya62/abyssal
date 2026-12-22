@@ -14,13 +14,15 @@
 //! could walk out of. Abyssal deviation (user decision 2026-12-21, on by
 //! default, [`AiTweaks::crew_seeks_safe_hull`]): crew bots inside rate the
 //! candidates with the path rules the original applies to friendly NPCs and
-//! walk to the best hull. The outside branch (no level yet) and the return
-//! objective are not implemented.
+//! walk to the best hull. Outside, every bot looks for the way in, and with
+//! nowhere to go it starts the return objective ([`super::go_back`]).
 
 use abyssal_physics::Vec2;
 use bevy_ecs::prelude::Entity;
 
+use super::go_back;
 use super::goto::{GoTo, GoToTarget};
+use crate::sim::ai::conduct;
 use crate::sim::ai::gear::{self, Check, GearKind, PriorityFacts};
 use crate::sim::ai::hulls;
 use crate::sim::ai::nav::SeekOptions;
@@ -34,6 +36,8 @@ const DECAY: f32 = 10.0;
 const OUTSIDE: f32 = 80.0;
 const GEAR_SEARCH_FLOOR: f32 = 89.0;
 const RETRY_TIME: f32 = 5.0;
+/// Distance factor at 10 000 px for the way back in.
+const FAR_FACTOR: f32 = 0.2;
 const MAX_RETRIES: u32 = 2;
 const SEARCH_SOON: f32 = 1.0;
 const SEARCH_INTERVAL: f32 = 3.0;
@@ -47,6 +51,8 @@ struct HullSearch {
     candidates: Vec<(Entity, f32)>,
     next: usize,
     best: Option<(Entity, f32)>,
+    /// The best one is an airlock (outside).
+    airlock: bool,
     all_unsafe: bool,
 }
 
@@ -170,7 +176,12 @@ impl FindSafety {
     /// Reset (keeps the accumulated value).
     pub fn reset(&mut self) {
         self.gear = None;
+        self.goto = None;
         self.search = None;
+        self.safe_hull = None;
+        self.retries = 0;
+        self.gear_failed = false;
+        self.cannot_find = false;
     }
 
     fn gear_running(&self, o: &Objective) -> bool {
@@ -183,8 +194,10 @@ impl FindSafety {
         let g = cx.brain.gear;
         let order = cx.orders.current_order.as_deref();
         if cx.body.hull.is_none() {
-            let legit =
-                matches!(order, Some("follow" | "wait" | "return")) || cx.brain.combat_active;
+            let legit = matches!(order, Some("follow" | "wait" | "return"))
+                || cx.brain.combat_active
+                || cx.brain.returning
+                || cx.brain.out_on_duty;
             let suit_ok = gear::has(cx.world, cx.me(), Some(GearKind::Suit), Check::DEFAULT);
             let protection = (!g.low_oxygen && g.immune) || suit_ok;
             return if legit && protection { 0.0 } else { OUTSIDE };
@@ -212,7 +225,10 @@ impl FindSafety {
         };
         let p = if let Some(p) = gear::safety_gear_priority(&facts) {
             p
-        } else if order == Some("follow") || cx.brain.combat_active {
+        } else if order == Some("follow")
+            || cx.brain.combat_active
+            || (matches!(order, Some("wait" | "return")) && !in_friendly_sub(cx))
+        {
             0.0
         } else {
             self.value
@@ -249,8 +265,8 @@ impl FindSafety {
     /// Children: the gear search (§14.3 step 2).
     pub fn on_child_done(
         &mut self,
-        _o: &mut Objective,
-        _cx: &mut Cx<'_>,
+        o: &mut Objective,
+        cx: &mut Cx<'_>,
         child: &Objective,
         done: bool,
     ) -> bool {
@@ -259,13 +275,23 @@ impl FindSafety {
             // hull is unreachable.
             self.goto = None;
             if done {
-                if _cx.brain.current_safety > hulls::SAFE {
+                let need = gear::bot_need(cx, cx.body.hull);
+                let kind = need.suit.then_some(GearKind::Suit);
+                if cx.brain.current_safety > hulls::SAFE
+                    || (need.gear && gear::has(cx.world, cx.me(), kind, Check::DEFAULT))
+                {
                     self.pending_reset = true;
                 }
+                if self.gear_failed {
+                    o.remove_sub(self.gear.take());
+                }
             } else if let Some(h) = self.safe_hull.take()
-                && !_cx.brain.unreachable.contains(&h)
+                // Outside, a path to the main submarine may fail now and
+                // work a moment later: it stays a candidate.
+                && (cx.body.hull.is_some() || !on_main_sub(cx, h))
+                && !cx.brain.unreachable.contains(&h)
             {
-                _cx.brain.unreachable.push(h);
+                cx.brain.unreachable.push(h);
             }
             self.search_timer = self.search_timer.min(SEARCH_SOON);
             return true;
@@ -320,7 +346,16 @@ impl FindSafety {
         } else {
             self.search_timer = SEARCH_INTERVAL * cx.rand(0.9, 1.1);
             let found = self.found.take();
-            self.cannot_find = found.is_none();
+            self.cannot_find = found.is_none_or(|h| {
+                let need = gear::bot_need(cx, Some(h));
+                need.gear
+                    && !gear::has(
+                        cx.world,
+                        cx.me(),
+                        need.suit.then_some(GearKind::Suit),
+                        Check::DEFAULT,
+                    )
+            });
             if found.is_some() {
                 self.safe_hull = found;
             }
@@ -339,6 +374,12 @@ impl FindSafety {
                     if self.goto.is_none() {
                         let mut g = GoTo::new(GoToTarget::Entity(h), 50.0);
                         g.speak = false;
+                        let me = cx.me();
+                        g.allow_outside = cx.brain.gear.pressure_protected
+                            || cx.body.hull.is_none_or(|cur| {
+                                hulls::is_airlock(cx.world, cur)
+                                    || hulls::leads_outside(cx.world, cur, me)
+                            });
                         let uid = cx.uid();
                         self.goto = Some(o.add_sub(
                             Objective::new(uid, "goto", objective::Kind::GoTo(Box::new(g))),
@@ -353,6 +394,25 @@ impl FindSafety {
             return;
         }
         self.escape(cx);
+        // Nowhere safe here, but a friendly submarine exists: go home
+        // (§14.3 step 3).
+        if self.cannot_find
+            && !cx.brain.returning
+            && !go_back::at_home(cx)
+            && go_back::friendly_sub_exists(cx)
+        {
+            let me = cx.me();
+            let main = conduct::is_escorted(cx.world, me)
+                .then(|| crate::sim::events::actions::main_sub(cx.world))
+                .flatten();
+            let back = go_back::GoBack::new(cx, me, main, Some(go_back::OTHER_SUBS));
+            let uid = cx.uid();
+            cx.brain.follow_ups.push(Objective::new(
+                uid,
+                "return",
+                objective::Kind::Return(Box::new(back)),
+            ));
+        }
     }
 
     /// §14.3 step 2.
@@ -369,7 +429,11 @@ impl FindSafety {
         if lethal && !cx.brain.gear.pressure_protected && !suffocating && !self.cannot_find {
             return;
         }
-        let need = gear::bot_need(cx, cx.body.hull);
+        let mut need = gear::bot_need(cx, cx.body.hull);
+        if in_outpost(cx) && team_is_npc(cx) {
+            // Outpost dwellers leave the suits to those who fix the leaks.
+            need.suit = false;
+        }
         if !(suffocating || gear::lacks(cx, need)) {
             return;
         }
@@ -381,6 +445,10 @@ impl FindSafety {
             self.gear_failed = false;
             self.add_gear(o, cx, kind);
         } else if self.gear.is_none() {
+            // Outside the bot keeps swimming in: gear lies inside.
+            if cx.body.hull.is_some() {
+                o.remove_sub(self.goto.take());
+            }
             self.add_gear(o, cx, need.kind());
         }
     }
@@ -389,6 +457,12 @@ impl FindSafety {
         self.gear_kind = kind;
         let uid = cx.uid();
         self.gear = Some(o.add_sub(super::diving::FindDivingGear::objective(uid, kind), false));
+    }
+
+    /// One step of the best-hull search for a retreat (§10.10 of
+    /// `ai-objectives.md`): `None` while it runs, then the hull found.
+    pub(crate) fn best_hull(&mut self, cx: &mut Cx<'_>) -> Option<Option<Entity>> {
+        self.search_step(cx).then(|| self.found.take())
     }
 
     /// One step of the best-hull search (§14.4); true when finished, with
@@ -415,7 +489,16 @@ impl FindSafety {
             self.search = Some(s);
             return false;
         }
-        if let Some(&(h, value)) = s.candidates.get(s.next)
+        if cx.body.hull.is_none() {
+            if let Some(&(h, value)) = s.candidates.get(s.next) {
+                let airlock = hulls::is_airlock(cx.world, h);
+                let v = rate_outside(cx, h, value, airlock, s.airlock);
+                if s.best.is_none_or(|(_, b)| v > b) || (airlock && !s.airlock) {
+                    s.best = Some((h, v));
+                    s.airlock = airlock;
+                }
+            }
+        } else if let Some(&(h, value)) = s.candidates.get(s.next)
             && s.best.is_none_or(|(_, b)| value > b)
         {
             let v = self.rate_path(cx, h, value, s.all_unsafe);
@@ -438,6 +521,12 @@ impl FindSafety {
     fn rate_path(&mut self, cx: &mut Cx<'_>, h: Entity, value: f32, all_unsafe: bool) -> f32 {
         if Some(h) == cx.body.hull {
             return value;
+        }
+        // Outpost dwellers do not flee into the modules that lead out.
+        if team_is_npc(cx)
+            && crate::sim::events::world::hull_in_module(cx.world, h, &["airlock".to_owned()])
+        {
+            return 0.0;
         }
         let Some(p) = super::hull_world(cx.world, h) else {
             return 0.0;
@@ -485,21 +574,28 @@ impl FindSafety {
                 return 0.0;
             }
         }
+        if !hull_team_friendly(cx, h) {
+            v /= 10.0;
+        }
         v
     }
 
     /// A new search: `None` = finished at once (no candidates, or the
     /// shortcut of §14.4 step 2), else the candidate count.
     fn start_search(&mut self, cx: &mut Cx<'_>) -> Option<HullSearch> {
-        let sub = cx.body.sub?;
         let current = cx.body.hull;
+        let sub = cx.body.sub;
         let hulls_list = cx.world.resource::<crate::sim::EntityOrder>().hulls.clone();
         let own: Vec<Entity> = hulls_list
             .iter()
             .copied()
-            .filter(|&h| cx.world.get::<HullState>(h).is_some_and(|s| s.sub == sub))
+            .filter(|&h| {
+                cx.world
+                    .get::<HullState>(h)
+                    .is_some_and(|s| Some(s.sub) == sub)
+            })
             .collect();
-        let all_unsafe = own.iter().all(|&h| cx.brain.is_unsafe(Some(h)));
+        let all_unsafe = sub.is_some() && own.iter().all(|&h| cx.brain.is_unsafe(Some(h)));
         if let Some(cur) = current
             && !all_unsafe
         {
@@ -521,9 +617,30 @@ impl FindSafety {
             }
         }
         let min_height = 2.0 * cx.body.height_from_floor;
-        let candidates: Vec<Entity> = own
+        // Outpost dwellers stay in their outpost; everybody else may cross
+        // over to docked submarines, and from outside to any (ruins have no
+        // safe rooms).
+        let connected = sub.map(|s| {
+            cx.world
+                .get_resource::<crate::sim::docking::DockedSubs>()
+                .map_or_else(|| vec![s], |d| d.connected(s))
+        });
+        let npc = team_is_npc(cx);
+        let ruins: Vec<bool> = cx
+            .world
+            .get_resource::<crate::sim::ai::enemy::SubInfo>()
+            .map(|i| i.subs.iter().map(|s| s.ruin).collect())
+            .unwrap_or_default();
+        let candidates: Vec<Entity> = hulls_list
             .iter()
             .copied()
+            .filter(|&h| {
+                cx.world.get::<HullState>(h).is_some_and(|s| {
+                    !ruins.get(s.sub).copied().unwrap_or(false)
+                        && (!npc || Some(s.sub) == sub)
+                        && connected.as_ref().is_none_or(|c| c.contains(&s.sub))
+                })
+            })
             .filter(|&h| {
                 !cx.brain.unreachable.contains(&h)
                     && cx
@@ -535,8 +652,9 @@ impl FindSafety {
         if candidates.is_empty() {
             return None;
         }
-        let seek = current.is_some()
-            && cx
+        let seek = current.is_none()
+            || npc
+            || cx
                 .world
                 .get_resource::<AiTweaks>()
                 .is_some_and(|t| t.crew_seeks_safe_hull);
@@ -560,12 +678,13 @@ impl FindSafety {
             candidates: rated,
             next: 0,
             best: None,
+            airlock: false,
             all_unsafe,
         })
     }
 
     /// The simple escape (§14.5).
-    fn escape(&mut self, cx: &mut Cx<'_>) {
+    pub(crate) fn escape(&mut self, cx: &mut Cx<'_>) {
         let Some(hull) = cx.body.hull else {
             return;
         };
@@ -579,7 +698,7 @@ impl FindSafety {
                     push += (me[0] - fx).signum() * (100.0 / d).clamp(0.1, 10.0);
                 }
             }
-            for e in hulls::enemies_in(cx.world, cx.me(), h) {
+            for e in hulls::threats_in(cx.world, cx.me(), h) {
                 let Some(x) = crate::sim::ai::items::world_pos(cx.world, e).map(|p| p[0]) else {
                     continue;
                 };
@@ -607,4 +726,55 @@ impl FindSafety {
             cx.brain.steering.manual(Vec2::new(push, 0.0));
         }
     }
+}
+
+fn team_is_npc(cx: &Cx<'_>) -> bool {
+    crate::sim::info::team_of(cx.world, cx.me()) == abyssal_content::jobs::Team::FriendlyNpc
+}
+
+fn in_outpost(cx: &Cx<'_>) -> bool {
+    cx.body.sub.is_some_and(|s| {
+        cx.world
+            .get_resource::<crate::sim::ai::enemy::SubInfo>()
+            .and_then(|i| i.subs.get(s))
+            .is_some_and(|f| f.outpost)
+    })
+}
+
+fn in_friendly_sub(cx: &Cx<'_>) -> bool {
+    let team = crate::sim::info::team_of(cx.world, cx.me());
+    cx.body
+        .sub
+        .is_some_and(|s| hulls::teams_friendly(team, conduct::sub_team(cx.world, s)))
+}
+
+fn hull_team_friendly(cx: &Cx<'_>, h: Entity) -> bool {
+    let team = crate::sim::info::team_of(cx.world, cx.me());
+    cx.world.get::<HullState>(h).is_some_and(|s| {
+        Some(s.sub) == cx.body.sub
+            || hulls::teams_friendly(team, conduct::sub_team(cx.world, s.sub))
+    })
+}
+
+fn on_main_sub(cx: &Cx<'_>, h: Entity) -> bool {
+    let main = crate::sim::events::actions::main_sub(cx.world);
+    cx.world
+        .get::<HullState>(h)
+        .is_some_and(|s| Some(s.sub) == main)
+}
+
+/// The value of a hull for a bot outside (§14.4): airlocks first, then
+/// hulls with a way in, the closer the better; foreign ones count a tenth.
+fn rate_outside(cx: &Cx<'_>, h: Entity, value: f32, airlock: bool, have_airlock: bool) -> f32 {
+    let way_in = airlock || (!have_airlock && hulls::leads_outside(cx.world, h, cx.me()));
+    let mut v = if way_in { 100.0 } else { value };
+    let from = cx.body.world;
+    let to = super::hull_world(cx.world, h).unwrap_or(from);
+    v *= super::distance_factor(from, to, FAR_FACTOR, 3.0, 10_000.0, 1.0);
+    let team = crate::sim::info::team_of(cx.world, cx.me());
+    let friendly = cx
+        .world
+        .get::<HullState>(h)
+        .is_some_and(|s| hulls::teams_friendly(team, conduct::sub_team(cx.world, s.sub)));
+    if friendly { v } else { v / 10.0 }
 }

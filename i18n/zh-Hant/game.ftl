@@ -43,15 +43,33 @@ round-start-failed =
 
     你的存檔未被更改。
 
-# Notices of outpost NPC services whose window does not exist yet
+# Notice of an outpost NPC whose window does not exist yet (mods only)
 # (npc-interactions.md §4.2).
 # review
-npc-service-crew = Abyssal 尚未實作招募船員。
-# review
-npc-service-upgrade = Abyssal 尚未實作潛艇升級。
-# review
-npc-service-submarines = Abyssal 尚未實作購買和更換潛艇。
-# review
-npc-service-clinic = Abyssal 尚未實作醫療診所。
-# review
 npc-service-map = Abyssal 尚未實作戰役地圖。
+
+# Read-outs on the campaign map. The original shows these English words in every language: do not translate.
+map-flux = JOVIAN FLUX
+map-latitude = LAT
+map-longitude = LON
+
+# review
+gfx-anti-aliasing = 反鋸齒
+# review
+gfx-anti-aliasing-tooltip = 平滑牆壁、旋轉物體和陰影的鋸齒邊緣。文字和介面保持清晰。原版遊戲沒有此功能。
+# review
+gfx-anti-aliasing-off = 關閉
+# review
+gfx-anti-aliasing-fxaa = FXAA（快速）
+# review
+gfx-anti-aliasing-smaa = SMAA（更好）
+# review
+gfx-world-resolution = 世界解析度
+# review
+gfx-world-resolution-tooltip = 以大於視窗的尺寸繪製世界再縮小：畫面最乾淨，但顯示卡負擔最多增加到四倍。原版遊戲沒有此功能。
+# review
+gfx-world-resolution-window = 與視窗相同
+# review
+gfx-mipmaps = 多級漸遠紋理
+# review
+gfx-mipmaps-tooltip = 減少鏡頭拉遠時細小部分的閃爍。多佔用三分之一的顯示記憶體。原版遊戲沒有此功能。

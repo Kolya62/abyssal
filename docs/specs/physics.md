@@ -951,7 +951,7 @@ Processed in the sub's next update from the impact queue (§6.7.5):
   nearby walls. Exact: §6.8.1.
 - **Other sub**: impulse = (relative velocity · normal)/2 × other mass/(both
   masses, including docked subs); extra "crushing" impacts if this sub also touches
-  the level.
+  the level. Exact: §6.7.10.
 - **Limb** (§6.7.6): impact mass = limb mass (or the largest of limb, main limb and
   collider mass during an attack, × attack multiplier); above 10 the crew gets an
   impact without wall damage; if the limb is pinned against the level, the sub is
@@ -1085,8 +1085,16 @@ water simulation leaves it, and skip only the level-dependent steps.
   0.25 s. **Entering**: − sub `Position` and − sub velocity. Between two subs: both
   offsets combined (derived).
 - Items: when an item's sub changes, its body is moved "ignoring contacts" by
-  ± the subs' sim positions (velocity is not changed — derived; verify). Item
-  positions inside are hidden coordinates.
+  ± the subs' sim positions; the velocity is not changed. Item positions inside are
+  hidden coordinates. The check runs in the item's update, after its components, while the
+  item has an enabled body that collides with something and moves faster than 0.01 m/s on
+  an axis: the hull at the item's world position is looked up (the current one first); in no
+  inventory and with a dynamic body the item belongs to that hull's submarine, without a
+  hull to none. The rectangle then follows the body (corner = body position ∓ half the size,
+  truncated), each velocity component is clamped to ±64 m/s and contained items take the new
+  submarine. A stuck projectile follows what it is stuck in instead.
+- With a level, a moving item outside every hull whose body is below the maximum entity depth
+  (`level-generation.md` §25) is removed.
 - Docking joints act between sub bodies in world space.
 
 ### 6.6 Game force helpers (summary)
@@ -1114,8 +1122,26 @@ clamped too (dot(v, F) = 0 falls to the second case). `ropes.md` §5.9 states th
 Impulses with a cap clamp
 the resulting velocity. Water forces on generic bodies: buoyancy (0, mass × 9.6 ×
 multiplier), quadratic drag capped at mass × 500, angular drag −0.08 × ω × mass.
-Items use their own water model (buoyancy from volume = mass/density, drag at the
-item's front, angular drag). `SmoothRotate` applies a torque toward a target angle
+**Item water model (exact; settled 2026-12-22).** Runs in the item's update after the space check
+of §6.5 for an enabled body, while the item was in water at the end of its previous update.
+In water = outside every hull, or in a hull that holds water with the item's position below
+the hull's surface; in a waterproof container never. Only for dynamic bodies with mass and
+density above 0:
+1. f := 1; in a hull f := min((water level − item y) / item rectangle height, 1), water level =
+   hull bottom + water volume / hull width; f ≤ 0 → nothing.
+2. moving := |v|² > 0.001; volume := mass / density.
+3. Moving: front := the body's local front point — (0, h/2 + r) for a vertical capsule, (w/2 + r, 0)
+   for a horizontal one, (0, r) for a circle, for a rectangle the middle of its top side when it
+   is taller than wide, else of its right side; u := the velocity of that point; drag := |u|² ×
+   `waterdragcoefficient` (attribute of `<Body>`, default 5; 0.5 for an item in throwing
+   flight) × volume × 10, a tenth of that for bullets; the force −û × drag acts at the world
+   point of −0.01 × front, so the front turns ahead.
+4. Moving, or density ≤ 10: buoyancy −gravity × gravity scale × f × volume × 10 at the centre.
+5. |ω| > 0.0001: torque −0.1 × ω × volume.
+The drag force (at a point) and the torque skip the capped force above, the buoyancy goes
+through it. An item that enters the water of a hull faster than 1 m/s downwards keeps a fifth of its velocity
+(not an active projectile) and splashes [client].
+ `SmoothRotate` applies a torque toward a target angle
 (or sets angular velocity for kinematic bodies). These run before the step and are
 part of later item/character specs; listed here because they decide the inputs.
 
@@ -1363,10 +1389,12 @@ body (the solver does that).
      (no new affliction), stun min(2.5 × 0.2, 2) = 0.5 s; impact 8.0 → I = 4.0
      along dir, damage 5.0 → strength 2.5, stun 0.8 s; impact 20 → I clamped to 5,
      damage min(125, 10) = 10 → strength 5, stun 1.0 s; impact 4.9 → knockback only.
-5. Items of this sub, item-list order (item spec hook): skip within the item's
-   submarine-impact cooldown; items without a dynamic body that accept submarine
-   impacts receive the impact; enabled dynamic bodies inside a hull with mass ≤ |I|
-   get the capped impulse I itself (cap 10 m/s), not mass × I.
+5. Items of this sub, item-list order: skip within 0.1 s (unpaused time) of the item's last
+   submarine impact. An item without a body or with a non-dynamic one: when its prefab has
+   `receivesubmarineimpacts`, it receives the impact (`repair.md` §5.6, not its contents) and
+   the 0.1 s start. An **enabled** dynamic body inside a hull whose mass ≤ |I| gets the
+   capped impulse I itself (v += I ÷ mass, the new speed clamped to 10 m/s), not mass × I, and
+   the 0.1 s start. |I| ≤ 5, so bodies above 5 kg never move.
 6. Ranged structure damage (`wall-damage.md` §4.4) at p (display), range impact × 50,
    damage impact × 3 with the flag, else 0 (the per-section path still runs with 0).
    Client: one collision sound from this call's result (§6.8.7; `StructureBlunt`, played
@@ -1392,9 +1420,10 @@ viewer turns submarine forces on and neutralises the ballast once; hull water fe
 buoyancy every tick (`water::sync_submarine_water`). Since 2026-12-21 limb records run
 in the one record-ordered queue of `sub_level.rs` (§6.8.6), `ApplyImpact` goes to the sub
 and each docked sub, and every call runs its ranged structure damage (0 for limbs) and
-collision sound; §6.7.6 step 1 uses the enemy-AI attack mass and multiplier. Not yet:
-limbs pinned against level cells (§6.7.6 steps 3–5), items in `ApplyImpact`; diagonal
-gaps use the gap's horizontal flag only. Tests: unit
+collision sound; §6.7.6 step 1 uses the enemy-AI attack mass and multiplier. Since
+2026-12-22 also limbs pinned against level cells (§6.7.6 steps 3–5), items (§6.7.7 step 5,
+`sim/item_impacts.rs`), two submarines (§6.7.10) and the sound of the crew's damage. Not
+yet: diagonal gaps use the gap's horizontal flag only. Tests: unit
 tests for examples A, B, C, F; `tests/characters.rs` doorway entry and collisions;
 install test `a_hammerhead_against_humpback_does_not_run_it_away` (terminal speed about
 1.7 m/s, ballast water 162 216 as in the §6.4.1 example).
@@ -1477,6 +1506,37 @@ G. **Reversed order.** A crawler's rectangle limb (polygon) touches a wall fixtu
 sub, probes a and b look outward (no hull), probe c follows the heading. The all-holes
 shortcut cannot apply (A is not a structure); a gap within 200 px still lets the limb
 through and, if probe c found a hull, schedules entry.
+
+#### 6.7.10 Two submarines (exact; settled 2026-12-22)
+
+Sources: `S/Map/SubmarineBody.cs` (`OnCollision`, `Update`, `HandleSubCollision`,
+`GetLevelContacts`), `S/Map/Submarine.cs` (`IsAboveLevel`, `DockedTo`).
+
+Each of the two sub bodies has its own handler, so one touch queues one record in **each**
+sub's queue; docking-port fixtures veto the contact (§6.7.1). A record (§6.7.5) seen from sub
+A about sub B: v = A's velocity − B's, p = first manifold point, n = the manifold normal
+turned to point from A **toward B**. Outposts and other static subs process their queue too
+(the queue runs before the static return, §6.4.1).
+1. A level is loaded and A's world y is above the level's top → nothing at all.
+2. M_A, M_B = body mass plus the masses of the subs in its docked list (a static body
+   reports its summed fixture mass, D13); ratio r = M_B ÷ (M_A + M_B).
+3. impact = (v · n) ÷ 2 × r. `ApplyImpact(impact, n, p, structure damage on)` (§6.7.7) on A,
+   then on each sub docked to A. B's share comes from B's own record. (`ApplyImpact` drops
+   impacts below 3, so two equal subs have to close at 12 m/s to feel anything, a sub that
+   hits an outpost at a little over 6 m/s.)
+4. A's own level contacts (the list of §6.8.3), N of them; none → done. For each, in contact
+   order: its world normal c, turned when c · (A's position − cell centre) < 0, so that it
+   points away from the cell; `ApplyImpact((v · c) ÷ 2 × r ÷ N, c, p, damage on)` on A alone.
+5. c̄ = mean of the turned normals; k = B's velocity · (−c̄). k > 0 (B presses A against the
+   wall):
+   - B's |velocity|² > 0.0001 → B's velocity −= its direction × k;
+   - impact = B's (new) velocity · n; `ApplyImpact(impact, n, p, damage on)` on B, then on
+     each sub docked to B.
+
+Example: A (100 t) rests, B (300 t) rams it from the left at 8 m/s; seen from A: v = (−8, 0),
+n = (−1, 0) (toward B), v · n = 8, r = 0.75, impact 3.0 → applied, direction toward B: the
+crew of A is thrown to the left, against the wall that comes in. Seen from B: v = (8, 0),
+n = (1, 0), r = 0.25, impact 1.0 → nothing.
 
 ### 6.8 Submarine and level (exact; settled 2026-12-21)
 
@@ -1808,13 +1868,123 @@ same day** except where noted:
 10. **Fixed.** Ranged damage runs inside each `ApplyImpact` call and wall step, before the
     next call and the next sub's update.
 11. **Fixed:** ice particles (`crates/abyssal/src/view/ice_impacts.rs`, from
-    `Simulation::take_level_ice_impacts`). **Not implemented:** items in `ApplyImpact`
-    (§6.7.7 step 5), limbs pinned against level cells (§6.7.6 steps 3–5), sub–sub
-    impacts.
+    `Simulation::take_level_ice_impacts`). Items in `ApplyImpact` (§6.7.7 step 5), limbs
+    pinned against level cells (§6.7.6 steps 3–5) and sub–sub impacts (§6.7.10): done
+    2026-12-22, tests `a_limb_between_the_submarine_and_the_floor_is_crushed`
+    (`tests/sub_level.rs`), `submarines_that_collide_shake_their_things`
+    (`tests/loose_items.rs`).
 Order inside the sub update: Abyssal runs §6.4.1 steps 1 and 9 for every sub in
 `sub_level.rs`, then steps 3–8 for every sub in the physics scene (before the step). The
 only reads this can change: sub k's dislodge check sees level-wall contacts after later
 subs' impacts and depth passes have broken walls (the original: before).
+
+### 6.9 Loose items (exact; settled 2026-12-22)
+
+Sources: `S/Items/Item.cs` (`Update`, `UpdateTransform`, `FindHull`, `ApplyWaterForces`,
+`OnCollision`, `ReceiveImpact`, `Drop`), `S/Map/Hull.cs` (`ApplyFlowForces`, `FindHull`),
+`S/Map/SubmarineBody.cs` (constructor masks, `ApplyImpact`), `S/Items/Components/Holdable/Pickable.cs`,
+`Holdable/Holdable.cs` (`Drop`), `S/Characters/Character.cs` (`Kill`), `C/Items/Item.cs` (`Splash`).
+
+#### 6.9.1 Order in the item's update
+
+1. The impacts queued by the last step, oldest first (§6.9.4).
+2. `Always` and (not) contained effects, components (`game-loop.md` §3.3).
+3. With an enabled body: when it moves (an axis faster than 0.01 m/s) or was just dropped,
+   the space check of §6.5, and the removal below the maximum entity depth.
+4. In water (as decided at the end of the previous update): the water model of §6.6, then the
+   room's current (§6.9.2).
+5. In water now? (§6.6), the plunge, `InWater` / `NotInWater` effects.
+
+The hull of an item is looked up only in step 3; an item at rest keeps its hull. The lookup
+tries that hull first (edges inclusive), so an item in two overlapping hulls stays in the one
+it was in. The water check of step 5 runs every tick, also for items at rest: water that rises
+over an item on the floor reaches it.
+
+#### 6.9.2 The room's current
+
+For every gap linked to the item's hull that is open (> 0), in the hull's gap order:
+F = the gap's smoothed flow force (`hull-water.md` §5.3) ÷ max(d² ÷ 1000, 1) × dt, d = distance
+from the item to the gap's centre in px. |F|² > 0.01 → the capped force of §6.6 at the body's
+origin. Not divided by or scaled with the mass: a wrench flies, a crate hardly stirs. Items
+outside every hull feel none (level currents are triggers, `level-objects.md`).
+
+Example: smoothed force (8000, 0), item 100 px away: d² ÷ 1000 = 10 → 800 × dt = 13.3 N; on a
+0.5 kg item 26.7 m/s², at 400 px (÷ 160) 0.83 N, 1.7 m/s².
+
+#### 6.9.3 Through a hatch and back
+
+The sub body's hull and wall fixtures collide with items (§3.3), and items inside a sub collide
+only with the interior bodies of the hidden space. Therefore:
+- **Out**: an item whose centre leaves the last hull rectangle (an open outer door, a breach)
+  continues in world space at the same world position, at the edge of the hull fixture it came
+  from, which pushes it away. The velocity is not changed: the sub's own speed is not added.
+- **In**: the hull fixture is solid, an open door or a hole only switches off the wall or door
+  fixture. A slow item is held at the hull's edge; it gets in when its centre lies inside a hull
+  at an update, i.e. when it moves further in one step than from the edge to its half size
+  (a thrown grenade at 10 m/s: 17 px per step), or when it was dropped there by somebody inside.
+- **Through the floor's skin**: continuous collision is off (§1.3), and a hull usually ends where
+  its floor begins. A thing that falls faster than its half size (+ 2 px) per step can end a step
+  with its centre below the hull: it is then outside (step 3 of §6.9.1) before the floor has
+  stopped it. In world space it has no contacts until the end of the next step, so it sinks one
+  step further; then the wall fixture pushes it up (or down, past the middle of the floor) while
+  the hull fixture above keeps it from coming back. Most come back by themselves in that first
+  moment; some stay in the floor's upper edge, counted as outside, or drop out below. Read from
+  the reference step by step (lookup, space change, solver order, no safeguard anywhere); the
+  share is ours: let go 90–102 px above the floor, 24 of 543 revolver rounds, 4 wrenches, 1 oxygen
+  tank, no crate (Humpback, Dugong, Remora). **UNVERIFIED** in the running game: test mode of the
+  submarine editor, Humpback, drop 100 single revolver rounds in the airlock access and count
+  those that cannot be picked up; about 5 are expected.
+  **Abyssal differs** (user decision 2026-12-22: things dropped aboard must not get lost through the
+  floor). An item that would leave its submarine for open water stays aboard unless it went through
+  an opening:
+  - *Opening*: a gap of the hull it was in that leads outside (not room to room) and is open (> 0),
+    on the side where the item passed the hull's edge, with the item's centre within the gap's
+    height (width for vertical gaps) ± its half size.
+  - Its hull is the one it was in; just let go and in no hull, the nearest of its submarine.
+    More than 64 px beyond that hull it is outside, as in the original (moved by other means).
+  - Up to 12 px beyond the edge nothing is moved: it keeps hull and submarine, and the floor or
+    wall of the hidden space pushes it back. Farther out its centre is put back inside by its half
+    size and the outward velocity is taken away.
+  This only concerns the authority's simulation; as a client Abyssal follows the server (phase 6).
+- **Between two subs** (docked ports, an item falling into a shuttle): both offsets at once.
+Contents follow their container at once, at every depth.
+
+#### 6.9.4 Impacts
+
+- Queued by the item's own handler at every begin event (D23) of one of its fixtures that it
+  does not veto, only while no session runs or the round is more than 1 s old: s = own body
+  velocity (at the collide phase) · direction toward the other body. Negative when the other
+  body catches up with it. A capsule that lands on its side queues one impact per fixture.
+- A projectile queues nothing for character fixtures, for bodies it ignores and for the
+  submarine it is let through (`handheld-weapons.md`).
+- Processed as `repair.md` §5.6 says, in item-list order. Contained items with a body get the
+  same s, recursively.
+- Submarine impacts: §6.7.7 step 5.
+
+#### 6.9.5 Dropping
+
+A dropped item gets its body back with velocities 0, at the hand (`inventory.md` §8.3), in the
+**dropper's** submarine or in the open water when the dropper is outside; then step 3 of §6.9.1
+decides at its next update. An item taken out of a container goes to the container's place and
+submarine. Which submarine the item was in before it was picked up does not matter.
+
+**Death** (`character-health.md`): a character that dies drops what it holds in its hands, right
+hand first, unless its hands are locked (handcuffs) or the cause is a disconnect; an item that is
+also worn at that moment stays on.
+
+#### 6.9.6 Implementation status (Abyssal)
+
+`crates/abyssal-sim/src/sim/item_bodies.rs` (space, water, current; the update runs right after
+the item loop instead of inside it), `item_impacts.rs` (blows; received in the item loop),
+`item_contacts.rs` (what the step notes), `inventory/ecs.rs` `give_body` (dropping),
+`effects/triggers.rs` `let_go` (death). Differences:
+- the current ignores gaps of another submarine; in the original their hidden coordinates are
+  so far away that the force is dropped (docked hatches);
+- a queued blow needs the whole contact to collide, not only the item's own handler;
+- a carried item that feels submarine impacts is skipped; no vanilla item is both.
+Tests: `crates/abyssal-sim/tests/loose_items.rs`; with the install
+`crates/abyssal-world/tests/loose_items_install.rs` (Humpback: a flooded room, the airlock,
+nitroglycerin, a save round trip, the time of 500 items).
 
 ## 7. Test plan
 
@@ -2043,10 +2213,10 @@ positions computed from the level height; the extra walls' runtime (§3.6 moving
 the level stage (`abyssal-sim/src/sim/level.rs`, hook from `abyssal-world`). The sub body
 collides with them by its mask. The §6.3 level impacts, the §6.4 outside-bounds forces and
 dislodge check and the §6.4.1 depth kill (exact, §6.8): see §6.7.8a "Level contacts".
-Not done: items outside every hull living in world space
-(all items are put in their sub's hidden space; one vanilla item starts outside the
-hulls: a railgun shell on top of `ClownSelkieHeavilyArmed`), item water forces, sub
-transitions, sub–sub impacts, the "force upwards" timer of §6.4.
+Items (2026-12-22, `sim/item_bodies.rs`): an item outside every hull lives in world space, with or
+without a level, changes between the water and submarines, and gets the water forces of §6.6 (§6.9).
+The "force upwards" timer of §6.4 (2026-12-22): `lift_what_lies_on`, test
+`a_dead_enemy_on_top_is_lifted`. Not done: the same without a level.
 
 Findings: Humpback has 235 items with a `<Body>`, of which 56 are attached, 33
 contained and 144 connected wires, so only 2 get a free body (Dugong: 0 of 238). Over

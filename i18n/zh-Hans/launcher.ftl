@@ -139,8 +139,6 @@ content-summary = { $packages } 个内容包，{ $refused } 个被拒绝
 # review
 status-checking = 正在检查…
 # review
-about-title = 关于 Abyssal
-# review
 gfx-resolution-auto = 自动（显示器：{ $size }）
 # review
 lang-auto = 系统语言（{ $name }）

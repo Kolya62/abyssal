@@ -1073,3 +1073,32 @@ fn broken_item_markers_and_interactable_flag() {
     assert!(sim.item_interactable_by(ch, pump));
     assert!(!sim.item_interactable_by(ch, EntityId(999)));
 }
+
+/// `animation.md` §12.1 (audit M9): the repairer of a machine on the floor
+/// crouches; the machine's place counts, not where the hand ends up.
+#[test]
+fn a_low_machine_is_repaired_crouching() {
+    use abyssal_sim::sim::characters::Ragdoll;
+    let mut sim = room(
+        r#"<Item ID="3" name="" identifier="pump" rect="40,-160,40,40"><Pump flowpercentage="0" IsOn="True"/></Item>"#,
+        1,
+    );
+    let pump = EntityId(3);
+    let (ch, _) = repairer(&mut sim, Some("wrench"));
+    assert!(sim.set_character_skill(ch, "mechanical", 0.0));
+    assert!(sim.set_item_condition(pump, 40.0));
+    assert!(sim.select_item(ch, Some(pump)));
+    sim.start_repair(ch, pump, RepairAction::Repair)
+        .expect("start");
+    for _ in 0..20 {
+        sim.tick();
+    }
+    let e = sim.world().resource::<EntityIndex>().get(ch).expect("ch");
+    let rd = sim.world().get::<Ragdoll>(e).expect("ragdoll");
+    let y = rd
+        .collider_pose(sim.physics().solver())
+        .expect("c")
+        .position
+        .y;
+    assert!(rd.anim.crouching, "stands {:.2} m above it", y + 1.8);
+}

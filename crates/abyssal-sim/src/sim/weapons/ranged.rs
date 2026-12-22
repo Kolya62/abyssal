@@ -5,21 +5,25 @@
 //! the shot through the projectile.
 //!
 //! Rules: `docs/specs/handheld-weapons.md` §3.2 (equip and update), §3.3
-//! (use), §3.4 (spread), §3.5 (finding a round). Talents, item quality and
+//! (use), §3.4 (spread), §3.5 (finding a round). Item quality and
 //! stat values are not modelled yet (their terms are 0); the held weapon
 //! has no body while held, so the recoil impulse on the weapon body is a
 //! hook (the torque on the round is applied).
 
 use abyssal_content::prefabs::weapons::RangedWeaponDef;
 use abyssal_content::status_effects::ActionType;
+use abyssal_content::talents::program::Trigger;
+use abyssal_content::talents::stats::StatType;
 use abyssal_core::random::range_f32;
 use bevy_ecs::prelude::{Entity, World};
 
 use super::projectile::{Launch, character_bodies};
+use super::turret::Charging;
 use super::{DT, Weapon, gid};
 use crate::sim::characters::Character;
 use crate::sim::effects::{ApplyArgs, apply_component_effects, apply_item_effects};
 use crate::sim::inventory::Inventories;
+use crate::sim::talents::{AbilityObject, raise};
 use crate::sim::{ItemCondition, Physics, Unsynced};
 
 /// Runtime state of a `RangedWeapon`.
@@ -29,6 +33,8 @@ pub struct RangedState {
     pub reload_timer: f32,
     /// Charge (s).
     pub charge: f32,
+    /// Winding up or down (§3.2).
+    pub charging: Charging,
     /// A use was attempted this tick.
     pub trying: bool,
     /// Component active.
@@ -39,7 +45,7 @@ pub struct RangedState {
 
 /// Reload time before stats (§3.3 step 2): the skill-scaled reload, then
 /// the dual-wield penalty (the penalty-reduction stat is 0).
-pub fn base_reload(def: &RangedWeaponDef, weapons_skill: f32, dual_wielding: bool) -> f32 {
+pub fn base_reload(def: &RangedWeaponDef, weapons_skill: f32, by: Handling) -> f32 {
     let mut base = def.reload;
     if def.reload_skill_requirement > 0.0
         && def.reload_no_skill > def.reload
@@ -48,19 +54,20 @@ pub fn base_reload(def: &RangedWeaponDef, weapons_skill: f32, dual_wielding: boo
         let failure = (1.0 - weapons_skill / def.reload_skill_requirement).clamp(0.0, 1.0);
         base = def.reload + (def.reload_no_skill - def.reload) * failure;
     }
-    if dual_wielding {
-        base *=
-            (def.dual_wield_reload_penalty + (1.0 - def.dual_wield_reload_penalty) * 0.0).max(1.0);
+    if by.dual_penalty > 0.0 {
+        let p = def.dual_wield_reload_penalty;
+        base *= (p + (1.0 - p) * (1.0 - by.dual_penalty)).max(1.0);
     }
-    base
+    base / (1.0 + by.speed)
 }
 
 /// Spread in degrees (§3.4) for a degree of success.
-pub fn spread_degrees(def: &RangedWeaponDef, degree_of_success: f32, dual_wielding: bool) -> f32 {
+pub fn spread_degrees(def: &RangedWeaponDef, degree_of_success: f32, by: Handling) -> f32 {
     let failure = (1.0 - degree_of_success).clamp(0.0, 1.0).powi(2);
     let mut s = def.spread + (def.unskilled_spread - def.spread) * failure;
-    if dual_wielding {
-        s += def.dual_wield_accuracy_penalty.max(0.0);
+    s /= 1.0 + by.spread_reduction;
+    if by.dual_penalty > 0.0 {
+        s += (def.dual_wield_accuracy_penalty * by.dual_penalty).max(0.0);
     }
     s
 }
@@ -86,6 +93,7 @@ pub(crate) fn update(world: &mut World, e: Entity) {
             st.active = false;
         }
     }
+    let before = st.charge;
     if st.trying && st.reload_timer <= 0.0 {
         st.charge += DT;
     } else {
@@ -93,6 +101,13 @@ pub(crate) fn update(world: &mut World, e: Entity) {
     }
     st.charge = st.charge.clamp(0.0, max_charge.max(0.0));
     st.trying = false;
+    st.charging = if st.charge <= 0.0 {
+        Charging::Inactive
+    } else if st.charge < before {
+        Charging::WindingDown
+    } else {
+        Charging::WindingUp
+    };
 }
 
 /// Held items of a character that have a ranged weapon.
@@ -111,6 +126,34 @@ fn held_ranged(world: &World, user: Entity) -> usize {
         .count()
 }
 
+/// How a character handles its ranged weapon.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Handling {
+    /// How much of the penalty for two weapons it feels: 0 with one.
+    pub dual_penalty: f32,
+    /// `RangedSpreadReduction`.
+    pub spread_reduction: f32,
+    /// `RangedAttackSpeed`.
+    pub speed: f32,
+}
+
+fn handling(world: &World, user: Entity) -> Handling {
+    let dual_penalty = if held_ranged(world, user) > 1 {
+        1.0 - stat(world, user, StatType::DualWieldingPenaltyReduction).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    Handling {
+        dual_penalty,
+        spread_reduction: stat(world, user, StatType::RangedSpreadReduction),
+        speed: stat(world, user, StatType::RangedAttackSpeed),
+    }
+}
+
+fn stat(world: &World, user: Entity, stat: StatType) -> f32 {
+    crate::sim::info::stat_value(world, user, stat.key())
+}
+
 /// The effective weapons skill of a character (`character-info.md` §4.5).
 pub(crate) fn weapons_skill(world: &World, user: Entity) -> f32 {
     crate::sim::info::skill_level(world, user, "weapons")
@@ -118,7 +161,7 @@ pub(crate) fn weapons_skill(world: &World, user: Entity) -> f32 {
 
 /// The first suitable round of a weapon without side effects (the
 /// crosshair's spread, `character-hud.md` §13.3).
-fn peek_round(world: &World, weapon: Entity, def: &RangedWeaponDef) -> Option<Entity> {
+pub(crate) fn peek_round(world: &World, weapon: Entity, def: &RangedWeaponDef) -> Option<Entity> {
     let id = gid(world, weapon)?;
     let store = world.get_resource::<Inventories>()?;
     for &inv in store.owned_by(id) {
@@ -163,7 +206,6 @@ pub(crate) fn aim(world: &World, item: Entity) -> Option<RangedAim> {
     let reload = w.ranged.map_or(0.0, |r| r.reload_timer);
     let holder = w.hold.holder?;
     let pose = super::hold::pose(world, holder, item)?;
-    let dual = held_ranged(world, holder) > 1;
     let degree = super::degree_of_success(world, item, def.component, Some(holder));
     let round_spread = peek_round(world, item, &def)
         .and_then(|r| world.get::<Weapon>(r))
@@ -174,7 +216,8 @@ pub(crate) fn aim(world: &World, item: Entity) -> Option<RangedAim> {
     Some(RangedAim {
         barrel: super::to_world(world, pose.space, barrel),
         rotation: pose.aim_angle(),
-        spread: spread_degrees(&def, degree, dual).to_radians() + round_spread.to_radians(),
+        spread: spread_degrees(&def, degree, handling(world, holder)).to_radians()
+            + round_spread.to_radians(),
         reload,
     })
 }
@@ -214,9 +257,10 @@ pub(crate) fn use_weapon(world: &mut World, user: Entity, item: Entity) -> bool 
         return false;
     };
     // 2. Reload.
-    let dual = held_ranged(world, user) > 1;
+    let by = handling(world, user);
     let skill = weapons_skill(world, user);
-    let reload = base_reload(&def, skill, dual);
+    let reload = base_reload(&def, skill, by)
+        / (1.0 + super::quality_modifier(world, item, "firingratemultiplier"));
     if let Some(mut w) = world.get_mut::<Weapon>(item)
         && let Some(st) = w.ranged.as_mut()
     {
@@ -224,6 +268,8 @@ pub(crate) fn use_weapon(world: &mut World, user: Entity, item: Entity) -> bool 
         st.reload_timer = reload;
         st.charge = 0.0;
     }
+    let mut about = AbilityObject::item(item);
+    raise(world, user, Trigger::OnUseRangedWeapon, &mut about);
     // AI target sight and sound to their maxima (`ai-core.md` §4.7.3).
     crate::sim::ai::targets::raise_to_max(world, item, true);
     // 3. Failure roll.
@@ -245,8 +291,11 @@ pub(crate) fn use_weapon(world: &mut World, user: Entity, item: Entity) -> bool 
     let scale = super::item_scale(world, item);
     let barrel = pose.point(def.barrel_pos, scale);
     let rotation = pose.aim_angle();
-    let spread_rad = spread_degrees(&def, degree, dual).to_radians();
-    let multiplier = def.weapon_damage_modifier;
+    let spread_rad = spread_degrees(&def, degree, by).to_radians();
+    let multiplier = (1.0
+        + super::quality_modifier(world, item, "firepowermultiplier")
+        + stat(world, user, StatType::RangedAttackMultiplier))
+        * def.weapon_damage_modifier;
     let mut ignored = character_bodies(world, user);
     for h in held_bodies(world, user) {
         ignored.push(h);
@@ -350,6 +399,7 @@ fn held_bodies(world: &World, user: Entity) -> Vec<abyssal_physics::BodyHandle> 
                 .and_then(|w| w.body)
                 .map(|b| b.handle)
         })
+        .chain(super::hold::pusher::held_by(world, user))
         .collect()
 }
 
@@ -376,8 +426,8 @@ fn suitable(world: &World, round: Entity, def: &RangedWeaponDef) -> bool {
 }
 
 /// Finds a round (§3.5): a suitable projectile directly in a container of
-/// the weapon, else inside a contained item (one level), applying that
-/// item's OnUse effects for every intact sub-item looked at.
+/// the weapon, else inside a contained item (one level), applying the OnUse
+/// effects of every intact round looked at that is itself a container.
 pub(crate) fn find_round(
     world: &mut World,
     weapon: Entity,
@@ -408,12 +458,16 @@ pub(crate) fn find_round(
                 let Some(sub) = super::entity_of(world, sub_id) else {
                     continue;
                 };
+                // Matches original behaviour: only a round that is itself a
+                // container reacts here; the magazine reacts to the shot,
+                // through the weapon's own effect.
                 if apply_on_use
+                    && !world.resource::<Inventories>().owned_by(sub_id).is_empty()
                     && world
                         .get::<ItemCondition>(sub)
                         .is_some_and(|c| c.value > 0.0)
                 {
-                    apply_item_effects(world, item, ActionType::OnUse, &ApplyArgs::new(1.0));
+                    apply_item_effects(world, sub, ActionType::OnUse, &ApplyArgs::new(1.0));
                 }
                 if world.get_entity(sub).is_ok() && suitable(world, sub, def) {
                     return Some(sub);
@@ -427,6 +481,12 @@ pub(crate) fn find_round(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TWO: Handling = Handling {
+        dual_penalty: 1.0,
+        spread_reduction: 0.0,
+        speed: 0.0,
+    };
 
     fn revolver() -> RangedWeaponDef {
         RangedWeaponDef {
@@ -454,11 +514,11 @@ mod tests {
         // handheld-weapons.md §3.7: requires weapons 40.
         let d = revolver();
         let at = |skill: f32| (skill - 40.0 + 100.0) / 200.0;
-        assert!((spread_degrees(&d, at(40.0), false) - 1.575).abs() < 1e-4);
-        assert!((spread_degrees(&d, at(0.0), false) - 2.991).abs() < 1e-4);
-        assert!((spread_degrees(&d, at(100.0), false) - 0.336).abs() < 1e-4);
-        assert!((spread_degrees(&d, at(40.0), true) - 9.575).abs() < 1e-4);
-        assert!((base_reload(&d, 40.0, true) - 0.875).abs() < 1e-6);
+        assert!((spread_degrees(&d, at(40.0), Handling::default()) - 1.575).abs() < 1e-4);
+        assert!((spread_degrees(&d, at(0.0), Handling::default()) - 2.991).abs() < 1e-4);
+        assert!((spread_degrees(&d, at(100.0), Handling::default()) - 0.336).abs() < 1e-4);
+        assert!((spread_degrees(&d, at(40.0), TWO) - 9.575).abs() < 1e-4);
+        assert!((base_reload(&d, 40.0, TWO) - 0.875).abs() < 1e-6);
     }
 
     #[test]
@@ -470,10 +530,10 @@ mod tests {
             reload_skill_requirement: 40.0,
             ..revolver()
         };
-        assert!((base_reload(&d, 20.0, false) - 3.5).abs() < 1e-6);
-        assert_eq!(base_reload(&d, 40.0, false), 2.0);
-        assert_eq!(base_reload(&d, 90.0, false), 2.0);
-        assert_eq!(base_reload(&d, 0.0, false), 5.0);
+        assert!((base_reload(&d, 20.0, Handling::default()) - 3.5).abs() < 1e-6);
+        assert_eq!(base_reload(&d, 40.0, Handling::default()), 2.0);
+        assert_eq!(base_reload(&d, 90.0, Handling::default()), 2.0);
+        assert_eq!(base_reload(&d, 0.0, Handling::default()), 5.0);
     }
 
     #[test]

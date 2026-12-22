@@ -19,6 +19,7 @@
 //! stream (wearable variants, spawn point fallbacks).
 
 pub mod crew;
+mod hired;
 pub mod idcard;
 pub mod skills;
 #[cfg(test)]
@@ -39,7 +40,7 @@ use crate::sim::{EntityIndex, GameId, Simulation};
 
 pub use crew::SpawnPoint;
 pub use idcard::IdCard;
-pub use skills::{skill_level, stat_value};
+pub use skills::{give_experience, skill_level, stat_value};
 
 /// The info of a character (`character-info.md` §1, §6).
 #[derive(Component, Debug, Clone, PartialEq)]
@@ -91,6 +92,30 @@ pub enum InfoEvent {
         /// The caller asked for a notification.
         force_notification: bool,
     },
+    /// Experience was gained (`talents/01-experience.md` §3.1).
+    ExperienceGained {
+        /// The character.
+        character: EntityId,
+        /// Points gained.
+        amount: i32,
+    },
+    /// The player may reset the talents of a character once more.
+    RefundPoint {
+        /// The character.
+        character: EntityId,
+    },
+    /// The crew can make another item (`status-effects.md` §11.9).
+    RecipeUnlocked {
+        /// Item identifier.
+        item: String,
+    },
+    /// A talent was unlocked (`talents/06-ui.md` §6.1).
+    TalentUnlocked {
+        /// The character.
+        character: EntityId,
+        /// Talent identifier.
+        talent: String,
+    },
 }
 
 /// Info events not yet taken by the client.
@@ -100,12 +125,18 @@ pub struct InfoEvents(pub Vec<InfoEvent>);
 /// A wearable's skill modifiers and stat values (§4.5).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct WearableData {
+    /// Index among the item's components.
+    pub component: usize,
     /// `<SkillModifier skillidentifier skillvalue>`: (lower-case id, sum).
     pub skill_modifiers: Vec<(String, f32)>,
     /// `<StatValue stattype value>`: (lower-case stat type, sum).
     pub stat_values: Vec<(String, f32)>,
+    /// The limb of each sprite, lower case (default `head`).
+    pub limbs: Vec<String>,
     /// `variants` (sprite variants, §8.1 step 5).
     pub variants: i32,
+    /// `allowusewhenworn`: the wearer uses it without holding it.
+    pub used_when_worn: bool,
 }
 
 /// Per item prefab facts infos need.
@@ -117,6 +148,8 @@ pub struct InfoLibrary {
     pub by_identifier: HashMap<String, usize>,
     /// Wearable components of each prefab (component order).
     pub wearables: Vec<Vec<WearableData>>,
+    /// The stats each prefab gives to who holds it.
+    pub held_stats: Vec<Vec<(String, f32)>>,
     /// The `<IdCard>` element of each prefab, if any.
     pub id_cards: Vec<Option<abyssal_xml::Element>>,
 }
@@ -134,14 +167,25 @@ impl InfoLibrary {
             }
             let mut wearables = Vec::new();
             let mut card = None;
-            for c in &p.components {
+            let mut held = Vec::new();
+            for (k, c) in p.components.iter().enumerate() {
+                let name = c.name.to_ascii_lowercase();
+                if held.is_empty()
+                    && matches!(name.as_str(), "holdable" | "meleeweapon" | "throwable")
+                {
+                    held = read_wearable(&c.element).stat_values;
+                }
                 if c.name.eq_ignore_ascii_case("wearable") {
-                    wearables.push(read_wearable(&c.element));
+                    wearables.push(WearableData {
+                        component: k,
+                        ..read_wearable(&c.element)
+                    });
                 } else if c.name.eq_ignore_ascii_case("idcard") && card.is_none() {
                     card = Some(c.element.clone());
                 }
             }
             out.wearables.push(wearables);
+            out.held_stats.push(held);
             out.id_cards.push(card);
         }
         out
@@ -163,6 +207,9 @@ fn read_wearable(el: &abyssal_xml::Element) -> WearableData {
             .attr("variants")
             .and_then(|v| values::parse_i32(v).ok())
             .unwrap_or(0),
+        used_when_worn: el
+            .attr("allowusewhenworn")
+            .is_some_and(values::parse_serialized_bool),
         ..WearableData::default()
     };
     let f = |e: &abyssal_xml::Element, name: &str| {
@@ -181,6 +228,9 @@ fn read_wearable(el: &abyssal_xml::Element) -> WearableData {
         } else if child.is("statvalue") {
             let id = child.attr("stattype").unwrap_or("").trim().to_lowercase();
             add(&mut w.stat_values, id, f(child, "value"));
+        } else if child.is("sprite") {
+            let limb = child.attr("limb").unwrap_or("head").trim().to_lowercase();
+            w.limbs.push(limb);
         }
     }
     w
@@ -281,9 +331,26 @@ pub fn info_of(world: &World, e: Entity) -> Option<&CharacterInfo> {
     world.get::<Info>(e).map(|i| &i.0)
 }
 
-/// The team of a character (the info's team; `None` without one).
+/// The kinds of talk a personality likes.
+pub fn dialog_tags<'w>(world: &'w World, personality: &str) -> Option<&'w [String]> {
+    let content = &world.get_resource::<Crew>()?.content;
+    content
+        .traits
+        .traits
+        .iter()
+        .find(|t| t.identifier.eq_ignore_ascii_case(personality))
+        .map(|t| t.allowed_dialog_tags.as_slice())
+}
+
+/// The team of a character: the info's, else the one it was given as a
+/// creature (pets, robots); `None` for monsters.
 pub fn team_of(world: &World, e: Entity) -> Team {
-    info_of(world, e).map_or(Team::None, |i| i.team)
+    if let Some(info) = info_of(world, e) {
+        return info.team;
+    }
+    world
+        .get::<crate::sim::spawner::CreatureTeam>(e)
+        .map_or(Team::None, |t| t.0)
 }
 
 /// What the client needs of a character's info.
@@ -291,6 +358,9 @@ pub fn team_of(world: &World, e: Entity) -> Team {
 pub struct InfoSnapshot {
     /// Display name.
     pub name: String,
+    /// The name others see: behind a mask that of the worn ID card, or
+    /// `???` (`character-info.md` §6).
+    pub shown_name: String,
     /// Job identifier.
     pub job: Option<String>,
     /// Head choice (indices into the species' head data).
@@ -306,6 +376,7 @@ pub fn snapshot_of(world: &World, e: Entity) -> Option<InfoSnapshot> {
     let info = info_of(world, e)?;
     Some(InfoSnapshot {
         name: info.display_name().to_owned(),
+        shown_name: idcard::disguise(world, e).unwrap_or_else(|| info.display_name().to_owned()),
         job: info.job.as_ref().map(|j| j.identifier().to_owned()),
         head: info.head.as_ref().map(|h| h.choice),
         head_tags: info.head_tags().to_vec(),

@@ -341,6 +341,8 @@ pub struct CharacterInfo {
     pub experience: i32,
     /// Additional talent points (0…100).
     pub additional_talent_points: i32,
+    /// Unlocked talents, resets and permanent stats.
+    pub talents: crate::talents::record::TalentRecord,
 }
 
 /// How the job of a new info is chosen (§5.1 step 6).
@@ -408,6 +410,7 @@ impl CharacterInfo {
             start_items_given: false,
             experience: 0,
             additional_talent_points: 0,
+            talents: Default::default(),
         }
     }
 
@@ -430,6 +433,7 @@ impl CharacterInfo {
             start_items_given: false,
             experience: 0,
             additional_talent_points: 0,
+            talents: Default::default(),
         };
         if !new.has_specifier_tags {
             info.name = new.name.to_owned();

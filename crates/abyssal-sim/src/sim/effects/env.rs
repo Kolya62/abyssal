@@ -185,13 +185,11 @@ impl ConditionalEnv for WorldEnv<'_> {
     }
 
     fn world_hostility(&self) -> Option<i64> {
-        // No campaign yet.
-        None
+        crate::sim::difficulty::rules(self.world).hostility
     }
 
     fn level_difficulty(&self) -> Option<f32> {
-        // No level yet.
-        None
+        crate::sim::difficulty::rules(self.world).level_difficulty
     }
 
     fn contained_items(&self, t: Target) -> Vec<Target> {

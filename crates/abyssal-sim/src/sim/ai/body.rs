@@ -63,6 +63,9 @@ pub struct Body {
     pub on_ground: bool,
     /// Collider width and length (px).
     pub size: [f32; 2],
+    /// Height of the collider as it stands (px): walking monsters may turn
+    /// it by their stand angle (`ai-pathfinding.md` §7.2 step 5).
+    pub stand_height: f32,
     /// Collider bottom y (host frame px, the floor height included while
     /// upright).
     pub bottom: f32,
@@ -97,6 +100,8 @@ pub struct Body {
     /// Aim source, world (px) (`animation.md` §12.2); the collider centre
     /// when it cannot be computed.
     pub aim: [f32; 2],
+    /// Steered by the human AI (rules about closing doors).
+    pub humanoid_ai: bool,
     /// The character breaks doors it cannot open (enemy AI,
     /// `ai-pathfinding.md` §7.3 "should break").
     pub break_doors: bool,
@@ -140,6 +145,7 @@ impl Body {
             climbing: rd.anim.state.climbing(),
             on_ground: rd.on_ground,
             size: [size[0] * 100.0, size[1] * 100.0],
+            stand_height: stand_height(rd, size) * 100.0,
             bottom,
             height_from_floor: rd.params.collider_height_from_floor_sim() * 100.0,
             floor: spaces.to_world(Vec2::new(0.0, rd.floor_y), rd.sub)[1] - origin[1],
@@ -157,6 +163,7 @@ impl Body {
             arm: rd.anim.lengths.upper_arm + rd.anim.lengths.forearm,
             aim: crate::sim::weapons::hold::aim_source_in(rd, solver)
                 .map_or(wpos, |(sub, p, _)| spaces.to_world(p, sub)),
+            humanoid_ai: true,
             break_doors: false,
         })
     }
@@ -166,9 +173,31 @@ impl Body {
         self.size[0].max(self.size[1])
     }
 
+    /// From the collider's centre to its front end (m).
+    pub fn front(&self) -> f32 {
+        self.longest() * 0.005
+    }
+
     /// Minimum gap size (px, §2.2 step 5).
     pub fn min_gap(&self) -> f32 {
         self.size[0].min(self.size[1])
+    }
+}
+
+/// The height of a collider of `size` after the ground animation's stand
+/// angle.
+fn stand_height(rd: &Ragdoll, size: [f32; 2]) -> f32 {
+    use abyssal_content::characters::animation::AnimationDetail;
+    let angle = (!rd.in_water)
+        .then(|| rd.anim.current(false, rd))
+        .flatten()
+        .and_then(|p| match &p.detail {
+            AnimationDetail::FishGrounded(_, g) => Some(g.collider_stand_angle * rd.dir),
+            _ => None,
+        });
+    match angle {
+        Some(a) => (size[1] * a.cos() - size[0] * a.sin()).abs(),
+        None => size[1],
     }
 }
 

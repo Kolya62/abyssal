@@ -380,7 +380,10 @@ false, then:
 - per rule: `ignoreineditor` in the sub editor → r = yes; `optional` → r = r or any match;
   otherwise r = (any match ? not `requireempty` : `matchonempty` or `requireempty`), and a
   false r stops the scan;
-- the first failing rule's message is kept for the UI hook (shown only when asked).
+- the message is that of the first rule, optional ones included, that has one and after
+  which r is false; it is shown, pure red, only when r ends up false and only for a component
+  whose key the user pressed and that can be used with it (§6.1 step 4). A door has a message
+  of its own (`doors.md` §5.3), a controller for people the ones of §9.2.
 Result r. Quirk: with only optional rules and no match the result is no; with a
 non-optional rule after a matched optional one, the later rule decides.
 
@@ -530,7 +533,7 @@ hit).
 ### 6.1 Algorithm
 
 1. Campaign interaction types that block interaction (per client on the server) → fail
-   (campaign hook).
+   (`npc-interactions.md` §2.1).
 2. Not interactable by the user (§3.2) → fail.
 3. For each component, in item component order:
    1. Key hits: if the component is not a ladder and the user holds Aim → neither key
@@ -1563,22 +1566,33 @@ lets go), §16.2 (focus at the centre, select, E without a screwdriver, deselect
 §16.4 (cabinet selection, access to its contents), a human opening door 263 with buttons
 (not without an ID card).
 
-Not implemented (hooks): campaign interaction types, pets and custom interactions,
-dragging/treating beyond the selected-character bookkeeping (§12), required skills and
-their message (characters have no skills yet), label mode (§4.6), wires and rewiring
+Not implemented (hooks): item interaction types other than `Examine`, pets and custom interactions,
+dragging/treating beyond the selected-character bookkeeping (§12), label mode (§4.6), wires and rewiring
 (§3.4 step 6: wires are never interactable), remote controllers (step 10), selective
-colliders, putting characters into controllers, attached-user teleport and
-`SpawnItemOnSelected` (§9.4 steps 3, 6), `Contained` requirements at use time, worn
-items with `allowusewhenworn`, `allowusewhenbroken`, `deleteonuse` removal (reported in
-the event), grab-when-selected and timed-pick hand animation (§7.3, §11.2; needs
-`animation.md` §12.1), §5 step 13 "no stand while a pose-controlling secondary
+colliders, `Contained` requirements at use time, `allowusewhenbroken`, `deleteonuse` removal (reported in
+the event), §5 step 13 "no stand while a pose-controlling secondary
 controller holds the user", machine interfaces (§14), the controller network event
 (§9.7), the door repair diversion, jamming, client sounds, messages and the progress
 bar.
 
+Worn items with `allowusewhenworn` are used like held ones, and the aim assist follows the setting and is 0 while a
+wire is laid (2026-12-22, `info/skills.rs` `usable_when_worn`, `focus.rs` `AimAssist`).
+
+Messages (§3.8, §6.1 steps 3–4 and 8, §9.2; 2026-12-22): `InteractionEvent::Refused` with a `Notice`
+(text and tone) and `InsufficientSkills`, shown by `view/hud.rs`; hover texts of machines for people
+(`kickoutcharactermsg`, `putothercharactermsg`): `interaction_prompts`. Test `tests/occupants.rs`.
+
+Attached users (§9.4 steps 3 and 6, 2026-12-22): `controller::stick`; a removed item lets its user go; items
+created during the round have working controllers too. Test `an_enemy_boards_in_a_pod`.
+
+Putting a dragged character in (§9.2 step 3) and `SpawnItemOnSelected` (§9.4 step 5): 2026-12-22, test
+`the_helpless_are_put_into_machines`. The spawned item is made at once, not at the end of the tick. Not done:
+the hover texts `KickOutCharacterMsg` and `PutOtherCharacterMsg`, and the linked character of the spawned item.
+
 Assumptions:
 1. Humanoid characters count as the player team for `NonPlayerTeamInteractable` (§3.2).
-2. "Both hands disabled" = both hand limbs missing or severed (handcuffs are a hook).
+2. "Both hands disabled" = hands locked (`cpr-and-dragging.md` §2.6) or both hand limbs
+   missing or severed.
 3. The ID-card access rule passes every card (no sub-specific cards or teams yet).
 4. `Door.Select` returns success only when broken, so a door toggle by click does not
    apply `OnPicked` and is not "interacted" (§6.3 "returns success when broken").

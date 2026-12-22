@@ -1074,6 +1074,36 @@ scale), the synced sprite draws and child objects in numeric-id candidate order.
 data, flags, spawn positions, the 7-draw placement check value; the install test places
 objects on every vanilla level.
 
-Not yet: §3 trigger bodies and timers (only trigger positions are recorded), §4.8 grid,
-bounds and depth jitter, §4.9 nest objects, §5–§7 runtime, presentation and network.
+Client data (§2.3 client walk): `LevelObjectPrefab::visual` in the same content file.
+Presentation (§6, 2026-12-22): `crates/abyssal/src/view/level_objects.rs` — the grid with
+bounds and depth jitter (§4.8; client-side only, for the visible lists; the particle and
+trigger bounds are a slightly larger box than the original's, which only makes an object a
+candidate in more buckets), visible lists, swing, scale pulse, deformations, parallax, depth
+colour, runs of deformable sprites, background lights, emitters; sounds in
+`view/audio/level_objects.rs`; water flow of the visible objects (§5.6) at fluctuation 1. All
+three layers sample with clamping (only the edge texels of a sprite that touches the texture
+border could differ).
 
+Triggers (§3, §5; 2026-12-22): `crates/abyssal-sim/src/sim/level_triggers.rs` — bodies, timers,
+contacts, chains, status effects, attacks, forces, camera shake, ballast flora infection
+(`ballast_flora::infect`), explosion damage with `OnBroken`. As with item triggers, contacts are
+read from the last physics step at the start of the level stage instead of in callbacks. The
+client follows `Simulation::level_objects`: lights, emitters, sounds (with their fade-out),
+override sprites and swings, water flow with the current fluctuation, hiding broken objects.
+Tests: `sim::level_triggers`, `abyssal-sim/tests/level_triggers.rs`, `view/level_objects_tests.rs`;
+install test `spore_clouds_infect_running_ballast_pumps`.
+
+Positional push (§6.3, 2026-12-22): `LevelObjectView::pushes` (how far each triggerer moved since
+it came in) and `view/deform.rs` `Deformation::push`; tests `what_moves_through_a_plant_pushes_it`,
+`a_pushed_grid_bends_and_recovers`. The formula was not compared with a picture of the original.
+
+Nest objects (§4.9, 2026-12-22): `Level::nest_objects`, put into a round by
+`round::level::add_nest_objects`; no mission calls it yet. Test `nest_objects_grow_near_the_nest`.
+
+Direct hits (§3.4, 2026-12-22): a hitscan ray breaks an object with `takelevelwalldamage` at once, a repair tool
+wears it down (`level_triggers.rs` `strike`, `hit`).
+
+Not yet: object bodies (none in vanilla) and with them hits of flying projectiles and melee
+weapons on objects; explosions look for objects by the distance of their position instead of
+the grid (§5.8); §7 network; light sprites of
+`lightsource` (none in vanilla).

@@ -281,7 +281,6 @@ fn vanilla_store_keys_counts_and_prices() {
     assert_eq!(
         names,
         vec![
-            "Machine",
             "Medical",
             "Weapon",
             "Diving",

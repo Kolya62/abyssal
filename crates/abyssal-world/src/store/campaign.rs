@@ -11,8 +11,8 @@
 
 use abyssal_core::random::MtRandom;
 use abyssal_formats::save::session::{Campaign, MetaValue};
-use abyssal_sim::Simulation;
 use abyssal_sim::sim::supplies::CargoDelivery;
+use abyssal_sim::{EntityId, Simulation};
 
 use super::content::StoreContent;
 use super::price::FactionStanding;
@@ -93,7 +93,7 @@ pub fn after_load(map: &mut CampaignMap, content: &StoreContent, rng: &mut MtRan
             faction: faction.as_deref(),
             secondary_faction: secondary_faction.as_deref(),
             steps_since_visited: *world_steps_since_visited,
-            extra_specials: 0,
+            extra_specials: content.extra_specials,
         };
         apply_loaded(stores, &view, content, rng);
     }
@@ -125,7 +125,7 @@ pub fn ensure_current(map: &mut CampaignMap, content: &StoreContent, rng: &mut M
         faction: faction.as_deref(),
         secondary_faction: secondary_faction.as_deref(),
         steps_since_visited: *world_steps_since_visited,
-        extra_specials: 0,
+        extra_specials: content.extra_specials,
     };
     create_stores(stores, &view, content, false, rng);
 }
@@ -138,17 +138,40 @@ pub fn deliver_round_cargo(
     sim: &mut Simulation,
     main_sub: usize,
 ) -> CargoDelivery {
-    let lines: Vec<(String, i32)> = session
+    let (lines, buyers): (Vec<(String, i32)>, Vec<i32>) = session
         .trade
         .take_cargo()
         .into_iter()
-        .map(|(item, qty, _buyer)| (item, qty))
-        .collect();
-    // ID cards of buyers are initialised after the crew spawn (§5.7,
-    // round-flow §5.4 step 3h): not modelled yet.
+        .map(|(item, qty, buyer)| ((item, qty), buyer))
+        .unzip();
     let delivery = sim.deliver_cargo(main_sub, &lines);
+    session.trade.unclaimed = delivery
+        .bought
+        .iter()
+        .filter_map(|&(line, item)| Some((item, *buyers.get(line)?)))
+        .filter(|&(_, buyer)| buyer != 0)
+        .collect();
     session.trade.last_delivery = Some(delivery.clone());
     delivery
+}
+
+/// Bought ID cards become their buyers' once the crew is there (§5.7,
+/// `round-flow.md` §5.4 step 3h).
+pub fn claim_bought_cards(
+    session: &mut GameSession,
+    sim: &mut Simulation,
+    crew: &[EntityId],
+    main_sub: usize,
+) {
+    for (item, buyer) in std::mem::take(&mut session.trade.unclaimed) {
+        let owner = crew.iter().copied().find(|&c| {
+            sim.character_info(c)
+                .is_some_and(|i| i.identity_hash() == buyer)
+        });
+        if let Some(owner) = owner {
+            sim.initialize_bought_card(item, owner, main_sub);
+        }
+    }
 }
 
 /// Single-player save-and-quit (`store.md` §7.1, §11; `round-flow.md`
@@ -183,7 +206,7 @@ pub fn save_and_quit(session: &mut GameSession, rc: &RoundContent, friendly_outp
             faction: faction.as_deref(),
             secondary_faction: secondary_faction.as_deref(),
             steps_since_visited: *world_steps_since_visited,
-            extra_specials: 0,
+            extra_specials: content.extra_specials,
         };
         super::stock::round_end_rebuild(stores, &view, &content, &mut rng);
     }

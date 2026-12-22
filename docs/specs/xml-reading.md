@@ -103,7 +103,9 @@ General rules for the helper-based getters:
 
 - Helper getter: one trailing `f` is removed (`1.5f`), then parsed with `.` as decimal
   separator. Group separators are **allowed and ignored**: `"1,5"` parses as `15`, not
-  1.5. Exponents allowed. Failure → error, default.
+  1.5. Exponents allowed. `Infinity` and `-Infinity` (any case) are numbers too: the gene
+  splicer's `autoinjectthreshold` is one. (`NaN` is one as well in the original; no content
+  uses it and Abyssal reports it as an error.) Failure → error, default.
 - Float lists: split on `,`, each item handled like the single value; bad item → error,
   0.
 - `[Serialize]` float: `.` decimal, exponent allowed, no group separators, no `f`

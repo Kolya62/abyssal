@@ -104,7 +104,7 @@ pub(super) fn console_infect(
 }
 
 /// §3.2: one infection attempt of a submarine inside a spore trigger.
-pub(super) fn attempt(world: &mut World, sub: usize, identifier: &str, chance: f32) {
+pub(crate) fn attempt(world: &mut World, sub: usize, identifier: &str, chance: f32) {
     {
         let Some(mut floras) = world.get_resource_mut::<Floras>() else {
             return;

@@ -1,6 +1,6 @@
 # ADR 0026: Optional anti-aliasing, supersampling and mipmaps
 
-Status: accepted (2026-12-21, user decision); implementation queued
+Status: accepted (2026-12-21, user decision); implemented 2026-12-22
 
 ## Context
 
@@ -42,3 +42,18 @@ surfaces in 2D; wgpu requires mipmaps for it anyway).
   when off, bounded difference when on).
 - Costs to measure before/after (AGENTS.md §4): SMAA ~0.2–0.3 ms at 1080p, supersampling ×2 about
   4× the world fill cost, mipmaps +33 % texture memory (less than the BC7 saving).
+
+## Implementation (2026-12-22)
+
+- `abyssal-render/src/world/smoothing.rs`: anti-aliasing of the composed world image (after step 16 of
+  `world-rendering.md` §3.2, before the post-process) and the size of the world image. FXAA is our own
+  short shader (`shaders/fxaa.wgsl`). **SMAA uses the `smaa` crate** (MIT, SMAA 1x with its original
+  lookup textures, MIT) instead of a port of our own; it submits its own commands, so the frame's
+  encoder is split there. Notices: `THIRD_PARTY_NOTICES.md`.
+- Supersampling enlarges the world's targets; the light, highlight and LOS maps keep their size (they
+  follow the window and the light map scale). The final pass scales down with the linear filter. A
+  factor the GPU's largest texture does not allow is reduced to what fits.
+- Mipmaps are made on the CPU while loading (colours weighted by alpha), for RGBA8 and BC7 alike, down
+  to a sixteenth, not on the GPU: BC7 textures cannot be drawn into. The BC7 cache holds them as
+  entries of their own.
+- Tests: `tests/quality_gpu.rs` (GPU), `mips.rs`, `texture_load.rs`, `smoothing.rs`.

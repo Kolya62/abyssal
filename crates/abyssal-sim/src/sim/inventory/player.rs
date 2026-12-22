@@ -695,7 +695,10 @@ impl Inventories {
         for &item in items {
             let ok = match self.inv(target).kind {
                 Kind::Item(_) => {
-                    self.container_put(f, item, target, Some(user), PutOptions::default())
+                    self.inv(target)
+                        .owner_item()
+                        .is_none_or(|o| !f.refuses_combining(o))
+                        && self.container_put(f, item, target, Some(user), PutOptions::default())
                 }
                 Kind::Character(_) => self.character_put(
                     f,
@@ -971,7 +974,9 @@ impl crate::sim::Simulation {
                 .iter()
                 .copied()
                 .find(|&i| s.get(i).and_then(|x| x.container()).is_some())
-                .is_some_and(|inv| s.container_find_slot(f, item, inv).is_some())
+                .is_some_and(|inv| {
+                    !f.refuses_combining(container) && s.container_find_slot(f, item, inv).is_some()
+                })
         })
         .unwrap_or(false)
     }

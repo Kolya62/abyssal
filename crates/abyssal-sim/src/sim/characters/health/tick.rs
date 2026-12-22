@@ -581,6 +581,15 @@ impl CharacterHealth {
         };
         state.highest = state.highest.max(s);
         state.subscribed = true;
+        // A growing infection tells of each new stage once.
+        let early = state.stage == HuskStage::Dormant && s < h.dormant_threshold * 0.5;
+        if h.send_messages && state.told != Some(state.stage) && state.highest <= s && !early {
+            state.told = Some(state.stage);
+            let mute = state.stage == HuskStage::Transition && !h.cause_speech_impediment;
+            if !mute {
+                out.effects.push(HealthEffect::HuskMessage(state.stage));
+            }
+        }
         let stage = state.stage;
         let stun_on_activation = state.stun_on_activation;
         if s < h.dormant_threshold {

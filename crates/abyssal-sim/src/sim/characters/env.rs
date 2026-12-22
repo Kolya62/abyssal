@@ -15,6 +15,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use bevy_ecs::entity::{EntityHashMap, EntityHashSet};
+
 use abyssal_content::prefabs::{MapPrefabs, StairDirection};
 use abyssal_physics::{BodyHandle, Vec2};
 use bevy_ecs::prelude::{Entity, Resource};
@@ -194,7 +196,7 @@ pub struct Env {
     pub subs: Vec<SubSpace>,
     /// Submarine bodies by load index.
     pub sub_bodies: Vec<Option<BodyHandle>>,
-    hull_index: HashMap<Entity, usize>,
+    hull_index: EntityHashMap<usize>,
 }
 
 impl Env {
@@ -228,7 +230,7 @@ impl Env {
                 ..Self::default()
             };
         };
-        let mut hull_index = HashMap::new();
+        let mut hull_index = EntityHashMap::default();
         let mut hull_entities = Vec::new();
         for &e in &order.hulls {
             if world.get::<HullState>(e).is_some() {
@@ -236,12 +238,12 @@ impl Env {
                 hull_entities.push(e);
             }
         }
-        let doors: HashSet<Entity> = order
+        let doors: EntityHashSet = order
             .items
             .iter()
             .filter_map(|&e| world.get::<DoorState>(e)?.gap)
             .collect();
-        let mut gap_index = HashMap::new();
+        let mut gap_index = EntityHashMap::default();
         let mut gaps = Vec::new();
         for &e in &order.gaps {
             let Some(g) = world.get::<GapState>(e) else {

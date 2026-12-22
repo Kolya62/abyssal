@@ -466,6 +466,7 @@ impl Late<'_, '_, '_, '_> {
                 position_type: PositionType::Outpost,
                 cave: None,
                 ruin: None,
+                submarine: Some(o),
                 is_valid: true,
             });
         }

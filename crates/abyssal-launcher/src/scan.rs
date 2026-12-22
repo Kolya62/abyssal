@@ -111,7 +111,12 @@ pub fn start(
     receiver
 }
 
-fn scan(install: &GameInstall, extra_dirs: &[PathBuf], stored: Option<&StoredList>) -> ScanResult {
+/// Reads all packages of the install, on this thread.
+pub(crate) fn scan(
+    install: &GameInstall,
+    extra_dirs: &[PathBuf],
+    stored: Option<&StoredList>,
+) -> ScanResult {
     let user = OriginalUserData::locate().filter(OriginalUserData::exists);
     let discovery = abyssal_content::discover(install, user.as_ref(), extra_dirs);
     let packages = &discovery.packages;

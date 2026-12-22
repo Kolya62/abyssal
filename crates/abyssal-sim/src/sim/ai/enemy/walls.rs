@@ -394,6 +394,7 @@ pub fn steer_through_gap(
     if en.latch.attached || en.latch.target_body.is_some() {
         super::latch::detach(world, e, en, Some(2.0), true);
     }
+    en.avoid(world, body, 1.0);
     true
 }
 
@@ -416,7 +417,7 @@ fn steer_through_wall(
     let sp = w.geometry.section_position(&w.sections[section].rect);
     let mut target = [sp[0] + o[0], sp[1] + o[1]];
     let limit = (w.geometry.rect.w.min(w.geometry.rect.h)) as f32;
-    if dist(body.world, target) > limit.max(super::SECTION) {
+    if dist(body.world, target) > limit {
         return false;
     }
     let Some(flow) = world.get::<GapState>(gap).and_then(|g| g.flow_target) else {

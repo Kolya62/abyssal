@@ -32,6 +32,12 @@ pub const TOP_BARRIER: u64 = 3 << 40;
 pub const BOTTOM_BARRIER: u64 = (3 << 40) | 1;
 /// Mask of the tag bits.
 pub const TAG_MASK: u64 = 0xFF << 40;
+/// Body user data of a level object's trigger: `LEVEL_OBJECT_TAG | object
+/// index`.
+pub const LEVEL_OBJECT_TAG: u64 = 6 << 40;
+/// Body user data of the body with which a held shield blocks others:
+/// `PUSHER_TAG | item id` (`holdable.md` §6.5).
+pub const PUSHER_TAG: u64 = 7 << 40;
 
 /// A fixture shape in body-local sim units.
 #[derive(Debug, Clone, PartialEq)]

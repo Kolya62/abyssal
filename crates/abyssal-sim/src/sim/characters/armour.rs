@@ -28,6 +28,8 @@ use crate::sim::{EntityOrder, ItemRef};
 /// type, its depth and the wearable's full modifier list.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WornModifiers {
+    /// The wearable component they belong to.
+    pub component: usize,
     /// The sprite's limb type.
     pub limb: LimbType,
     /// The sprite's depth.
@@ -101,8 +103,21 @@ pub fn combine(
 /// `TickSet::Level`: rebuilds [`Character::armour`] of every character.
 pub(crate) fn refresh(world: &mut World) {
     let order = world.resource::<EntityOrder>().characters.clone();
+    let rules = crate::sim::difficulty::rules(world);
     for e in order {
         refresh_one(world, e);
+        // The worn items' stat values go the same way
+        // (`character-info.md` §4.7).
+        let stats = crate::sim::info::skills::worn_stats(world, e);
+        let id = world.get::<Character>(e).map(|c| c.id);
+        let vitality =
+            crate::sim::difficulty::vitality(&rules, crate::sim::info::team_of(world, e));
+        if let Some(mut healths) = world.get_resource_mut::<super::health::Healths>()
+            && let Some(h) = id.and_then(|id| healths.0.get_mut(&id))
+        {
+            h.worn_stats = stats;
+            h.campaign_multiplier = vitality;
+        }
     }
 }
 
@@ -148,7 +163,13 @@ fn worn_items(world: &World, id: crate::EntityId) -> Vec<(bool, Arc<Vec<WornModi
         .filter_map(|(item, slots)| {
             let e = index.get(item)?;
             let prefab = world.get::<ItemRef>(e)?.prefab;
-            let worn = lib.facts.get(prefab)?.worn.clone();
+            let mut worn = lib.facts.get(prefab)?.worn.clone();
+            // Of a prosthesis only the wearable of the side it is on.
+            let first = worn.first()?.component;
+            if worn.iter().any(|w| w.component != first) {
+                let on = |w: &&WornModifiers| store.is_worn(&f, item, Some(w.component));
+                worn = Arc::new(worn.iter().filter(on).cloned().collect());
+            }
             (!worn.is_empty()).then_some((slots & slot::OUTER_CLOTHES != 0, worn))
         })
         .collect()

@@ -36,10 +36,11 @@ fn vs_full(@builtin(vertex_index) index: u32) -> VertexOut {
 
 @group(0) @binding(0) var<uniform> grain_fx: Fx;
 
-// A cheap per-pixel pseudo-random value in 0..1 (visual noise only).
+// A per-pixel pseudo-random value in 0..1: the common one-line sine hash.
+// Matches original behaviour: the seed (0..1) scales the direction, so a
+// small seed gives visible streaks for a frame.
 fn noise(uv: vec2<f32>, seed: f32) -> f32 {
-    let p = uv * vec2<f32>(12.9898, 78.233) + vec2<f32>(seed * 37.719, seed * 11.131);
-    return fract(sin(dot(p, vec2<f32>(1.0, 1.0)) + p.x * 0.5) * 43758.5453);
+    return fract(sin(dot(uv, vec2<f32>(12.9898, 78.233) * seed)) * 43758.5453);
 }
 
 @fragment

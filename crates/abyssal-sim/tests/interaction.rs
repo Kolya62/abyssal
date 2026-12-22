@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use abyssal_content::characters::{CharacterFile, CharacterFs, CharacterPrefabs};
 use abyssal_content::prefabs::{MapPrefabs, PrefabFile, PrefabKind};
-use abyssal_sim::sim::characters::MovementInput;
+use abyssal_sim::sim::characters::{CharacterEvent, MovementInput};
 use abyssal_sim::sim::interaction::{InteractionEvent, InteractionInput, KeyState};
 use abyssal_sim::{EntityId, SimOptions, Simulation, World};
 use abyssal_xml::Document;
@@ -476,6 +476,64 @@ fn button_toggles_a_door() {
     assert!(!door_open(&sim, door));
 }
 
+/// `doors.md` §9: a door closing on somebody pushes all of them out to the
+/// side they stand on, stuns them briefly and reports one hit; somebody
+/// beside the door is left alone.
+#[test]
+fn a_closing_door_pushes_out_of_the_doorway() {
+    let mut f = Fixture::new();
+    let door = f.item("door", "0,8,24,208", "");
+    let mut sim = f.build();
+    assert_eq!(sim.set_all_doors(true), 1);
+    run(&mut sim, 40);
+    let inside = walker(&mut sim, 16.0, false);
+    let beside = walker(&mut sim, 400.0, false);
+    let at = collider(&sim, inside);
+    assert!((at[0] - 12.0).abs() < 12.0, "in the doorway: {at:?}");
+    let far = collider(&sim, beside);
+    sim.take_character_events();
+    sim.set_all_doors(false);
+    let mut stunned = false;
+    for _ in 0..30 {
+        sim.tick();
+        stunned |= sim
+            .character(inside)
+            .is_some_and(|(c, _)| c.stun_value() > 0.0);
+    }
+    assert!(!door_open(&sim, door));
+    let hits = sim
+        .take_character_events()
+        .iter()
+        .filter(
+            |e| matches!(e, CharacterEvent::PushedByDoor { character, .. } if *character == inside),
+        )
+        .count();
+    assert_eq!(hits, 1, "one sound within half a second");
+    assert!(stunned);
+    run(&mut sim, 60);
+    let after = collider(&sim, inside);
+    assert!(after[0] > 24.0, "pushed to the right: {at:?} -> {after:?}");
+    let (_, rd) = sim.character(inside).expect("character");
+    assert!(rd.limbs.len() > 1);
+    for l in sim
+        .snapshot()
+        .characters
+        .iter()
+        .find(|c| c.id == inside)
+        .expect("it")
+        .limbs
+        .iter()
+    {
+        assert!(
+            l.body.position[0] > 0.0,
+            "no limb is left behind: {:?}",
+            l.body.position
+        );
+    }
+    let still = collider(&sim, beside);
+    assert!((still[0] - far[0]).abs() < 1.0, "{far:?} -> {still:?}");
+}
+
 /// `doors.md` §5.3: a door with integrated buttons toggles when clicked
 /// with an ID card; the trigger lets the body stand beside it.
 #[test]
@@ -501,8 +559,8 @@ fn door_with_buttons_opens_on_click() {
     assert!(door_open(&sim, door));
 }
 
-/// `doors.md` §5.3: a plain door needs the crowbar; with it in hand a
-/// click toggles (no buttons wired), and nothing happens without it.
+/// `doors.md` §5.3: a plain door has no rule that gives access, so clicking
+/// never opens it, with the crowbar in the hand neither; it can be forced.
 #[test]
 fn plain_door_needs_its_required_item() {
     let mut f = Fixture::new();
@@ -531,10 +589,7 @@ fn plain_door_needs_its_required_item() {
         | abyssal_content::prefabs::inventory::slot::LEFT_HAND;
     assert!(types[slot] & hands != 0, "held");
     press(&mut sim, ch, at, |i| i.select = hit());
-    assert!(
-        door_open(&sim, door),
-        "crowbar in hand and no buttons: access"
-    );
+    assert!(!door_open(&sim, door), "a crowbar is no permission");
 }
 
 /// §8: standing in a ladder's trigger and holding Up grabs it; climbing
@@ -744,4 +799,106 @@ fn pressing_applies_on_use_effects() {
     press(&mut sim, ch, at, |i| i.select = hit());
     let after = condition(&sim);
     assert!((before - after - 10.0).abs() < 1e-3, "{before} → {after}");
+}
+
+/// `doors.md` §5.2, §5.3 (audit R3, R7): a crowbar forces a door in its
+/// time and reports it as forced; a signal that moves the door meanwhile
+/// ends that work.
+#[test]
+fn a_signal_ends_the_crowbar_work() {
+    use abyssal_sim::sim::interaction::InteractionEvent;
+    let mut f = Fixture::new();
+    let door = f.item("door", "100,8,24,208", "");
+    let button = f.item("button", "-500,0,16,16", "");
+    f.wire((button, "signal_out"), (door, "toggle"));
+    let mut sim = f.build();
+    let ch = walker(&mut sim, 60.0, false);
+    let crowbar = sim.spawn_item_in_inventory(ch, "crowbar").expect("crowbar");
+    assert!(sim.equip_item(ch, crowbar));
+    let at = [112.0, -100.0];
+    hover(&mut sim, ch, at);
+    let work = |sim: &mut Simulation, ticks: usize| {
+        for i in 0..ticks {
+            press(sim, ch, at, |input| {
+                input.use_key = KeyState {
+                    held: true,
+                    hit: i == 0,
+                };
+            });
+        }
+    };
+    work(&mut sim, 15);
+    let picking = |sim: &Simulation| sim.interaction(ch).expect("view").picking;
+    assert_eq!(picking(&sim).map(|p| p.0), Some(door));
+    assert!(sim.deliver_signal(door, "toggle", "1"));
+    assert!(door_open(&sim, door));
+    assert_eq!(picking(&sim), None);
+    // Undisturbed it opens after its 0.5 s.
+    assert!(sim.deliver_signal(door, "set_state", "0"));
+    run(&mut sim, 60);
+    sim.take_interaction_events();
+    hover(&mut sim, ch, at);
+    work(&mut sim, 45);
+    assert!(door_open(&sim, door));
+    let forced = sim.take_interaction_events().into_iter().any(|e| {
+        matches!(
+            e,
+            InteractionEvent::DoorToggled {
+                open: true,
+                forced: true,
+                ..
+            }
+        )
+    });
+    assert!(forced);
+}
+
+/// `animation.md` §12.1: the hands reach for what takes time to pick up, and
+/// hold on to an opened cabinet until the character walks.
+#[test]
+fn hands_reach_for_the_item() {
+    use abyssal_content::characters::LimbType;
+    let mut f = Fixture::new();
+    let cabinet = f.item("cabinet", "-80,-60,60,80", "");
+    f.item("valve", "-20,-150,16,16", "");
+    let mut sim = f.build();
+    let ch = walker(&mut sim, 10.0, false);
+    // Distance of the nearer hand (px).
+    let hand = |sim: &Simulation, p: [f32; 2]| {
+        let (_, rd) = sim.character(ch).expect("walker");
+        rd.limbs
+            .iter()
+            .filter(|l| matches!(l.limb_type, LimbType::LeftHand | LimbType::RightHand))
+            .filter_map(|l| sim.physics().solver().body(l.body))
+            .map(|b| (b.position().x * 100.0 - p[0]).hypot(b.position().y * 100.0 - p[1]))
+            .fold(f32::MAX, f32::min)
+    };
+    let works = |sim: &Simulation| sim.character(ch).expect("walker").1.anim.state.using_item();
+    let valve = [-12.0, -158.0];
+    hover(&mut sim, ch, valve);
+    let before = hand(&sim, valve);
+    press(&mut sim, ch, valve, |i| i.select = hit());
+    run(&mut sim, 25);
+    assert!(works(&sim), "reaches while it picks");
+    assert!(
+        hand(&sim, valve) < before - 10.0,
+        "{before} → {}",
+        hand(&sim, valve)
+    );
+    run(&mut sim, 60);
+    assert!(!works(&sim), "done");
+    let at = [-50.0, -100.0];
+    hover(&mut sim, ch, at);
+    press(&mut sim, ch, at, |i| i.select = hit());
+    assert_eq!(sim.interaction(ch).expect("view").selected, Some(cabinet));
+    run(&mut sim, 20);
+    assert!(works(&sim), "holds the cabinet");
+    let left = MovementInput {
+        left: true,
+        ..MovementInput::default()
+    };
+    sim.set_character_input(ch, Some(left));
+    run(&mut sim, 10);
+    assert_eq!(sim.interaction(ch).expect("view").selected, Some(cabinet));
+    assert!(!works(&sim), "lets go to walk");
 }

@@ -9,6 +9,7 @@
 //! on first run), never written.
 
 pub mod campaign;
+pub mod creatures;
 pub mod keys;
 mod original;
 
@@ -213,6 +214,9 @@ pub struct GameplaySettings {
     pub interaction_labels: InteractionLabels,
     /// `disableingamehints`.
     pub disable_in_game_hints: bool,
+    /// Hints that were ticked "don't show again" (`<ignoredhints>`,
+    /// `docs/specs/hints.md` §4), lower case.
+    pub ignored_hints: Vec<String>,
     /// `tutorialskipwarning`.
     pub tutorial_skip_warning: bool,
     /// Completed tutorials (`<tutorials>`; names like `tutorial.basic`).
@@ -234,6 +238,7 @@ impl Default for GameplaySettings {
             crew_menu_open: true,
             interaction_labels: InteractionLabels::Everything,
             disable_in_game_hints: false,
+            ignored_hints: Vec::new(),
             tutorial_skip_warning: true,
             completed_tutorials: Vec::new(),
             remote_content: false,
@@ -276,6 +281,68 @@ impl ControlSettings {
                 .find(|(n, _, _)| *n == input)
                 .map_or_else(|| "None".to_owned(), |(_, d, _)| (*d).to_owned())
         })
+    }
+}
+
+/// Abyssal: edge smoothing of the world image
+/// (`docs/adr/0026-anti-aliasing-and-mipmaps.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AntiAliasing {
+    /// None, like the original.
+    #[default]
+    Off,
+    /// Fast approximate anti-aliasing.
+    Fxaa,
+    /// Subpixel morphological anti-aliasing.
+    Smaa,
+}
+
+impl AntiAliasing {
+    /// All kinds in menu order.
+    pub const ALL: [Self; 3] = [Self::Off, Self::Fxaa, Self::Smaa];
+
+    /// The key of its name in our own strings.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Off => "gfx-anti-aliasing-off",
+            Self::Fxaa => "gfx-anti-aliasing-fxaa",
+            Self::Smaa => "gfx-anti-aliasing-smaa",
+        }
+    }
+}
+
+/// Abyssal: how large the world is drawn before it is scaled to the window
+/// (`docs/adr/0026-anti-aliasing-and-mipmaps.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum WorldResolution {
+    /// As the window, like the original.
+    #[default]
+    Window,
+    /// 1.5 times per axis.
+    OneAndHalf,
+    /// Twice per axis.
+    Double,
+}
+
+impl WorldResolution {
+    /// All sizes in menu order.
+    pub const ALL: [Self; 3] = [Self::Window, Self::OneAndHalf, Self::Double];
+
+    /// World image ÷ window, per axis.
+    pub fn factor(self) -> f32 {
+        match self {
+            Self::Window => 1.0,
+            Self::OneAndHalf => 1.5,
+            Self::Double => 2.0,
+        }
+    }
+
+    /// Its name for a menu; `window` is the text of the first.
+    pub fn label(self, window: &str) -> String {
+        match self {
+            Self::Window => window.to_owned(),
+            _ => format!("×{}", self.factor()),
+        }
     }
 }
 
@@ -379,6 +446,12 @@ pub struct GraphicsSettings {
     pub gpu: Option<String>,
     /// Abyssal: frames the CPU may prepare ahead of the GPU.
     pub frames_in_flight: u32,
+    /// Abyssal: edge smoothing of the world image.
+    pub anti_aliasing: AntiAliasing,
+    /// Abyssal: size of the world image.
+    pub world_resolution: WorldResolution,
+    /// Abyssal: smaller copies of textures for a distant camera.
+    pub mipmaps: bool,
 }
 
 impl Default for GraphicsSettings {
@@ -403,11 +476,27 @@ impl Default for GraphicsSettings {
             radial_distortion: true,
             gpu: None,
             frames_in_flight: 2,
+            anti_aliasing: AntiAliasing::default(),
+            world_resolution: WorldResolution::default(),
+            mipmaps: false,
         }
     }
 }
 
 impl GraphicsSettings {
+    /// The window, its pacing or how the world is drawn differs from
+    /// `other`: what the render thread has to hear about.
+    pub fn display_changed(&self, other: &Self) -> bool {
+        let of = |g: &Self| {
+            (
+                (g.width, g.height, g.display_mode, g.display),
+                (g.vsync, g.frame_limit, g.compress_textures),
+                (g.anti_aliasing, g.world_resolution, g.mipmaps),
+            )
+        };
+        of(self) != of(other)
+    }
+
     /// True if the size follows the monitor (width or height ≤ 0).
     pub fn auto_size(&self) -> bool {
         self.width <= 0 || self.height <= 0
@@ -717,6 +806,8 @@ mod tests {
             ..Settings::default()
         };
         s.graphics.vsync = false;
+        s.graphics.anti_aliasing = AntiAliasing::Smaa;
+        s.graphics.world_resolution = WorldResolution::OneAndHalf;
         s.campaign.preset_name = String::new();
         s.campaign.world_hostility = WorldHostility::Hellish;
         s.campaign.set_float("ShopPriceMultiplier", 1.3000001);

@@ -285,6 +285,7 @@ mod tests {
             ("prefab", "x"),
             ("pump", "1"),
             ("reason", "x"),
+            ("talent", "x"),
         ];
         for lang in languages() {
             let l = Localizer::new(Some(lang.original));

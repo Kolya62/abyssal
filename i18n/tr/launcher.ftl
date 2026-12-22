@@ -139,8 +139,6 @@ content-summary = { $packages } paket, { $refused } reddedildi
 # review
 status-checking = Denetleniyor…
 # review
-about-title = Abyssal hakkında
-# review
 gfx-resolution-auto = Otomatik (monitör: { $size })
 # review
 lang-auto = Sistem dili ({ $name })

@@ -10,15 +10,22 @@
 
 use std::collections::{HashMap, HashSet};
 
+use abyssal_content::prefabs::MapPrefabs;
 use abyssal_formats::save::archive::SubEntry;
 use abyssal_formats::save::session as saved;
 use abyssal_formats::save::write::gzip;
+use abyssal_sim::legacy;
 use abyssal_sim::sim::campaign::{HealthSave, ItemSave};
 use abyssal_sim::sim::item_view::ItemPlace;
-use abyssal_sim::{EntityId, IdRemap, Simulation, Submarine};
+use abyssal_sim::submarine::parse_version;
+use abyssal_sim::{EntityId, EntityKind, IdRemap, Simulation, Submarine};
 use abyssal_xml::RawElement;
 use abyssal_xml::format::{float_s, parse_float_any};
 use abyssal_xml::lossless::{RawDocument, RawNode};
+
+use super::live::Live;
+use super::orders::OrderWriter;
+use super::origins::OriginMarks;
 
 /// The live items by id, with root lookups.
 pub struct ItemIndex {
@@ -134,7 +141,7 @@ fn contained_text(slots: &[Vec<EntityId>], ids: &IdMap) -> String {
         .join(",")
 }
 
-fn team_name(t: abyssal_content::jobs::Team) -> &'static str {
+pub(super) fn team_name(t: abyssal_content::jobs::Team) -> &'static str {
     use abyssal_content::jobs::Team;
     match t {
         Team::None => "None",
@@ -201,6 +208,43 @@ fn condition_percentage(it: &ItemSave) -> f32 {
     }
 }
 
+/// Writes what talents gave an item (`talents/05-stats-and-effects.md`
+/// §5.4); an element that says the same stays as it is.
+fn put_item_stats(el: &mut RawElement, it: &ItemSave) {
+    let Some(stats) = &it.stats else {
+        return;
+    };
+    let mut new = RawElement::new("itemstats");
+    for s in stats.0.iter().filter(|s| s.save) {
+        let mut c = RawElement::new("Stat");
+        c.set_attr("type", s.stat.name());
+        c.set_attr("talent", s.talent.clone());
+        c.set_attr("value", float_s(s.value));
+        new.push(c);
+    }
+    let old = el
+        .children_mut()
+        .iter_mut()
+        .find_map(|c| match &mut c.node {
+            RawNode::Element(e) if !e.is_hole() && e.is("itemstats") => Some(e),
+            _ => None,
+        });
+    let same = |a: &RawElement, b: &RawElement| {
+        let read = |e: &RawElement| -> Vec<Option<String>> {
+            let of = |c: &RawElement, k: &str| c.attr(k).map(str::to_ascii_lowercase);
+            e.elements()
+                .flat_map(|(_, c)| ["type", "talent", "value"].map(|k| of(c, k)))
+                .collect()
+        };
+        read(a) == read(b)
+    };
+    match old {
+        Some(old) if same(old, &new) => {}
+        Some(old) => *old = new,
+        None => el.push(new),
+    }
+}
+
 /// Updates an item element from live state (`submarine-format.md` §4.9
 /// step 3); `rect` is the new file rect when the item moved.
 fn update_item_element(
@@ -262,6 +306,7 @@ fn update_item_element(
         put_id_card(&mut c, card);
         el.push(c);
     }
+    put_item_stats(el, it);
 }
 
 /// A fresh item element (`submarine-format.md` §4.9 step 4).
@@ -294,6 +339,7 @@ pub fn fresh_item_element(
         put_id_card(&mut c, card);
         el.push(c);
     }
+    put_item_stats(&mut el, it);
     el.set_attr("conditionpercentage", float_s(condition_percentage(it)));
     el
 }
@@ -314,125 +360,364 @@ fn live_local_rect(it: &ItemSave) -> [f32; 4] {
 pub struct RegeneratedSub {
     /// The new entry.
     pub entry: SubEntry,
-    /// Runtime → written ids.
-    pub ids: IdMap,
+    /// Runtime → written ids, by submarine: each linked submarine that is
+    /// loaded has ids of its own.
+    pub ids: HashMap<usize, IdMap>,
     /// The written element of every item of the document (runtime id →
     /// element), for items that moved into character inventories.
     pub elements: HashMap<EntityId, RawElement>,
 }
 
-/// Regenerates the current submarine's document (`submarine-format.md`
-/// §4.9). `sub` is the loaded record of the main submarine with index
-/// `main`; `prefab_tags` gives a prefab's tags.
+impl RegeneratedSub {
+    /// The written id of an entity of submarine `sub`.
+    pub fn written(&self, sub: usize, id: EntityId) -> Option<i64> {
+        self.ids.get(&sub)?.0.get(&id).copied()
+    }
+}
+
+/// The document of a submarine that is being written: the root of the file,
+/// or a `<LinkedSubmarine>` in it.
+#[derive(Debug)]
+pub struct Doc<'a> {
+    /// The document.
+    pub root: &'a mut RawElement,
+    /// The submarine.
+    pub sub: usize,
+    /// Its written ids.
+    pub ids: &'a IdMap,
+    /// File coordinates − the sub-local ones.
+    pub offset: [i32; 2],
+}
+
+/// Changes a finished document.
+pub type Edit<'a> = dyn FnMut(Doc<'_>) + 'a;
+
+/// Visits the document of submarine `sub` and those of the linked
+/// submarines that are loaded with it.
+pub fn visit_docs(
+    root: &mut RawElement,
+    subs: &[Submarine],
+    sub: usize,
+    visit: &mut dyn FnMut(&mut RawElement, usize),
+) {
+    visit(root, sub);
+    let loaded: Vec<Option<usize>> = subs.get(sub).map_or_else(Vec::new, |s| {
+        let kinds = s.entities.iter().map(|e| &e.kind);
+        kinds
+            .filter_map(|k| match k {
+                EntityKind::LinkedSub(p) => Some(p.child),
+                _ => None,
+            })
+            .collect()
+    });
+    let linked = root
+        .children_mut()
+        .iter_mut()
+        .filter_map(|c| match &mut c.node {
+            RawNode::Element(e) if !e.is_hole() && e.is("LinkedSubmarine") => Some(e),
+            _ => None,
+        });
+    for (el, child) in linked.zip(loaded) {
+        if let Some(child) = child {
+            visit_docs(el, subs, child, visit);
+        }
+    }
+}
+
+/// The remap the loader used for a document.
+fn remap_of(root: &RawElement, sub: &Submarine) -> Result<IdRemap, String> {
+    let ids = root.elements().map(|(_, e)| element_file_id(e));
+    IdRemap::new(ids, sub.id_offset).map_err(|e| e.to_string())
+}
+
+/// What the writer knows about the whole file.
+struct Regeneration<'a> {
+    subs: &'a [Submarine],
+    items: &'a ItemIndex,
+    prefab_tags: &'a dyn Fn(&str) -> Vec<String>,
+    /// Source elements of the items that are in none of the documents they
+    /// were loaded from any more.
+    sources: HashMap<EntityId, RawElement>,
+    ids: HashMap<usize, IdMap>,
+    elements: HashMap<EntityId, RawElement>,
+}
+
+impl Regeneration<'_> {
+    fn is_in(&self, id: EntityId, sub: usize) -> bool {
+        self.items.holder(id).is_none() && self.items.root_sub(id) == Some(sub)
+    }
+
+    /// One document (§4.9 steps 1–5).
+    fn document(
+        &mut self,
+        root: &mut RawElement,
+        sub: usize,
+        edit: &mut Edit<'_>,
+    ) -> Result<(), String> {
+        let Some(record) = self.subs.get(sub) else {
+            return Ok(());
+        };
+        let remap = remap_of(root, record)?;
+        let file_ids = root.elements().filter_map(|(_, e)| element_file_id(e));
+        let max_file = file_ids.max().unwrap_or(0).max(0);
+        // Sub-local → file offset from any entity with a rect.
+        let mut offset: Option<[i32; 2]> = None;
+        let mut ids = IdMap::default();
+        let mut own_items: HashSet<EntityId> = HashSet::new();
+        for (_, el) in root.elements() {
+            let Some(f) = element_file_id(el).filter(|f| *f > 0) else {
+                continue;
+            };
+            let r = remap.get(f);
+            if r.is_null() {
+                continue;
+            }
+            ids.0.insert(r, f);
+            if el.is("Item") {
+                own_items.insert(r);
+            }
+            if offset.is_none()
+                && let (Some(fr), Some(ent)) = (parse_rect(el), record.entity(r))
+            {
+                offset = Some([fr[0] - ent.rect.x, fr[1] - ent.rect.y]);
+            }
+        }
+        let offset = offset.unwrap_or([0, 0]);
+        let mut next = max_file;
+        let mut new_items: Vec<EntityId> = self
+            .items
+            .iter()
+            .filter(|it| !own_items.contains(&it.id) && self.is_in(it.id, sub))
+            .map(|it| it.id)
+            .collect();
+        new_items.sort_by_key(|i| i.0);
+        for id in &new_items {
+            next += 1;
+            ids.0.insert(*id, next);
+        }
+        let file_rect = |it: &ItemSave| {
+            let l = live_local_rect(it);
+            [
+                l[0] as i32 + offset[0],
+                l[1] as i32 + offset[1],
+                l[2] as i32,
+                l[3] as i32,
+            ]
+        };
+        // Pass over the document: keep, update or drop.
+        let mut drop_indices = Vec::new();
+        let children: Vec<usize> = root.elements().map(|(i, _)| i).collect();
+        for i in children {
+            let Some(RawNode::Element(el)) = root.children_mut().get_mut(i).map(|c| &mut c.node)
+            else {
+                continue;
+            };
+            if !el.is("Item") {
+                continue;
+            }
+            let Some(f) = element_file_id(el).filter(|f| *f > 0) else {
+                continue;
+            };
+            let r = remap.get(f);
+            match self.items.get(r) {
+                Some(it) => {
+                    let rect = (it.body.is_some() && matches!(it.place, ItemPlace::Free))
+                        .then(|| file_rect(it));
+                    update_item_element(el, it, &ids, rect, &(self.prefab_tags)(&it.identifier));
+                    if !self.is_in(r, sub) {
+                        self.elements.entry(r).or_insert_with(|| el.clone());
+                        drop_indices.push(i);
+                    }
+                }
+                None => drop_indices.push(i),
+            }
+        }
+        for i in drop_indices.into_iter().rev() {
+            root.take_element(i);
+        }
+        root.drop_holes();
+        for id in &new_items {
+            let Some(it) = self.items.get(*id) else {
+                continue;
+            };
+            let tags = (self.prefab_tags)(&it.identifier);
+            let written = ids.written(*id);
+            let rect = file_rect(it);
+            let el = match self.sources.get(id) {
+                Some(src) => {
+                    let mut el = carried_element(src, written);
+                    update_item_element(&mut el, it, &ids, Some(rect), &tags);
+                    el
+                }
+                None => fresh_item_element(it, written, rect, &ids, &tags),
+            };
+            root.push(el);
+        }
+        // `save-format.md` §12.6: gameversion = max(target, loaded).
+        let target = crate::campaign::TARGET_VERSION;
+        let loaded = root.attr("gameversion").unwrap_or("0.0.0.0").to_owned();
+        if version_less(&loaded, target) {
+            root.set_attr("gameversion", target);
+        }
+        edit(Doc {
+            root,
+            sub,
+            ids: &ids,
+            offset,
+        });
+        // With what the edit wrote: a moved item is made from it again.
+        let runtime: HashMap<i64, EntityId> = ids.0.iter().map(|(r, w)| (*w, *r)).collect();
+        for (_, el) in root.elements().filter(|(_, e)| e.is("Item")) {
+            if let Some(id) = element_file_id(el).and_then(|f| runtime.get(&f)) {
+                self.elements.insert(*id, el.clone());
+            }
+        }
+        self.ids.insert(sub, ids);
+        Ok(())
+    }
+}
+
+/// Values an older version saved that this one overrules: the version of
+/// the document is raised, so nobody else would correct them.
+fn bring_up_to_date(root: &mut RawElement, prefabs: &MapPrefabs) {
+    let version = root.attr("gameversion").and_then(parse_version);
+    let version = version.unwrap_or_default();
+    for child in root.children_mut() {
+        let RawNode::Element(el) = &mut child.node else {
+            continue;
+        };
+        if el.is_hole() {
+            continue;
+        }
+        if el.is("Item") {
+            update_old_item(el, prefabs, version);
+        } else if el.is("Structure") {
+            let prefab = prefabs.structure(el.attr("identifier").unwrap_or("").trim());
+            let Some(p) = prefab.and_then(|i| prefabs.structures.get(i)) else {
+                continue;
+            };
+            for c in legacy::structure_changes(&el.to_element(), p, version) {
+                put_change(el, c);
+            }
+        }
+    }
+}
+
+/// Values of a saved item that a later game version than that of its
+/// document overrules.
+pub fn update_old_item(el: &mut RawElement, prefabs: &MapPrefabs, age: impl Into<legacy::Age>) {
+    let prefab = prefabs.item(el.attr("identifier").unwrap_or("").trim());
+    let Some(p) = prefab.and_then(|i| prefabs.items.get(i)) else {
+        return;
+    };
+    for c in legacy::item_changes(&el.to_element(), p, age) {
+        put_change(el, c);
+    }
+}
+
+fn put_change(el: &mut RawElement, change: legacy::Change) {
+    let at = match change.child {
+        None => {
+            el.set_attr(&change.name, change.value);
+            return;
+        }
+        Some(k) => el.elements().nth(k).map(|(i, _)| i),
+    };
+    let child = at.and_then(|i| el.children_mut().get_mut(i));
+    if let Some(RawNode::Element(e)) = child.map(|c| &mut c.node) {
+        e.set_attr(&change.name, change.value);
+    }
+}
+
+/// The element of an item that comes from another submarine or out of an
+/// inventory, with the id it gets here. What named entities of the other
+/// place goes.
+fn carried_element(source: &RawElement, written: i64) -> RawElement {
+    let mut el = source.clone();
+    el.retain_attrs(|a| {
+        !["i", "linked"]
+            .iter()
+            .any(|n| a.name.eq_ignore_ascii_case(n))
+    });
+    let inner: Vec<usize> = el
+        .elements()
+        .filter(|(_, c)| c.is("inventory"))
+        .map(|(i, _)| i)
+        .collect();
+    for i in inner.into_iter().rev() {
+        el.take_element(i);
+    }
+    el.drop_holes();
+    el.set_attr("ID", written.to_string());
+    el
+}
+
+/// Regenerates the document of the current submarine and of the linked ones
+/// loaded with it (`submarine-format.md` §4.9). `subs` are the loaded
+/// records, `main` is the submarine of the entry; `sources` are the elements
+/// of items that came out of inventories; `prefab_tags` gives a prefab's
+/// tags; `edit` changes each finished document. Without `prefabs` old values
+/// are not brought up to date.
+#[allow(clippy::too_many_arguments)]
 pub fn regenerate_sub(
     entry: &SubEntry,
-    sub: &Submarine,
+    subs: &[Submarine],
     main: usize,
     items: &ItemIndex,
+    sources: &HashMap<EntityId, RawElement>,
+    prefabs: Option<&MapPrefabs>,
     prefab_tags: &dyn Fn(&str) -> Vec<String>,
+    edit: &mut Edit<'_>,
 ) -> Result<RegeneratedSub, String> {
     let xml = abyssal_formats::save::inflate(&entry.data).map_err(|e| e.to_string())?;
     let mut doc = RawDocument::parse_bytes(&xml).map_err(|e| e.to_string())?;
-    let file_ids: Vec<Option<i64>> = doc
-        .root
-        .elements()
-        .map(|(_, e)| element_file_id(e))
-        .collect();
-    let remap = IdRemap::new(file_ids.iter().copied(), sub.id_offset).map_err(|e| e.to_string())?;
-    let max_file = file_ids.iter().flatten().copied().max().unwrap_or(0);
-    // Sub-local → file offset from any entity with a rect.
-    let mut offset: Option<[i32; 2]> = None;
-    let mut ids = IdMap::default();
-    let mut source_items: HashSet<EntityId> = HashSet::new();
-    for (_, el) in doc.root.elements() {
-        let Some(f) = element_file_id(el).filter(|f| *f > 0) else {
-            continue;
-        };
-        let r = remap.get(f);
-        if r.is_null() {
-            continue;
-        }
-        ids.0.insert(r, f);
-        if el.is("Item") {
-            source_items.insert(r);
-        }
-        if offset.is_none()
-            && let (Some(fr), Some(ent)) = (parse_rect(el), sub.entity(r))
-        {
-            offset = Some([fr[0] - ent.rect.x, fr[1] - ent.rect.y]);
-        }
-    }
-    let offset = offset.unwrap_or([0, 0]);
-    let in_main = |id: EntityId| items.holder(id).is_none() && items.root_sub(id) == Some(main);
-    let mut next = max_file;
-    let mut new_items: Vec<EntityId> = items
-        .iter()
-        .filter(|it| !source_items.contains(&it.id) && in_main(it.id))
-        .map(|it| it.id)
-        .collect();
-    new_items.sort_by_key(|i| i.0);
-    for id in &new_items {
-        next += 1;
-        ids.0.insert(*id, next);
-    }
-    let file_rect = |it: &ItemSave| {
-        let l = live_local_rect(it);
-        [
-            l[0] as i32 + offset[0],
-            l[1] as i32 + offset[1],
-            l[2] as i32,
-            l[3] as i32,
-        ]
-    };
-    // Pass over the document: keep, update or drop.
-    let mut elements = HashMap::new();
-    let mut drop_indices = Vec::new();
-    let children: Vec<usize> = doc.root.elements().map(|(i, _)| i).collect();
-    for i in children {
-        let Some(RawNode::Element(el)) = doc.root.children_mut().get_mut(i).map(|c| &mut c.node)
-        else {
-            continue;
-        };
-        if !el.is("Item") {
-            continue;
-        }
-        let Some(f) = element_file_id(el).filter(|f| *f > 0) else {
-            continue;
-        };
-        let r = remap.get(f);
-        match items.get(r) {
-            Some(it) => {
-                let rect = (it.body.is_some() && matches!(it.place, ItemPlace::Free))
-                    .then(|| file_rect(it));
-                update_item_element(el, it, &ids, rect, &prefab_tags(&it.identifier));
-                elements.insert(r, el.clone());
-                if !in_main(r) {
-                    drop_indices.push(i);
-                }
+    // Items that changed the submarine take their element along.
+    let mut sources = sources.clone();
+    let mut problem = None;
+    visit_docs(&mut doc.root, subs, main, &mut |root, sub| {
+        let Some(record) = subs.get(sub) else { return };
+        let remap = match remap_of(root, record) {
+            Ok(r) => r,
+            Err(e) => {
+                problem = Some(e);
+                return;
             }
-            None => drop_indices.push(i),
+        };
+        if let Some(p) = prefabs {
+            bring_up_to_date(root, p);
         }
+        for (_, el) in root.elements().filter(|(_, e)| e.is("Item")) {
+            let id = element_file_id(el).filter(|f| *f > 0).map(|f| remap.get(f));
+            let Some(id) = id.filter(|i| !i.is_null()) else {
+                continue;
+            };
+            let moved = items.get(id).is_some_and(|_| {
+                items.holder(id).is_none() && items.root_sub(id).is_some_and(|s| s != sub)
+            });
+            if moved {
+                sources.insert(id, el.clone());
+            }
+        }
+    });
+    if let Some(e) = problem {
+        return Err(e);
     }
-    for i in drop_indices.into_iter().rev() {
-        doc.root.take_element(i);
-    }
-    doc.root.drop_holes();
-    for id in &new_items {
-        let Some(it) = items.get(*id) else { continue };
-        let el = fresh_item_element(
-            it,
-            ids.written(*id),
-            file_rect(it),
-            &ids,
-            &prefab_tags(&it.identifier),
-        );
-        doc.root.push(el);
-    }
-    // §12.6: gameversion = max(target, loaded).
-    let target = crate::campaign::TARGET_VERSION;
-    let loaded = doc.root.attr("gameversion").unwrap_or("0.0.0.0").to_owned();
-    if version_less(&loaded, target) {
-        doc.root.set_attr("gameversion", target);
+    let mut work = Regeneration {
+        subs,
+        items,
+        prefab_tags,
+        sources,
+        ids: HashMap::new(),
+        elements: HashMap::new(),
+    };
+    let mut problem = None;
+    visit_docs(&mut doc.root, subs, main, &mut |root, sub| {
+        if let Err(e) = work.document(root, sub, edit) {
+            problem.get_or_insert(e);
+        }
+    });
+    if let Some(e) = problem {
+        return Err(e);
     }
     let bytes = doc.to_bytes();
     Ok(RegeneratedSub {
@@ -441,8 +726,8 @@ pub fn regenerate_sub(
             entry_name: entry.entry_name.clone(),
             data: gzip(&bytes),
         },
-        ids,
-        elements,
+        ids: work.ids,
+        elements: work.elements,
     })
 }
 
@@ -455,83 +740,73 @@ fn version_less(a: &str, b: &str) -> bool {
     p(a) < p(b)
 }
 
+/// What the records of characters are written from.
+pub struct Records<'a> {
+    /// The items.
+    pub items: &'a ItemIndex,
+    /// The source elements of items.
+    pub sources: &'a HashMap<EntityId, RawElement>,
+    /// The state of their components.
+    pub live: &'a Live<'a>,
+    /// Where items that must not be taken come from.
+    pub origins: &'a OriginMarks,
+}
+
 /// The `inventory` record of a character (`save-format.md` §5.9.4): every
 /// distinct item in slot order with its slots and nested containers.
 pub fn inventory_record(
     sim: &Simulation,
     character: EntityId,
-    items: &ItemIndex,
-    sources: &HashMap<EntityId, RawElement>,
-    prefab_tags: &dyn Fn(&str) -> Vec<String>,
+    records: &Records<'_>,
 ) -> Option<saved::Inventory> {
     let store = sim.inventories()?;
     let inv = store.get(store.character_inventory(character)?)?;
+    Some(slots_record(&inv.slots, records, 0))
+}
+
+/// The items of an inventory, in the order of their first slot.
+fn slots_record(slots: &[Vec<EntityId>], records: &Records<'_>, depth: usize) -> saved::Inventory {
     let mut order: Vec<EntityId> = Vec::new();
-    let mut slots: HashMap<EntityId, Vec<i32>> = HashMap::new();
-    for (i, stack) in inv.slots.iter().enumerate() {
+    let mut at: HashMap<EntityId, Vec<i32>> = HashMap::new();
+    for (i, stack) in slots.iter().enumerate() {
         for &id in stack {
             if !order.contains(&id) {
                 order.push(id);
             }
-            slots.entry(id).or_default().push(i as i32);
+            at.entry(id).or_default().push(i as i32);
         }
     }
-    let out = order
-        .into_iter()
-        .filter_map(|id| {
-            item_record(
-                id,
-                slots.remove(&id).unwrap_or_default(),
-                items,
-                sources,
-                prefab_tags,
-                0,
-            )
-        })
-        .collect();
-    Some(saved::Inventory::new(out))
+    let items = order.into_iter().filter_map(|id| {
+        let slots = at.remove(&id).unwrap_or_default();
+        item_record(id, slots, records, depth)
+    });
+    saved::Inventory::new(items.collect())
 }
 
 fn item_record(
     id: EntityId,
     slots: Vec<i32>,
-    items: &ItemIndex,
-    sources: &HashMap<EntityId, RawElement>,
-    prefab_tags: &dyn Fn(&str) -> Vec<String>,
+    records: &Records<'_>,
     depth: usize,
 ) -> Option<saved::InventoryItem> {
     if depth > 16 {
         return None;
     }
-    let it = items.get(id)?;
+    let it = records.items.get(id)?;
     let ids = IdMap::default();
-    let tags = prefab_tags(&it.identifier);
-    let mut el = match sources.get(&id) {
+    let tags = records.live.prefab_tags(&it.identifier);
+    let written = i64::from(id.0);
+    let mut el = match records.sources.get(&id) {
+        // Nested inventories and `i` are written by the record.
         Some(src) => {
-            let mut e = src.clone();
-            // Nested inventories and `i` are written by the record.
-            e.retain_attrs(|a| !a.name.eq_ignore_ascii_case("i"));
-            let keep: Vec<usize> = e
-                .elements()
-                .filter(|(_, c)| c.is("inventory"))
-                .map(|(i, _)| i)
-                .collect();
-            for i in keep.into_iter().rev() {
-                e.take_element(i);
-            }
-            e.drop_holes();
-            e.set_attr("ID", id.0.to_string());
+            let mut e = carried_element(src, written);
             update_item_element(&mut e, it, &ids, None, &tags);
             e
         }
-        None => fresh_item_element(
-            it,
-            i64::from(id.0),
-            [0, 0, it.rect.w, it.rect.h],
-            &ids,
-            &tags,
-        ),
+        None => fresh_item_element(it, written, [0, 0, it.rect.w, it.rect.h], &ids, &tags),
     };
+    records.live.item(&mut el, id);
+    records.origins.put(&mut el, id);
     // Item containers inside an inventory carry their contents as nested
     // inventories, not as `contained` ids.
     for child in el.children_mut().iter_mut() {
@@ -544,33 +819,7 @@ fn item_record(
     let inventories = it
         .containers
         .iter()
-        .map(|cslots| {
-            let mut order: Vec<EntityId> = Vec::new();
-            let mut at: HashMap<EntityId, Vec<i32>> = HashMap::new();
-            for (i, stack) in cslots.iter().enumerate() {
-                for &c in stack {
-                    if !order.contains(&c) {
-                        order.push(c);
-                    }
-                    at.entry(c).or_default().push(i as i32);
-                }
-            }
-            saved::Inventory::new(
-                order
-                    .into_iter()
-                    .filter_map(|c| {
-                        item_record(
-                            c,
-                            at.remove(&c).unwrap_or_default(),
-                            items,
-                            sources,
-                            prefab_tags,
-                            depth + 1,
-                        )
-                    })
-                    .collect(),
-            )
-        })
+        .map(|c| slots_record(c, records, depth + 1))
         .collect();
     Some(saved::InventoryItem::new(el, slots, inventories))
 }
@@ -606,17 +855,15 @@ pub fn health_record(h: &HealthSave) -> saved::Health {
 }
 
 /// Updates a crew record from its live character (`save-format.md` §5.9):
-/// skills, experience, health, inventory, last controlled; orders are not
-/// captured (dropped, round-flow §8 step 11d clears them anyway).
-#[allow(clippy::too_many_arguments)]
+/// what the info says, health, inventory, orders, whether it was the last
+/// one controlled.
 pub fn update_crew_record(
     rec: &mut saved::CharacterInfo,
     sim: &Simulation,
     character: EntityId,
     last_controlled: bool,
-    items: &ItemIndex,
-    sources: &HashMap<EntityId, RawElement>,
-    prefab_tags: &dyn Fn(&str) -> Vec<String>,
+    records: &Records<'_>,
+    orders: &OrderWriter<'_>,
     job_name: &dyn Fn(&str) -> String,
 ) {
     if let Some(info) = sim.character_info(character) {
@@ -624,6 +871,7 @@ pub fn update_crew_record(
         rec.experience_points = info.experience;
         rec.additional_talent_points = info.additional_talent_points;
         rec.start_items_given = info.start_items_given;
+        crate::round::crew::talents_to_record(info, rec);
         if let Some(job) = &info.job {
             let j = rec.job.get_or_insert_with(saved::Job::default);
             j.identifier = job.identifier().to_owned();
@@ -645,7 +893,10 @@ pub fn update_crew_record(
         }
     }
     rec.last_controlled = last_controlled;
-    rec.hull = None;
+    rec.hull = orders.hull(character);
+    if let Some(m) = sim.member_state(character) {
+        rec.crew_list_index = m.list_index;
+    }
     if let Some(h) = sim.health_save(character) {
         let fresh = health_record(&h);
         match &mut rec.health {
@@ -653,7 +904,7 @@ pub fn update_crew_record(
             None => rec.health = Some(fresh),
         }
     }
-    if let Some(inv) = inventory_record(sim, character, items, sources, prefab_tags) {
+    if let Some(inv) = inventory_record(sim, character, records) {
         match &mut rec.inventory {
             Some(old) => {
                 for issue in old.replace_keeping_unresolved(inv.items) {
@@ -663,5 +914,9 @@ pub fn update_crew_record(
             None => rec.inventory = Some(inv),
         }
     }
-    rec.orders = None;
+    // Orders nobody could be given yet stay as they are: the ids in the
+    // documents do not change.
+    if !sim.orders_waiting(character) {
+        rec.orders = Some(orders.orders(character));
+    }
 }

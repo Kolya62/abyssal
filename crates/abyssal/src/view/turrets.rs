@@ -9,6 +9,7 @@
 //! crosshair), §3 (geometry), `world-rendering.md` §4.4 (lights without
 //! shadows at their texture origin, rotated).
 
+use crate::view::scene::{light_anim, light_brightness};
 use std::collections::HashMap;
 
 use abyssal_content::prefabs::{MapPrefabs, SpriteDef};
@@ -22,7 +23,7 @@ use abyssal_xml::Element;
 
 use super::hud::TurretAim;
 use super::items::draw::rotate_ccw;
-use super::items::turret::{Recoil, TurretPose};
+use super::items::turret::{Recoil, TurretPose, spin_step};
 
 /// One searchlight of a turret: a light component nested in the turret.
 #[derive(Debug, Clone, PartialEq)]
@@ -57,10 +58,10 @@ struct TurretItem {
     id: EntityId,
     prefab: usize,
     recoil: Recoil,
-    max_charge: f32,
     max_projectiles: i32,
-    /// Item centre where its submarine was loaded.
-    centre: [f32; 2],
+    /// Barrel position where its submarine was loaded: its lights sit
+    /// there (`light-component.md` §7.2).
+    barrel: [f32; 2],
     /// The item's submarine (load index).
     sub: usize,
     scale: f32,
@@ -179,6 +180,8 @@ pub struct TurretViews {
     items: Vec<TurretItem>,
     /// Recoil timers (s left) by turret.
     timers: HashMap<EntityId, f32>,
+    /// Turn of the spinning barrels (degrees) by turret.
+    spins: HashMap<EntityId, f32>,
     /// Simulation state after the last tick.
     views: HashMap<EntityId, TurretView>,
     poses: HashMap<EntityId, TurretPose>,
@@ -214,7 +217,9 @@ impl TurretViews {
                 let EntityKind::Item(item) = &e.kind else {
                     continue;
                 };
-                if !e.visible() {
+                // An event may show its layer later; until then the
+                // simulation has no view of it.
+                if e.hidden_in_game {
                     continue;
                 }
                 let Some(prefab) = prefabs.items.get(item.prefab) else {
@@ -256,7 +261,6 @@ impl TurretViews {
                         })
                     })
                     .collect();
-                let c = e.rect.center();
                 let attr = |name: &str| {
                     el.and_then(|e| e.attr(name))
                         .or_else(|| turret_el.and_then(|e| e.attr(name)))
@@ -273,9 +277,22 @@ impl TurretViews {
                     id: e.id,
                     prefab: item.prefab,
                     recoil,
-                    max_charge: instance_f32(el, "maxchargetime", def.max_charge_time),
                     max_projectiles: instance_f32(turret_el, "maxactiveprojectiles", -1.0) as i32,
-                    centre: [sub.position[0] + c[0], sub.position[1] + c[1]],
+                    barrel: super::items::turret::pivot(
+                        e.rect,
+                        sub.position,
+                        e.scale,
+                        item.rotation.to_radians(),
+                        if item.flipped[0] {
+                            abyssal_content::prefabs::weapons::mirrored_barrel(
+                                def.barrel_pos,
+                                item.rotation_limits.unwrap_or(def.rotation_limits),
+                                e.rect.w as f32 / e.scale,
+                            )
+                        } else {
+                            def.barrel_pos
+                        },
+                    ),
                     sub: k,
                     scale: e.scale,
                     rotation: item.rotation.to_radians(),
@@ -336,16 +353,17 @@ impl TurretViews {
                 continue;
             };
             let timer = self.timers.get(&t.id).copied().unwrap_or(0.0);
+            let charge = sim.turret_charge_ratio(t.id);
+            let spin = self.spins.entry(t.id).or_insert(0.0);
+            *spin = spin_step(*spin, charge, dt);
             self.poses.insert(
                 t.id,
                 TurretPose {
                     rotation: v.rotation,
                     recoil: t.recoil.offset(timer),
-                    charge: if t.max_charge > 0.0 {
-                        (v.charge / t.max_charge).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    },
+                    charge,
+                    spin: *spin,
+                    limits: v.limits,
                 },
             );
             self.views.insert(t.id, v);
@@ -464,7 +482,14 @@ impl TurretViews {
     /// light turns with the barrel; drawn without shadows at its texture
     /// origin). `sub_offsets[k]` is how far sub `k` is drawn from where it
     /// was loaded this frame (`WorldFrame::sub_offsets`).
-    pub fn lights(&self, prefabs: &MapPrefabs, sub_offsets: &[[f32; 2]]) -> Vec<WorldLight> {
+    ///
+    /// `time` is the light animation timer (s).
+    pub fn lights(
+        &self,
+        prefabs: &MapPrefabs,
+        sub_offsets: &[[f32; 2]],
+        time: f32,
+    ) -> Vec<WorldLight> {
         let mut out = Vec::new();
         for t in &self.items {
             let (Some(v), Some(def)) = (
@@ -487,7 +512,7 @@ impl TurretViews {
                         brightness: 1.0,
                     });
                 let o = sub_offsets.get(t.sub).copied().unwrap_or([0.0; 2]);
-                out.extend(searchlight(t, l, s, now, v.rotation).map(|mut w| {
+                out.extend(searchlight(t, l, s, now, v.rotation, time).map(|mut w| {
                     w.position = [w.position[0] + o[0], w.position[1] + o[1]];
                     w
                 }));
@@ -531,7 +556,7 @@ fn ready(v: &TurretView, battery: &TurretBattery, max_projectiles: i32, has_ammo
         && has_ammo
 }
 
-/// One searchlight: at the item position plus its offset (flipped and
+/// One searchlight: at the barrel position plus its offset (flipped and
 /// turned with the item), its texture turned by −barrel rotation so it
 /// points along the barrel.
 fn searchlight(
@@ -540,6 +565,7 @@ fn searchlight(
     s: &Searchlight,
     now: LightNow,
     barrel: f32,
+    time: f32,
 ) -> Option<WorldLight> {
     if !now.on || now.brightness <= 0.0 || s.saved.range < 1.0 || now.color[3] == 0 {
         return None;
@@ -552,22 +578,25 @@ fn searchlight(
         off[1] = -off[1];
     }
     let off = rotate_ccw(off, -t.rotation);
-    let mut color = now.color.map(|c| f32::from(c) / 255.0);
-    color[3] *= now.brightness;
+    // Colour bytes × brightness, then the animation: once for a volume, on
+    // every channel for a plain light (`light-component.md` §8).
+    let a = light_brightness(&light_anim(l), time);
+    let shadows = s.saved.cast_shadows && !s.saved.draw_behind_subs;
+    let mut color = now
+        .color
+        .map(|c| (f32::from(c) * now.brightness).clamp(0.0, 255.0).trunc() / 255.0);
+    let animated = if shadows { 3 } else { 4 };
+    for c in &mut color[..animated] {
+        *c *= a;
+    }
     Some(WorldLight {
-        position: [t.centre[0] + off[0], t.centre[1] + off[1]],
+        position: [t.barrel[0] + off[0], t.barrel[1] + off[1]],
         range: s.saved.range,
         color,
         texture: s.texture,
-        cast_shadows: s.saved.cast_shadows && !s.saved.draw_behind_subs,
+        cast_shadows: shadows,
         behind_subs: s.saved.draw_behind_subs,
-        anim: LightAnim {
-            flicker: l.flicker,
-            flicker_speed: l.flicker_speed,
-            pulse_frequency: l.pulse_frequency,
-            pulse_amount: l.pulse_amount,
-            blink_frequency: l.blink_frequency,
-        },
+        anim: LightAnim::default(),
         origin: s.origin,
         rotation: -barrel,
     })
@@ -725,9 +754,8 @@ mod tests {
                 delay: 0.0,
                 duration_multiplier: 1.0,
             },
-            max_charge: 0.0,
             max_projectiles: -1,
-            centre: [100.0, 50.0],
+            barrel: [100.0, 50.0],
             sub: 0,
             scale: 0.5,
             rotation: 0.0,
@@ -783,7 +811,7 @@ mod tests {
         };
         // Barrel up (270° clockwise): the light texture turns by −270°,
         // i.e. its +U axis points up.
-        let w = searchlight(&t, &l, &s, on, 1.5 * std::f32::consts::PI).expect("lit");
+        let w = searchlight(&t, &l, &s, on, 1.5 * std::f32::consts::PI, 0.0).expect("lit");
         assert_eq!(w.range, 2048.0);
         let dir = [w.rotation.cos(), w.rotation.sin()];
         assert!(
@@ -798,17 +826,19 @@ mod tests {
             flipped: [true, false],
             ..t.clone()
         };
-        let w = searchlight(&flipped, &l, &s, on, 0.0).expect("lit");
+        let w = searchlight(&flipped, &l, &s, on, 0.0, 0.0).expect("lit");
         assert_eq!(w.position, [95.0, 50.0]);
         // Switched off (saved or by a signal): no beam; half voltage: half
         // the intensity.
         let off = LightNow { on: false, ..on };
-        assert!(searchlight(&t, &l, &s, off, 0.0).is_none());
+        assert!(searchlight(&t, &l, &s, off, 0.0, 0.0).is_none());
         let dim = LightNow {
             brightness: 0.5,
             ..on
         };
-        let w = searchlight(&t, &l, &s, dim, 0.0).expect("lit");
-        assert!((w.color[3] - 0.5).abs() < 1e-6);
+        let w = searchlight(&t, &l, &s, dim, 0.0, 0.0).expect("lit");
+        // Colour bytes × 0.5, truncated, on every channel.
+        assert_eq!(w.color[3], 127.0 / 255.0);
+        assert_eq!(w.color[1], 102.0 / 255.0);
     }
 }

@@ -88,6 +88,9 @@ pub struct OrderPrefab {
     pub controller_tags: Vec<String>,
     /// `targetallcharacters` (crew-wide).
     pub target_all_characters: bool,
+    /// `displayiconwhencontained`: the icon also shows on an item inside
+    /// another.
+    pub draw_icon_when_contained: bool,
     /// `appropriatejobs`.
     pub appropriate_jobs: Vec<String>,
     /// `preferredjobs`.
@@ -233,6 +236,7 @@ impl OrderPrefab {
             use_controller: b("usecontroller", false),
             controller_tags: list("controllertags"),
             target_all_characters: b("targetallcharacters", false),
+            draw_icon_when_contained: b("displayiconwhencontained", false),
             appropriate_jobs: list("appropriatejobs"),
             preferred_jobs: list("preferredjobs"),
             appropriate_skill: el
@@ -240,7 +244,7 @@ impl OrderPrefab {
                 .map(|v| v.trim().to_owned())
                 .filter(|v| !v.is_empty()),
             must_set_target,
-            can_be_generalized: b("canbegeneralized", !must_set_target),
+            can_be_generalized: !must_set_target && b("canbegeneralized", true),
             hidden: b("hidden", false),
             ignore_at_outpost: b("ignoreatoutpost", false),
             must_manually_assign: b("mustmanuallyassign", false),

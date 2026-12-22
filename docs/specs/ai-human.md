@@ -576,8 +576,8 @@ Implementation status (2026-12-21, after a user report that crew and outpost NPC
 other): `ai/hulls.rs` `friendly` implements steps 1, 5 (friendly-team table: same team; Team1/Team2
 ↔ FriendlyNPC; None → FriendlyNPC), 7, 8, 9 (2026-12-22: the per-character hostile team lists and
 ceasefire of `ai/conduct.rs`), 10 (`npcs::has_human_ai`, `friendly_outpost_level`,
-`aggressive_due_to_faction`) and 11. Not yet: step 2 (no targeting-disabled timer), 3 (husks), 4
-(prisoners/escortees), 6 (pets). Test
+`aggressive_due_to_faction`), 11, 3 (husks) and 6 (pets). Not yet: step 2 (no targeting-disabled
+timer), 4 (prisoners/escortees). Test
 `tests/outpost_npcs.rs::crew_and_outpost_npcs_do_not_fight`.
 
 ### 6.2 Spotting enemies
@@ -789,9 +789,10 @@ Static reactions used by outposts and NPC subs (campaign reputation is `campaign
   "flee" and never answered: the user's report "guards do not react".)
 - **Can see the target** (witnesses §6.6, thieves §6.7): the character, or a camera item,
   has a line of sight to the target that walls do not block (windows do not block).
-  Abyssal casts one ray between the two world positions; the original tests several points
-  of the target (**UNVERIFIED** difference at body edges: check a theft in view of an NPC
-  whose line to the thief's centre is blocked by a low wall edge).
+  Its centre is tried, then the two limbs farthest to the sides of the line of sight (`rays.rs`). Walls that cast
+  no shadow and door windows (`doors.md` §11) let the look through here, and only here: everything else a bot
+  looks at (§6.2, combat, go-to) is hidden behind them. **Deviation**: the original asks whether the point where
+  the *previous* visibility ray of the game ended lies on the window; Abyssal takes the point where this ray meets the door.
 - **Connected submarines** (§6.5.1, §6.5 step 9): the submarine itself, every submarine
   docked to it (any depth) and its linked family (outpost modules, shuttles). Outside (no
   submarine) is connected to nothing.
@@ -2051,19 +2052,67 @@ says `dialogmentalstate<Type>` (not for Normal; 35 s between). Any non-berserk t
 removes the `mental` team change. "Mentally unstable" (§6.5) = Afraid, Desperate or
 Berserk.
 
+**Implementation (2026-12-22):** `sim/ai/mind.rs`; the state starts with the escort mark
+(`Simulation::set_escorted`). Test `passengers_lose_their_mind` (`abyssal-sim/tests/bots.rs`).
+
 ### 17.2 NPC chatter (`NPCConversation`, crew manager)
 
-The crew manager starts a random conversation every `U(100, 180)` s (× 5 in multiplayer;
-none in the test mode, in tutorials that disable it, or when the server disables bot
-conversations) among living human-AI characters with speech impediment ≤ 100 (single
-player also excludes husk-infected ones whose infection impedes speech; the server
-excludes clients' characters); clients in multiplayer leave it to the server. Lines are
-spoken one at a time, the next after `clamp(0.1 × length, 1, 5)` s; a speaker who cannot
-speak cancels the rest. Outpost NPCs greet a player sharing their hull once
-(flags `OutpostNPC`, `EnterOutpost`, NPC preset tags, reputation flags), skipping NPCs in
-find safety or combat. Conversation selection, flags (`SubmarineDeep`, `Initial`,
-`Casual`, `Underwater`, `Inside`/`Outside`, `Psychosis`, faction flags…) and texts are a
-separate spec (`npc-conversations` hook). Idle bots do not seek each other out to chat.
+**Data.** `NPCConversations` content files: a root `<Conversations identifier language>` with
+`<Conversation>` children (other children, such as old personality traits, are skipped). A
+conversation has `line`, `speaker` (index, 0), `allowedjobs`, `flags`, `speakertags`,
+`minintensity`, `maxintensity`, `requiremetadatatrue`, `requiremetadatafalse`, `requirenextline`
+(false); its children, of any name, are the possible answers in the same form. Files of the game's
+language are used, without any those in English.
+
+**When.** Not in the test mode, in tutorials that disable it, or when a server disables it. First after
+U(5, 10) s (multiplayer 45–60), then every U(100, 180) s (× 5 in multiplayer): a random conversation
+among all living characters with a human AI and speech impediment ≤ 100 (without a husk infection
+that impedes speech). Clients leave it to the server.
+
+**Welcome.** Until somebody has welcomed the crew: the first character of team `FriendlyNPC` or
+`None` that is in a hull, not incapacitated and neither fleeing nor fighting, with an able character of another team in the
+same hull, starts a conversation between the two that must have the flags `OutpostNPC` and
+`EnterOutpost`, the NPC's human prefab tags, and by the location's reputation `LowReputation` (< 0.2
+normalised) or `HighReputation` (> 0.8); at an `abandoned` location `OutpostNPC` is left out. It
+counts as done also when no conversation fits. When that NPC is removed, somebody else may
+greet.
+
+**Putting it together** (unsynced draws). From the list (openings, later the answers of the last
+line):
+
+1. Draw one at random. Without text → the conversation ends.
+2. If its speaker index is taken already, the metadata holds and that character has all its flags → it
+   says it.
+3. Else take the lines whose intensity range holds the event manager's intensity and whose metadata holds, and draw again and again: openings by weight, answers evenly.
+   Weight = (flags + 1)², × 10 when not among the last 20 openings, else + 1 − 1/(position + 1). A
+   drawn line without text, **or one whose speaker index is taken**, ends the conversation (quirk). Else everybody still free who
+   may say it is a candidate; none, or `requirenextline` and nobody could give any answer → that line is out,
+   draw again; otherwise a random candidate takes the index and says it.
+4. Go on with that line's answers.
+
+**May say**: can speak; the job is allowed (always asked for jobs with only job-specific dialog); has
+all flags; can hear and see everybody who takes part already; with speaker tags the
+personality has one of them, without any the personality allows `none`.
+
+**Flags** of a character now: `SubmarineDeep` (main submarine at cosmetic damage depth); between
+two locations `Initial` (first 30 s); at an outpost `EnterOutpost` (first 120 s, reputation not
+negative, somebody of another team in the hull) and `EndLevel` (last biome); in any level `Casual`
+(intensity ≤ 0.2) and `InRadiation`; `Underwater`; `Outside` or `Inside`; `PsychosisSelf` /
+`Psychosis` (the controlled character has it: itself / others); the dialog flags of active affliction
+effects; `OutpostNPC` and `OutpostNPC<faction>` (friendly NPC in an outpost);
+`CampaignNPC.<interaction type>`; at an abandoned location `Bandit` (team none), `Hostage`
+(friendly NPC); `PopulationLow`; `escort`.
+
+**Speaking.** One line at a time in the ordinary way (`chat.md` §4.2: radio when it has one); the next after
+`clamp(0.1 × length, 1, 5)` s. A speaker with speech impediment ≥ 100 cancels the rest. Idle
+bots do not seek each other out to chat.
+
+**Implementation (2026-12-22, audit A1):** `abyssal-content/src/conversations.rs`,
+`sim/crew/chatter.rs`; the round builder allows it (`Simulation::allow_chatter`), the client
+hands over the texts. `InRadiation` comes from the start and end location (radiation on and the amount beyond the location). The husk
+exception: test `the_infected_do_not_chat`. The idle witness of an uprooted plant turns to the
+offender (§6.7): test `somebody_idle_watches_who_pulls_out_a_plant`.
+Tests `the_crew_chats`, `outpost_people_greet` (`abyssal-sim/tests/bots.rs`).
 
 ### 17.3 AI ship captain (`ShipCommandManager`)
 
@@ -2077,7 +2126,7 @@ buffer 5, easy switching between weapon stations) by giving that character an or
 manual priority 3; characters holding an order that forbids replacement are skipped; it
 also steers toward or rams enemy subs (ram range 1500–8500 px, ram timer 50 s, cooldown
 120 s), launches boarding parties (cooldown 120 s, chosen by weapons skill) and reacts to
-structure damage (§6.7). Owned by a later spec; this controller only updates it (§3 step
+structure damage (§6.7). Rules: `ship-command.md`; this controller only updates it (§3 step
 20) and passes structure-damage events.
 
 ## 18. Skills (hooks to `character-info.md`)
@@ -2704,9 +2753,33 @@ Both decided by the user on 2026-12-20:
 
 ## Implementation status (2026-12-21)
 
+**Parity audit P1 (2026-12-22**, `docs/audits/2026-12-22-parity.md` §3**):** §9.2 with hands and
+submarines per objective (`objective::allowed`); §9.1 "automatic unequipping" and §7.4 step 3
+(`unequip::tidy`; what a job or human prefab equips stays in the hands); §7.7 store item
+(`stowing::store`); §13.2 step 2 (retry), §13.4 (cleanup while idling), §13.5 step 4 (chairs), the
+idle reset (new room at once); §5.1 step 5 injured characters, `requestfirstaid`, no leaks while
+fighting and no devices while fleeing; §5.4 all report kinds; §5.5 own issues; §6.2 enemies outside
+and aboard hostile submarines; §8.1 crouching; §3 step 12 refusing to be dragged
+(`spotting.rs`); §11.9 the forced highest priority (one second), "goes first while children are
+active", no reply without an objective, dismissal on completion only for the orders of §12.4;
+§12.6 step 3 for every team and with the dismissed bot's AI told; §17.2. Tests: `tests/bots.rs`.
+§7.6 relocation (2026-12-22): `sim/relocation.rs`; the items come aboard at undocking or at the end of the round.
+Not yet: §7.4 step 3 search spread over ticks.
+
+**Parity audit S2 (2026-12-22**, `docs/audits/2026-12-22-parity-submarine.md` §10**):** §14.4 outside
+branch (airlocks and rooms that lead outside; `find_airlocks` in `sim/ai/hulls.rs`) and §16 return
+(`objectives/go_back.rs`); connected submarines, airlock modules and the NPC suit rule of find
+safety; §15 follow distances, sight of the leader, dead leaders, unsafe rooms on the path, wished-for
+suits, scooters and powered suits, holes (`objectives/goto.rs`, `swim.rs`); §8 steering outside with
+avoidance (`outside.rs`); oxygen tanks from nothing for friendly outpost NPCs. Quirk kept: a hull
+counts as an airlock as soon as any item tagged `airlock` lies **outside** it, so in practice every
+hull does once such an item exists. Tests in `tests/outpost_npcs.rs`: `a_bot_outside_comes_back_in`,
+`a_follower_must_see_its_leader`, `followers_spread_out`, `a_dead_leader_is_not_followed`,
+`a_handcuffed_enemy_is_no_threat`, `talking_makes_noise`.
+
 **Reactions, hostility and thefts (2026-12-22, user report: outpost guards ignored thefts and
-attacks on NPCs).** `sim/ai/reactions.rs`: §6.4–§6.6 with the whole §6.5.1 table except steps
-5–6 (no event combat behaviours or instigators yet), the criminal and "acting offensively"
+attacks on NPCs).** `sim/ai/reactions.rs`: §6.4–§6.6 with the whole §6.5.1 table (steps 5–7
+with the event combat behaviours of `CombatAction`, `event-actions.md` §10.3), the criminal and "acting offensively"
 marks, double damage against an attacker already targeted (and its hold fire dropped), the
 security definition of §6.9 (the cause of the report), witnesses that can see the attacker,
 non-security witnesses calling every security officer of their team (§6.7 trigger rule),
@@ -2725,9 +2798,10 @@ player-outpost flag at round start and applies the stealing loss of a noticed th
 `a_theft_in_view_is_noticed_and_answered`, `an_unseen_theft_is_not_noticed`,
 `taking_a_legitimate_item_is_fine`, `crew_and_outpost_npcs_do_not_fight`), unit tests
 `combat_mode_table`, `combat_mode_marks`; install `abyssal-world/tests/
-outpost_reactions_install.rs`. Not yet: pat-downs (find-thieves loop), structure damage and
-uprooted plants (§6.7), instigators, event combat behaviours, mental states, alien infection,
-escorts, prisoners, pets, the criminal mark "on deselection" (marked when a friendly NPC opens
+outpost_reactions_install.rs`. Pat-downs are in `objectives/watch.rs`; structure damage (§6.7) in
+`sim/ai/vandalism.rs` since 2026-12-22 (`damaging_the_outpost_brings_the_guard`), with the announcement of an
+outpost that turns on the crew (event tag `crewhostileannouncement`, once per round). Not yet: alien infection,
+the criminal mark "on deselection" (marked when a friendly NPC opens
 fire instead, `ai-objectives.md` §10.4).
 
 **Outpost NPCs (2026-12-21):** the forced order (§11.1, §11.5 step 1, §11.6 steps 1–2,
@@ -2750,7 +2824,7 @@ elements, current selection, wait timer, controller reset, set order with
 affirmative/negative reply, self-dismissal; §12.4 order → objective), `objectives/
 idle.rs` (§13 without chairs and cleanup), `safety.rs` (§14: priority,
 accumulation, the in-room escape and, with the Abyssal setting, the best-hull search with
-the path rules and the go-to; setting off = the as-written zero for crew bots), `goto.rs` (§15 without scooters and holes; gear: see below). Reports (§5.1–§5.3: fire,
+the path rules and the go-to; setting off = the as-written zero for crew bots), `goto.rs` (§15; gear: see below). Reports (§5.1–§5.3: fire,
 leaks, broken devices, intruders, the one-bot-per-call hand-off, crew-wide active
 orders with the report line) and player reports (§5.4). Crew integration
 (`sim/crew/mod.rs` AI hooks): orders, control switch reset, report feed,
@@ -2769,9 +2843,8 @@ and the order highlight.
   current speed, then clamp), not a length clamp alone (`ai-pathfinding.md` §6.2,
   `animation.md` §4.1).
 
-Not yet: §7.4 step 3 and
-relocation (§7.6) (diving gear and taking it off: see below), crouching rays
-(§8.1), return (§16, answers "cannot do"), mental state, chatter, ship command
+Not yet: §7.4 step 3 (diving gear and taking it off: see below), crouching rays
+(§8.1), mental state, chatter, ship command
 (§17), the forced order, saves (§20.2), the steering buffer, outposts and teams of
 NPCs. Deviation (§15.2 step 12, §15.3): "inside the target hull with a finished path"
 counts only after the go-to has path-seeked itself (since its creation or last reset).
@@ -2918,10 +2991,8 @@ Hull safety and diving gear (2026-12-21, review items 1 and 3 above done):
   `door_265_opens_and_jb_367_is_reported` asserts that the sensor chain does **not** open
   door 265; the door is opened by a character use, then JB 367 is reported.
 
-Not implemented: §7.4 step 3 (other held items), relocation (§7.6), shuttles and
-non-friendly subs among the keep-on reasons, the friendly-NPC outpost mask rule (§14.3
-step 2), the friendly-NPC path rules and outside branch of the best-hull search, return
-(§16), prefab `BotPriority` in the item search (1 for every item), incremental container
+Not implemented: §7.4 step 3 (other held items), shuttles and
+non-friendly subs among the keep-on reasons, incremental container
 search (one call). The depth-failure memory is a flag on the controller, never cleared (no
 levels yet).
 

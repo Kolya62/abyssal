@@ -101,6 +101,7 @@ pub fn build_test_round(
         None => RoundLevel::default(),
     };
     cx.stage(BuildStage::Outposts)?;
+    let mut outposts = super::outpost_subs(&round_level);
     if round_level.generated() && setup.outpost.is_some() {
         tracing::warn!("--outpost is ignored with --level (the level makes its outposts)");
     } else if let Some(options) = &setup.outpost {
@@ -113,6 +114,7 @@ pub fn build_test_round(
         )
         .map_err(data)?;
         tracing::warn!("{}", report.summary_line());
+        outposts.push(report.outpost.submarine);
     }
     for sub in &world.submarines {
         for issue in &sub.issues {
@@ -138,6 +140,16 @@ pub fn build_test_round(
         session: true,
         test_mode: !round_level.generated(),
     });
+    // Every outpost powers up (`outpost-generation.md` §17).
+    for &sub in &outposts {
+        let report = sim.power_up_outpost(sub);
+        tracing::info!(
+            "outpost {sub} powered up: {} reactors, {} powered items",
+            report.reactors,
+            report.items
+        );
+    }
+    super::secure_outposts(&mut sim, &content.outposts, &round_level);
     if setup.reactor_on {
         let n = sim.power_up_reactors();
         tracing::info!("powered up {n} reactor(s) (--reactor-on)");
@@ -145,6 +157,10 @@ pub fn build_test_round(
     if !matches!(round_level.placement, Some(Placement::Docked(..))) {
         for sub in 0..world.submarines.len() {
             sim.neutralize_ballast(sub);
+        }
+        // `outpost-generation.md` §16.2: not without a level (step 1).
+        if round_level.generated() {
+            sim.enable_maintain_position(index);
         }
     }
     cx.stage(BuildStage::Crew)?;
@@ -161,6 +177,7 @@ pub fn build_test_round(
             );
         }
     }
+    round_level::populate(content, &mut sim, &world, &round_level);
     cx.stage(BuildStage::Supplies)?;
     if let Some(rules) = setup.supplies {
         if let Some(seed) = setup.supplies_seed {
@@ -171,6 +188,7 @@ pub fn build_test_round(
             start.mode.campaign = true;
             start.start_item_set = Some(setup.start_item_set.clone());
         }
+        start.level = round_level::supply_level(&content.map.level, &round_level);
         sim.place_initial_supplies(&start);
     }
     for issue in sim.physics().issues() {
@@ -269,6 +287,10 @@ fn test_level(
         end: Some(location),
         campaign: false,
         start_outpost_allowed: true,
+        requires_cave: false,
+        requires_ruin: false,
+        wrecks: crate::level::WreckRequest::default(),
+        beacon: crate::level::BeaconRequest::default(),
         game_mode: None,
         dock: level_data.level_type == LevelType::Outpost,
         cancel: Some(cx.cancel_flag()),

@@ -13,9 +13,7 @@
 //! hooks (`Presentation` with `play_sound`). Items created at runtime
 //! (weapons, rounds) join the item sound list when they appear.
 //!
-//! Not modelled (hooks): the ranged weapon's and turret's `chargesound`,
-//! tinnitus (needs the head's explosion factor), the second generic turret
-//! `OnUse` on sender-less triggers, the duration entries' sound restarts
+//! Not modelled (hooks): the second generic turret `OnUse` on sender-less triggers, the duration entries' sound restarts
 //! and the 1 s decode delay of effect sounds (a sound still decoding is
 //! skipped), status-effect volume properties (the round sound's volume is
 //! used).
@@ -27,9 +25,11 @@ use std::sync::Arc;
 use abyssal_audio::VoiceId;
 use abyssal_content::prefabs::MapPrefabs;
 use abyssal_content::round_sound::{ActionType, RoundSound, SelectionMode, parse_round_sound};
+use abyssal_sim::sim::characters::health::LimbSound;
 use abyssal_sim::sim::effects::HookKind;
 use abyssal_sim::sim::weapons::WeaponEvent;
 use abyssal_sim::sim::weapons::attack::HitKind;
+use abyssal_sim::sim::weapons::turret::ChargeView;
 use abyssal_sim::{EntityId, Simulation};
 
 use super::bank::{Decoder, WorldSounds};
@@ -70,12 +70,52 @@ struct TurretSounds {
     channel: Option<(VoiceId, PathBuf)>,
 }
 
+/// The sound of a weapon that is winding up.
+#[derive(Debug)]
+struct ChargeSound {
+    sound: Option<RoundSound>,
+    looping: bool,
+    /// Pitch without charge and at full charge.
+    pitch: [f32; 2],
+    channel: Option<VoiceId>,
+}
+
+/// Pitch slide of a charge without its own.
+const CHARGE_PITCH: [f32; 2] = [0.5, 1.5];
+
+impl ChargeSound {
+    fn read(prefabs: &MapPrefabs, c: &ChargeView, resolve: &PathResolve) -> Self {
+        let el = prefabs
+            .items
+            .get(c.prefab)
+            .and_then(|p| p.components.get(c.component))
+            .map(|c| &c.element);
+        let own = el.and_then(|e| e.child("chargesound"));
+        let pitch = el
+            .and_then(|e| e.attr("chargesoundwinduppitchslide"))
+            .and_then(|v| abyssal_xml::values::parse_vec2(v).ok())
+            .unwrap_or(CHARGE_PITCH);
+        Self {
+            sound: own.and_then(|s| parse_round_sound(s, resolve, &mut Vec::new())),
+            // Only a turret's sound may play once.
+            looping: c.pivot.is_none()
+                || own
+                    .and_then(|s| s.attr("loop"))
+                    .and_then(|v| abyssal_xml::values::parse_bool(v.trim()).ok())
+                    .unwrap_or(true),
+            pitch: pitch.map(|p| p.clamp(0.25, 4.0)),
+            channel: None,
+        }
+    }
+}
+
 /// Weapon and effect sound state.
 pub struct WeaponAudio {
     resolve: Box<PathResolve>,
     effects: HashMap<usize, EffectSounds>,
     known: HashSet<EntityId>,
     turrets: HashMap<EntityId, TurretSounds>,
+    charges: HashMap<EntityId, ChargeSound>,
 }
 
 impl std::fmt::Debug for WeaponAudio {
@@ -96,6 +136,7 @@ impl WeaponAudio {
             effects: HashMap::new(),
             known: HashSet::new(),
             turrets: HashMap::new(),
+            charges: HashMap::new(),
         }
     }
 
@@ -170,7 +211,6 @@ pub(super) fn tick(
                 prefab,
                 position,
                 target,
-                damage,
                 limb_sound,
                 ..
             } => {
@@ -180,60 +220,46 @@ pub(super) fn tick(
                         one_shot_group(prefabs, *prefab, k, kind, *position, p);
                     }
                 }
-                match target {
-                    HitKind::Limb { .. } => {
-                        // §8.5: LimbSlash when bleeding dominates, else
-                        // LimbBlunt; D = max(damage, bleeding).
-                        if let Some((dmg, bleed)) = limb_sound
-                            && dmg.max(*bleed) > 0.0
-                        {
-                            let kind = if bleed > dmg {
-                                "LimbSlash"
-                            } else {
-                                "LimbBlunt"
-                            };
-                            play_damage(
-                                kind,
-                                dmg.max(*bleed),
-                                *position,
-                                DAMAGE_RANGE,
-                                None,
-                                p.cx,
-                                p.sounds,
-                                p.out,
-                                p.decoder,
-                                p.rng,
-                            );
-                        }
-                    }
-                    HitKind::Structure(id) if *damage > 0.0 => {
-                        // §9: the wall's damage sound (the attack's
-                        // structure sound type defaults to StructureBlunt).
-                        let tags = structure_tags(sim, prefabs, *id);
-                        play_damage(
-                            "StructureBlunt",
-                            *damage,
-                            *position,
-                            DAMAGE_RANGE,
-                            Some(&tags),
-                            p.cx,
-                            p.sounds,
-                            p.out,
-                            p.decoder,
-                            p.rng,
-                        );
-                    }
-                    _ => {}
+                // A struck wall's sound comes with the wall events.
+                if let (HitKind::Limb { .. }, Some(sound)) = (target, limb_sound) {
+                    limb_damage(sound, *position, p);
                 }
             }
+            WeaponEvent::LimbSound { position, sound } => limb_damage(sound, *position, p),
             _ => {}
         }
     }
     effect_sounds(state, sim, time, p);
     turret_move(state, sim, prefabs, p);
+    charging(state, &sim.charging_weapons(), prefabs, p);
 }
 
-fn item_prefab(sim: &Simulation, id: EntityId) -> Option<usize> {
+/// §8.5: the armour's own sound, else `LimbSlash` when bleeding dominates,
+/// else `LimbBlunt`; D = max(damage, bleeding).
+fn limb_sound_type(s: &LimbSound) -> &str {
+    match &s.armour {
+        Some(kind) => kind,
+        None if s.bleeding > s.damage => "LimbSlash",
+        None => "LimbBlunt",
+    }
+}
+
+fn limb_damage(sound: &LimbSound, position: [f32; 2], p: &mut Play2<'_, '_>) {
+    play_damage(
+        limb_sound_type(sound),
+        sound.damage.max(sound.bleeding),
+        position,
+        DAMAGE_RANGE,
+        None,
+        p.cx,
+        p.sounds,
+        p.out,
+        p.decoder,
+        p.rng,
+    );
+}
+
+pub(super) fn item_prefab(sim: &Simulation, id: EntityId) -> Option<usize> {
     let world = sim.world();
     let e = world.resource::<abyssal_sim::sim::EntityIndex>().get(id)?;
     world.get::<abyssal_sim::sim::ItemRef>(e).map(|r| r.prefab)
@@ -385,10 +411,15 @@ fn one_shot_group(
 /// §7.1: the `<Sound>` children of status effects applied this tick.
 fn effect_sounds(state: &mut WeaponAudio, sim: &Simulation, time: f64, p: &mut Play2<'_, '_>) {
     for hook in sim.effect_hooks() {
-        let HookKind::Presentation { play_sound, .. } = hook.kind else {
-            continue;
-        };
-        if !play_sound || hook.effect.sounds.is_empty() {
+        let heard = matches!(
+            hook.kind,
+            HookKind::Alarm
+                | HookKind::Presentation {
+                    play_sound: true,
+                    ..
+                }
+        );
+        if !heard || hook.effect.sounds.is_empty() {
             continue;
         }
         let key = Arc::as_ptr(&hook.effect) as usize;
@@ -435,8 +466,13 @@ fn effect_sounds(state: &mut WeaponAudio, sim: &Simulation, time: f64, p: &mut P
             continue;
         }
         // One channel per effect object: a playing sound suppresses the
-        // next play (and keeps a loop alive).
-        if entry.channel.is_some_and(|v| p.out.playing(v)) {
+        // next play (and keeps a loop alive), unless the effect forces its
+        // sounds: then the new one takes over.
+        if hook.effect.force_play_sounds {
+            if let Some(v) = entry.channel.take().filter(|&v| p.out.playing(v)) {
+                p.out.fade_out(v);
+            }
+        } else if entry.channel.is_some_and(|v| p.out.playing(v)) {
             if entry.looping
                 && let Some(v) = entry.channel
             {
@@ -473,6 +509,49 @@ fn effect_sounds(state: &mut WeaponAudio, sim: &Simulation, time: f64, p: &mut P
         if e.looping
             && time - e.last_applied > LOOP_KEEP_ALIVE
             && let Some(v) = e.channel.take()
+        {
+            p.out.fade_out(v);
+        }
+    }
+}
+
+/// §6.7: weapons that wind up whine, higher the more they are charged; a
+/// charged turret falls silent.
+fn charging(
+    state: &mut WeaponAudio,
+    now: &[ChargeView],
+    prefabs: &MapPrefabs,
+    p: &mut Play2<'_, '_>,
+) {
+    let whines = |c: &&ChargeView| c.pivot.is_none() || c.ratio < 1.0;
+    for c in now.iter().filter(whines) {
+        let entry = state
+            .charges
+            .entry(c.item)
+            .or_insert_with(|| ChargeSound::read(prefabs, c, &*state.resolve));
+        let Some(s) = &entry.sound else {
+            continue;
+        };
+        let pitch = entry.pitch[0] + (entry.pitch[1] - entry.pitch[0]) * c.ratio;
+        if let Some(v) = entry.channel.filter(|&v| p.out.playing(v)) {
+            p.out.set_pitch(v, pitch);
+            p.out.set_position(v, c.muzzle);
+        } else if p.cx.listener.distance_2d(c.muzzle) <= s.range
+            && let Some(data) = p.decoder.get(&s.path)
+        {
+            entry.channel = p.out.play(Play {
+                looping: entry.looping,
+                pitch: super::round_pitch(s, p.rng),
+                muffled: !s.dont_muffle && p.cx.muffled(c.muzzle, s.range, None),
+                ..Play::at(data, c.muzzle, s.range, s.volume)
+            });
+        } else {
+            p.decoder.request(&s.path);
+        }
+    }
+    for (id, entry) in &mut state.charges {
+        if !now.iter().filter(whines).any(|c| c.item == *id)
+            && let Some(v) = entry.channel.take()
         {
             p.out.fade_out(v);
         }
@@ -600,5 +679,85 @@ fn start_move(
             ..Play::at(data, at, s.range, s.volume * speed.clamp(0.5, 1.0))
         });
         *channel = v.map(|v| (v, s.path.clone()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::out::FakeOut;
+    use super::*;
+    use abyssal_content::prefabs::{PrefabFile, PrefabKind};
+
+    /// A winding turret whines higher and higher, falls silent when it is
+    /// charged and when it stops (`world-audio.md` §6.7).
+    #[test]
+    fn a_charging_turret_whines() {
+        let doc = abyssal_xml::Document::parse(
+            r#"<Items><Item identifier="gun"><Sprite texture="g.png" sourcerect="0,0,9,9"/>
+              <Turret maxchargetime="1" ChargeSoundWindupPitchSlide="0.3,1.0">
+                <ChargeSound file="whine.ogg" range="1000" volume="0.5" frequencymultiplier="1"/></Turret></Item></Items>"#,
+        )
+        .expect("xml");
+        let none = |_: &str| -> Option<PathBuf> { None };
+        let prefabs = MapPrefabs::build(&[PrefabFile {
+            root: &doc.root,
+            priority: 0,
+            package: "Test",
+            folder: String::new(),
+            resolve: &none,
+            kind: PrefabKind::Item,
+        }]);
+        let mut state = WeaponAudio::new(Box::new(|p: &str| Some(PathBuf::from(p))));
+        let mut decoder = Decoder::default();
+        decoder.insert(
+            std::path::Path::new("whine.ogg"),
+            abyssal_audio::SoundData {
+                channels: 1,
+                rate: 44_100,
+                samples: vec![0.0; 16],
+            },
+        );
+        let graph = super::super::muffle::HullGraph::default();
+        let cx = Cx {
+            listener: super::super::Listener::new([0.0, 0.0], 1.0),
+            graph: &graph,
+            hearing: None,
+            controlled: None,
+            dt: 1.0 / 60.0,
+        };
+        let (mut out, mut rng) = (FakeOut::default(), fastrand::Rng::with_seed(1));
+        let sounds = WorldSounds::default();
+        let mut tick = |out: &mut FakeOut, ratio: Option<f32>| {
+            let now: Vec<ChargeView> = ratio
+                .map(|ratio| ChargeView {
+                    item: EntityId(7),
+                    prefab: 0,
+                    component: 0,
+                    ratio,
+                    muzzle: [100.0, 0.0],
+                    angle: 0.0,
+                    pivot: Some([90.0, 0.0]),
+                })
+                .into_iter()
+                .collect();
+            let mut p = Play2 {
+                cx: &cx,
+                out,
+                decoder: &mut decoder,
+                rng: &mut rng,
+                sounds: &sounds,
+            };
+            charging(&mut state, &now, &prefabs, &mut p);
+        };
+        tick(&mut out, Some(0.0));
+        tick(&mut out, Some(0.5));
+        assert_eq!(out.started.len(), 1);
+        let voice = out.started[0].0;
+        assert!((out.live[&voice].pitch - 0.65).abs() < 1e-4);
+        tick(&mut out, Some(1.0));
+        assert_eq!(out.faded, [voice], "charged");
+        tick(&mut out, Some(0.2));
+        tick(&mut out, None);
+        assert_eq!((out.started.len(), out.faded.len()), (2, 2), "stopped");
     }
 }

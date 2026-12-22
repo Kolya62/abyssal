@@ -25,8 +25,14 @@ use super::melee::MeleeImpact;
 use super::projectile::{Contacted, Impact, classify_in};
 use super::{Weapon, WeaponBodies};
 use crate::physics::category;
+use crate::sim::ai::HumanAis;
+use crate::sim::ai::hulls::friendly;
+use crate::sim::ai::objective::Kind;
 use crate::sim::characters::{Character, Ragdoll};
-use crate::sim::{ItemCondition, ItemRef};
+use crate::sim::effects::{Target, Value, props};
+use crate::sim::info::team_of;
+use crate::sim::interaction::ItemInteract;
+use crate::sim::{ItemCondition, ItemRef, SubIndex};
 
 /// Per-body state the filters read and grow during the step.
 #[derive(Debug, Clone)]
@@ -39,6 +45,8 @@ enum Watched {
         structures: i32,
         ignored: Vec<BodyHandle>,
         user: Option<Entity>,
+        /// The submarine the launcher is in.
+        launcher_sub: Option<usize>,
         launch: Option<([f32; 2], Option<usize>)>,
         space: Option<usize>,
         active_category: bool,
@@ -52,6 +60,8 @@ enum Watched {
         structures: Vec<Entity>,
         items: Vec<Entity>,
         aim_source: Option<Vec2>,
+        /// A fighting bot's enemy: it hits no team mate on the way.
+        enemy: Option<Entity>,
     },
     Thrown {
         ignored: Vec<BodyHandle>,
@@ -114,6 +124,10 @@ impl<'w> WeaponContacts<'w> {
                         structures: p.structures_hit,
                         ignored: p.ignored.clone(),
                         user: p.user,
+                        launcher_sub: p
+                            .launcher
+                            .and_then(|l| world.get::<SubIndex>(l))
+                            .map(|s| s.0),
                         launch: p.launch,
                         space: w.body.and_then(|b| b.space),
                         active_category: p.collisions,
@@ -138,6 +152,7 @@ impl<'w> WeaponContacts<'w> {
                             .and_then(|u| world.get::<Ragdoll>(u))
                             .and_then(|rd| super::hold::aim_source_in(rd, scene.solver()))
                             .map(|a| a.1),
+                        enemy: m.user.and_then(|u| combat_enemy(world, u)),
                     }
                 } else if let Some(t) = w.throwable.as_ref().filter(|t| t.in_flight) {
                     Watched::Thrown {
@@ -177,7 +192,8 @@ impl<'w> WeaponContacts<'w> {
     /// What the filters decided.
     pub(crate) fn finish(self) -> Results {
         let mut hits = Vec::new();
-        for (handle, (e, w)) in self.watched {
+        let mut swings = Vec::new();
+        for (e, w) in self.watched.into_values() {
             if let Watched::Projectile {
                 hits: h,
                 characters,
@@ -185,7 +201,7 @@ impl<'w> WeaponContacts<'w> {
                 ..
             } = w
             {
-                hits.push((e, handle, h, characters, structures));
+                hits.push((e, h, characters, structures));
             } else if let Watched::Melee {
                 characters,
                 structures,
@@ -193,8 +209,12 @@ impl<'w> WeaponContacts<'w> {
                 ..
             } = w
             {
-                hits.push((e, handle, Vec::new(), 0, 0));
-                let _ = (characters, structures, items);
+                swings.push(SwingHits {
+                    weapon: e,
+                    characters,
+                    structures,
+                    items,
+                });
             }
         }
         Results {
@@ -205,6 +225,7 @@ impl<'w> WeaponContacts<'w> {
             pushes: self.pushes,
             clear_user: self.clear_user,
             projectile_hits: hits,
+            swings,
         }
     }
 
@@ -239,6 +260,7 @@ impl<'w> WeaponContacts<'w> {
                 structures,
                 ignored,
                 user,
+                launcher_sub,
                 launch,
                 space,
                 active_category,
@@ -285,11 +307,15 @@ impl<'w> WeaponContacts<'w> {
         if of.is_sensor() || hits.contains(&other_body) {
             return false;
         }
-        // 7. A submarine's outer body (§8.2).
-        if let Contacted::Submarine(sub) = target {
-            if !*active_category {
-                return true;
-            }
+        // 7. A submarine's outer body (§8.2). A device mounted outside on
+        // another submarine than the launcher's is hit itself, whatever it
+        // is; anything else stands for the wall behind it.
+        let outer = self.sub_bodies.get(&other_body).copied();
+        if outer.is_some() && !*active_category {
+            return true;
+        }
+        let foreign_device = matches!(target, Contacted::Item(_)) && outer != *launcher_sub;
+        if let Some(sub) = outer.filter(|_| !foreign_device) {
             let offset_of = |space: Option<usize>| {
                 space
                     .and_then(|s| self.offsets.get(s).copied())
@@ -345,14 +371,19 @@ impl<'w> WeaponContacts<'w> {
                 .and_then(|r| r.limbs.get(limb))
                 .is_none_or(|l| l.severed);
             if severed {
-                let point = solver.body(other_body).map_or(position, |_| position);
                 self.pushes
-                    .push((other_body, super::scale(velocity, mass * 0.1), point));
+                    .push((other_body, super::scale(velocity, mass * 0.1), position));
+                return false;
+            }
+            if spared(world, e, def, *user, ch) {
                 return false;
             }
         }
-        // 9. Items.
-        if let Contacted::Item(item) = target {
+        // 9. Items (what a submarine's outer body stood for was settled in
+        // step 7).
+        if let Contacted::Item(item) = target
+            && outer.is_none()
+        {
             let same = world
                 .get::<ItemRef>(item)
                 .is_some_and(|r| r.prefab == *prefab);
@@ -384,13 +415,9 @@ impl<'w> WeaponContacts<'w> {
         if matches!(target, Contacted::Limb(..) | Contacted::Collider(_)) {
             *characters += 1;
         }
-        if matches!(target, Contacted::Structure(_)) {
+        if is_structure(world, target) {
             *structures += 1;
         }
-        let local_normal = solver
-            .contact(contact)
-            .map_or(Vec2::ZERO, |c| c.manifold().local_normal);
-        let _ = local_normal;
         self.impacts.push((
             e,
             Impact {
@@ -407,7 +434,8 @@ impl<'w> WeaponContacts<'w> {
         let reached = (def.max_characters_to_hit > 0 && *characters >= def.max_characters_to_hit)
             || (def.max_structures_to_hit > 0 && *structures >= def.max_structures_to_hit)
             || hits.len() as i32 >= def.max_targets_to_hit;
-        if reached {
+        // Nothing pierces a level wall.
+        if reached || matches!(target, Contacted::Level(_)) {
             *active_category = false;
             self.disable.push(e);
             true
@@ -453,6 +481,7 @@ impl<'w> WeaponContacts<'w> {
                 structures,
                 items,
                 aim_source,
+                enemy,
             },
         )) = self.watched.get_mut(&body)
         else {
@@ -502,7 +531,10 @@ impl<'w> WeaponContacts<'w> {
                     .get::<Ragdoll>(ch)
                     .and_then(|r| r.limbs.get(limb))
                     .is_none_or(|l| l.severed);
-                if severed {
+                if severed || ignores_melee(world, ch) {
+                    return false;
+                }
+                if enemy.is_some_and(|x| x != ch && team_mate(world, u, ch)) {
                     return false;
                 }
                 if !*allow_multiple && !characters.is_empty() {
@@ -551,12 +583,84 @@ pub(crate) struct Results {
     reset: Vec<Entity>,
     pushes: Vec<(BodyHandle, Vec2, Vec2)>,
     clear_user: Vec<Entity>,
-    projectile_hits: Vec<(Entity, BodyHandle, Vec<BodyHandle>, i32, i32)>,
+    /// Per projectile: bodies, characters and structures hit.
+    projectile_hits: Vec<(Entity, Vec<BodyHandle>, i32, i32)>,
+    swings: Vec<SwingHits>,
+}
+
+/// What a swinging weapon has hit so far.
+struct SwingHits {
+    weapon: Entity,
+    characters: Vec<Entity>,
+    structures: Vec<Entity>,
+    items: Vec<Entity>,
+}
+
+/// The enemy of a bot that is fighting (its current objective).
+fn combat_enemy(world: &World, bot: Entity) -> Option<Entity> {
+    let c = world.get_resource::<HumanAis>()?.0.get(&bot)?;
+    if world.get::<Character>(bot)?.input.is_some() {
+        return None;
+    }
+    match &c.manager.current_objective()?.kind {
+        Kind::Combat(k) => Some(k.enemy),
+        _ => None,
+    }
+}
+
+fn team_mate(world: &World, a: Entity, b: Entity) -> bool {
+    team_of(world, a) == team_of(world, b) && friendly(world, a, b)
+}
+
+/// The character's `IgnoreMeleeWeapons` is on.
+fn ignores_melee(world: &World, ch: Entity) -> bool {
+    matches!(
+        props::read(world, Target::Character(ch), "ignoremeleeweapons"),
+        Some(Value::Bool(true))
+    )
+}
+
+/// A wall or a door (`MaxStructuresToHit`, §8.3).
+pub(super) fn is_structure(world: &World, t: Contacted) -> bool {
+    match t {
+        Contacted::Structure(_) => true,
+        Contacted::Item(i) => world.get::<crate::sim::doors::DoorState>(i).is_some(),
+        _ => false,
+    }
+}
+
+/// Characters a projectile passes (§8.1 step 8): its own passenger, and
+/// friends of its user without friendly fire.
+pub(super) fn spared(
+    world: &World,
+    projectile: Entity,
+    def: &ProjectileDef,
+    user: Option<Entity>,
+    ch: Entity,
+) -> bool {
+    let passenger = world.get::<ItemInteract>(projectile).is_some_and(|ii| {
+        ii.components.iter().enumerate().any(|(k, c)| {
+            c.controller
+                .as_ref()
+                .is_some_and(|d| d.force_user_to_stay_attached)
+                && ii.controller(k).is_some_and(|u| u.user == Some(ch))
+        })
+    });
+    passenger || (!def.friendly_fire && user.is_some_and(|u| friendly(world, ch, u)))
 }
 
 /// Writes the step's results back.
 pub(crate) fn apply(world: &mut World, r: Results) {
-    for (e, _, hits, ch, st) in r.projectile_hits {
+    for h in r.swings {
+        if let Some(mut w) = world.get_mut::<Weapon>(h.weapon)
+            && let Some(m) = w.melee.as_mut()
+        {
+            m.hit_characters = h.characters;
+            m.hit_structures = h.structures;
+            m.hit_items = h.items;
+        }
+    }
+    for (e, hits, ch, st) in r.projectile_hits {
         if let Some(mut w) = world.get_mut::<Weapon>(e)
             && let Some(p) = w.projectile.as_mut()
         {

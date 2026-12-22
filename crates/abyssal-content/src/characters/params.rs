@@ -28,6 +28,10 @@ pub struct CharacterParams {
     pub can_climb: bool,
     /// `forceslowclimbing`: always climbs with walk parameters.
     pub force_slow_climbing: bool,
+    /// `showhealthbar`: a damaged one gets a health bar.
+    pub show_health_bar: bool,
+    /// `usebosshealthbar`: a big bar on the screen of who fights it.
+    pub boss_health_bar: bool,
     /// `needsair`.
     pub needs_air: bool,
     /// `needswater`.
@@ -62,9 +66,25 @@ pub struct CharacterParams {
     pub visibility: f32,
     /// `sonardisruption`.
     pub sonar_disruption: f32,
+    /// `hideinsonar`: no sonar shows it while it is conscious.
+    pub hide_in_sonar: bool,
+    /// `distantsonarrange`, px: sonars notice it from this far.
+    pub distant_sonar_range: f32,
+    /// `aiturretpriority`, `aislowturretpriority` (1): how much turrets that
+    /// aim by themselves or with a bot prefer it (0 = never).
+    pub turret_priority: [f32; 2],
     /// `blooddecal`: the hull decal of bleeding hits and severing
     /// (`decals.md` §7; empty = none).
     pub blood_decal: String,
+    /// `musictype` (monster), lower case: the music while it is near
+    /// (`world-audio.md` §14.1 rule 5).
+    pub music_type: String,
+    /// `musiccommonness` (1): its weight among several.
+    pub music_commonness: f32,
+    /// `musicrangemultiplier` (1).
+    pub music_range: f32,
+    /// `hideinthermalgoggles`.
+    pub hide_in_thermal: bool,
 }
 
 /// Default sonar range, the default outdoor simple-physics distance.
@@ -85,6 +105,8 @@ impl CharacterParams {
             can_interact: r.bool("caninteract", false),
             can_climb: r.bool("canclimb", true),
             force_slow_climbing: r.bool("forceslowclimbing", false),
+            show_health_bar: r.bool("showhealthbar", true),
+            boss_health_bar: r.bool("usebosshealthbar", false),
             needs_air: r.bool("needsair", false),
             needs_water: r.bool("needswater", false),
             is_machine: r.bool("ismachine", false),
@@ -102,8 +124,18 @@ impl CharacterParams {
             dead_buoyancy_multiplier: r.f32("deadbuoyancymultiplier", 1.0),
             noise: r.f32("noise", 100.0),
             visibility: r.f32("visibility", 100.0),
+            turret_priority: [
+                r.f32("aiturretpriority", 1.0),
+                r.f32("aislowturretpriority", 1.0),
+            ],
             sonar_disruption: r.f32("sonardisruption", 0.0),
+            hide_in_sonar: r.bool("hideinsonar", false),
+            distant_sonar_range: r.f32("distantsonarrange", 0.0),
             blood_decal: r.string("blooddecal", "blood").trim().to_owned(),
+            music_type: r.string("musictype", "monster").trim().to_lowercase(),
+            music_commonness: r.f32("musiccommonness", 1.0),
+            music_range: r.f32("musicrangemultiplier", 1.0),
+            hide_in_thermal: r.bool("hideinthermalgoggles", false),
         }
     }
 }

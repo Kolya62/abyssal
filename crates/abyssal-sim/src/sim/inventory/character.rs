@@ -450,6 +450,13 @@ impl Inventories {
         true
     }
 
+    /// The item in the first slot of exactly this type.
+    pub fn item_in_slot(&self, character: EntityId, wanted: u32) -> Option<EntityId> {
+        let inv = self.character_inventory(character)?;
+        let k = self.slot_types(inv).iter().position(|&t| t == wanted)?;
+        self.inv(inv).slots[k].first().copied()
+    }
+
     /// Held items (§6.9): the first `RightHand` slot's item, then the first
     /// `LeftHand` slot's item if different.
     pub fn held_items(&self, character: EntityId) -> Vec<EntityId> {
@@ -513,6 +520,20 @@ impl Inventories {
             out.push((item, first));
         }
         out
+    }
+
+    /// Type flags of every slot of a character that holds the item.
+    pub fn slots_holding(&self, character: EntityId, item: EntityId) -> u32 {
+        let Some(inv) = self.character_inventory(character) else {
+            return 0;
+        };
+        let types = self.slot_types(inv);
+        self.inv(inv)
+            .slots
+            .iter()
+            .zip(types)
+            .filter(|(s, _)| s.contains(&item))
+            .fold(0, |all, (_, t)| all | t)
     }
 
     /// Is `item` worn by the character whose inventory holds it: the §6.9

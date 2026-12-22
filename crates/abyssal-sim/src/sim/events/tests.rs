@@ -143,7 +143,7 @@ fn data_checks_and_writes() {
         <CheckDataAction identifier="b" condition="eq true"><Failure><SetDataAction identifier="bad" value="2"/></Failure></CheckDataAction>
         <CheckDataAction identifier="s" condition="EASY"><Failure><SetDataAction identifier="bad" value="3"/></Failure></CheckDataAction>
         <CheckDataAction identifier="missing" condition="lt 1"><Failure><SetDataAction identifier="bad" value="4"/></Failure></CheckDataAction>
-        <CheckDataAction identifier="missing" condition="eq false"><Success><SetDataAction identifier="bad" value="5"/></Success></CheckDataAction>
+        <CheckDataAction identifier="missing" condition="eq false"><Failure><SetDataAction identifier="bad" value="5"/></Failure></CheckDataAction>
         </ScriptedEvent>"#);
     s.set_event_campaign(true);
     s.start_event("e").unwrap();
@@ -321,8 +321,8 @@ fn conversation_closed_elsewhere_reopens() {
 fn rng_and_unsupported_actions() {
     let mut s = sim(r#"<ScriptedEvent identifier="e">
         <RNGAction chance="0.999999"><Success><SetDataAction identifier="r" value="1"/></Success></RNGAction>
-        <MissionAction/>
-        <CheckReputationAction><Failure><SetDataAction identifier="u" value="1"/></Failure></CheckReputationAction>
+        <AddScoreAction/>
+        <CheckLocationAction><Failure><SetDataAction identifier="u" value="1"/></Failure></CheckLocationAction>
         <TutorialCompleteAction/></ScriptedEvent>"#);
     s.set_event_campaign(true);
     s.start_event("e").unwrap();
@@ -358,4 +358,161 @@ fn unknown_event_is_an_error() {
         s.start_event("nope"),
         Err(EventError::NotFound("nope".to_owned()))
     );
+}
+
+/// The campaign requests of the simulation so far.
+fn requests(s: &mut Simulation) -> Vec<CampaignRequest> {
+    s.take_campaign_events()
+        .into_iter()
+        .filter_map(|e| match e {
+            crate::sim::campaign::CampaignEvent::Request(r) => Some(r),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn campaign_actions_leave_as_requests() {
+    let xml = r#"<ScriptedEvent identifier="e">
+        <ReputationAction targettype="faction" identifier="guild" increase="-2"/>
+        <MoneyAction amount="-50" targettag="x"/>
+        <UnlockPathAction/>
+        <MissionAction missiontag="cargo" expireafter="3"/>
+        <WaitAction time="100"/></ScriptedEvent>"#;
+    let mut s = sim(xml);
+    s.set_event_campaign(true);
+    s.start_event("e").unwrap();
+    let mut got = Vec::new();
+    // An action asks when it is updated; the next one is updated two frames
+    // later, after the campaign has answered.
+    let mut frames = Vec::new();
+    for i in 0..12 {
+        s.tick();
+        let new = requests(&mut s);
+        frames.extend(new.iter().map(|_| i));
+        got.extend(new);
+    }
+    assert_eq!(frames, [0, 2, 4, 6]);
+    assert_eq!(
+        got[0],
+        CampaignRequest::Reputation {
+            target: abyssal_content::events::actions::ReputationTarget::Faction,
+            faction: "guild".into(),
+            increase: -2.0,
+            range: [f32::MIN, f32::MAX],
+            event: "e".into(),
+        }
+    );
+    assert_eq!(got[1], CampaignRequest::Money { amount: -50 });
+    assert_eq!(got[2], CampaignRequest::UnlockPath);
+    let CampaignRequest::Mission(m) = &got[3] else {
+        panic!("{:?}", got[3]);
+    };
+    assert_eq!((m.def.tag.as_str(), m.def.expire_after), ("cargo", 3));
+    // Outside a campaign the actions only finish.
+    let mut s = sim(xml);
+    s.start_event("e").unwrap();
+    for _ in 0..12 {
+        s.tick();
+    }
+    assert!(requests(&mut s).is_empty());
+    assert_eq!(index(&s, "e"), 4);
+}
+
+#[test]
+fn mission_generators_follow_the_event_and_the_top_level_action() {
+    use abyssal_core::random::{MtRandom, string_to_int};
+    let mut s = sim(r#"<ScriptedEvent identifier="Evt">
+        <Label name="top"/>
+        <CheckDataAction identifier="x" condition="eq 0">
+          <Success><MissionAction missiontag="a"/><MissionAction missiontag="b"/></Success></CheckDataAction>
+        <MissionAction missiontag="c"/>
+        <GoTo name="top" maxtimes="1"/>
+        <WaitAction time="100"/></ScriptedEvent>"#);
+    s.set_event_campaign(true);
+    s.world_mut().resource_mut::<EventManager>().round_seed = -77;
+    s.start_event("Evt").unwrap();
+    let expected = |built: i32| {
+        let seed = (-77i32)
+            .wrapping_add(string_to_int("Evt"))
+            .wrapping_add(built);
+        MtRandom::new(seed).unwrap().next_int()
+    };
+    let mut firsts = Vec::new();
+    for _ in 0..40 {
+        s.tick();
+        for r in requests(&mut s) {
+            let CampaignRequest::Mission(mut m) = r else {
+                panic!("{r:?}");
+            };
+            firsts.push((m.def.tag.clone(), m.generator.next_int()));
+            s.return_mission_generator(m.action, m.generator);
+        }
+    }
+    // Nested actions share the seed of the action that holds them.
+    assert_eq!(firsts[0], ("a".to_owned(), expected(1)));
+    assert_eq!(firsts[1], ("b".to_owned(), expected(1)));
+    assert_eq!(firsts[2], ("c".to_owned(), expected(2)));
+    // The jump runs them again: their generators go on.
+    let mut g = MtRandom::new((-77i32).wrapping_add(string_to_int("Evt")).wrapping_add(1)).unwrap();
+    g.next_int();
+    assert_eq!(firsts.len(), 6);
+    assert_eq!(firsts[3], ("a".to_owned(), g.next_int()));
+}
+
+#[test]
+fn reputation_checks_read_the_factions() {
+    let xml = |attrs: &str| {
+        format!(
+            r#"<ScriptedEvent identifier="e"><CheckReputationAction {attrs}>
+              <Success><SetDataAction identifier="r" value="yes"/></Success>
+              <Failure><SetDataAction identifier="r" value="no"/></Failure>
+            </CheckReputationAction></ScriptedEvent>"#
+        )
+    };
+    let run = |attrs: &str| {
+        let mut s = sim(&xml(attrs));
+        s.set_event_campaign(true);
+        let faction = |id: &str, value| crate::sim::npcs::FactionReputation {
+            identifier: id.into(),
+            value,
+            min: -100.0,
+            max: 100.0,
+        };
+        s.set_npc_rules(true, true, Some("guild".into()), Vec::new());
+        s.set_faction_reputations(vec![faction("guild", 20.0), faction("raiders", -30.0)]);
+        s.start_event("e").unwrap();
+        for _ in 0..5 {
+            s.tick();
+        }
+        s.event_metadata("r") == Some(MetaValue::Str("yes".into()))
+    };
+    assert!(run(
+        r#"targettype="faction" identifier="GUILD" condition="gte 20""#
+    ));
+    assert!(!run(
+        r#"targettype="faction" identifier="raiders" condition="gte 0""#
+    ));
+    assert!(run(r#"targettype="location" condition="gt 10""#));
+    // An unknown faction counts as 0, a bool condition compares with false.
+    assert!(run(
+        r#"targettype="faction" identifier="nobody" condition="eq 0""#
+    ));
+    assert!(run(
+        r#"targettype="faction" identifier="guild" condition="eq false""#
+    ));
+}
+
+#[test]
+fn a_missing_bool_counts_as_false() {
+    let mut s = sim(
+        r#"<ScriptedEvent identifier="e"><CheckDataAction identifier="none" condition="neq true">
+          <Success><SetDataAction identifier="r" value="1"/></Success></CheckDataAction></ScriptedEvent>"#,
+    );
+    s.set_event_campaign(true);
+    s.start_event("e").unwrap();
+    for _ in 0..4 {
+        s.tick();
+    }
+    assert_eq!(s.event_metadata("r"), Some(MetaValue::Float(1.0)));
 }

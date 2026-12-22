@@ -9,16 +9,20 @@
 use std::collections::HashSet;
 
 use abyssal_content::prefabs::interaction::{ComponentRole, InputKey};
+use abyssal_content::talents::program::Trigger;
 use bevy_ecs::prelude::{Entity, World};
 
 use super::data::ItemInteract;
 use super::reach::{self, Spaces, Who};
-use super::{InteractionEvent, Interactor, KeyState, controller, emit, focus, ladders, picking};
+use super::{
+    InteractionEvent, Interactor, KeyState, Notice, Tone, controller, emit, focus, ladders, picking,
+};
 use crate::sim::characters::{Character, Ragdoll, anim, drag};
 use crate::sim::doors::DoorState;
 use crate::sim::inventory::{Inventories, Owner};
 use crate::sim::power::PowerNet;
 use crate::sim::signals::{self, Signal};
+use crate::sim::talents::AbilityObject;
 use crate::sim::{GameId, Physics};
 
 /// A forced key of `TryInteract` (network correction and AI pretend that
@@ -52,7 +56,7 @@ pub(crate) fn sample_input(world: &mut World, e: Entity) {
     }
 }
 
-fn attached_to_controller(world: &World, e: Entity) -> bool {
+pub(crate) fn attached_to_controller(world: &World, e: Entity) -> bool {
     let Some(sel) = world.get::<Interactor>(e).and_then(|s| s.selected) else {
         return false;
     };
@@ -128,7 +132,15 @@ pub(crate) fn interaction_update(world: &mut World, e: Entity) {
             drag::select(world, e, fc);
             return;
         }
-        // 5.3 Pets and 5.5 custom interactions are AI/event hooks.
+        // 5.3 Playing with a pet (`pets.md` §5); 5.5 custom interactions
+        // are event hooks.
+        if i.use_key.hit && who.can_interact && crate::sim::talents::is_pet(world, fc) {
+            let able = world.get::<Character>(fc).is_some_and(|c| !c.incapacitated);
+            if able {
+                crate::sim::pets::play(world, fc, e);
+                return;
+            }
+        }
         if i.health.hit && drag::can_be_healed_by(world, fc, e) {
             // 5.4 Treat (§2.1 step 4; the health window is the client's).
             if st.selected_character == Some(fc) {
@@ -215,7 +227,11 @@ pub fn try_interact(world: &mut World, e: Entity, item: Entity, force: Force) ->
     let Some(who) = reach::who(world, e, &spaces) else {
         return false;
     };
-    // 1. Campaign interaction types: hook. 2.
+    // 1. The campaign interaction takes the key press (the event reads it).
+    if crate::sim::events::item_examinable(world, item) {
+        return false;
+    }
+    // 2.
     if !reach::interactable(world, &who, item) {
         return false;
     }
@@ -224,6 +240,8 @@ pub fn try_interact(world: &mut World, e: Entity, item: Entity, force: Force) ->
     };
     let mut interacted = false;
     let mut selected = false;
+    let mut unskilled = false;
+    let mut required_skill = None;
     for k in 0..count {
         let Some(c) = world
             .get::<ItemInteract>(item)
@@ -249,19 +267,32 @@ pub fn try_interact(world: &mut World, e: Entity, item: Entity, force: Force) ->
         if !pick_hit && !select_hit {
             continue;
         }
-        // 3.3 Skills: characters have no skills yet (message hook).
-        // 3.4
-        let (has, msg) = reach::has_required_items(world, e, item, k);
+        // 3.3 Skills never stop anybody; step 8 tells what is missing.
+        let missing_skill = c.skills.iter().find_map(|s| {
+            let need = s.level * skill_multiplier(world, item, k, c.role);
+            let has = crate::sim::info::skills::skill_level(world, e, &s.identifier);
+            (has < need).then(|| (s.identifier.clone(), need as i32))
+        });
+        unskilled |= missing_skill.is_some();
+        // 3.4 Only the component the character means to use complains.
+        let meant = pick_hit && c.can_be_picked || select_hit && c.can_be_selected;
+        let complain = |world: &mut World, notice: Notice| {
+            if meant {
+                let refused = InteractionEvent::Refused {
+                    character: e,
+                    item,
+                    notice,
+                };
+                emit(world, refused);
+            }
+        };
+        if reach::drags_somebody_too_big(world, e, item, k) {
+            complain(world, Notice::plain("ItemMsgPutCharacterFail"));
+        }
+        let (has, notice) = reach::has_required_items(world, e, item, k);
         if !has {
-            if let Some(msg) = msg {
-                emit(
-                    world,
-                    InteractionEvent::MissingItems {
-                        character: e,
-                        item,
-                        msg,
-                    },
-                );
+            if let Some(n) = notice {
+                complain(world, n);
             }
             continue;
         }
@@ -271,6 +302,7 @@ pub fn try_interact(world: &mut World, e: Entity, item: Entity, force: Force) ->
             || (c.can_be_selected && select_hit && select(world, e, item, k));
         if ok {
             interacted = true;
+            required_skill = missing_skill.or(required_skill);
             emit(
                 world,
                 InteractionEvent::Picked {
@@ -327,7 +359,18 @@ pub fn try_interact(world: &mut World, e: Entity, item: Entity, force: Force) ->
             set_selected(world, e, Some(item));
         }
     }
-    // 8. Skill message: hook. 9. A contained item leaves its container.
+    // 8. What the character does not know well enough.
+    if let Some((skill, level)) = required_skill.filter(|_| unskilled) {
+        emit(
+            world,
+            InteractionEvent::InsufficientSkills {
+                character: e,
+                skill,
+                level,
+            },
+        );
+    }
+    // 9. A contained item leaves its container.
     if let Some(id) = world.get::<GameId>(item).map(|g| g.0) {
         let in_item = world.get_resource::<Inventories>().is_some_and(|s| {
             s.parent(id)
@@ -343,6 +386,22 @@ pub fn try_interact(world: &mut World, e: Entity, item: Entity, force: Force) ->
         }
     }
     true
+}
+
+/// What the skill levels of a component are multiplied by
+/// (`repair.md` §6, `fabricators.md` §3.8).
+fn skill_multiplier(world: &World, item: Entity, k: usize, role: ComponentRole) -> f32 {
+    use crate::sim::fabricators::FabricatorState;
+    if role == ComponentRole::Repairable {
+        let units = world.get::<crate::sim::repair::ItemRepair>(item);
+        return units
+            .and_then(|r| r.units.iter().find(|u| u.def.component == k))
+            .map_or(1.0, |u| u.def.skill_requirement_multiplier);
+    }
+    world
+        .get::<FabricatorState>(item)
+        .filter(|f| f.component == k)
+        .map_or(1.0, |f| f.skill_multiplier)
 }
 
 fn in_own_inventory(world: &World, e: Entity, item: Entity) -> bool {
@@ -479,7 +538,12 @@ fn container_select(world: &mut World, e: Entity, item: Entity, k: usize, index:
     if nothing_selected && auto_interact(world, e, item, index) {
         return false;
     }
-    // Talent hook "open item container".
+    crate::sim::talents::raise(
+        world,
+        e,
+        Trigger::OnOpenItemContainer,
+        &mut AbilityObject::item(item),
+    );
     if in_own_inventory(world, e, item) {
         return false;
     }
@@ -559,7 +623,8 @@ fn door_access(world: &World, e: Entity, item: Entity, k: usize) -> bool {
     else {
         return false;
     };
-    if !reach::generic_required_items(world, e, item, c).0 {
+    // A tool in the hand is no permission.
+    if !reach::has_access(world, e, item, c) {
         return false;
     }
     if c.integrated_buttons {
@@ -567,9 +632,12 @@ fn door_access(world: &World, e: Entity, item: Entity, k: usize) -> bool {
     }
     let controllers = connected_controllers(world, item);
     controllers.is_empty()
-        || controllers
-            .iter()
-            .any(|&(ce, ck)| reach::has_required_items(world, e, ce, ck).0)
+        || controllers.iter().any(|&(ce, ck)| {
+            let part = world
+                .get::<ItemInteract>(ce)
+                .and_then(|i| i.components.get(ck));
+            part.is_some_and(|part| reach::has_access(world, e, ce, part))
+        })
 }
 
 /// `ToggleState` (`doors.md` §5.3): returns false on failure.
@@ -587,7 +655,8 @@ pub(crate) fn door_toggle(
         return false;
     };
     if d.cooldown_timer > 0.0 && user != d.last_user {
-        emit(world, InteractionEvent::DoorFailed { item });
+        let character = user;
+        emit(world, InteractionEvent::DoorFailed { item, character });
         return false;
     }
     if toggle_when_clicked {
@@ -596,7 +665,8 @@ pub(crate) fn door_toggle(
     // Welded or jammed (`doors.md` §6.3).
     if d.is_stuck || d.jammed {
         d.cooldown_timer = 1.0;
-        emit(world, InteractionEvent::DoorFailed { item });
+        let character = user;
+        emit(world, InteractionEvent::DoorFailed { item, character });
         return false;
     }
     d.last_user = user;
@@ -632,6 +702,17 @@ fn door_select(world: &mut World, e: Entity, item: Entity, k: usize) -> bool {
     if door_access(world, e, item, k) {
         picking::cancel(world, e);
         door_toggle(world, item, Some(e), false);
+    } else {
+        // Holding a crowbar is no permission to use the buttons.
+        let refused = InteractionEvent::Refused {
+            character: e,
+            item,
+            notice: Notice {
+                text: "AccessDenied".to_owned(),
+                tone: Tone::Styled,
+            },
+        };
+        emit(world, refused);
     }
     false
 }
@@ -674,6 +755,10 @@ pub(crate) fn set_selected(world: &mut World, e: Entity, item: Option<Entity>) {
                 previous,
             },
         );
+        if let Some(item) = item {
+            let mut about = AbilityObject::item(item);
+            crate::sim::talents::raise(world, e, Trigger::OnItemSelected, &mut about);
+        }
     }
 }
 

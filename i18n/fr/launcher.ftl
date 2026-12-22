@@ -139,8 +139,6 @@ content-summary = { $packages } paquets, { $refused } refusés
 # review
 status-checking = Vérification…
 # review
-about-title = À propos d'Abyssal
-# review
 gfx-resolution-auto = Automatique (écran : { $size })
 # review
 lang-auto = Langue du système ({ $name })

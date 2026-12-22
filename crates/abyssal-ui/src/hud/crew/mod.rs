@@ -159,6 +159,9 @@ pub struct CrewModel {
     pub list_shown: bool,
     /// The HUD is shown at all.
     pub hud_shown: bool,
+    /// The campaign map covers the HUD: only the chat, the reports and the
+    /// objectives stay, above it (`campaign-ui/01-campaign-map.md` §2.3).
+    pub map_open: bool,
     /// Can report (§8.2).
     pub can_report: bool,
     /// Report glows, report-button order.
@@ -568,8 +571,16 @@ impl CrewHud {
         self.mouse = input.mouse;
         self.command.closed_this_update = false;
         let mut mouse_on = false;
-        let k = input.keys;
+        // Behind the map no key and no button of the hidden parts counts.
+        let k = if model.map_open {
+            Default::default()
+        } else {
+            input.keys
+        };
         let typing = self.chat.typing(ui);
+        if model.map_open {
+            self.command.close();
+        }
         if !model.hud_shown {
             self.command.close();
             return out;
@@ -596,7 +607,7 @@ impl CrewHud {
         // Top-left buttons (§3).
         let buttons = layout::top_buttons(&self.layout, self.toggle_sprite_size(ui));
         for (i, b) in buttons.iter().enumerate() {
-            if b.contains(input.mouse) {
+            if b.contains(input.mouse) && !model.map_open {
                 mouse_on = true;
                 if input.primary_clicked {
                     out.actions.push(CrewAction::Sound(UiSound::Select));
@@ -667,7 +678,7 @@ impl CrewHud {
         );
         let ll = self.list_layout();
         let rl = self.row_layout();
-        if self.command.open {
+        if self.command.open || model.map_open {
             self.list.clear_hover();
         } else {
             self.list.update(
@@ -738,7 +749,7 @@ impl CrewHud {
             mouse,
             &model.texts.objective_tooltip,
         );
-        if model.list_shown {
+        if model.list_shown && !model.map_open {
             let ll = self.list_layout();
             let rl = self.row_layout();
             self.list.draw(
@@ -753,7 +764,10 @@ impl CrewHud {
                 mouse,
             );
         }
-        let buttons = layout::top_buttons(&self.layout, self.toggle_sprite_size(ui));
+        let mut buttons = layout::top_buttons(&self.layout, self.toggle_sprite_size(ui)).to_vec();
+        if model.map_open {
+            buttons.clear();
+        }
         let styles = ["CrewListToggleButton", "CommandButton", "TabMenuButton"];
         let selected = [self.list.open, self.command.open, self.tab_menu_open];
         for (i, b) in buttons.iter().enumerate() {
@@ -790,6 +804,7 @@ impl CrewHud {
             );
         }
         if model.can_report {
+            let red = paint::named(ui, "gui.Red", Color::rgba(255, 0, 0, 255));
             let slide = self.chat.slide(&cl);
             for (i, (_, icon, color)) in self.reports.iter().enumerate() {
                 let mut r = cl.report_button(i);
@@ -809,7 +824,7 @@ impl CrewHud {
                         "OuterGlowCircular",
                         State::None,
                         gr,
-                        Some(Color::rgba(255, 0, 0, 255).mul_alpha(0.8)),
+                        Some(red.mul_alpha(0.8)),
                     );
                 }
                 let hover = r.contains(mouse);

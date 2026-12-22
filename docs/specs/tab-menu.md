@@ -197,7 +197,7 @@ Two **notification dots** are children of that button (created with the button g
   multiplayer log lines are cleared.
 - **Character switch** (CO §5.3): if the menu is open on the Talents tab, that tab is
   rebuilt (now showing the new C). Other tabs are not touched (quirk §4.7).
-- **Experience change** of C (phase 5): the Character tab's talent info is refreshed (§8.4).
+- **Experience change** of C: the Character tab's talent info is refreshed (§8.4).
 - **Player-character refresh** (multiplayer permadeath takeover): as for a switch.
 
 ---
@@ -525,6 +525,47 @@ trunc(0.03 × button height) on both axes, white in every state. Expand icon: (1
    `SubHeadingFont`, `CenterLeft`, absolute size (group width, measured height), min
    height = text height, not focusable. (No tool tip here, unlike CS.)
 
+### 5.1a Full-screen submarine preview
+
+Opened by the preview button here (and by the one of the campaign setup, CS §4.6). Source:
+`C/Map/SubmarinePreview.cs`, `C/Camera.cs`. One at a time; it belongs to the canvas, above
+everything that opened it.
+
+**Layout** (G = GUI scale; the picture lies behind the bar and the specs):
+
+| Element | Layout |
+|---|---|
+| Blocker | whole screen, style `GUIBackgroundBlocker`; under it an unstyled button over the whole screen: a click outside the frame closes |
+| Frame | 0.9 × 0.9, centred, default frame style |
+| Picture area P | frame size − 100 G in both directions, centred, black outline 2 px; the picture is 1 px smaller on every side |
+| Top bar | P's top: 1 × 0.07, black × 0.65; in it, centred, a row 0.97 × 5/7: title (0.95, `LargeFont`, the sub's display name) and a button "Close" (`Close`, 0.05) |
+| Specs | list 0.4 wide at offset (0.015, 0.07) of P, black × 0.65, no scroll bar, spacing 5 G, the specs of §5.2 with the description, as high as its content; visible **only while the mouse is on the title** |
+
+Escape, Close and the click outside close it.
+
+**Picture**: filled with (0.051, 0.149, 0.271). While the sub is being read: the text
+`generatingsubmarinepreview` (else `loading`), white, `Font`, in the middle. Then every structure
+and item of the file by depth, back to front, with its own scale, flips, rotation, colour and
+texture offsets, full bright, without lights and water. Left out: what is hidden in game, items
+inside containers; wires show their sections. Turrets show rail and barrel, doors their closed
+leaf, ladders their background. Decorations with conditions show only when all of them are about
+the item's saved condition and hold.
+
+Over it, in the picture's space: every hull **with a room name** as an outline, blue, 2 px; hulls
+that are linked (directly or through others) belong together: with the mouse in one of them all
+have a red outline of 4 px and the room's name (white, `Font`, on black, 30 px larger than the
+text) stands 10 px right of the mouse. Every door is covered with `Green` × 0.5.
+
+**Camera**: at the start centred on the bounds of all sprites (wires not counted) with zoom
+0.7 ÷ m, m = the larger of bounds ÷ screen size; least zoom min(0.1, 0.4 ÷ m), greatest 2. The
+wheel changes the wanted zoom by wheel ÷ 1000 (120 per notch) × zoom while the mouse is on the
+picture and nothing is over it; the zoom follows by dt × 10 and keeps the point under the mouse.
+Holding the left or middle button there drags the picture; the movement keys move it by
+20 ÷ zoom × 60 px/s (Shift × 2, Ctrl × 0.5), approached by dt × 10.
+
+Abyssal: the picture comes from the round's own scene builder, so what the round draws and what
+the preview draws agree.
+
 ### 5.2 Non-campaign (test mode, mission mode)
 
 A specs list: list box 1 × 0.57 of the padded frame, anchor and pivot `BottomLeft`, default
@@ -648,8 +689,8 @@ In parent P (a list content):
   trunc(5 g), focusable.
 - Icon (if any): S × S, fixed size, scaled to fit, colour = icon colour in every state,
   not focusable.
-- Text column: vertical layout group 0.744 × 0 (`CenterLeft`), absolute spacing
-  trunc(5 g):
+- Text column: vertical layout group 0.744 × 0 (itself anchored `CenterLeft`, its children
+  stacked from the top left), absolute spacing trunc(5 g):
   - header (if not empty): `SubHeadingFont`, wrapping, min height = text height;
   - difficulty row (if count > 0): horizontal, height = one `Font` line, spacing 1; count
     images of style `DifficultyIndicator` (square by the smallest side, fitted), colour =
@@ -792,9 +833,8 @@ campaign map spec).
 
 ## 8. Character tab ("Talents")
 
-For C's info (or, from §4.4 step 5, any crew member's info). Talents are phase 5: the
-**stat panel** (§8.2) and the **footer** texts (§8.4) are implementable now; the talent
-tree (§8.3) is a layout boundary.
+For C's info (or, from §4.4 step 5, any crew member's info). This section is the layout;
+what the talent tree does is in `talents/06-ui.md`.
 
 ### 8.1 Frame
 
@@ -1129,7 +1169,7 @@ C = the captain: portrait; name in the captain colour; "Captain"; "Trait: …"; 
 (helm first); the captain's talent tree, every talent locked (0 points, grey icons; the
 `TalentTreeLocked` padlock in the bottom-right corner of **every** row, the 2 primary rows
 and the 3 × 4 specialisation rows alike; all backgrounds (48, 48, 48)); footer "0 / 450", empty bar, "Talent Points: 0", Reset and Apply disabled.
-Until talents exist in Abyssal, D3 decides what the talent area shows.
+Since 2026-12-22 the area works as `talents/06-ui.md` says (D3 is settled).
 
 ---
 
@@ -1372,7 +1412,7 @@ Parity (`crates/abyssal-parity`, with the install):
 
 ## Decisions for the user
 
-**Decided (coordinator on the user's standing instruction to choose, 2026-12-21): the recommended option (a) for D1–D4**: no health line (as the original); no Reputation tab in `play --sub` (fixture tests only); the talents area is built from the game data with every talent locked; a click on the submarine preview does nothing.
+**Decided (coordinator on the user's standing instruction to choose, 2026-12-21): the recommended option (a) for D1–D4**: no health line (as the original); no Reputation tab in `play --sub` (fixture tests only); the talents area is built from the game data with every talent locked; a click on the submarine preview does nothing (**changed 2026-12-22**: §5.1a).
 
 - **D1 Health in the crew tab.** The original shows no health in the tab menu; the user
   asked for it. Options: (a) reproduce the original exactly (health stays in the health
@@ -1383,7 +1423,7 @@ Parity (`crates/abyssal-parity`, with the install):
   Abyssal-only debug view of the factions at their initial reputation. Recommendation:
   (a), with the tab implemented against a campaign-state interface (§12) and tested with
   fixtures.
-- **D3 Talent area before talents exist (phase 5).** Options: (a) build the tree layout
+- **D3 Talent area before talents exist** (settled: talents exist since 2026-12-22). Options were: (a) build the tree layout
   from the install's talent trees with every talent locked (what the original shows for a
   fresh character); (b) leave the talent area empty and show only the stat panel and
   footer. Recommendation: (a) if the talent-tree content loader is cheap, else (b) as a
@@ -1502,8 +1542,8 @@ Deviations and gaps:
   rounding differs from the derivation by one pixel.
 - Not yet: the event-log dot and pulse (no event log), notification dot pulses, rich
   colours in talent tool tips, the §5.2 common text-scale normalisation of the specs list
-  (as in campaign setup), the reset popup and talent clicks (phase 5), the path-unlock
-  notice (§7.7), the multiplayer parts (§9), the full-screen sub preview (D4). The head
+  (as in campaign setup), the multiplayer parts (§9). Since 2026-12-22 the submarine preview opens (§5.1a:
+  `abyssal-ui/src/screens/sub_preview.rs`, `view/sub_preview.rs`). The head
   portrait draws the head sprite only (no hair/beard, like the HUD portrait). Ultrawide:
   the blocker covers the whole screen, the frame the 16:9 part.
 - Screenshots: see the report; parity screenshots against the original are open.
@@ -1557,3 +1597,9 @@ last `<Icon>`); trait names follow CI §5.5 (`PersonalityTrait::display_name`, l
 the GUI's stretch rounding gives stat 148 / talent area y 333 h 443 / footer 783 on the
 tab-button path (spec 147 / 334 / 442 / 784, the original's two-pass layout); tests allow
 1 px.
+
+Campaign rounds (2026-12-22): the client fills the campaign part of the model
+(`crates/abyssal/src/view/tab_campaign.rs`): Mission tab (location without its portrait, the
+round's missions with reward, reputation and description texts), Reputation tab, bank balance.
+The event log stays empty (only traitor events write entries). Not looked at in the game
+window yet.

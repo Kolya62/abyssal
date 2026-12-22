@@ -53,7 +53,84 @@ pub struct Prompt {
     pub visible: bool,
 }
 
+/// What keeps a character in a pose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Holding {
+    /// It climbs a ladder.
+    Ladder {
+        /// The ladder.
+        item: EntityId,
+        /// Its prefab.
+        prefab: usize,
+        /// The character is at the left of its middle.
+        left: bool,
+    },
+    /// It uses machines that place its limbs, the primary item first.
+    Machines(Vec<Seat>),
+}
+
+/// A machine somebody takes a pose in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Seat {
+    /// The machine.
+    pub item: EntityId,
+    /// Its prefab.
+    pub prefab: usize,
+    /// It is drawn in front of its user (`drawuserbehind`).
+    pub user_behind: bool,
+}
+
 impl Simulation {
+    /// The characters that climb or are in place at a machine.
+    pub fn holdings(&self) -> Vec<(EntityId, Holding)> {
+        let world = self.world();
+        let characters = &world.resource::<crate::sim::EntityOrder>().characters;
+        let all = characters.iter().filter_map(|&c| {
+            let id = world.get::<GameId>(c)?.0;
+            Some((id, self.holding(c)?))
+        });
+        all.collect()
+    }
+
+    fn holding(&self, c: Entity) -> Option<Holding> {
+        let world = self.world();
+        let st = world.get::<Interactor>(c)?;
+        let of = |e: Entity| {
+            let ii = world.get::<ItemInteract>(e)?;
+            Some((world.get::<GameId>(e)?.0, ii))
+        };
+        if let Some((item, ii)) = st.secondary.and_then(of).filter(|(_, i)| i.is_ladder()) {
+            let ladder = st.secondary?;
+            let x = crate::sim::effects::target::item_world_position(world, ladder)[0];
+            let me = self.character_brief(world.get::<GameId>(c)?.0)?.position[0];
+            return Some(Holding::Ladder {
+                item,
+                prefab: ii.prefab,
+                left: me < x,
+            });
+        }
+        let mut seats = Vec::new();
+        for (item, ii) in [st.selected, st.secondary]
+            .into_iter()
+            .flatten()
+            .filter_map(of)
+        {
+            for (k, part) in ii.components.iter().enumerate() {
+                let (Some(d), Some(u)) = (&part.controller, ii.controller(k)) else {
+                    continue;
+                };
+                if d.controls_pose() && u.user == Some(c) && u.user_in_position {
+                    seats.push(Seat {
+                        item,
+                        prefab: ii.prefab,
+                        user_behind: d.draw_user_behind,
+                    });
+                }
+            }
+        }
+        (!seats.is_empty()).then_some(Holding::Machines(seats))
+    }
+
     fn char_entity(&self, id: EntityId) -> Option<Entity> {
         let e = self.world().resource::<EntityIndex>().get(id)?;
         self.world().get::<Character>(e).is_some().then_some(e)
@@ -163,6 +240,13 @@ impl Simulation {
         Some((r(&g.rect), g.triggers.iter().map(r).collect()))
     }
 
+    /// An event waits for the player to examine this item
+    /// (`npc-interactions.md` §6.6).
+    pub fn item_examinable(&self, item: EntityId) -> bool {
+        self.item_entity(item)
+            .is_some_and(|i| crate::sim::events::item_examinable(self.world(), i))
+    }
+
     /// The interactables in range of a character (§4.2) with their rects
     /// (world px: left, top, width, height), in item list order: the
     /// candidates of the interaction labels (`character-hud.md` §10.3).
@@ -216,11 +300,33 @@ impl Simulation {
             }
             out.push(Prompt {
                 component: k,
-                msg: comp.msg.clone(),
+                msg: self.prompt_text(c, ii, k),
                 visible,
             });
         }
         out
+    }
+
+    /// The hover text of a component: a machine for people says what would
+    /// happen to them (`interaction.md` §9.2).
+    fn prompt_text(&self, c: Entity, ii: &ItemInteract, k: usize) -> String {
+        let world = self.world();
+        let part = &ii.components[k];
+        if let (Some(d), Some(u)) = (&part.controller, ii.controller(k)) {
+            let inside = u
+                .user
+                .and_then(|x| world.get::<Character>(x))
+                .is_some_and(|x| !x.removed);
+            if d.selecting_kicks_character_out && inside && !d.kick_out_msg.is_empty() {
+                return d.kick_out_msg.clone();
+            }
+            let fits = d.allow_putting_in_other_characters
+                && drag::selected(world, c).is_some_and(|x| reach::can_be_put_inside(world, x));
+            if fits && !d.put_other_msg.is_empty() {
+                return d.put_other_msg.clone();
+            }
+        }
+        part.msg.clone()
     }
 
     /// Sets (or clears) the character a character drags or treats

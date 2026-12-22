@@ -98,7 +98,7 @@ Children of C, in order:
      - **Ticker**: custom component 0.98 × 1 of the strip, centred, clips its children
        (hide elements outside frame), draw = §8.
      - **Header**: image 0.1 × 1 of the strip, `CenterLeft`, style `GUISlopedHeaderRight`;
-       in it a text block 1 × 1, centred, text `breakingnews`, `LargeFont`. The header's min
+       in it a text block 1 × 1 with left-aligned text `breakingnews`, `LargeFont`. The header's min
        width = trunc(1.3 × the text's width).
    - **Inner glow**: frame 1 × 1 of the map frame, style `InnerGlow`, colour black × 0.9, not
      focusable (drawn over the map, under the panel).
@@ -109,6 +109,21 @@ Children of C, in order:
 Plugin "campaign interface created" hooks run after the panel (none in vanilla). If a
 destination is already selected when the interface is created (loaded state, rebuilt UI),
 the panel is filled for it (§7) at once. The map tab is then selected.
+
+### 2.1 What stays of the HUD
+
+While the campaign interface is shown (any tab, or the forced map):
+
+- Hidden: the crew list and the three buttons at the top left (crew list, commands, tab menu),
+  the end-round button.
+- **Above the map**: the chat box with its toggle button (bottom left), the report buttons
+  beside it, the objective list, message boxes and conversations.
+- Opening the interface remembers whether the chat box is open and closes it (its toggle button
+  stays); closing the interface sets the chat box back to what was remembered, whatever was done
+  with it in between. A click on the button opens it over the map; writing works.
+- The single-player map pauses the game (`round-flow.md` §7.1); the chat box and the report buttons
+  are updated anyway. The chat **keys** are not (they belong to the crew HUD's own update): the
+  chat is opened with the mouse there.
 
 ## 3. View state, input and update
 
@@ -173,13 +188,29 @@ Order:
       highlighted → draw offset += mouse movement / z;
     - **debug teleport** (only after the console command `togglecampaignteleport`):
       double click on a highlighted location teleports (Alt held: load that level at once
-      and hide the interface); a primary click on empty map clears the destination.
+      and hide the interface); a primary click on empty map clears the destination. §3.5.
 14. Plugin map-update hooks (none in vanilla).
 
 ### 3.4 Pausing
 
 While the map tab is shown the single-player game is paused (index S1), so the world does
 not advance, but this update and the animations run on frame time.
+
+### 3.5 Debug teleport
+
+The command toggles it for the session and says so; without a campaign it is an error. It works for
+every highlighted location, connected or not. A connection between the current location and the
+target becomes passed. Then:
+
+- **With Alt, and the location has an outpost**: the round ends with the transition *teleport*
+  (`campaign-map.md` §10.3) into that location's level, which needs a leaving submarine; the summary
+  names the target; the target is reached without a selected connection.
+- **Else** (with Alt a warning says that there is no outpost to load): the running level goes on, but
+  the party is at the target: current location (set-location rule), visited, its stores created; the
+  level's start location is the target and it has no end location any more; destination cleared; one
+  world step (`campaign-map.md` §10.4, radiation included); passed levels +1.
+
+---
 
 ## 4. Tiles and fog of war
 
@@ -200,16 +231,17 @@ not advance, but this update and the animations run on frame time.
 ### 4.2 Discovered tiles
 
 A boolean per tile, not saved; rebuilt every session: at map initialisation the start
-location's tiles are cleared (with neighbours); then as play proceeds. **Clearing around
+location's tiles are cleared (with neighbours); then for every visited location. **Clearing around
 location L** (with neighbours by default): x from max(floor(L.x / S.x − 0.25), 0) to
 min(floor(L.x / S.x + 0.25), nx − 1), y likewise with ny; mark those tiles discovered; then
 for every connection of L, clear around the other end **without** neighbours. Triggered by:
-map initialisation (start location), a location change to a visited location, discovery via
-`campaign-map.md` (missions, events), the update of §3.3 step 3, clearing the location
-history (all tiles reset, then the start location cleared). (After loading a save, only the
-start location, the current location when it changes, and newly discovered locations clear
-fog: tiles of previously visited locations stay fogged unless a rule above clears them —
-derived, UNVERIFIED U4.)
+map initialisation (start location), the **first visit** of a location (`campaign-map.md` §8,
+remote visits included), a location change to a visited location, the update of §3.3 step 3,
+clearing the location history (all tiles reset, then the start location cleared). Being
+**discovered** alone (missions, events) clears nothing. Loading a save clears the history and
+then runs the visit rule for every saved visited location, so their fog is cleared again. The
+cleared tiles are therefore always those around the start location, around every visited
+location, and around displayed locations §3.3 step 3 discovered in this session.
 
 **In fog** (location L): false in debug draw; else tile (floor(L.x / S.x), floor(L.y / S.y))
 — each index clamped to [0, total tile **count**] (quirk: the bound is the array's element
@@ -251,14 +283,27 @@ The map beyond its edges therefore repeats the tiles (mirrored index by |x|) und
 
 ### 5.2 Noise overlay
 
-Strength q = 1 + perlin2(trunc(t × 0.1 − 1), trunc(t × 0.1 − 1)) (the 2-D integer noise of
-`perlin-noise.md`). Three tiled draws of the noise texture (`Content/UI/noise.png`), each
+Strength q = 1 + M(trunc(t × 0.1 − 1), trunc(t × 0.1 − 1)), M = the cached noise map of
+`perlin-noise.md` §3. Its lookup folds both coordinates modulo 1, so whole numbers always read
+the same cell: q = 1 + M(0, 0), a constant (quirk; the original intends a flicker). Three tiled draws of the noise texture (`Content/UI/noise.png`), each
 with a random start offset (unsynced):
 
-1. over R, colour white × q × 0.05, texture scale 1 + perlin2(trunc(t − 1), trunc(t − 1));
+1. over R, colour white × q × 0.05, texture scale 1 + M(trunc(t − 1), trunc(t − 1)) (= q, constant);
 2. over R, colour (20, 20, 20, 25), texture scale 2 × the same;
 3. over the **whole screen**, colour white × q × 0.05, texture scale s of §5.1 (clipped to R
    by the scissor anyway).
+
+All of this covers discovered tiles as well; fog only adds its own sprite and a fourth layer
+of noise (§5.1). Colours are straight, not premultiplied (the bundled sprite batch defaults to
+non-premultiplied blending, and colour × factor scales the alpha only). The factors apply one
+after the other and the alpha stops at 255 in between: white × q (q > 1) stays white, and
+× 0.05 gives alpha 12, not 19. Confirmed with two screenshots of the original (2026-12-22):
+without the tile art the noise has mean 12.4 and deviation 5.1–5.2 of 255; these rules give
+12.2 and 5.1.
+The start offsets are new
+in **every drawn frame**, not every update: on a fast screen the eye averages many patterns,
+so an implementation that rebuilds its GUI 60 times a second and draws more often must pick
+them while drawing, or the static looks coarser than in the original.
 
 ### 5.3 Radiation front (only when radiation is enabled, `campaign-map.md` §12)
 
@@ -292,7 +337,8 @@ For each drawn connection:
 - Then, if the selected location is not D and the connection joins D and the selected
   location: highlighted colour, w × 2; **else** if H is not D and the connection joins D and
   H: highlighted colour, w × 2.
-- **Segments**: the connection's crack segments (`campaign-map.md` §4.15). If there are more
+- **Segments**: the connection's crack segments (`campaign-map.md` §4.15; the geometry is the
+  jagged line of `level-generation.md` §8.3 without bounds). If there are more
   than 2, the first and last are skipped. For segment i: start/end on screen; the first
   start and the last end are remembered as the connection's screen ends. A segment with both
   ends outside R is skipped. If exactly one end is outside, the segment is clipped: the first
@@ -356,6 +402,12 @@ beacon + hunting grounds + locked + crush-depth warning (each 0/1).
   attribute default is −1) else 0.5. Records persist with the connection (not saved).
 - Moving icons (time limit > 0): target u* = min((world steps since unlocked + whole world
   steps elapsed this round) / time limit, 1); each update u := min(u + 0.1 Δt, u*).
+- **Ended missions**: an icon goes when its mission is completed, failed or no longer available
+  at either end **and** it does not move (no time limit > 0) or has reached u*. So the icon of a
+  mission whose time ran out during the world steps still travels to the end of its connection
+  the next time the map is shown, and vanishes there; u* of an ended mission uses the world
+  steps it had when it left the lists. Icons of other missions vanish at once. Only icons that
+  were drawn before exist (a mission that came and went between two openings has none).
 - Position: from the connection's first screen end to its second; reversed when the
   mission's second location is the connection's **first** location; p = start + (end −
   start) × lerp(0.15, 0.85, u). If n > 0 (§5.5): p += unit normal (−dy, dx) × 15 ×
@@ -735,7 +787,9 @@ while the map is closed plays when it is next opened.
 Nothing of this tab is saved: zoom, offset, fog tiles, news, icon records and the selected
 destination (`selectedlocation` is written but never read, `campaign-map.md` §13.1) are
 session state. Mission selections are saved with the location (`missions.md` §8). A loaded
-campaign therefore opens the map with no destination selected (the panel hidden) — derived.
+campaign therefore opens the map with no destination selected (the panel hidden), unless the
+save has a `currentlocationconnection` (saved in or before a connection level): loading selects
+that connection's other end (`campaign-map.md` §13.5), and the panel is filled for it.
 
 ## 11. Sounds
 
@@ -823,12 +877,57 @@ items' ends + 60, 0).
 
 - **U3** Missing-biome tile fallback order (§4.1). Check: a mod biome without `<MapTile>`;
   note which biome's tiles the original uses.
-- **U4** Fog after loading a save (§4.2): whether previously visited locations far from the
-  start are fogged after load. Check: load a mid-campaign save, open the map, look at
-  visited locations two zones away.
+- **U4** settled from the reference (2026-12-22): loading clears the fog around every visited
+  location (§4.2).
 - **U5** Pause while on the map with an open conversation: the conversation continues
   (derived from the pause rule). Check: open the map from an outpost NPC conversation that
   offers it.
+- **U6** Where the party is when a new campaign's map opens first. The clamp of §3.2 already
+  runs while the view zooms out from 3.0 and moves the centred draw offset for good: with vanilla
+  sizes at 1920 × 1080 the offset ends at y = −374.1 whatever the current location's y, so a
+  start location at map y > 790 lies under the news strip (derived by stepping §3.2 and §3.3;
+  reproduced). Check: open the map of a new campaign and compare the marker's position.
+
+## Implementation status (Abyssal, 2026-12-22)
+
+Implemented: §1–§5, §6, §7, §8, §9 (location changes), §10, §11.
+
+- Content: `crates/abyssal-content/src/campaign_map.rs` (drawing parameters, type symbols and
+  portraits, submarine tiers, the unlock-path event of a lock).
+- World: `crates/abyssal-world/src/map/drawing.rs` (crack lines, type-change messages and news, what
+  the screen keeps while the session lives, `GameSession.map_memory`), `map/selection.rs` (mission
+  list and limit, `missions.md` §5.1, §9.1), `campaign/leave.rs` (displayed location, choosing a
+  destination, fuel and outpost safety checks, "end the round now", `round-flow.md` §7.6).
+- Screen: `crates/abyssal-ui/src/screens/campaign_map/`; client: `crates/abyssal/src/view/campaign_map.rs`
+  (model), `campaign.rs` (opening, questions, Start).
+
+Abyssal's own choices, where the text rule of `AGENTS.md` §5 asks for it: the hover overlay is kept
+inside the window; long names in it wrap; the panel's values shrink instead of running into their
+labels, and its portrait rows move together when they do not fit; map tooltips are drawn above the
+location panel. A connection segment crossing the map's edge is cut by the clip rectangle, not
+shortened (same picture). Escape closes an open question first (index U2).
+
+§6.4 is in `services/shipyard.rs` (`next_crush_depth`).
+
+Since 2026-12-22: §2.1 (chat, reports and objectives above the map); icons of ended missions finish
+their way (§5.6; the session remembers icon, place and world steps of a mission, `MissionIconMemory`);
+the faction colour and the reward of submarine encounters (`missions.md` §7.9). U6: the clamp and the
+view's first zoom were compared with the reference once more, they agree; only the running game can
+tell more.
+
+Not done: a
+beacon activated during the running round (§5.5); start/end messages and "pan to location" of §9
+(plugins, tutorials); debug drawing; plugin hooks.
+
+§3.5 (2026-12-22): `abyssal-world/src/campaign/teleport.rs`. Deviation: the
+world step of a move without a level change renews the daily specials too. Tests
+`a_double_click_teleports_when_allowed`, `a_teleport_moves_the_party_on_the_map`,
+`a_far_outpost_is_loaded_at_once` (install).
+
+Tests: `cargo test -p abyssal-ui --lib campaign_map`, `cargo test -p abyssal-content --lib
+campaign_map`, `cargo test -p abyssal-world --lib map::`; install (`#[ignore]`): `cargo test --release
+-p abyssal --bin abyssal campaign_map -- --ignored` (New Game, destination, mission, start, save
+round trip; layout in English, Russian and German at both sizes). Screenshot parity is open.
 
 ## Ledger notes (applied 2026-12-21)
 

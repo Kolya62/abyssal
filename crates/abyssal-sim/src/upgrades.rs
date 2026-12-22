@@ -22,8 +22,8 @@
 use std::collections::HashMap;
 
 use abyssal_content::prefabs::upgrades::{
-    ModifierResult, PropValue, SubClass, UpgradeModule, UpgradePrefabs, apply_modifier,
-    is_root_name,
+    ModifierResult, PropValue, SubClass, UpgradeCategory, UpgradeModule, UpgradePrefabs,
+    apply_modifier, is_root_name,
 };
 use abyssal_content::prefabs::{ItemPrefab, MapPrefabs};
 use abyssal_xml::{Element, values};
@@ -768,9 +768,39 @@ fn add(
     }
 }
 
+/// Whether a category takes an item for some module (§3.2 without one).
+pub fn category_accepts(category: &UpgradeCategory, prefab: &ItemPrefab) -> bool {
+    let allowed: Vec<String> = attr_of(&prefab.attributes, "allowedupgrades")
+        .map(|v| values::identifier_list(v).map(str::to_owned).collect())
+        .unwrap_or_default();
+    !category.wall && category.accepts_prefab(&prefab.identifier, &prefab.tags, &allowed)
+}
+
+/// Whether an upgrade can go on an item (§3.2, §7.4). `disallowed` is the
+/// item's own list, `None`: its prefab's.
+pub fn item_admits(
+    upgrades: &UpgradePrefabs,
+    module: &UpgradeModule,
+    prefab: &ItemPrefab,
+    disallowed: Option<&[String]>,
+    sub: Option<SubContext>,
+) -> bool {
+    let own: Vec<String>;
+    let list = match disallowed {
+        Some(d) => d,
+        None => {
+            own = attr_of(&prefab.attributes, "disallowedupgrades")
+                .map(|v| values::identifier_list(v).map(str::to_owned).collect())
+                .unwrap_or_default();
+            &own
+        }
+    };
+    admits(upgrades, module, prefab, list, sub)
+}
+
 /// `CanBeApplied` (§3.2) of any of the module's categories, plus the
 /// item's own `DisallowedUpgrades` (§7.4).
-fn item_admits(
+fn admits(
     upgrades: &UpgradePrefabs,
     module: &UpgradeModule,
     prefab: &ItemPrefab,
@@ -875,7 +905,7 @@ pub fn load_item(
             continue;
         };
         let module = &upgrades.modules[mi];
-        if !item_admits(upgrades, module, prefab, &disallowed, sub) {
+        if !admits(upgrades, module, prefab, &disallowed, sub) {
             issues.push(format!(
                 "upgrade \"{}\" cannot be applied to \"{}\"; dropped",
                 module.identifier, prefab.identifier

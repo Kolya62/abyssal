@@ -47,6 +47,17 @@ impl<'a> Cx<'a> {
             .clone()
     }
 
+    /// Loads the file at a content path of a package.
+    pub(super) fn load_content(
+        &mut self,
+        package: usize,
+        raw: &str,
+    ) -> Result<Rc<Document>, String> {
+        let raw = raw.to_owned();
+        self.load_target(&Target::Content { raw, package })
+            .map(|(_, d)| d)
+    }
+
     /// Loads a target, returning the real path and the document.
     fn load_target(&mut self, target: &Target) -> Result<(PathBuf, Rc<Document>), String> {
         let path = match target {

@@ -25,7 +25,7 @@ use abyssal_l10n::TextStore;
 use abyssal_platform::CaseInsensitiveResolver;
 use abyssal_sim::sim::trade::TradeItem;
 use abyssal_sim::{EntityId, EntityKind, Simulation};
-use abyssal_ui::hud::inventory::{HudTexts, Icon};
+use abyssal_ui::hud::inventory::{HudTexts, Icon, skill_lines, with_equipment};
 use abyssal_ui::screens::main_menu::MenuTexts;
 use abyssal_ui::screens::store::{
     CrateRow, StoreAction, StoreModel, StoreRow, StoreScreen, StoreTab, TabModel,
@@ -39,7 +39,7 @@ use abyssal_world::store::{
 };
 
 /// Game texts of the active language (pinned, `texts.md` §3.2).
-struct Texts(TextStore);
+pub(super) struct Texts(pub(super) TextStore);
 
 impl MenuTexts for Texts {
     fn game(&self, key: &str) -> String {
@@ -101,6 +101,8 @@ pub struct StoreView {
     model_counter: u64,
     /// `ColorReputationNeutral`, `…Low`, `…High`.
     rep_colors: [Color; 3],
+    /// The names of what clothes protect from.
+    afflictions: Arc<abyssal_content::afflictions::AfflictionPrefabs>,
 }
 
 impl StoreView {
@@ -164,6 +166,7 @@ impl StoreView {
             controlled: None,
             rooms,
             model_counter: 0,
+            afflictions: Arc::clone(&content.characters.afflictions),
             rep_colors: [
                 content
                     .styles
@@ -340,6 +343,12 @@ impl StoreView {
         sounds
     }
 
+    /// Texts of the rows that do not fit (tests).
+    #[cfg(test)]
+    pub(super) fn layout_problems(&self) -> Vec<String> {
+        self.screen.layout_problems()
+    }
+
     /// Draws the screen or the notice.
     pub fn draw(&mut self, list: &mut UiDrawList) {
         self.screen.draw(list);
@@ -386,8 +395,17 @@ impl StoreView {
             StoreAction::Purchase { immediate } => {
                 let buyer = controlled
                     .and_then(|c| sim.character_info(c))
-                    .map_or(0, |i| i32::from(i.id));
-                let crew = CrewStats::without_talents(sim.crew_members().len());
+                    .map_or(0, |i| i.identity_hash());
+                let crew = CrewStats::of(sim);
+                // Items a talent of the crew opens the store for (§5.1).
+                let content = &self.content;
+                let members = sim.crew_members();
+                let unlocked = |id: &str| {
+                    let item = content.item(id);
+                    let open =
+                        |c: &EntityId| item.is_some_and(|i| sim.has_store_access(*c, &i.tags));
+                    members.iter().any(open)
+                };
                 let factions =
                     abyssal_world::store::campaign::factions(session.campaign(), &self.map);
                 let shop = session.settings().shop_price_multiplier;
@@ -401,7 +419,7 @@ impl StoreView {
                     faction: loc.faction.as_deref(),
                     secondary_faction: loc.secondary_faction.as_deref(),
                     steps_since_visited: loc.world_steps_since_visited,
-                    extra_specials: 0,
+                    extra_specials: crew.extra_special_sales(),
                 };
                 let pricing = Pricing {
                     settings: &settings,
@@ -410,7 +428,6 @@ impl StoreView {
                     shop_multiplier: shop,
                     crew: &crew,
                 };
-                // No talents yet: nothing is unlocked (§5.1).
                 let out = session.trade.purchase(
                     &key,
                     &mut loc.stores,
@@ -419,7 +436,7 @@ impl StoreView {
                     &pricing,
                     immediate,
                     buyer,
-                    &|_| false,
+                    &unlocked,
                     &mut bank,
                 );
                 if let Some(c) = session.campaign_mut() {
@@ -433,7 +450,10 @@ impl StoreView {
                     for (item, qty, _) in out.immediate {
                         match controlled {
                             Some(c) => {
-                                sim.deliver_to_character(c, &item, qty);
+                                let main = sim.player_subs().first().copied().unwrap_or(0);
+                                for id in sim.deliver_to_character(c, &item, qty) {
+                                    sim.initialize_bought_card(id, c, main);
+                                }
                             }
                             None => {
                                 tracing::error!(
@@ -451,7 +471,7 @@ impl StoreView {
             }
             StoreAction::Sell(tab) => {
                 let groups = self.groups(tab, session);
-                let crew = CrewStats::without_talents(sim.crew_members().len());
+                let crew = CrewStats::of(sim);
                 let factions =
                     abyssal_world::store::campaign::factions(session.campaign(), &self.map);
                 let shop = session.settings().shop_price_multiplier;
@@ -696,7 +716,12 @@ impl StoreView {
     }
 
     /// Names, icons and base tooltips of items (cached per refresh).
-    fn describe(&mut self, ids: &[String], prefabs: &MapPrefabs) -> HashMap<String, Described> {
+    fn describe(
+        &mut self,
+        ids: &[String],
+        prefabs: &MapPrefabs,
+        sim: &Simulation,
+    ) -> HashMap<String, Described> {
         let mut out = HashMap::new();
         for id in ids {
             let key = id.to_ascii_lowercase();
@@ -712,20 +737,11 @@ impl StoreView {
             };
             let name = super::inventory::item_name(p, &self.texts);
             let icon = self.item_icon(prefab, p);
-            let ui = &p.inventory_ui;
-            let desc_key = ui
-                .description_identifier
-                .as_deref()
-                .unwrap_or(&p.identifier);
-            let desc = self
-                .texts
-                .text(&format!("EntityDescription.{desc_key}"))
-                .unwrap_or_else(|| ui.description.clone());
-            let mut tip = format!("‖color:gui.TextColorBright‖{name}‖end‖");
-            if !desc.is_empty() {
-                tip.push('\n');
-                tip.push_str(&desc);
-            }
+            let about = super::inventory::prefab_tooltip(p, &self.texts);
+            let lines = super::inventory::equipment_lines(p, &self.afflictions, &self.texts);
+            let mut tip = with_equipment(&about, &lines);
+            let hints = super::inventory::skill_hints(p, sim, &self.texts);
+            tip.push_str(&skill_lines(&hints, &self.texts));
             out.insert(key, (name, icon, tip));
         }
         out
@@ -782,7 +798,7 @@ impl StoreView {
         for tab in [Tab::Buy, Tab::Sell, Tab::SellSub] {
             ids.extend(trade.crate_lines(&key, tab).iter().map(|l| l.item.clone()));
         }
-        let described = self.describe(&ids, prefabs);
+        let described = self.describe(&ids, prefabs, sim);
         let t = &self.texts;
         model.active = true;
         let name_key = abyssal_world::store::display_name_key(&key, |k| t.game_opt(k).is_some());
@@ -793,7 +809,7 @@ impl StoreView {
             &(3 - store.steps_since_specials_updated).max(0).to_string(),
         );
         let crew_ids = sim.crew_members();
-        let crew = CrewStats::without_talents(crew_ids.len());
+        let crew = CrewStats::of(sim);
         let factions = abyssal_world::store::campaign::factions(session.campaign(), &self.map);
         let settings = self.content.settings_for(&loc.location_type).clone();
         let view = LocationView {
@@ -803,7 +819,7 @@ impl StoreView {
             faction: loc.faction.as_deref(),
             secondary_faction: loc.secondary_faction.as_deref(),
             steps_since_visited: loc.world_steps_since_visited,
-            extra_specials: 0,
+            extra_specials: crew.extra_special_sales(),
         };
         let pricing = Pricing {
             settings: &settings,
@@ -893,11 +909,14 @@ impl StoreView {
         let mut buy = TabModel::default();
         let buyable = |item: &StoreItem| {
             can_buy(item, &key, &view)
-                && !item
+                && (!item
                     .prices
                     .default
                     .as_ref()
                     .is_some_and(|d| d.requires_unlock)
+                    || self
+                        .controlled
+                        .is_some_and(|c| sim.has_store_access(c, &item.tags)))
         };
         let shown = |item: &StoreItem| {
             (trade.buy_availability(&loc.stores, &key, &item.identifier)

@@ -56,7 +56,9 @@ pub struct LinkedTransducer {
 pub struct PingStart {
     /// AI target sector in degrees (30 or 360).
     pub sector: f32,
-    /// Sector direction (x, −y).
+    /// Sector direction (y up, like every direction here; the original
+    /// keeps the ping's direction with y down and turns it over for the
+    /// sector).
     pub direction: [f32; 2],
 }
 
@@ -81,7 +83,7 @@ pub struct SonarState {
     zoom: f32,
     /// Directional pings.
     pub directional: bool,
-    /// Ping direction (unit vector).
+    /// Ping direction (unit vector, y up).
     pub direction: [f32; 2],
     /// Ping records; the first `active_pings` are live.
     pub pings: Vec<Ping>,
@@ -236,7 +238,7 @@ impl SonarState {
                         } else {
                             FULL_SECTOR
                         },
-                        direction: [self.direction[0], -self.direction[1]],
+                        direction: self.direction,
                     });
                 }
             } else {
@@ -376,7 +378,8 @@ mod tests {
         s.direction = [0.0, 1.0];
         let start = s.ping_step(DT, true).expect("ping");
         assert_eq!(start.sector, 30.0);
-        assert_eq!(start.direction, [0.0, -1.0]);
+        // Up is up: what is above hears a ping sent upwards.
+        assert_eq!(start.direction, [0.0, 1.0]);
     }
 
     #[test]

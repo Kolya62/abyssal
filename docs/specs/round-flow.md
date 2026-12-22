@@ -419,6 +419,36 @@ A coroutine that:
 Level transitions (§11) have no initial camera sequence; the camera starts at the
 controlled character (§5.2 step 13).
 
+While the sequence runs no character is controlled, so the music rules that need one do not
+apply (`world-audio.md` §14.1 rule 3): an outpost's own music starts only after the pan.
+
+### 6.3 Slideshows
+
+Content type `Slideshows`: `<Slideshow identifier>` with `<Slide>` children. A slide: `text`
+(text key, else the text itself), an optional `<Portrait>` sprite, and times in seconds:
+`fadeindelay` 0, `fadeinduration` 2, `fadeoutduration` 2, `textfadeindelay` 2,
+`textfadeinduration` 3, `pressanykeydelay` (default twice `textfadeindelay`).
+
+The player shows slide `s` (0 … n − 1) and a timer that starts at 0 with each slide:
+
+1. Picture: fades in over `fadeinduration` after `fadeindelay`: slide 0 from black, later
+   slides from transparent over the slide before, which stays opaque below. A slide with the
+   same picture file as the one before draws nothing new. Without a portrait the screen is
+   filled with the picture colour instead.
+2. Text: fades in over `textfadeinduration` after `textfadeindelay`. `[submarine]` and
+   `[location]` are replaced by the main submarine's and the start outpost's names.
+3. Any key or a left click: before the text starts or while the timer is ≤ `textfadeindelay` +
+   `fadeinduration` the timer jumps to the end of the text fade; later the next slide starts.
+4. After the last slide ("last text shown") the last picture and its text fade out over
+   `fadeoutduration`; then the slideshow is finished.
+
+Drawing: the picture covers the screen at 1.1 × the covering scale and drifts inside its
+margin by two samples of the raw noise (at t × 0.02, planes 0 and 0.5). Text: `Font`, wrapped
+at a third of the screen width, centred, white with a black shadow one pixel down and right, on
+the `CommandBackground` sprite (half the screen wide, twice the text's height, the text's
+alpha). `pressanykey` fades in within one second after `pressanykeydelay`, centred 40 GUI
+units below the text.
+
 ## 7. During a round
 
 ### 7.1 Pausing
@@ -659,7 +689,9 @@ still step). Inputs: kind, next level data, leaving sub, mirror.
     c. success: regenerate the current sub document from the live sub, then a normal save
        (§10). Failure: drop the pending sub switch; put the summary in the game-over state
        (§13.1);
-    d. clear every crew info's current orders;
+    d. clear every crew info's current orders. The save of step c has written them
+       (`save-format.md` §5.9.6), and that record is what the crew gets when it spawns in the
+       next round (§5.3): the orders last from round to round, unless a target is gone;
     e. summary screen and next round (§11).
 12. Saving indicator off.
 
@@ -906,14 +938,33 @@ end has the old `campaign.endings` value, the tutorial setting unchanged and no 
 steps for this transition; the next save writes them (derived, UNVERIFIED §24.5).
 
 **Campaign end screen**: black background; on selection the `campaignending` slideshow
-starts (if defined) and the credits (`Content/Texts/Credits.xml`) restart hidden;
+starts (§6.3, if defined) and the credits (`Content/Texts/Credits.xml`) restart hidden;
 achievements `campaigncompleted` and `campaigncompleted_radiationenabled` /
-`_radiationdisabled` (Steam spec). Each draw: music override `ending` (no duration); the
-slideshow while it is not finished, then the credits (cursor shown), not auto-restarting,
-no scroll bar or wheel; the credits' close button jumps to the end. Each update: slideshow
-update; when the credits have finished: run the finish action and clear the music
-override. Leaving the screen shows the cursor and clears the override. (Slideshow and
-credits players: their own spec, later.)
+`_radiationdisabled` (Steam spec).
+
+- Every drawn frame: music override `ending` (no duration of its own); the slideshow while it
+  is not finished, then the credits. The cursor lies over both (the slides of the campaign's
+  start have none: the HUD is off there, §6.2).
+- The credits: the list of `main-menu.md` §5.7 over the whole screen, without its frame, glow
+  and blocker, without a scroll bar and deaf to the wheel; it does not start over. A `close`
+  button lies at the bottom right: a tenth of the screen, at most 300 × 50 GUI units, 20 GUI
+  units from both edges; a click jumps to the end of the list.
+- Every update: the slideshow; when the credits have reached the end: the finish action, and
+  the music override is cleared. Leaving the screen shows the cursor and clears the override.
+- The pause menu opens here too (`pause-menu.md` §2 case 11: nobody is controlled, no
+  window is open) and stops the slideshow and the credits; the key that opens it also counts as
+  "any key" for the slideshow. Its entries are those of a level that is not a friendly
+  outpost: retry (loads the save written in step 3) and main menu.
+
+**What the player sees**, start to end: the boss dies → sound, three seconds later the camera
+goes to it, shaking, turning, flashes and the collapse for 20 s (`missions.md` §7.14) → no
+fade, no round summary (§9 step 3e: none for *end*) → three slides from black, a key each →
+credits (between four and five minutes at 1080p, or `close`) → loading screen of the start
+location with its key prompt → `campaignstart` slideshow and the intro camera (§6.2).
+
+A dead crew does not stop the ending: *end* does not look at "success" (§8 step 1), it saves
+and shows the end screen (only if the last one dies within the crew-dead timer's 5 s before
+the transition; otherwise the game is over first, §7.8).
 
 **Home & Harbor ending** (`video-playback.md` §8): the DLC's ending selects its own
 screen instead (ended round, `dlcending` music). Abyssal: when this campaign-end state is
@@ -1347,42 +1398,50 @@ ADR 0021's round flow and the campaign session, written from this spec:
   and `CrewDead`; the next round builds on the build thread from the session (the old round
   dropped there, ADR 0021 §3); the round-end save goes to the save writer with a backup.
   Save and Quit (§14.1) and the round-end save now capture the live round.
-- Client: the end-round button and an Abyssal destination picker (`view/campaign.rs`,
-  `abyssal-ui/src/screens/round_summary.rs`), the summary screen and the game-over summary
+- Client: the end-round button and the campaign map (`view/campaign.rs`, `view/campaign_map.rs`,
+  `abyssal-ui/src/screens/round_summary.rs`, `screens/campaign_map/`), the summary screen and the game-over summary
   (`play/summary.rs`).
 
 **Stubs and gaps** (in order of importance):
 
-1. **Missions** (§5.1 step 4, §5.2 steps 6–10, §9 step 3c): not modelled; the summary shows
-   `nomission`; no mission money, experience or reputation. Event round-end actions (§9 step
-   3a), talents (3c–3d), achievements and hints are hooks.
-2. **Summary presentation** (§11 step 3): the next round starts when the player closes the
-   summary after the build finished (the original runs the round behind the open summary).
-   The overlay sprite and the 5 s camera transition and fade of §8 step 11a–b are not drawn;
-   crew rows show the job name instead of the icon and do not fade in; reputation rows have
-   no bars. Game over shows the summary screen with Quit/Load instead of the summary over the
-   still running world.
-3. **Destination choice**: the campaign map screen does not exist; clicking the end-round
-   button without a *back*/*next* transition opens a list of the displayed location's
-   unlocked neighbours (Abyssal stand-in). Not done: the fuel check and the low-fuel box
-   (§7.6 step 1), the outpost safety check and the no-mission prompt of the map's Start
-   button, the subs-left-behind prompt, the auto-open on *next-empty* (§7.6 "Auto-open"),
-   teleports, *same*, the campaign end (§15) — *end* is recognised but no end screen runs;
-   the button's tutorial rule (hidden while tutorial objectives are unfinished and the main
-   sub is still docked to the start outpost) and its suicide-button offset.
+1. **Missions** (§5.1 step 4, §5.2 steps 6–10, §9 steps 3a and 3c, §14.1 step 2): done
+   2026-12-22 for the classes `missions.md` "Implementation status" lists. Talents (3c–3d),
+   achievements are hooks; hints: `hints.md`.
+2. **Summary presentation** (§11 step 3): the next round starts under the open summary as soon as
+   it is built (2026-12-22: `play/summary.rs` hands the summary to `view/viewer.rs`); rows, mission
+   entries and their marks appear one after the other. A header too long for the screen is made
+   smaller (Abyssal's own rule, `AGENTS.md` §5: the original lets it leave the screen).
+   The opening slideshow and pan (§6.2–§6.3) and the closing pan with the destination's picture (§8
+   step 11a–b) are `crates/abyssal/src/view/cinematics.rs` (2026-12-22); scripted runs skip the opening
+   unless `ABYSSAL_OPENING` is set. Since 2026-12-22 crew rows have the job's icon and colour and
+   the cause of death, the reputation panel is the tab menu's faction list, and when the crew died
+   the summary opens over the world, which goes on (`round_end::game_over`, `view/viewer.rs`);
+   the flow's `GameOver` screen remains for a transition without anybody alive.
+3. **Leaving** (2026-12-22): the campaign map screen chooses the destination and the missions
+   (`campaign-ui/01-campaign-map.md` status). Done: the fuel check, the auto-open on *next-empty*, the
+   Start button's safety check and no-mission prompt, subs left behind, the forced map, the pause
+   (§7.1), the button hidden by a mission that forbids leaving, the salvage reminder, the navigation
+   terminal's prompts (`machine-interfaces.md` §6.5: `view/campaign.rs`), docking refused by a hostile
+   outpost, and the campaign end (§15: flow state `CampaignEnd`, `campaign/ending.rs`,
+   `play/ending.rs` with the slideshow and `abyssal-ui/src/screens/{campaign_end,credits}.rs`,
+   `view/end_scene.rs`), a pending submarine in the fuel check (`leave::low_fuel`), the button's
+   tutorial rule. *Teleport* comes from the console command
+   `togglecampaignteleport` (`campaign-ui/01-campaign-map.md` §3.5). Not done: *same* has no caller in
+   the original at all (checked 2026-12-22). The button moves down below the "Give in" button (`EndRoundUi::set_shift`).
 4. **Save capture**: crew health, inventories (items with their source elements; ID cards
    and instance tags written and restored), skills, experience and last controlled are
    captured; orders are not written (dropped; the original writes the reachable ones);
    creatures (§10 `creatures`) keep the loaded element; §9.1 step 1's drop of stolen items
-   carried inside a foreign outpost is not done; §9.1 steps 5–9 beyond dead crew
+   carried inside a foreign outpost: `Simulation::drop_stolen_goods` (2026-12-22); §9.1 steps 5–9 beyond dead crew
    leaving the crew are not done (despawning dead characters, despawn-container ID cards,
    docking port doors, reactor automatic temperature) — they affect only the live world.
 5. **Saved inventories** are restored partially: prefab, condition, instance tags and ID card
    only; prosthetic-slot items are not placed first (`save-format.md` §5.9.4).
-6. Not yet: event manager round start in other levels, creatures from the save, upgrades and
+6. Creatures of the save come back after the crew (`pets.md` §10, `campaign/creatures.rs`).
+   Not yet: event manager round start in other levels, upgrades and
    services (§5.4 steps 2, 3b, 3f–3h), the initial camera sequence (§6.2), round-start
-   messages (§6.1), crew management (§16), faction hostility in docking refusal and the
-   crew-inside rule, `hideentitysubcategories`, the "cheats enabled" box, the saving
+   messages (§6.1), crew management (§16), the
+   crew-inside rule of docking, `hideentitysubcategories`, the "cheats enabled" box, the saving
    indicator on screen. Reputation and skill notices show as top-centre HUD messages with the
    message sound (the original floats them over the controlled character, merged by
    identifier); money messages come from the store screen.

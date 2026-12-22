@@ -8,14 +8,11 @@
 //! Rules: docs/specs/ai-core.md §2.3–§2.5 (when the decision runs), §3.3
 //! (visible-hull cadence), §3.6 (steering manager choice);
 //! docs/specs/ai-human.md §3 (update steps), §4.4 (unsafe hulls and
-//! propagation), §5 (reporting), §8.2–§8.3 (movement post-processing and
-//! facing), §11.8 (controller reset), §11.9 (set order, self-dismissal).
+//! propagation), §5 (reporting, own issues), §6.2 (spotting enemies),
+//! §8 (crouching, movement post-processing, facing), §11.8 (controller reset), §11.9 (set order, self-dismissal).
 //!
-//! Not implemented (systems missing): attack responses (§3 step 2, §6.4–
-//! §6.6), the outside obstacle check (step 6), enemy spotting (step 7),
-//! crouching rays (step 9), dragging refusal (step 12), own-issue lines
-//! (§5.5), stowing held items (§7.4 step 3), mental state and ship
-//! command. Diving gear is taken off in the react cycle (`unequip`).
+//! Held items and diving gear are put away in
+//! the react cycle (`unequip`); the ship's commander is `sim::ship_command`.
 
 use abyssal_physics::Vec2;
 use bevy_ecs::prelude::{Entity, World};
@@ -116,6 +113,7 @@ pub(crate) fn decisions(world: &mut World) {
     if !world.contains_resource::<HumanAis>() {
         return;
     }
+    super::graph::track_floor_gaps(world);
     let disabled = world
         .get_resource::<super::AiSettings>()
         .is_some_and(|s| s.disable_crew_ai);
@@ -146,6 +144,7 @@ pub(crate) fn decisions(world: &mut World) {
     // taken (§6.7).
     super::reactions::deaths(world, &chars);
     super::theft::process(world);
+    super::vandalism::process(world);
     let mut summaries: Vec<Summary> = chars
         .iter()
         .filter_map(|&e| {
@@ -160,8 +159,17 @@ pub(crate) fn decisions(world: &mut World) {
         if !disabled && !controlled(world, e) {
             attack_steps(world, e, &mut c);
             decide(world, e, &mut c, &graph, &summaries);
+            super::mind::update(world, e, &mut c);
             for enemy in std::mem::take(&mut c.brain.spotted) {
                 super::reactions::react_to_intruder(world, e, &mut c, enemy);
+            }
+            if let Some(dragger) = c.brain.body_dragger.take() {
+                super::reactions::react_to_dragged_body(world, e, &mut c, dragger);
+            }
+            if let Some(p) = c.brain.hold_still.take()
+                && let Some(other) = world.resource_mut::<HumanAis>().0.get_mut(&p)
+            {
+                other.brain.freeze = true;
             }
         }
         for o in std::mem::take(&mut c.brain.follow_ups) {
@@ -193,6 +201,10 @@ fn order_facts(m: &Manager) -> OrderFacts {
         }),
         current_identifier: current.map(|c| c.identifier.clone()).unwrap_or_default(),
         current_priority: m.current_priority(),
+        goto: m.current_order_objective().and_then(|o| match &o.kind {
+            Kind::GoTo(g) => Some(g.clone()),
+            _ => None,
+        }),
     }
 }
 
@@ -250,6 +262,10 @@ fn decide(
         st.input.shoot.held = false;
         st.input.use_key.held = false;
     }
+    if c.brain.pause > 0.0 {
+        c.brain.pause -= dt;
+        return;
+    }
     with_cx(world, e, c, graph, others, |m, cx| {
         // The bot's gear facts: pressure protection and ignore-oxygen for
         // the safety view (§4.2 step 1, §4.3).
@@ -279,14 +295,18 @@ fn decide(
             m.create_autonomous(cx);
             m.sort(cx);
         }
+        // Step 7: enemies outside.
+        super::spotting::look_outside(m, cx);
         // Step 8: steering manager choice (`ai-core.md` §3.6).
-        if cx.body.sub.is_some() || cx.brain.steering.has_valid_path(true, true) {
-            cx.brain.steering.use_indoor();
-        } else {
-            cx.brain.steering.use_outdoor();
-        }
+        super::outside::update(m, cx);
         // The bot's safety flags (§4.3).
         flags(m, cx);
+        // Old quarrels are forgotten.
+        cx.brain.attacks.forgive(dt);
+        // Step 9: low ceilings.
+        super::spotting::check_ceiling(cx);
+        // Step 12: held by a stranger.
+        super::spotting::refuse_dragging(cx);
         // Step 10–11.
         if cx.brain.sort_timer > 0.0 {
             cx.brain.sort_timer -= dt;
@@ -304,9 +324,10 @@ fn decide(
         } else {
             react(cx);
             if cx.brain.report_timer <= 0.0 {
-                report(cx);
+                report(m, cx);
                 cx.brain.report_timer = REPORT_INTERVAL;
             }
+            super::spotting::own_issues(cx);
             // Step 14.5: unequip unnecessary diving gear (§7.4).
             super::unequip::run(m, cx);
             cx.brain.react_timer = reaction_time(cx.world);
@@ -315,7 +336,13 @@ fn decide(
         if m.current.is_none() {
             return;
         }
+        cx.brain.treating = m
+            .current_objective()
+            .is_some_and(|c| c.any_active(&|o| matches!(o.kind, Kind::Rescue(_))));
         m.do_current(cx);
+        if std::mem::take(&mut cx.brain.freeze) {
+            cx.brain.steering.reset();
+        }
         // Step 17: run decision.
         let current = m.current_objective();
         let force_walk = current.is_some_and(|c| {
@@ -333,22 +360,15 @@ fn decide(
         };
         // Step 18: the steering update.
         let speed = cx.body.speeds[usize::from(run)];
-        let steering = cx.brain.steering.update(speed, false);
-        let door_settled = match cx.brain.steering.last_door {
-            None => true,
-            Some((d, open)) => {
-                !open
-                    || cx
-                        .world
-                        .get::<crate::sim::DoorState>(d)
-                        .is_none_or(|s| s.amount >= 1.0)
-            }
-        };
+        let inverted = super::steering_inverted(cx.world, cx.me());
+        let steering = cx.brain.steering.update(speed, inverted);
+        let door_settled = super::nav::door_settled(cx.world, &cx.brain.steering);
         if cx.brain.steering.indoor {
             cx.brain.steering.indoor_timers(door_settled);
         }
         // Step 19: post-processing (§8.2) and facing (§8.3).
         post_process(cx, steering, speed);
+        super::spotting::crouch(cx);
     });
     c.started = true;
 }
@@ -474,22 +494,46 @@ pub(crate) fn propagate(
 
 /// Problem reports (§5.1–§5.3): adds targets to the crew and speaks the
 /// report line once while the crew-wide report is active.
-fn report(cx: &mut Cx<'_>) {
+fn report(m: &Manager, cx: &mut Cx<'_>) {
+    // Escortees leave the reports to the crew (`missions.md` §7.8).
+    if super::conduct::is_escorted(cx.world, cx.me()) {
+        return;
+    }
     if cx.body.hull.is_none() {
         return;
     }
     let me = cx.me();
     let visible = cx.brain.visible.clone();
     let mut first: Option<(&'static str, Entity)> = None;
+    let mut mad = false;
+    let active = |f: &dyn Fn(&Kind) -> bool| {
+        m.current_objective()
+            .is_some_and(|c| c.any_active(&|o| f(&o.kind)))
+    };
+    let fighting = active(&|k| matches!(k, Kind::Combat(_)));
+    let fleeing = active(&|k| matches!(k, Kind::FindSafety(_)));
+    let rescuing = active(&|k| matches!(k, Kind::Rescue(_)));
+    let repairing = active(&|k| matches!(k, Kind::RepairItem(_)));
+    let medic = super::objectives::rescue::is_medic(cx.world, me);
     for &h in &visible {
         // Intruders.
         for enemy in hulls::enemies_in(cx.world, me, h) {
-            if add_targets(cx, LoopKind::FightIntruders, enemy) && first.is_none() {
+            if add_targets(cx, LoopKind::FightIntruders { anywhere: false }, enemy)
+                && first.is_none()
+            {
                 first = Some(("reportintruders", h));
+            }
+            // Somebody out of their mind is announced as such, and the
+            // report stays unsaid.
+            if first.is_some_and(|(id, _)| id == "reportintruders")
+                && !super::mind::unstable(cx.world, me)
+                && super::mind::unstable(cx.world, enemy)
+            {
+                mad = true;
             }
             // §5.1 step 1: an immediate combat objective (applied after
             // the decision, where the manager is reachable).
-            if !cx.brain.spotted.contains(&enemy) {
+            if !fighting && !cx.brain.spotted.contains(&enemy) {
                 cx.brain.spotted.push(enemy);
             }
         }
@@ -503,6 +547,9 @@ fn report(cx: &mut Cx<'_>) {
             && crate::sim::ballast_flora::hull_needs_report(cx.world, h, sub)
         {
             first = Some(("reportballastflora", h));
+        }
+        if fighting {
+            continue;
         }
         // Leaks.
         let gaps = cx
@@ -519,6 +566,35 @@ fn report(cx: &mut Cx<'_>) {
                     .is_some_and(|gs| !gs.is_room_to_room())
             {
                 first = Some(("reportbreach", h));
+            }
+        }
+        if fleeing {
+            continue;
+        }
+        if cx.brain.body_dragger.is_none() {
+            cx.brain.body_dragger = super::reactions::body_dragger(cx.world, me);
+        }
+        // The wounded.
+        let wounded: Vec<Entity> = cx
+            .world
+            .resource::<EntityOrder>()
+            .characters
+            .iter()
+            .copied()
+            .filter(|&t| {
+                cx.world
+                    .get::<Character>(t)
+                    .is_some_and(|c| c.hull == Some(h))
+            })
+            .collect();
+        for t in wounded {
+            if super::objectives::rescue::valid_for_report(cx, t)
+                && add_targets(cx, LoopKind::Rescue, t)
+                && first.is_none()
+                && (!medic || t == me)
+                && !rescuing
+            {
+                first = Some(("requestfirstaid", h));
             }
         }
         // Broken devices below the repair-icon threshold (half the repair
@@ -543,6 +619,7 @@ fn report(cx: &mut Cx<'_>) {
                 },
                 i,
             ) && first.is_none()
+                && !repairing
             {
                 first = Some(("reportbrokendevices", h));
             }
@@ -575,7 +652,12 @@ fn report(cx: &mut Cx<'_>) {
         crate::sim::crew::orders::add_active(&mut state.active, order, Some(fade), &|_, _| false);
     }
     if new {
-        cx.say_at(&format!("OrderDialog.{id}"), &[], Some(hull), 0.0, 0.0);
+        let line = if mad {
+            "OrderDialog.mentalcase".to_owned()
+        } else {
+            format!("OrderDialog.{id}")
+        };
+        cx.say_at(&line, &[], Some(hull), 0.0, 0.0);
     }
 }
 
@@ -587,7 +669,9 @@ fn add_targets(cx: &mut Cx<'_>, kind: LoopKind, target: Entity) -> bool {
         LoopKind::Extinguish => LoopTag::Extinguish,
         LoopKind::Repair { .. } => LoopTag::Repair,
         LoopKind::PumpWater { .. } => LoopTag::PumpWater,
-        LoopKind::FightIntruders => LoopTag::FightIntruders,
+        LoopKind::FightIntruders { .. } => LoopTag::FightIntruders,
+        LoopKind::Rescue => LoopTag::Rescue,
+        _ => return false,
     };
     let me = cx.me();
     let team = crate::sim::info::team_of(cx.world, me);
@@ -606,7 +690,12 @@ fn add_targets(cx: &mut Cx<'_>, kind: LoopKind, target: Entity) -> bool {
             continue;
         }
         let sub = cx.world.get::<Ragdoll>(s.e).and_then(|r| r.sub);
-        if !valid_target(cx.world, s.e, sub, &kind, target, &[]) {
+        let accepts = if tag == LoopTag::Rescue {
+            super::objectives::rescue::accepts(cx.world, cx.others, s, target)
+        } else {
+            valid_target(cx.world, s.e, sub, &kind, target, &[])
+        };
+        if !accepts {
             continue;
         }
         let Some(mut rep) = cx.world.get_resource_mut::<Reported>() else {
@@ -661,13 +750,14 @@ fn post_process(cx: &mut Cx<'_>, steering: Vec2, speed: f32) {
     }
     // Movement limits (`animation.md` §4.2) after the accumulator clamp:
     // normalised in water, × the current speed, clamped to the temporary
-    // limit (no health reduction yet), × the speed multiplier.
-    let (humanoid, mult) = cx.world.get::<Ragdoll>(me).map_or((true, 1.0), |rd| {
-        (cx.body.humanoid, rd.anim.speed_multiplier)
+    // limit of injuries, × the speed multiplier.
+    let slow = cx.world.get::<Ragdoll>(me).map_or([0.0, 1.0], |rd| {
+        [rd.anim.penalties.reduction, rd.anim.speed_multiplier]
     });
-    tm = ai_movement(tm, speed, cx.body.in_water, humanoid, mult);
+    tm = ai_movement(tm, speed, cx.body.in_water, cx.body.humanoid, slow);
     let dt = cx.dt;
     let flip = cx.brain.flip_timer <= 0.0;
+    let keep_facing = std::mem::take(&mut cx.brain.keep_facing);
     let aiming = cx
         .world
         .get::<Interactor>(me)
@@ -675,7 +765,7 @@ fn post_process(cx: &mut Cx<'_>, steering: Vec2, speed: f32) {
     if let Some(mut rd) = cx.world.get_mut::<Ragdoll>(me) {
         crate::sim::characters::anim::write_target_movement(&mut rd, tm);
         rd.ignore_platforms = ignore || rd.anim.state.climbing();
-        if flip && !aiming && tm.x.abs() > 0.1 && !rd.in_water {
+        if flip && !aiming && !keep_facing && tm.x.abs() > 0.1 && !rd.in_water {
             let dir = tm.x.signum();
             if rd.anim.target_dir != dir {
                 rd.anim.target_dir = dir;
@@ -688,8 +778,14 @@ fn post_process(cx: &mut Cx<'_>, steering: Vec2, speed: f32) {
 
 /// The AI's movement limits (`ai-human.md` §8.2 step 2, `animation.md`
 /// §4.1–§4.2): the clamped steering through the common limits with the
-/// current speed.
-pub fn ai_movement(steering: Vec2, speed: f32, in_water: bool, humanoid: bool, mult: f32) -> Vec2 {
+/// current speed; `slow` = the reduction by injuries, the speed multiplier.
+pub fn ai_movement(
+    steering: Vec2,
+    speed: f32,
+    in_water: bool,
+    humanoid: bool,
+    [reduction, mult]: [f32; 2],
+) -> Vec2 {
     let max_reduction = match (humanoid, in_water) {
         (true, false) => 0.8,
         (true, true) | (false, false) => 0.5,
@@ -699,7 +795,7 @@ pub fn ai_movement(steering: Vec2, speed: f32, in_water: bool, humanoid: bool, m
         steering,
         speed,
         in_water,
-        0.0,
+        reduction,
         max_reduction,
         mult,
     )
@@ -707,6 +803,39 @@ pub fn ai_movement(steering: Vec2, speed: f32, in_water: bool, humanoid: bool, m
 
 // ---------------------------------------------------------------------------
 // Crew integration.
+
+/// Gives a bot a task of its own; `make` gets the objective's number, which
+/// is returned.
+pub(crate) fn add_task(
+    world: &mut World,
+    e: Entity,
+    make: impl FnOnce(u64) -> super::objective::Objective,
+) -> Option<u64> {
+    let mut ais = world.get_resource_mut::<HumanAis>()?;
+    let c = ais.0.get_mut(&e)?;
+    c.brain.uids += 1;
+    let uid = c.brain.uids;
+    c.manager.add(make(uid));
+    c.brain.sort_timer = 0.0;
+    Some(uid)
+}
+
+/// The bot still has this task.
+pub(crate) fn has_task(world: &World, e: Entity, uid: u64) -> bool {
+    world
+        .get_resource::<HumanAis>()
+        .and_then(|a| a.0.get(&e))
+        .is_some_and(|c| c.manager.objectives.iter().any(|o| o.uid == uid))
+}
+
+/// Changes a bot's mind.
+pub(crate) fn with_brain(world: &mut World, e: Entity, f: impl FnOnce(&mut Brain)) {
+    if let Some(mut ais) = world.get_resource_mut::<HumanAis>()
+        && let Some(c) = ais.0.get_mut(&e)
+    {
+        f(&mut c.brain);
+    }
+}
 
 /// The objective manager sets an order (`ai-human.md` §11.9, §12.6 step 7)
 /// and the bot replies.
@@ -802,6 +931,39 @@ fn summaries(world: &World) -> Vec<Summary> {
         .collect()
 }
 
+/// Adds an "escape from handcuffs" objective (`ai-objectives.md` §16),
+/// creating the controller when the character has none yet.
+pub(crate) fn add_escape(world: &mut World, character: Entity, switch: bool, instantly: bool) {
+    let Some(graph) = world.get_resource::<WaypointGraph>().map(|g| g.0.clone()) else {
+        return;
+    };
+    if !world.resource::<HumanAis>().0.contains_key(&character) {
+        if !wants_human_ai(world, character) {
+            return;
+        }
+        let c = Controller::new(world, character);
+        world.resource_mut::<HumanAis>().0.insert(character, c);
+    }
+    let Some(mut c) = world.resource_mut::<HumanAis>().0.remove(&character) else {
+        return;
+    };
+    let others = summaries(world);
+    with_cx(world, character, &mut c, &graph, &others, |m, cx| {
+        if !c_started(m) {
+            m.create_autonomous(cx);
+        }
+        let uid = cx.uid();
+        m.add(super::objective::Objective::new(
+            uid,
+            "escape handcuffs",
+            Kind::Escape(Box::new(super::objectives::escape::Escape::new(
+                switch, instantly,
+            ))),
+        ));
+    });
+    world.resource_mut::<HumanAis>().0.insert(character, c);
+}
+
 /// Controller reset when the player leaves the character (§11.8).
 pub(crate) fn controller_reset(world: &mut World, character: Entity) {
     let Some(graph) = world.get_resource::<WaypointGraph>().map(|g| g.0.clone()) else {
@@ -856,7 +1018,8 @@ pub(crate) fn player_report(world: &mut World, identifier: &str, hull: Entity) {
             skill: None,
             prioritized: None,
         },
-        "reportintruders" => LoopKind::FightIntruders,
+        "reportintruders" => LoopKind::FightIntruders { anywhere: false },
+        "requestfirstaid" => LoopKind::Rescue,
         _ => return,
     };
     let targets: Vec<Entity> = match &kind {
@@ -872,23 +1035,41 @@ pub(crate) fn player_report(world: &mut World, identifier: &str, hull: Entity) {
             .into_iter()
             .filter(|&i| super::objectives::item_hull(world, i) == Some(hull))
             .collect(),
-        _ => Vec::new(),
+        // Intruders and the wounded.
+        _ => world
+            .resource::<EntityOrder>()
+            .characters
+            .iter()
+            .copied()
+            .filter(|&c| {
+                world
+                    .get::<Character>(c)
+                    .is_some_and(|c| c.hull == Some(hull))
+            })
+            .collect(),
     };
     let tag = match kind {
         LoopKind::Extinguish => LoopTag::Extinguish,
         LoopKind::FixLeaks { .. } => LoopTag::FixLeaks,
         LoopKind::Repair { .. } => LoopTag::Repair,
+        LoopKind::Rescue => LoopTag::Rescue,
         _ => LoopTag::FightIntruders,
     };
-    let bots: Vec<Entity> = summaries(world)
-        .into_iter()
+    let all = summaries(world);
+    let bots: Vec<&Summary> = all
+        .iter()
         .filter(|s| !s.controlled && s.loops.contains(&tag))
-        .map(|s| s.e)
         .collect();
     for t in targets {
-        for &b in &bots {
+        for s in &bots {
+            let b = s.e;
             let sub = world.get::<Ragdoll>(b).and_then(|r| r.sub);
-            if !valid_target(world, b, sub, &kind, t, &[]) {
+            let accepts = if tag == LoopTag::Rescue {
+                super::objectives::rescue::accepts(world, &all, s, t)
+            } else {
+                valid_target(world, b, sub, &kind, t, &[])
+            };
+            if !accepts {
                 continue;
             }
             let mut rep = world.resource_mut::<Reported>();

@@ -13,20 +13,24 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use abyssal_content::prefabs::{
-    AnimKind, Condition, DecorativeSprite, ItemPrefab, MapPrefabs, SpriteDef, StructurePrefab,
-    candidates,
+    AnimKind, Condition, DecorativeSprite, ItemPrefab, LightDef, MapPrefabs, SpriteDef,
+    StructurePrefab, candidates,
 };
 use abyssal_render::world::{
-    DoorShadow, HullView, LightAnim, Occluder, SceneLists, SceneSprite, SubTags, WallView,
-    WorldLight, WorldScene, WorldSprite,
+    DoorShadow, HullView, LightAnim, SceneLists, SceneSprite, SubTags, WallView, WorldLight,
+    WorldScene, WorldSprite,
 };
 use abyssal_sim::entities::{Item, Structure};
 use abyssal_sim::{EntityId, EntityKind, MapEntity, Submarine, World};
 
+use super::casters::CasterSource;
+use super::end_scene::Loose;
 use super::tiling::tiled;
 
 /// Default light texture (`world-rendering.md` §4.1).
 pub const DEFAULT_LIGHT_TEXTURE: &str = "Content/Lights/pointlight_bright.png";
+/// Its width and height in texels.
+const DEFAULT_LIGHT_SIZE: f32 = 1024.0;
 /// Water bump texture (§6.3).
 pub const WATER_BUMP: &str = "Content/Effects/waterbump.png";
 /// LOS penumbra texture (§5.2).
@@ -52,123 +56,6 @@ fn slot(list: List) -> usize {
         List::Front => 3,
         List::LightSprites => 4,
     }
-}
-
-/// A shadow caster's LOS segment before merging (`world-rendering.md`
-/// §4.7).
-#[derive(Debug, Clone, Copy)]
-struct LosHull {
-    a: [f32; 2],
-    b: [f32; 2],
-    thickness: f32,
-    min: [f32; 2],
-    max: [f32; 2],
-    max_stretch: Option<f32>,
-    /// Submarine tag (load index + 1): segments merge only within a sub.
-    sub: u32,
-}
-
-fn sub2(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
-    [a[0] - b[0], a[1] - b[1]]
-}
-
-fn dot2(a: [f32; 2], b: [f32; 2]) -> f32 {
-    a[0] * b[0] + a[1] * b[1]
-}
-
-fn cross2(a: [f32; 2], b: [f32; 2]) -> f32 {
-    a[0] * b[1] - a[1] * b[0]
-}
-
-fn length2(a: [f32; 2]) -> f32 {
-    dot2(a, a).sqrt()
-}
-
-/// The closest point to `p` on segment `a`–`b`.
-fn closest_on_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
-    let ab = sub2(b, a);
-    let len = dot2(ab, ab);
-    if len <= f32::EPSILON {
-        return a;
-    }
-    let t = (dot2(sub2(p, a), ab) / len).clamp(0.0, 1.0);
-    [a[0] + ab[0] * t, a[1] + ab[1] * t]
-}
-
-/// Stretches each LOS segment end to meet a neighbouring segment, so walls
-/// meeting at corners leave no gaps (§4.7): along the segment by at most
-/// clamp(0.65 × neighbour thickness, 16, 512) (or the neighbour's own
-/// limit), half the segment length when the end does not touch the
-/// neighbour's box, and sideways by at most min(along, 0.35 × own
-/// thickness). The end moves to the lines' intersection when that lies
-/// outward and within reach, else to the nearest point of the neighbour.
-fn merge_los_segments(hulls: &[LosHull]) -> Vec<[f32; 4]> {
-    hulls
-        .iter()
-        .enumerate()
-        .map(|(i, h)| {
-            let len = length2(sub2(h.b, h.a));
-            let mut ends = [h.a, h.b];
-            for (end, other) in [(0usize, h.b), (1usize, h.a)] {
-                let e = [h.a, h.b][end];
-                let out = sub2(e, other);
-                let out_len = length2(out);
-                if out_len < 0.001 {
-                    continue;
-                }
-                let dir = [out[0] / out_len, out[1] / out_len];
-                let mut best: Option<([f32; 2], f32)> = None;
-                for (j, n) in hulls.iter().enumerate() {
-                    // Neighbours in the same submarine only (§4.7).
-                    if i == j || n.sub != h.sub {
-                        continue;
-                    }
-                    let touches = e[0] >= n.min[0] - 2.0
-                        && e[0] <= n.max[0] + 2.0
-                        && e[1] >= n.min[1] - 2.0
-                        && e[1] <= n.max[1] + 2.0;
-                    let mut along_limit = n
-                        .max_stretch
-                        .unwrap_or_else(|| (0.65 * n.thickness).clamp(16.0, 512.0));
-                    if !touches {
-                        along_limit = along_limit.min(len / 2.0);
-                    }
-                    let side_limit = along_limit.min(0.35 * h.thickness);
-                    let mut candidate = None;
-                    // Intersection of the two centre lines, outward.
-                    let nd = sub2(n.b, n.a);
-                    let denom = cross2(dir, nd);
-                    if denom.abs() > 1e-4 {
-                        let t = cross2(sub2(n.a, e), nd) / denom;
-                        let u = cross2(sub2(n.a, e), dir) / denom;
-                        if t >= 0.0 && t <= along_limit && (-0.01..=1.01).contains(&u) {
-                            candidate = Some([e[0] + dir[0] * t, e[1] + dir[1] * t]);
-                        }
-                    }
-                    if candidate.is_none() {
-                        let q = closest_on_segment(e, n.a, n.b);
-                        let d = sub2(q, e);
-                        let along = dot2(d, dir).abs();
-                        let side = cross2(dir, d).abs();
-                        if along <= along_limit && side <= side_limit {
-                            candidate = Some(q);
-                        }
-                    }
-                    if let Some(c) = candidate {
-                        let dist = length2(sub2(c, e));
-                        // Do not move the end too close to the other end.
-                        if length2(sub2(c, other)) > 1.0 && best.is_none_or(|(_, d)| dist < d) {
-                            best = Some((c, dist));
-                        }
-                    }
-                }
-                if let Some((c, _)) = best {
-                    ends[end] = c;
-                }
-            }
-            [ends[0][0], ends[0][1], ends[1][0], ends[1][1]]
-        })
-        .collect()
 }
 
 /// Does this structure cast light shadows and block sight
@@ -208,8 +95,8 @@ pub struct SceneBuilder<'a> {
     dims: HashMap<Arc<Path>, Option<[f32; 2]>>,
     lists: [Vec<Part>; 5],
     lights: Vec<WorldLight>,
-    occluders: Vec<Occluder>,
-    los_hulls: Vec<LosHull>,
+    /// What blocks light and sight.
+    casters: CasterSource,
     hulls: Vec<HullView>,
     /// Game ids of [`Self::hulls`], in the same order.
     hull_ids: Vec<EntityId>,
@@ -220,12 +107,8 @@ pub struct SceneBuilder<'a> {
     current_body: f32,
     /// Door leaves' body tags (after the moving items' tags).
     door_tags: HashMap<EntityId, f32>,
-    /// Doors as light shadow casters and their game ids (same order).
-    door_shadows: Vec<DoorShadow>,
+    /// Game ids of the doors, in caster order.
     door_ids: Vec<EntityId>,
-    /// False while adding an occluder that is only a LOS hull (doors cast
-    /// light shadows through `door_shadows`).
-    light_occluders: bool,
     /// Damageable walls, their game ids and their sections (§8.1).
     walls: Vec<WallView>,
     wall_ids: Vec<EntityId>,
@@ -243,7 +126,13 @@ pub struct SceneBuilder<'a> {
     /// Submarine tag (load index + 1) of everything being added; the
     /// renderer draws it at that sub's offset (`placement.rs`).
     current_sub: u32,
-    /// Tags of the lights, occluders, doors and hulls (same orders).
+    /// The things that can move away from their submarine
+    /// (`view/end_scene.rs`), and the tag of the one being added.
+    loose: Loose,
+    current_tag: u32,
+    /// Its world position.
+    sub_at: [f32; 2],
+    /// Tags of the lights and hulls (same orders).
     subs: SubTags,
     /// The item light behind each scene light (same order as the lights).
     light_items: Vec<SceneLightItem>,
@@ -275,17 +164,14 @@ impl<'a> SceneBuilder<'a> {
             dims: HashMap::new(),
             lists: Default::default(),
             lights: Vec::new(),
-            occluders: Vec::new(),
-            los_hulls: Vec::new(),
+            casters: CasterSource::default(),
             hulls: Vec::new(),
             hull_ids: Vec::new(),
             default_light: None,
             dynamic: HashMap::new(),
             current_body: 0.0,
             door_tags: HashMap::new(),
-            door_shadows: Vec::new(),
             door_ids: Vec::new(),
-            light_occluders: true,
             walls: Vec::new(),
             wall_ids: Vec::new(),
             wall_sections: Vec::new(),
@@ -294,6 +180,9 @@ impl<'a> SceneBuilder<'a> {
             current_item: None,
             item_parts: HashMap::new(),
             current_sub: 0,
+            loose: Loose::default(),
+            current_tag: 0,
+            sub_at: [0.0; 2],
             subs: SubTags::default(),
             light_items: Vec::new(),
         }
@@ -310,7 +199,7 @@ impl<'a> SceneBuilder<'a> {
         &self.wall_ids
     }
 
-    /// Game ids of the scene's doors, in [`WorldScene::door_shadows`] order.
+    /// Game ids of the scene's doors, in `Casters::door_shadows` order.
     pub fn door_ids(&self) -> &[EntityId] {
         &self.door_ids
     }
@@ -404,7 +293,7 @@ impl<'a> SceneBuilder<'a> {
     fn push(&mut self, list: List, depth: f32, texture: u32, mut sprite: WorldSprite) {
         sprite.body = self.current_body;
         sprite.pad[0] = self.current_wall;
-        sprite.pad[1] = self.current_sub as f32;
+        sprite.pad[1] = self.current_tag as f32;
         if let Some(id) = self.current_item
             && matches!(list, List::Back | List::Front)
         {
@@ -516,66 +405,48 @@ impl<'a> SceneBuilder<'a> {
     pub fn add_world(&mut self, world: &World) {
         for (k, sub) in world.submarines.iter().enumerate() {
             self.current_sub = k as u32 + 1;
-            self.add_submarine(sub);
+            self.current_tag = self.current_sub;
+            self.add_submarine(sub, k, world.submarines.len());
         }
         self.current_sub = 0;
+        self.current_tag = 0;
     }
 
-    /// The docking hulls and the client convex hulls of the locks that
-    /// exist when the scene is built (`docking-port.md` §8.1 steps 7 and 9,
-    /// §8.2 step 10, §14): the hulls join the light-map fill, the water and
-    /// the hull list; the convex hulls (zero-width segments from the
-    /// locking port to its partner along the port's edges) cast light
-    /// shadows and block the line of sight. `world` gives each sub's loaded
-    /// position.
-    pub fn add_docking(
-        &mut self,
-        world: &World,
-        hulls: &[abyssal_sim::sim::docking::DockingHullView],
-        segments: &[abyssal_sim::sim::docking::DockingOccluderView],
-    ) {
-        let at = |sub: usize| world.submarines.get(sub).map(|s| s.position);
-        for h in hulls {
-            let Some(p) = at(h.sub) else { continue };
-            let r = h.rect;
-            let rect = [p[0] + r.x as f32, p[1] + r.y as f32, r.w as f32, r.h as f32];
-            self.hull_ids.push(h.id.unwrap_or(EntityId(u16::MAX)));
-            self.subs.hulls.push(h.sub as u32 + 1);
-            self.hulls.push(HullView {
-                rect,
-                // Dry at build time; the frame's water follows the
-                // simulation.
-                surface: rect[1] - rect[3],
-                ambient: [0.0; 4],
-            });
-        }
-        for s in segments {
-            let Some(p) = at(s.sub) else { continue };
-            let (a, b) = (
-                [p[0] + s.a[0], p[1] + s.a[1]],
-                [p[0] + s.b[0], p[1] + s.b[1]],
-            );
-            let len = (b[0] - a[0]).hypot(b[1] - a[1]);
-            if len < 1.0 {
-                continue;
-            }
-            self.current_sub = s.sub as u32 + 1;
-            // Zero width in the original; 1 px keeps the caster a quad.
-            self.add_occluder(
-                [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0],
-                [len, 1.0],
-                (b[1] - a[1]).atan2(b[0] - a[0]),
-                None,
-            );
-            self.current_sub = 0;
-        }
+    /// Submarines whose parts get offsets of their own; call before
+    /// [`Self::add_world`].
+    pub fn set_loose(&mut self, loose: Loose) {
+        self.loose = loose;
     }
 
-    fn add_submarine(&mut self, sub: &Submarine) {
+    /// The loose things of the scene.
+    pub fn take_loose(&mut self) -> Loose {
+        std::mem::take(&mut self.loose)
+    }
+
+    /// What can cast shadows, for following walls and locks
+    /// (`view/casters.rs`).
+    pub fn caster_source(&self) -> &CasterSource {
+        &self.casters
+    }
+
+    /// `k`: its index; `start`: where the table of the loose things starts.
+    fn add_submarine(&mut self, sub: &Submarine, k: usize, start: usize) {
+        self.casters.add_submarine(self.current_sub, sub.position);
+        self.sub_at = sub.position;
         let by_id: HashMap<EntityId, &MapEntity> = sub.entities.iter().map(|e| (e.id, e)).collect();
         for e in &sub.entities {
-            if !e.visible() {
+            // Items that a layer hides are drawn by `view/items`.
+            let switched = matches!(e.kind, EntityKind::Structure(_)) && self.loose.is_switched(e);
+            if !e.visible() && !switched {
                 continue;
+            }
+            self.current_tag = self.current_sub;
+            if switched || self.loose.is_loose(k) || self.loose.is_fading(e.id) {
+                let at = [
+                    sub.position[0] + (e.rect.x + e.rect.w / 2) as f32,
+                    sub.position[1] + (e.rect.y - e.rect.h / 2) as f32,
+                ];
+                self.current_tag = (start + self.loose.add(e.id, k, at, switched)) as u32;
             }
             match &e.kind {
                 EntityKind::Structure(s) => self.structure(sub, e, s),
@@ -756,11 +627,75 @@ impl<'a> SceneBuilder<'a> {
             self.structure_decoratives(list, sub, e, s, d, sprite.depth, inst_flip, effects, color);
             self.current_wall = 0.0;
         }
+        self.structure_lights(e, s, prefab, k);
         // Shadows come from the physics body rectangle (§4.7), which for
         // hull plating is often narrower and rotated against the sprite.
-        if casts_convex_hull(prefab, s) {
-            let (bc, bsize, angle) = abyssal_sim::physics::structure_body_rect(e, s, prefab);
-            self.add_occluder([p[0] + bc[0], p[1] + bc[1]], bsize, angle, None);
+        if casts_convex_hull(prefab, s) && !e.disabled {
+            let whole = abyssal_sim::physics::structure_body_rect(e, s, prefab);
+            let horizontal = prefab.is_horizontal.unwrap_or(r.w > r.h);
+            self.casters
+                .add_wall(e.id, self.current_sub, p, horizontal, whole);
+        }
+    }
+
+    /// The glow sprites of a structure's `<light>` elements: tiled over the
+    /// rect from its top-left corner, unturned, only in the light map
+    /// (`world-rendering.md` §4.1).
+    fn structure_lights(
+        &mut self,
+        e: &MapEntity,
+        s: &Structure,
+        prefab: &StructurePrefab,
+        k: [f32; 2],
+    ) {
+        for def in &prefab.lights {
+            let Some(sprite) = &def.sprite else { continue };
+            let Some(texture) = self.default_light_texture() else {
+                continue;
+            };
+            let at = [
+                self.sub_at[0] + e.rect.x as f32,
+                self.sub_at[1] + e.rect.y as f32,
+            ];
+            // Matches original behaviour: the offset wraps at the size of
+            // the default light texture, not of the sprite.
+            let start = [0, 1].map(|i| {
+                let o = s.texture_offset[i];
+                positive_mod(if s.flipped[i] { o } else { -o }, DEFAULT_LIGHT_SIZE)
+            });
+            self.subs.lights.push(self.current_sub);
+            self.light_items.push(SceneLightItem {
+                item: e.id,
+                component: usize::MAX,
+                is_on: true,
+            });
+            self.lights.push(WorldLight {
+                position: at,
+                range: 0.0,
+                color: rgba(def.color),
+                texture,
+                cast_shadows: false,
+                behind_subs: false,
+                anim: light_anim(def),
+                origin: WorldLight::CENTRED,
+                rotation: 0.0,
+            });
+            let tag = self.lights.len() as f32;
+            let before = self.lists[slot(List::LightSprites)].len();
+            self.tiled(
+                List::LightSprites,
+                0.0,
+                sprite,
+                at,
+                [0.0; 2],
+                [e.rect.w as f32, e.rect.h as f32],
+                k,
+                start,
+                [false; 2],
+                0.0,
+                [1.0, 1.0, 1.0, def.sprite_alpha.unwrap_or(-1.0)],
+            );
+            self.tag_from(List::LightSprites, before, -tag);
         }
     }
 
@@ -865,75 +800,6 @@ impl<'a> SceneBuilder<'a> {
         });
         self.wall_ids.push(e.id);
         self.walls.len() as f32
-    }
-
-    /// A convex caster for a rectangle centred at `c`, rotated by `angle`
-    /// (counter-clockwise, Y up); split into pieces of at most 1024 units.
-    fn add_occluder(&mut self, c: [f32; 2], size: [f32; 2], angle: f32, max_stretch: Option<f32>) {
-        let long = size[0].max(size[1]);
-        let pieces = (long / 1024.0).ceil().max(1.0) as usize;
-        let horizontal = size[0] >= size[1];
-        let (cs, sn) = (angle.cos(), angle.sin());
-        for i in 0..pieces {
-            let (w, h, cx, cy) = if horizontal {
-                let w = size[0] / pieces as f32;
-                (w, size[1], -size[0] / 2.0 + w * (i as f32 + 0.5), 0.0)
-            } else {
-                let h = size[1] / pieces as f32;
-                (size[0], h, 0.0, size[1] / 2.0 - h * (i as f32 + 0.5))
-            };
-            let corners = [
-                [-w / 2.0, h / 2.0],
-                [w / 2.0, h / 2.0],
-                [w / 2.0, -h / 2.0],
-                [-w / 2.0, -h / 2.0],
-            ]
-            .map(|[x, y]| {
-                let (x, y) = (x + cx, y + cy);
-                [c[0] + x * cs - y * sn, c[1] + x * sn + y * cs]
-            });
-            if self.light_occluders {
-                self.subs.occluders.push(self.current_sub);
-                self.occluders.push(Occluder { corners });
-            }
-        }
-        // The LOS segment runs along the centre line of the long axis; its
-        // ends are merged with neighbouring segments in `finish` (§4.7).
-        let (half, thickness) = if horizontal {
-            ([size[0] / 2.0, 0.0], size[1])
-        } else {
-            ([0.0, size[1] / 2.0], size[0])
-        };
-        let a = [
-            c[0] - half[0] * cs + half[1] * sn,
-            c[1] - half[0] * sn - half[1] * cs,
-        ];
-        let b = [
-            c[0] + half[0] * cs - half[1] * sn,
-            c[1] + half[0] * sn + half[1] * cs,
-        ];
-        let corners = [
-            [-size[0] / 2.0, size[1] / 2.0],
-            [size[0] / 2.0, -size[1] / 2.0],
-        ]
-        .map(|[x, y]| [c[0] + x * cs - y * sn, c[1] + x * sn + y * cs]);
-        let min = [
-            corners[0][0].min(corners[1][0]).min(a[0]).min(b[0]),
-            corners[0][1].min(corners[1][1]).min(a[1]).min(b[1]),
-        ];
-        let max = [
-            corners[0][0].max(corners[1][0]).max(a[0]).max(b[0]),
-            corners[0][1].max(corners[1][1]).max(a[1]).max(b[1]),
-        ];
-        self.los_hulls.push(LosHull {
-            a,
-            b,
-            thickness,
-            min,
-            max,
-            max_stretch,
-            sub: self.current_sub,
-        });
     }
 
     fn active_sprite<'p>(
@@ -1168,7 +1034,12 @@ impl<'a> SceneBuilder<'a> {
                 } else {
                     [p[0] + r.x as f32 + r.w as f32 / 2.0, p[1] + r.y as f32]
                 };
-                let ratio = (item.condition / 100.0).clamp(0.0, 1.0);
+                // Doors that move are darkened per frame (`items/doors.rs`).
+                let ratio = if animated || door.wreck.is_some() {
+                    1.0
+                } else {
+                    (item.condition / 100.0).clamp(0.0, 1.0)
+                };
                 let leaf_color = [color[0] * ratio, color[1] * ratio, color[2] * ratio, 1.0];
                 self.simple(
                     list,
@@ -1183,42 +1054,32 @@ impl<'a> SceneBuilder<'a> {
                 self.current_body = saved;
             }
         }
-        // Doors cast light shadows from their closed part, updated by the
-        // renderer as they move; their LOS segment is still static (closed
-        // at load only).
+        // Doors cast light shadows and block sight with their closed part,
+        // updated by the renderer as they move. The area is the leaf's,
+        // centred on the item, in whole units.
         if let Some(door) = &prefab.door {
             let r = e.rect;
-            // Every door gets a LOS segment (merged as if closed, §4.7); the
-            // renderer cuts it to the closed part each frame.
-            let los = u32::try_from(self.los_hulls.len()).ok();
-            self.light_occluders = false;
-            self.add_occluder(
-                [
-                    p[0] + r.x as f32 + r.w as f32 / 2.0,
-                    p[1] + r.y as f32 - r.h as f32 / 2.0,
-                ],
-                [r.w as f32, r.h as f32],
-                0.0,
-                // Doors merge their LOS segments within 35 units (§4.7).
-                Some(35.0),
-            );
-            self.light_occluders = true;
+            let leaf = door.sprite.as_ref().map(SpriteDef::source_size);
+            let [lw, lh] = leaf.map_or([r.w as f32, r.h as f32], |[w, h]| {
+                [(w * e.scale).trunc(), (h * e.scale).trunc()]
+            });
+            let (dx, dy) = match leaf {
+                Some([w, h]) => ((w / 2.0 * e.scale).trunc(), (h / 2.0 * e.scale).trunc()),
+                None => ((r.w / 2) as f32, (r.h / 2) as f32),
+            };
             self.door_ids.push(e.id);
-            self.subs.door_shadows.push(self.current_sub);
-            self.door_shadows.push(DoorShadow {
-                rect: [p[0] + r.x as f32, p[1] + r.y as f32, r.w as f32, r.h as f32],
+            let shadow = DoorShadow {
+                rect: [
+                    p[0] + (r.x + r.w / 2) as f32 - dx,
+                    p[1] + (r.y - r.h / 2) as f32 + dy,
+                    lw,
+                    lh,
+                ],
                 horizontal: door.horizontal,
                 open: if item.door_open { 1.0 } else { 0.0 },
-                los,
-                leaf: door
-                    .sprite
-                    .as_ref()
-                    .map(|s| s.source_size()[usize::from(!door.horizontal)] * e.scale)
-                    .unwrap_or(if door.horizontal {
-                        r.w as f32
-                    } else {
-                        r.h as f32
-                    }),
+                los: None,
+                shadow_scale: door.shadow_scale,
+                mirrored: item.flipped[usize::from(!door.horizontal)],
                 // `window` is x, y, w, h in unscaled leaf pixels from the
                 // leaf's top-left, y negative downwards (doors.md §2.1).
                 window: door.window.filter(|w| w[2] > 0.0 && w[3] > 0.0).map(|w| {
@@ -1228,7 +1089,8 @@ impl<'a> SceneBuilder<'a> {
                         [-w[1] * e.scale, (-w[1] + w[3]) * e.scale]
                     }
                 }),
-            });
+            };
+            self.casters.add_door(shadow, self.current_sub);
         }
         // Ladder background.
         if let Some(bg) = prefab.ladder.clone()
@@ -1261,10 +1123,12 @@ impl<'a> SceneBuilder<'a> {
             let limits = item.rotation_limits.unwrap_or(turret.rotation_limits);
             let barrel_rot = ((limits[0] + limits[1]) / 2.0).to_radians();
             let r = e.rect;
-            let local = [
-                turret.barrel_pos[0] * e.scale,
-                turret.barrel_pos[1] * e.scale,
-            ];
+            let mut barrel = turret.barrel_pos;
+            if item.flipped[0] {
+                let width = r.w as f32 / e.scale;
+                barrel = abyssal_content::prefabs::weapons::mirrored_barrel(barrel, limits, width);
+            }
+            let local = [barrel[0] * e.scale, barrel[1] * e.scale];
             let tl = [p[0] + r.x as f32, p[1] + r.y as f32];
             let raw = [tl[0] + local[0], tl[1] - local[1]];
             let centre = world_center(sub, e);
@@ -1294,8 +1158,8 @@ impl<'a> SceneBuilder<'a> {
                 continue;
             };
             // Turret searchlights turn with the barrel: drawn per frame
-            // (`view/turrets.rs`).
-            if def.parent.is_some() && def.parent == prefab.turret.as_ref().map(|t| t.component) {
+            // (`view/turrets.rs`); those of suits shine only while worn.
+            if prefab.is_turret_light(&def) || prefab.worn_light_limb(state.light).is_some() {
                 continue;
             }
             // Lights of items drawn per frame follow the item and are
@@ -1306,7 +1170,9 @@ impl<'a> SceneBuilder<'a> {
             // Switched-off lights stay in the scene: the simulation may
             // switch them on (`light-component.md` §4); the frame's power
             // brightness hides them while off.
-            if state.color[3] == 0 || state.range < 1.0 {
+            // A light without alpha or range still carries its glow sprite
+            // (`light-component.md` §9.1).
+            if def.sprite.is_none() && state.range < 1.0 {
                 continue;
             }
             let mut off = [def.offset[0] * e.scale, def.offset[1] * e.scale];
@@ -1318,9 +1184,13 @@ impl<'a> SceneBuilder<'a> {
             }
             let off = rotate_cw(off, rho);
             let at = [pos[0] + off[0], pos[1] + off[1]];
-            let texture = match def.texture.as_ref().and_then(|t| t.texture.clone()) {
-                Some(path) => Some(self.texture(&path)),
-                None => self.default_light_texture(),
+            let (texture, origin) = match def
+                .texture
+                .as_ref()
+                .and_then(|t| t.texture.clone().map(|path| (path, t.origin)))
+            {
+                Some((path, origin)) => (Some(self.texture(&path)), origin),
+                None => (self.default_light_texture(), WorldLight::CENTRED),
             };
             let light_index = self.lights.len();
             if let Some(texture) = texture {
@@ -1337,36 +1207,32 @@ impl<'a> SceneBuilder<'a> {
                     texture,
                     cast_shadows: state.cast_shadows && !state.draw_behind_subs,
                     behind_subs: state.draw_behind_subs,
-                    anim: LightAnim {
-                        flicker: def.flicker,
-                        flicker_speed: def.flicker_speed,
-                        pulse_frequency: def.pulse_frequency,
-                        pulse_amount: def.pulse_amount,
-                        blink_frequency: def.blink_frequency,
-                    },
-                    origin: WorldLight::CENTRED,
-                    rotation: 0.0,
+                    anim: light_anim(&def),
+                    origin,
+                    // `light-component.md` §7.3: R = −(item rotation).
+                    rotation: -rho - def.source_rotation,
                 });
             }
             let has_light = self.lights.len() > light_index;
             if let Some(ls) = &def.sprite {
-                let mut c = rgba(state.color);
-                if let Some(a) = def.sprite_alpha {
-                    c[3] = a;
-                }
+                // The colour is the light's of each frame; a negative alpha
+                // takes the light's alpha as well.
+                let c = [1.0, 1.0, 1.0, def.sprite_alpha.unwrap_or(-1.0)];
                 let scale = [e.scale * def.sprite_scale; 2];
-                // Light sprites follow the light's brightness: the scene
-                // sprite in all channels, the light-map sprite in alpha.
+                // Light sprites follow their light (`WorldSprite::light`).
                 let tag = (light_index + 1) as f32;
                 if def.alpha_blend {
                     let before = self.lists[slot(list)].len();
-                    self.simple(list, d - 0.0001, ls, at, scale, 0.0, inst_flip, c);
+                    // §9.4: turned by −R, like the item's sprite.
+                    self.simple(list, d - 0.0001, ls, at, scale, rho, inst_flip, c);
                     if has_light {
                         self.tag_from(list, before, tag);
                     }
                 }
                 let before = self.lists[slot(List::LightSprites)].len();
-                self.simple(List::LightSprites, d, ls, at, scale, 0.0, inst_flip, c);
+                // §9.3: the light source's fixed rotation comes on top.
+                let turn = rho + def.source_rotation;
+                self.simple(List::LightSprites, d, ls, at, scale, turn, inst_flip, c);
                 if has_light {
                     self.tag_from(List::LightSprites, before, -tag);
                 }
@@ -1540,16 +1406,11 @@ impl<'a> SceneBuilder<'a> {
                 front_depths,
             },
             lights: self.lights,
-            occluders: self.occluders,
-            door_shadows: self.door_shadows,
+            casters: Arc::new(self.casters.intact()),
             walls: self.walls,
             wall_sections: self.wall_sections,
             wall_stencil,
-            subs: SubTags {
-                los_segments: self.los_hulls.iter().map(|h| h.sub).collect(),
-                ..self.subs
-            },
-            los_segments: merge_los_segments(&self.los_hulls),
+            subs: self.subs,
             hulls: self.hulls,
             bump_texture: bump,
             penumbra_texture: penumbra,
@@ -1560,9 +1421,20 @@ impl<'a> SceneBuilder<'a> {
     }
 }
 
+/// The brightness animation of a light definition.
+pub fn light_anim(def: &LightDef) -> LightAnim {
+    LightAnim {
+        flicker: def.flicker,
+        flicker_speed: def.flicker_speed,
+        pulse_frequency: def.pulse_frequency,
+        pulse_amount: def.pulse_amount,
+        blink_frequency: def.blink_frequency,
+    }
+}
+
 /// Brightness of an animated light at time `t` seconds (§4.2 of
-/// `world-rendering.md`). The flicker noise is Perlin noise at (u, u/2)
-/// (UNVERIFIED which noise function the original uses).
+/// `world-rendering.md`). The flicker reads the cached noise map at
+/// (u, u/2).
 pub fn light_brightness(anim: &LightAnim, t: f32) -> f32 {
     let t = t % 100_000.0;
     if anim.blink_frequency > 0.0 && (t * anim.blink_frequency).fract() > 0.5 {
@@ -1573,9 +1445,9 @@ pub fn light_brightness(anim: &LightAnim, t: f32) -> f32 {
         let phase = (t * anim.pulse_frequency).fract();
         b *= 1.0 - anim.pulse_amount * ((2.0 * PI * phase).sin() + 1.0) / 2.0;
     }
-    if anim.flicker > 0.0 {
-        let u = f64::from((t * anim.flicker_speed) % 255.0);
-        b *= 1.0 - anim.flicker * abyssal_core::perlin::noise01(u, u / 2.0, 0.0) as f32;
+    if anim.flicker > 0.0 && anim.flicker_speed > 0.0 {
+        let u = (t * anim.flicker_speed) % 255.0;
+        b *= 1.0 - anim.flicker * abyssal_core::perlin::noise_map().sample(u, u * 0.5);
     }
     b
 }
@@ -1689,31 +1561,46 @@ fn condition_holds(c: &Condition, item: &Item, prefabs: &MapPrefabs) -> bool {
 mod tests {
     use super::*;
 
+    /// Structures of a layer that is off have an entry of their own in the
+    /// table of offsets and cast nothing; layers of factions are left out.
     #[test]
-    fn los_segments_meet_at_corners() {
-        // A horizontal wall ending at a vertical wall's centre line.
-        let wall = |a: [f32; 2], b: [f32; 2], t: f32| LosHull {
-            a,
-            b,
-            thickness: t,
-            min: [a[0].min(b[0]) - t / 2.0, a[1].min(b[1]) - t / 2.0],
-            max: [a[0].max(b[0]) + t / 2.0, a[1].max(b[1]) + t / 2.0],
-            max_stretch: None,
-            sub: 1,
-        };
-        let horizontal = wall([0.0, 0.0], [90.0, 0.0], 20.0);
-        let vertical = wall([100.0, -50.0], [100.0, 50.0], 20.0);
-        let merged = merge_los_segments(&[horizontal, vertical]);
-        assert_eq!(merged[0][2], 100.0);
-        assert_eq!(merged[0][3], 0.0);
-        // Far walls stay as they are.
-        let far = wall([500.0, -50.0], [500.0, 50.0], 20.0);
-        let merged = merge_los_segments(&[horizontal, far]);
-        assert_eq!(merged[0], [0.0, 0.0, 90.0, 0.0]);
-        // A wall of another submarine is no neighbour (§4.7).
-        let other = LosHull { sub: 2, ..vertical };
-        let merged = merge_los_segments(&[horizontal, other]);
-        assert_eq!(merged[0], [0.0, 0.0, 90.0, 0.0]);
+    fn hidden_layers_wait_in_the_scene() {
+        use abyssal_content::prefabs::{PrefabFile, PrefabKind};
+        let none = |_: &str| -> Option<PathBuf> { None };
+        let doc = abyssal_xml::Document::parse(
+            r#"<prefabs><wall identifier="wall" body="true" castshadow="true"><Sprite texture="w.png" sourcerect="0,0,16,16"/></wall></prefabs>"#,
+        )
+        .expect("prefabs");
+        let prefabs = MapPrefabs::build(&[PrefabFile {
+            root: &doc.root,
+            priority: 0,
+            package: "Test",
+            folder: String::new(),
+            resolve: &none,
+            kind: PrefabKind::Structure,
+        }]);
+        let sub = abyssal_xml::Document::parse(
+            r#"<Submarine name="Layers" gameversion="1.15.40.0" layerhiddenbydefault="Bandit,guild">
+  <Hull ID="1" rect="-400,256,800,256"/>
+  <Structure ID="2" name="" identifier="wall" rect="-400,0,800,32"/>
+  <Structure ID="3" name="" identifier="wall" rect="-400,288,800,32" layer="Bandit"/>
+  <Structure ID="4" name="" identifier="wall" rect="0,200,16,64" layer="Guild"/>
+</Submarine>"#,
+        )
+        .expect("sub");
+        let mut world = World::new();
+        world
+            .load_submarine(&sub.root, &prefabs, [0.0; 2])
+            .expect("loads");
+        let mut builder = SceneBuilder::new(&prefabs, &none);
+        builder.set_loose(Loose::new(&world, false).with_layers(&world, &["guild".to_owned()]));
+        builder.add_world(&world);
+        let loose = builder.take_loose();
+        assert_eq!(loose.things.len(), 1);
+        let hidden = |on: bool| loose.table(&[[1.0, 2.0]], None, &move |_| on);
+        assert_eq!(hidden(false), [[1.0, 2.0]; 2]);
+        assert!(hidden(true)[1][0] > 1e6);
+        assert_eq!(builder.finish(1).casters.occluders.len(), 1, "the floor");
     }
 
     /// Only structures with a wall body cast light shadows and block sight
@@ -1761,17 +1648,90 @@ mod tests {
         let scene = builder.finish(1);
         // The floor alone: one light occluder and one LOS segment, both
         // below the hull's interior.
-        assert_eq!(scene.occluders.len(), 1, "{:?}", scene.occluders);
-        assert_eq!(scene.los_segments.len(), 1, "{:?}", scene.los_segments);
+        assert_eq!(
+            scene.casters.occluders.len(),
+            1,
+            "{:?}",
+            scene.casters.occluders
+        );
+        assert_eq!(
+            scene.casters.los_segments.len(),
+            1,
+            "{:?}",
+            scene.casters.los_segments
+        );
         let hull = scene.hulls[0].rect;
         let inside = |p: [f32; 2]| {
             p[0] > hull[0] && p[0] < hull[0] + hull[2] && p[1] < hull[1] && p[1] > hull[1] - hull[3]
         };
         assert!(
-            scene.occluders[0].corners.iter().all(|&c| !inside(c)),
+            scene.casters.occluders[0]
+                .corners
+                .iter()
+                .all(|&c| !inside(c)),
             "{:?} inside {hull:?}",
-            scene.occluders[0]
+            scene.casters.occluders[0]
         );
+    }
+
+    /// `light-component.md` §7.3, §9.3, §9.4: the glowing sprite of a turned
+    /// lamp turns with it (it used to stay upright, crossing the lamp).
+    #[test]
+    fn light_sprites_turn_with_the_item() {
+        use abyssal_content::prefabs::{PrefabFile, PrefabKind};
+        // The files are never opened: only their sizes are asked for.
+        let resolve = |p: &str| -> Option<PathBuf> { Some(PathBuf::from(p)) };
+        let doc = abyssal_xml::Document::parse(
+            r#"<Items>
+  <Item identifier="lamp" scale="0.5"><Sprite texture="l.png" sourcerect="0,0,64,96" depth="0.8" origin="0.5,0.5"/>
+    <LightComponent lightcolor="1,1,1,0.5" range="800"><LightTexture texture="t.png" origin="0.5,0.5"/>
+      <sprite texture="l.png" sourcerect="64,0,64,96" origin="0.5,0.5"/></LightComponent></Item>
+</Items>"#,
+        )
+        .expect("prefabs");
+        let prefabs = MapPrefabs::build(&[PrefabFile {
+            root: &doc.root,
+            priority: 0,
+            package: "Test",
+            folder: String::new(),
+            resolve: &resolve,
+            kind: PrefabKind::Item,
+        }]);
+        let sub = abyssal_xml::Document::parse(
+            r#"<Submarine name="Lamp" gameversion="1.15.40.0">
+  <Hull ID="1" rect="-400,256,800,256"/>
+  <Item ID="2" name="" identifier="lamp" rect="0,100,32,48" rotation="90"><LightComponent IsOn="true" range="800" lightcolor="255,255,255,128"/></Item>
+</Submarine>"#,
+        )
+        .expect("sub");
+        let mut world = World::new();
+        world
+            .load_submarine(&sub.root, &prefabs, [0.0; 2])
+            .expect("loads");
+        let mut builder = SceneBuilder::new(&prefabs, &resolve);
+        builder.add_world(&world);
+        let scene = builder.finish(1);
+        let quarter = PI / 2.0;
+        let sprites = [
+            &scene.lists.back,
+            &scene.lists.front,
+            &scene.lists.light_sprites,
+        ];
+        let turned: Vec<f32> = sprites
+            .iter()
+            .flat_map(|l| l.iter())
+            .map(|s| s.sprite.rotation)
+            .collect();
+        assert_eq!(
+            turned.len(),
+            3,
+            "lamp, glow and light map sprite: {turned:?}"
+        );
+        assert!(
+            turned.iter().all(|r| (r - quarter).abs() < 1e-5),
+            "{turned:?}"
+        );
+        assert!((scene.lights[0].rotation + quarter).abs() < 1e-5);
     }
 
     #[test]
@@ -1943,7 +1903,7 @@ mod install_tests {
                     .take_while(|&px| px <= x + w - 80.0)
                     .map(|px| [px, y])
                     .collect();
-                for o in &scene.occluders {
+                for o in &scene.casters.occluders {
                     if points.iter().any(|&p| contains(&o.corners, p)) {
                         bad.push(format!("{}: hull {:?}: {o:?}", path.display(), h.rect));
                     }

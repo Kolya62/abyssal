@@ -22,6 +22,8 @@ use crate::ui::Ui;
 pub const RANGE_SAME_HULL: f32 = 500.0;
 /// See [`RANGE_SAME_HULL`].
 pub const RANGE_OTHER: f32 = 100.0;
+/// The range of an item's icon (§6.6).
+pub const RANGE_ITEM: [f32; 2] = [-100.0, 500.0];
 /// Matches original behaviour: the bubble sits 35 units left of and 25
 /// above the head and is 30 × GUI scale px wide (§6.2).
 const BUBBLE_OFFSET: [f32; 2] = [-35.0, 25.0];
@@ -42,6 +44,9 @@ pub struct IconTarget {
     pub label: Option<String>,
     /// The entity is in the viewer's hull.
     pub same_hull: bool,
+    /// An item's icon (§6.6): its own distance range and never moved aside
+    /// for other icons.
+    pub item: bool,
 }
 
 /// The distance factor of an interaction icon: full up to 1000 units from
@@ -74,25 +79,24 @@ pub fn draw_icons(
         let Some(icon) = paint::slot_icon_of(ui, &sprite) else {
             continue;
         };
-        let start = if t.same_hull {
-            RANGE_SAME_HULL
+        let range = if t.item {
+            RANGE_ITEM
+        } else if t.same_hull {
+            [RANGE_SAME_HULL, f32::INFINITY]
         } else {
-            RANGE_OTHER
+            [RANGE_OTHER, f32::INFINITY]
         };
-        let Some(p) = used.place(
-            t.position,
-            camera,
-            [start, f32::INFINITY],
-            icon.source[2],
-            1.0,
-            g,
-            None,
-        ) else {
+        let mut alone = Indicators::default();
+        let place = if t.item { &mut alone } else { &mut used };
+        let Some(p) = place.place(t.position, camera, range, icon.source[2], 1.0, g, None) else {
             continue;
         };
-        let color = st
-            .color
-            .mul_alpha(distance_factor(viewer, t.position) * p.alpha);
+        let factor = if t.item {
+            1.0
+        } else {
+            distance_factor(viewer, t.position)
+        };
+        let color = st.color.mul_alpha(factor * p.alpha);
         let (w, h) = (icon.source[2] * p.scale, icon.source[3] * p.scale);
         paint::icon_quad(
             list,

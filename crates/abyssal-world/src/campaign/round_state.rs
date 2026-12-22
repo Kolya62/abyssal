@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 
 use abyssal_content::jobs::Team;
 use abyssal_sim::sim::campaign::CampaignEvent;
+use abyssal_sim::sim::info::InfoEvent;
 use abyssal_sim::{EntityId, EntityKind};
 use abyssal_xml::RawElement;
 
@@ -23,6 +24,7 @@ use super::transition::{
     WorldRect,
 };
 use crate::round::{RoundContent, RoundView};
+use crate::store::CrewStats;
 
 // Matches original behaviour: the crew-dead timer (round-flow §7.8).
 /// Seconds between "no crew alive" and game over.
@@ -56,6 +58,64 @@ pub enum RoundNotice {
         /// The change was at least 1 in one step (orange) or less (green).
         big: bool,
     },
+    /// A crew member gained experience (`talents/01-experience.md` §3.1).
+    Experience {
+        /// The character.
+        character: EntityId,
+        /// Points.
+        amount: i32,
+    },
+    /// A crew member learned a talent (`talents/06-ui.md` §6.1).
+    Talent {
+        /// The character.
+        character: EntityId,
+        /// Talent identifier.
+        talent: String,
+    },
+    /// The talents of a crew member can be reset once more
+    /// (`talents/02-trees-and-unlocking.md` §7).
+    RefundPoint {
+        /// The character.
+        character: EntityId,
+    },
+    /// The crew can make another item (`status-effects.md` §11.9).
+    Recipe {
+        /// Item identifier.
+        item: String,
+    },
+    /// A message box in the middle of the screen (round-flow §5.2 step 3).
+    Message(Message),
+    /// An in-game message box (`missions.md` §9.3).
+    Box(NoticeBox),
+}
+
+/// A message box that stays until the player closes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Message {
+    /// Header (may be empty).
+    pub header: String,
+    /// Text.
+    pub text: String,
+}
+
+/// An in-game message box with an icon: top centre, closes by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoticeBox {
+    /// Header (may be empty).
+    pub header: String,
+    /// Rich text.
+    pub text: String,
+    /// The icon.
+    pub icon: BoxIcon,
+}
+
+/// The icon of a [`NoticeBox`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BoxIcon {
+    /// The icon of a mission prefab in its colour.
+    Mission(String),
+    /// A UI style.
+    Style(&'static str),
 }
 
 /// The campaign state of a running round.
@@ -79,25 +139,44 @@ pub struct CampaignRound {
     pub crew_dead_timer: f32,
     /// The crew-dead timer ran out (game over, §13.1).
     pub over: bool,
+    /// A mission already sent the crew on.
+    pub left: bool,
     /// The crew record index (in the campaign's crew list) of each spawned
     /// crew character.
     pub crew_records: Vec<(usize, EntityId)>,
+    /// What the creatures of the round were restored from.
+    pub creatures: super::creatures::CreatureRecords,
     /// Source elements of crew inventory items restored from the save.
     pub item_sources: HashMap<EntityId, RawElement>,
     /// Items that came from outposts.
     pub origins: HashMap<EntityId, ItemOrigin>,
     /// Items stolen during the round.
     pub stolen: HashSet<EntityId>,
+    /// Items the crew took from this outpost in an earlier round: guards
+    /// that find them see a theft.
+    pub taken_before: HashSet<EntityId>,
+    /// The round's missions (`missions.md` §6).
+    pub missions: crate::missions::RoundMissions,
     /// Notices for the client since the last take.
     pub notices: Vec<RoundNotice>,
     /// The transition evaluated last.
     pub available: Available,
+    /// The location to load at once (`campaign-map.md` §10.3, console only).
+    pub teleport_to: Option<usize>,
     /// The end-round button: text key and location name.
     pub button: Option<(&'static str, String)>,
+    /// Leaving now would lose what a mission looks for (§7.6: a red button
+    /// with `SalvageTargetNotInSub`).
+    pub forgets_salvage: bool,
     /// The transition kind remembered for the auto-open rule (§7.6).
     pub remembered_kind: TransitionKind,
     /// Session ticks.
     pub ticks: u64,
+    /// The bank as the simulation's events know it.
+    pub known_balance: Option<i32>,
+    /// The faction that was just thankful for help against an attacker
+    /// (`hints.md` §3).
+    pub helped: Option<String>,
     /// The summary of the previous round, shown over this one until closed.
     pub summary: Option<RoundSummary>,
     /// The round content (for the session update on the game screen).
@@ -172,16 +251,10 @@ pub fn exit_input(round: &RoundView<'_>) -> ExitInput {
         sub.entities
             .iter()
             .filter_map(|e| match &e.kind {
-                EntityKind::WayPoint(w)
-                    if w.spawn
-                        .split(',')
-                        .any(|p| p.trim().eq_ignore_ascii_case("exitpoint")) =>
-                {
-                    Some(ExitPoint {
-                        position: [e.rect.x as f32 + pos[0], e.rect.y as f32 + pos[1]],
-                        size: w.exit_point_size,
-                    })
-                }
+                EntityKind::WayPoint(w) if is_exit_point(&w.spawn) => Some(ExitPoint {
+                    position: [e.rect.x as f32 + pos[0], e.rect.y as f32 + pos[1]],
+                    size: w.exit_point_size,
+                }),
                 _ => None,
             })
             .collect()
@@ -221,6 +294,21 @@ pub fn exit_input(round: &RoundView<'_>) -> ExitInput {
     }
 }
 
+fn is_exit_point(spawn: &str) -> bool {
+    let mut kinds = spawn.split(',');
+    kinds.any(|p| p.trim().eq_ignore_ascii_case("exitpoint"))
+}
+
+/// One leaves and enters submarine `sub` through exit points (§7.4).
+pub fn has_exit_points(round: &RoundView<'_>, sub: usize) -> bool {
+    let sub = round.records.submarines.get(sub);
+    sub.is_some_and(|s| {
+        s.entities
+            .iter()
+            .any(|e| matches!(&e.kind, EntityKind::WayPoint(w) if is_exit_point(&w.spawn)))
+    })
+}
+
 /// Re-evaluates the available transition and the end-round button
 /// (§7.5, §7.6).
 pub fn refresh_transition(round: &mut RoundView<'_>, content: &RoundContent) {
@@ -233,7 +321,7 @@ pub fn refresh_transition(round: &mut RoundView<'_>, content: &RoundContent) {
         &content.map,
         &round.campaign.level,
         &exits,
-        None,
+        round.campaign.teleport_to,
     );
     let outpost_level = exits.outpost_level;
     let docked = |o: Option<usize>| {
@@ -257,7 +345,11 @@ pub fn refresh_transition(round: &mut RoundView<'_>, content: &RoundContent) {
         end_biome: round.campaign.end_biome,
         in_friendly_sub_or_airlock: friendly_or_airlock,
     };
-    let label = transition::button_label(&available, &round.campaign.level, outpost_level, facts);
+    let forgets_salvage =
+        available.kind == TransitionKind::None && round.campaign.missions.salvage_missing();
+    // §7.6: a mission can keep the crew here.
+    let label = transition::button_label(&available, &round.campaign.level, outpost_level, facts)
+        .filter(|_| !round.campaign.missions.disallow_leaving());
     let usable = controlled
         .as_ref()
         .is_some_and(|b| b.alive && !b.incapacitated && !b.removed);
@@ -269,7 +361,16 @@ pub fn refresh_transition(round: &mut RoundView<'_>, content: &RoundContent) {
             .unwrap_or_default();
         (l.key, name)
     });
+    round.campaign.forgets_salvage = forgets_salvage;
     round.campaign.available = available;
+}
+
+fn balance(round: &RoundView<'_>) -> Option<i32> {
+    round
+        .session
+        .as_deref()
+        .and_then(|s| s.campaign())
+        .map(|c| c.wallet.balance)
 }
 
 fn hull_is_airlock(round: &RoundView<'_>, hull: EntityId) -> bool {
@@ -290,8 +391,31 @@ pub fn update(round: &mut RoundView<'_>, content: &RoundContent, dt: f32) -> Ses
     if round.campaign.ticks == 1 {
         hand_over_theft_rules(round);
     }
-    npc_attacks(round, content);
+    let mut changed = drain_events(round, content, None);
+    crate::missions::update(round, content, dt);
+    crate::missions::result::run_outcomes(round, content);
+    // The boss is dead and the level collapsed (`missions.md` §7.14).
+    if round.campaign.missions.level_is_over() && !round.campaign.left {
+        round.campaign.left = true;
+        refresh_transition(round, content);
+        return SessionSignal::Transition(match round.campaign.available.kind {
+            TransitionKind::None => TransitionKind::End,
+            kind => kind,
+        });
+    }
+    super::radiation::update(round, content);
+    changed |= round.campaign.known_balance != balance(round);
+    // Event checks and the hostility rule read the campaign as it is now.
+    if changed || round.campaign.ticks % 15 == 1 {
+        super::facts::sync(round, content);
+        round.campaign.known_balance = balance(round);
+    }
     skill_notices(round);
+    if round.campaign.ticks % 15 == 1 {
+        let markers = crate::missions::markers(round, content);
+        round.sim.set_mission_markers(markers);
+        crate::missions::show_in_hud(round);
+    }
     if round.campaign.ticks % 30 == 1 {
         scan_thefts(round);
     }
@@ -363,13 +487,42 @@ fn skill_notices(round: &mut RoundView<'_>) {
     }
     let crew = round.sim.crew_members();
     for e in events {
-        let abyssal_sim::sim::info::InfoEvent::SkillChanged {
-            character,
-            skill,
-            old,
-            new,
-            force_notification,
-        } = e;
+        let (character, skill, old, new, force_notification) = match e {
+            InfoEvent::SkillChanged {
+                character,
+                skill,
+                old,
+                new,
+                force_notification,
+            } => (character, skill, old, new, force_notification),
+            InfoEvent::ExperienceGained { character, amount } => {
+                if crew.contains(&character) {
+                    round
+                        .campaign
+                        .notices
+                        .push(RoundNotice::Experience { character, amount });
+                }
+                continue;
+            }
+            InfoEvent::TalentUnlocked { character, talent } => {
+                if crew.contains(&character) {
+                    let notice = RoundNotice::Talent { character, talent };
+                    round.campaign.notices.push(notice);
+                }
+                continue;
+            }
+            InfoEvent::RefundPoint { character } => {
+                if crew.contains(&character) {
+                    let notice = RoundNotice::RefundPoint { character };
+                    round.campaign.notices.push(notice);
+                }
+                continue;
+            }
+            InfoEvent::RecipeUnlocked { item } => {
+                round.campaign.notices.push(RoundNotice::Recipe { item });
+                continue;
+            }
+        };
         if !crew.contains(&character) {
             continue;
         }
@@ -385,11 +538,17 @@ fn skill_notices(round: &mut RoundView<'_>) {
     }
 }
 
-/// `reputation.md` §4.1: the simulation's attack events.
-fn npc_attacks(round: &mut RoundView<'_>, content: &RoundContent) {
+/// The simulation's campaign events: attacks (`reputation.md` §4.1),
+/// thefts and the requests of scripted events. False without any.
+/// `parent` = the mission whose own actions asked.
+pub(crate) fn drain_events(
+    round: &mut RoundView<'_>,
+    content: &RoundContent,
+    parent: Option<&crate::map::missions::Mission>,
+) -> bool {
     let events = round.sim.take_campaign_events();
     if events.is_empty() {
-        return;
+        return false;
     }
     let controlled = round.sim.controlled();
     let location_faction = round.session.as_deref().and_then(|s| {
@@ -405,6 +564,14 @@ fn npc_attacks(round: &mut RoundView<'_>, content: &RoundContent) {
                 attacker,
                 damage,
             } => (npc, attacker, damage),
+            CampaignEvent::MonsterAttacked {
+                attacker,
+                damage,
+                prey_sub,
+            } => {
+                crate::missions::encounter_helped(round, content, attacker, damage, prey_sub);
+                continue;
+            }
             CampaignEvent::ItemStolen {
                 item,
                 identifier,
@@ -413,6 +580,22 @@ fn npc_attacks(round: &mut RoundView<'_>, content: &RoundContent) {
                 ..
             } => {
                 item_stolen(round, content, item, &identifier, &contents, noticed);
+                continue;
+            }
+            CampaignEvent::PlantUprooted { .. } => {
+                location_loss(round, content, reputation::LOSS_PER_UPROOTED_PLANT);
+                continue;
+            }
+            CampaignEvent::StructureDamaged { sub, damage } => {
+                wall_loss(round, content, sub, damage);
+                continue;
+            }
+            CampaignEvent::Request(r) => {
+                super::event_requests::answer(round, content, r, parent);
+                continue;
+            }
+            CampaignEvent::Talent(r) => {
+                super::talents::answer(round, content, r);
                 continue;
             }
         };
@@ -445,6 +628,7 @@ fn npc_attacks(round: &mut RoundView<'_>, content: &RoundContent) {
         };
         if let Some(ch) = reputation::add(
             c,
+            &CrewStats::of(round.sim),
             f,
             -damage * reputation::LOSS_PER_NPC_DAMAGE,
             reputation::MAX_LOSS_FROM_NPC_DAMAGE,
@@ -454,6 +638,7 @@ fn npc_attacks(round: &mut RoundView<'_>, content: &RoundContent) {
             round.campaign.notices.push(RoundNotice::Reputation(ch));
         }
     }
+    true
 }
 
 /// Hands the round's theft rules to the simulation (`reputation.md` §4.3):
@@ -463,6 +648,8 @@ fn npc_attacks(round: &mut RoundView<'_>, content: &RoundContent) {
 fn hand_over_theft_rules(round: &mut RoundView<'_>) {
     let team1 = round.campaign.team1_outpost;
     round.sim.set_team1_outpost(team1);
+    let foreign: Vec<EntityId> = round.campaign.origins.keys().copied().collect();
+    round.sim.set_foreign_items(foreign);
     let ids: Vec<EntityId> = if team1 {
         Vec::new()
     } else {
@@ -472,6 +659,7 @@ fn hand_over_theft_rules(round: &mut RoundView<'_>) {
             .iter()
             .filter(|(_, o)| !o.allow_stealing)
             .map(|(id, _)| *id)
+            .chain(round.campaign.taken_before.iter().copied())
             .collect()
     };
     round.sim.set_illegitimate_items(ids);
@@ -499,6 +687,41 @@ fn item_stolen(
     if !noticed || !outpost_level {
         return;
     }
+    let price = super::round_end::min_price(content, identifier);
+    location_loss(round, content, reputation::stealing_loss(price));
+}
+
+/// The faction of the current location thinks less of the crew.
+/// `ai-human.md` §6.7: damage to a submarine of a faction costs its good
+/// will, damage to the outpost of this place that of the place.
+fn wall_loss(round: &mut RoundView<'_>, content: &RoundContent, sub: usize, damage: f32) {
+    let here = round.sim.is_the_outpost(sub);
+    let faction = crate::missions::vessel_faction(round, sub).or_else(|| {
+        let session = round.session.as_deref()?;
+        let at = session.map.current_location.filter(|_| here)?;
+        session.map.locations.get(at)?.faction.clone()
+    });
+    let Some(f) = faction.and_then(|f| content.map.faction(&f)) else {
+        return;
+    };
+    let start = reputation::start_value(&round.campaign.reputation_start, f);
+    let Some(c) = round.session.as_deref_mut().and_then(|s| s.campaign_mut()) else {
+        return;
+    };
+    if let Some(ch) = reputation::add(
+        c,
+        &CrewStats::of(round.sim),
+        f,
+        -damage * reputation::LOSS_PER_WALL_DAMAGE,
+        reputation::MAX_LOSS_FROM_WALL_DAMAGE,
+        start,
+    ) && ch.increase() != 0
+    {
+        round.campaign.notices.push(RoundNotice::Reputation(ch));
+    }
+}
+
+fn location_loss(round: &mut RoundView<'_>, content: &RoundContent, loss: f32) {
     let Some(session) = round.session.as_deref_mut() else {
         return;
     };
@@ -513,11 +736,10 @@ fn item_stolen(
     let Some(f) = content.map.faction(&f) else {
         return;
     };
-    let loss = reputation::stealing_loss(super::round_end::min_price(content, identifier));
     let Some(c) = session.campaign_mut() else {
         return;
     };
-    if let Some(ch) = reputation::add(c, f, -loss, f32::MAX, 0.0)
+    if let Some(ch) = reputation::add(c, &CrewStats::of(round.sim), f, -loss, f32::MAX, 0.0)
         && ch.increase() != 0
     {
         round.campaign.notices.push(RoundNotice::Reputation(ch));

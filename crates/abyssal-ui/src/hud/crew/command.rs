@@ -1216,7 +1216,7 @@ impl CommandWheel {
                 if n.blocked.is_some()
                     && let Some(c) = &data.cancel
                 {
-                    let red = Color::rgba(255, 0, 0, 255);
+                    let red = paint::named(ui, "gui.Red", Color::rgba(255, 0, 0, 255));
                     paint::icon_fit(
                         list,
                         c,

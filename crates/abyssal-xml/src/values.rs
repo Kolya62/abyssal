@@ -55,9 +55,21 @@ pub fn parse_serialized_bool(value: &str) -> bool {
 }
 
 /// Float as read by the attribute helpers: one trailing `f` is removed,
-/// `,` group separators are ignored (`"1,5"` is 15), exponents are allowed.
+/// `,` group separators are ignored (`"1,5"` is 15), exponents and
+/// `Infinity` are allowed.
 pub fn parse_f32(value: &str) -> Result<f32, ValueError> {
     let v = value.trim();
+    let (negative, digits) = match v.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, v.strip_prefix('+').unwrap_or(v)),
+    };
+    if digits.eq_ignore_ascii_case("infinity") {
+        return Ok(if negative {
+            f32::NEG_INFINITY
+        } else {
+            f32::INFINITY
+        });
+    }
     let v = v.strip_suffix('f').unwrap_or(v);
     parse_number(v)
         .map(|n| n as f32)
@@ -149,6 +161,8 @@ mod tests {
         assert_eq!(parse_f32("-2e2"), Ok(-200.0));
         assert!(parse_f32("abc").is_err());
         assert!(parse_f32("inf").is_err());
+        assert_eq!(parse_f32("Infinity"), Ok(f32::INFINITY));
+        assert_eq!(parse_f32("-infinity"), Ok(f32::NEG_INFINITY));
     }
 
     #[test]

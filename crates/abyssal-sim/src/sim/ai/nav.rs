@@ -10,9 +10,11 @@
 //! (character penalties), §7.1 (planning), §7.2 (following), §7.3 (doors),
 //! §7.6 (indoor wander).
 //!
-//! Not implemented (no data yet): obstructed connections by docked subs
-//! (§2.8), blocked cave nodes (§3.3), the swimming skip-ahead outside
-//! (§7.1 step 3.1) and floor-gap traversability (§2.2).
+//! The links docked submarines obstruct (§2.8) are kept in
+//! [`super::docking`], open floor gaps (§2.2) in [`super::graph`].
+
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 use abyssal_physics::{BodyHandle, Vec2};
 use bevy_ecs::prelude::{Entity, World};
@@ -34,6 +36,7 @@ const GAP_PENALTY: f32 = 100.0;
 const FIRE_PENALTY: f32 = 10.0;
 const DEEP_WATER_PENALTY: f32 = 500.0;
 const OVERFULL_PENALTY: f32 = 1000.0;
+const LOW_PROTECTION: f32 = 10.0;
 const VERTICAL_PENALTY: f32 = 10.0;
 const CLIMB_RISE: f32 = 0.6;
 const MIN_HEIGHT: f32 = 161.25;
@@ -41,6 +44,12 @@ const MIN_REACH: f32 = 16.125;
 const STACKED_LADDER_X: f32 = 5.0;
 const TARGET_MOVED: f32 = 1.0;
 const OUTSIDE_PENALTY: f32 = 100.0;
+/// Outside, nodes are not skipped this close to the target's sub (px).
+const SKIP_MARGIN: f32 = 500.0;
+/// A room this narrow is "very small" for the wander (§7.6).
+const SMALL_ROOM: f32 = 400.0;
+const GAP_FEET_MARGIN: f32 = 25.0;
+const WANDER_AVOID_WEIGHT: f32 = 5.0;
 
 /// What a seek passes to the path finder.
 #[derive(Default)]
@@ -69,6 +78,12 @@ pub struct CharEnv<'a, 'f> {
     pub opts: &'a SeekOptions<'f>,
     /// The character has a diving suit (penalties).
     pub has_suit: bool,
+    /// Air and pressure facts (penalties).
+    pub air: super::gear::Air,
+    /// Door access found by this search.
+    doors: RefCell<HashMap<Entity, bool>>,
+    /// Blocked cave nodes found by this search (§3.3).
+    caves: RefCell<HashMap<crate::EntityId, bool>>,
 }
 
 impl<'a, 'f> CharEnv<'a, 'f> {
@@ -80,7 +95,32 @@ impl<'a, 'f> CharEnv<'a, 'f> {
             spaces: Spaces::capture(world),
             opts,
             has_suit: super::items::has_diving_suit(world, body.e),
+            air: super::gear::Air::read(world, body.e),
+            doors: RefCell::default(),
+            caves: RefCell::default(),
         }
+    }
+
+    /// A cave node inside a submarine's hull or a solid level wall (§3.3).
+    fn cave_blocked(&self, n: &Node) -> bool {
+        if !n.cave || n.sub.is_some() {
+            return false;
+        }
+        *self
+            .caves
+            .borrow_mut()
+            .entry(n.id)
+            .or_insert_with(|| super::graph::blocked_cave_node(self.world, &self.spaces, n))
+    }
+
+    /// Access to a door on the way (§4.8), remembered for this search.
+    fn door_open_to(&self, door: Entity) -> bool {
+        if let Some(&known) = self.doors.borrow().get(&door) {
+            return known;
+        }
+        let ok = door_on_path(self.world, self.body, door, &self.spaces);
+        self.doors.borrow_mut().insert(door, ok);
+        ok
     }
 
     fn node_world(&self, n: &Node) -> [f32; 2] {
@@ -133,7 +173,8 @@ impl SearchEnv for CharEnv<'_, '_> {
     }
 
     fn node_penalty(&self, n: &Node) -> Option<f32> {
-        if n.disabled {
+        // Traversable (§2.2), not a blocked cave node (§3.3).
+        if n.disabled || (!n.open_gaps.is_empty() && !self.in_water(n)) || self.cave_blocked(n) {
             return None;
         }
         let Some(gap) = n.gap.and_then(|g| self.world.get::<GapState>(g)) else {
@@ -144,7 +185,7 @@ impl SearchEnv for CharEnv<'_, '_> {
         }
         match n.door {
             None => Some(GAP_PENALTY),
-            Some(d) => can_access_door(self.world, self.body, d).then_some(0.0),
+            Some(d) => self.door_open_to(d).then_some(0.0),
         }
     }
 
@@ -176,13 +217,13 @@ impl SearchEnv for CharEnv<'_, '_> {
                 penalty += f.real.iter().map(|s| FIRE_PENALTY * s.size[0]).sum::<f32>();
             }
             if let Some(hs) = self.world.get::<HullState>(h) {
-                let width = hs.rect.w as f32;
-                if width > 0.0 && hs.water / width > 100.0 && !self.has_suit {
-                    penalty += DEEP_WATER_PENALTY;
-                }
-                if hs.water > hs.volume() && !self.has_suit {
-                    penalty += OVERFULL_PENALTY;
-                }
+                penalty += flood_penalty(
+                    &self.air,
+                    self.has_suit,
+                    hs.water,
+                    hs.rect.w as f32,
+                    hs.volume(),
+                );
             }
             if b_above_water
                 && a.ladder.is_none()
@@ -403,12 +444,43 @@ fn button_access(world: &World, character: Entity, button: Entity) -> bool {
 }
 
 /// The door is one the character should break (`ai-pathfinding.md` §7.3
-/// step 2): monsters breaking doors of subs that are not their team's.
+/// step 2): it breaks doors, this one can be damaged and is not in a sub
+/// of its own team.
 fn should_break(world: &World, body: &Body, door: Entity) -> bool {
     body.break_doors
         && world
-            .get::<crate::sim::ItemCondition>(door)
-            .is_none_or(|c| c.value > 0.0)
+            .get::<crate::sim::repair::Durability>(door)
+            .is_none_or(|d| !d.indestructible && !d.invulnerable)
+        && super::enemy::perception::sub_of(world, door).is_none_or(|s| {
+            super::conduct::sub_team(world, s) != crate::sim::info::team_of(world, body.e)
+        })
+}
+
+/// The door of a path node can be passed (§4.8): only buttons near the
+/// door, in its sight and on the character's side count, or a motion
+/// sensor on the door that sees the character.
+fn door_on_path(world: &World, body: &Body, door: Entity, spaces: &Spaces) -> bool {
+    let Some(geo) = reach::item_geo(world, door, spaces) else {
+        return can_access_door(world, body, door);
+    };
+    let at = geo.rect.center();
+    let axis = usize::from(world.get::<DoorState>(door).is_some_and(|d| d.horizontal));
+    let sensor = || crate::sim::signals::sensors::door_sensor_triggers(world, door, body.e);
+    let side = |v: f32| if v == 0.0 { 0.0 } else { v.signum() };
+    let filter = |b: Entity| {
+        let Some(p) = reach::item_geo(world, b, spaces).map(|g| g.rect.center()) else {
+            return false;
+        };
+        let range = world
+            .get::<ItemInteract>(b)
+            .map_or(0.0, |i| i.def.interact_distance)
+            + body.longest();
+        if dist(p, at) > range || !super::rays::clear(world, (at, geo.sub), (p, geo.sub), None) {
+            return false;
+        }
+        side(p[axis] - at[axis]) == side(body.world[axis] - at[axis]) || sensor()
+    };
+    access_door(world, body, door, Some(&filter)).0
 }
 
 /// Access to a door (§7.3 `CanAccessDoor`) without a button filter.
@@ -528,11 +600,18 @@ impl Nav<'_> {
     pub fn find(&self, target: Vec2, opts: &SeekOptions<'_>) -> SteeringPath {
         let env = CharEnv::new(self.world, self.body, opts);
         let inside = self.body.sub.is_some();
-        let penalize = inside && !env.has_suit;
+        // In a ruin the search counts as outside (§7.1 step 3.2).
+        let in_ruin = self.body.sub.is_some_and(|s| {
+            self.world
+                .get_resource::<super::enemy::SubInfo>()
+                .and_then(|i| i.subs.get(s))
+                .is_some_and(|f| f.ruin)
+        });
+        let penalize = inside && !env.air.protected;
         let req = Request {
             start: self.host(),
             end: target,
-            inside_submarine: inside,
+            inside_submarine: inside && !in_ruin,
             penalize_outdoor: penalize,
             check_end_visibility: opts.check_visibility,
             check_start_visibility: true,
@@ -594,6 +673,7 @@ impl Nav<'_> {
         if self.steering.path_timer >= 0.0 {
             return;
         }
+        self.skip_ahead();
         self.steering.target = Some(target);
         let new = self.find(target, opts);
         let accept = needs_new || self.accept(&new);
@@ -627,10 +707,7 @@ impl Nav<'_> {
                 .zip(&new.nodes)
                 .take(new.nodes.len().saturating_sub(1))
                 .all(|(a, b)| a == b);
-        if identical {
-            return false;
-        }
-        if !self.body.climbing {
+        if !identical && !self.body.climbing {
             let t = old.index as f32 / (old.nodes.len().saturating_sub(1)).max(1) as f32;
             if new.cost < old.cost * lerp(0.95, 0.0, t) {
                 return true;
@@ -645,13 +722,64 @@ impl Nav<'_> {
                 }
             }
         }
-        // Keeping the old path, but its current node is not visible.
-        let spaces = Spaces::capture(self.world);
-        let to = self.node_world(cur);
-        let from = self.body.world;
-        let f = spaces.to_solver(from, self.body.sub);
-        let t = spaces.to_solver(to, self.body.sub);
-        blocked(self.world, f, t, self.body.stairs.is_some())
+        // Keeping the old path (also an identical one), but its current
+        // node is not visible.
+        !self.sees_node(cur)
+    }
+
+    /// The character can see a node (§7.1 steps 3.1, 3.4).
+    fn sees_node(&self, n: usize) -> bool {
+        let Some(from) = super::rays::eye(self.world, self.body.e) else {
+            return true;
+        };
+        let to = (self.node_world(n), self.graph.nodes[n].sub);
+        super::rays::clear(self.world, from, to, None)
+    }
+
+    /// §7.1 step 3.1: swimming outside, cut to the farthest node of the
+    /// path that is in sight and leaves room for both shoulders.
+    fn skip_ahead(&mut self) {
+        if !self.body.in_water || self.body.sub.is_some() {
+            return;
+        }
+        let Some(path) = &self.steering.path else {
+            return;
+        };
+        if path.unreachable || path.finished() || path.at_end() {
+            return;
+        }
+        let (Some(current), Some(&last)) = (path.current(), path.nodes.last()) else {
+            return;
+        };
+        let me = self.body.world;
+        if let Some(sub) = self.graph.nodes[last].sub {
+            let (centre, half) = super::enemy::sub_extent(self.world, sub);
+            if dist(me, centre) < half + SKIP_MARGIN {
+                return;
+            }
+        }
+        let at = |k: usize| self.node_world(path.nodes[k]);
+        let segment = |k: usize| dist(at(k - 1), at(k));
+        let end = path.nodes.len() - 1;
+        let mut along =
+            dist(me, self.node_world(current)) + (path.index + 1..=end).map(segment).sum::<f32>();
+        let from = Spaces::capture(self.world).to_solver(me, None);
+        let mut skip = None;
+        for i in (path.index + 2..=end).rev() {
+            let p = at(i);
+            let straight = Vec2::new((p[0] - me[0]) * 0.01, (p[1] - me[1]) * 0.01);
+            if dist(me, p) <= along
+                && self.sees_node(path.nodes[i])
+                && super::rays::shoulders_clear(self.world, from, from + straight)
+            {
+                skip = Some(i);
+                break;
+            }
+            along -= segment(i);
+        }
+        if let (Some(i), Some(p)) = (skip, self.steering.path.as_mut()) {
+            p.index = i;
+        }
     }
 
     /// §7.2 `GetDiffAndAdvance`: the vector toward the current node after
@@ -716,7 +844,8 @@ impl Nav<'_> {
         let cur_ladder = lad(&cn);
         let next_ladder = nn.as_ref().and_then(lad);
         let ladders = cur_ladder.or(next_ladder);
-        let [width, height] = self.body.size;
+        let width = self.body.size[0];
+        let height = self.body.stand_height;
         // Step 6.
         let mut use_ladders = self.body.can_climb && ladders.is_some();
         if use_ladders {
@@ -871,6 +1000,12 @@ impl Nav<'_> {
             } else if nn.as_ref().is_none_or(|n| n.stairs != cn.stairs) {
                 speed_factor = 1.0;
                 too_low = too_low || np[1] < bottom + 0.25 * self.body.height_from_floor;
+                // Off the current stairs before the next ones.
+                if let (Some(on), Some(to)) = (self.body.stairs, nn.as_ref().and_then(|n| n.stairs))
+                    && let Some(dir) = leave_stairs(self.world, on, to)
+                {
+                    diff = [dir * 100.0, 0.0];
+                }
             }
             let target = (width / 2.0 * speed_factor).max(MIN_REACH);
             let door_ok = cn.door.is_none_or(|d| door_traversable(self.world, d));
@@ -959,18 +1094,22 @@ impl Nav<'_> {
                 break;
             };
             let is_open = state.open || state.broken;
+            let should_open = should_open || state.bots_keep_open;
             if is_open == should_open {
                 continue;
             }
             if !should_open && !self.may_close(door) {
-                continue;
+                return;
             }
             // Access first (with the button filter), then press
             // (`ai-pathfinding.md` §7.3 door check).
             let next_pos = second.map(|b| self.node_world(b));
             let (access, buttons) = self.door_access_for(door, next_pos);
             if !access {
-                if should_open && let Some(p) = self.steering.path.as_mut() {
+                if !should_open {
+                    continue;
+                }
+                if let Some(p) = self.steering.path.as_mut() {
                     p.unreachable = true;
                 }
                 return;
@@ -1074,11 +1213,22 @@ impl Nav<'_> {
                 })
             })
         };
+        // Monsters always close doors behind them; bots only in subs of
+        // friendly teams.
+        if !self.body.humanoid_ai {
+            return true;
+        }
+        let team = crate::sim::info::team_of(self.world, self.body.e);
+        let friendly_sub = super::enemy::perception::sub_of(self.world, door).is_some_and(|s| {
+            super::hulls::teams_friendly(team, super::conduct::sub_team(self.world, s))
+        });
+        if !friendly_sub {
+            return false;
+        }
         if wet(door_hull) || wet(self.body.hull) {
             return true;
         }
         // A friendly, conscious character in a visible hull.
-        let team = crate::sim::info::team_of(self.world, self.body.e);
         let chars = self
             .world
             .resource::<crate::sim::EntityOrder>()
@@ -1091,7 +1241,7 @@ impl Nav<'_> {
                         && !ch.incapacitated
                         && ch.hull.is_some_and(|h| self.visible.contains(&h))
                 })
-                && crate::sim::info::team_of(self.world, c) == team
+                && super::hulls::friendly(self.world, self.body.e, c)
         })
     }
 
@@ -1139,68 +1289,155 @@ impl Nav<'_> {
 
     /// Wander inside a room (§7.6).
     pub fn wander_indoor(&mut self, avoid: f32, stay_still: bool) {
+        let hull = self
+            .leg_hull()
+            .and_then(|h| self.world.get::<HullState>(h))
+            .cloned();
+        let Some(h) = hull.filter(|_| !self.body.in_water) else {
+            self.wander_free();
+            if self.body.in_water {
+                super::rays::avoid(
+                    self.world,
+                    self.body,
+                    self.steering,
+                    avoid * 0.01,
+                    WANDER_AVOID_WEIGHT,
+                );
+            } else {
+                self.steering.acc.y = 0.0;
+            }
+            return;
+        };
+        let width = h.rect.w as f32;
+        if width < (3.0 * avoid).max(SMALL_ROOM) && stay_still {
+            self.steering.reset();
+            return;
+        }
+        if width < SMALL_ROOM && !stay_still {
+            match self.next_room(&h) {
+                Some(dir) => {
+                    self.steering.manual(Vec2::new(dir, 0.0));
+                    self.steering.wander_angle = 0.0;
+                    self.steering.acc.y = 0.0;
+                }
+                None => self.steering.reset(),
+            }
+            return;
+        }
+        // The bodies are found every 1 s; the distances are measured every
+        // update, so the step away from a wall stops as soon as the bot is
+        // clear (§7.6).
+        if self.steering.wander_timer <= 0.0 || self.steering.wander_bodies.is_none() {
+            self.steering.wander_bodies = Some([
+                wall_body(self.world, self.body, -1.0),
+                wall_body(self.world, self.body, 1.0),
+            ]);
+            self.steering.wander_timer = 1.0;
+        }
+        let [left_body, right_body] = self.steering.wander_bodies.unwrap_or([None; 2]);
+        let mut left = self.body.pos[0] - h.rect.x as f32;
+        let mut right = (h.rect.x + h.rect.w) as f32 - self.body.pos[0];
+        if let Some(dx) = left_body.and_then(|b| body_dx(self.world, self.body, b)) {
+            left = -dx;
+        }
+        if let Some(dx) = right_body.and_then(|b| body_dx(self.world, self.body, b)) {
+            right = dx;
+        }
+        if left < avoid && right < avoid {
+            if (left - right).abs() > avoid / 2.0 {
+                let dir = if left > right { -1.0 } else { 1.0 };
+                self.steering.manual(Vec2::new(dir, 0.0));
+                return;
+            }
+            if stay_still {
+                self.steering.reset();
+                return;
+            }
+        }
+        if left < avoid {
+            let f = ((avoid - left) / avoid).clamp(0.25, 1.0);
+            self.steering.wander_angle = 0.0;
+            self.steering.manual(Vec2::new(f, 0.0));
+        } else if right < avoid {
+            let f = ((avoid - right) / avoid).clamp(0.25, 1.0);
+            self.steering.wander_angle = std::f32::consts::PI;
+            self.steering.manual(Vec2::new(-f, 0.0));
+        } else {
+            self.wander_free();
+        }
+        self.steering.acc.y = 0.0;
+    }
+
+    fn wander_free(&mut self) {
         let host = self
             .world
             .get::<Ragdoll>(self.body.e)
             .map_or(Vec2::ZERO, |r| r.target_movement);
-        let hull = self
-            .body
-            .hull
-            .and_then(|h| self.world.get::<HullState>(h))
-            .cloned();
-        match hull {
-            Some(h) if !self.body.in_water => {
-                let width = h.rect.w as f32;
-                if width < (3.0 * avoid).max(400.0) && stay_still {
-                    self.steering.reset();
-                } else {
-                    // The bodies are found every 1 s; the distances are
-                    // measured every update, so the step away from a wall
-                    // stops as soon as the bot is clear (§7.6).
-                    if self.steering.wander_timer <= 0.0 || self.steering.wander_bodies.is_none() {
-                        self.steering.wander_bodies = Some([
-                            wall_body(self.world, self.body, -1.0),
-                            wall_body(self.world, self.body, 1.0),
-                        ]);
-                        self.steering.wander_timer = 1.0;
-                    }
-                    let [left_body, right_body] = self.steering.wander_bodies.unwrap_or([None; 2]);
-                    let mut left = self.body.pos[0] - h.rect.x as f32;
-                    let mut right = (h.rect.x + h.rect.w) as f32 - self.body.pos[0];
-                    if let Some(dx) = left_body.and_then(|b| body_dx(self.world, self.body, b)) {
-                        left = -dx;
-                    }
-                    if let Some(dx) = right_body.and_then(|b| body_dx(self.world, self.body, b)) {
-                        right = dx;
-                    }
-                    if left < avoid && right < avoid {
-                        if (left - right).abs() > avoid / 2.0 {
-                            let dir = if left > right { -1.0 } else { 1.0 };
-                            self.steering.manual(Vec2::new(dir, 0.0));
-                        } else if stay_still {
-                            self.steering.reset();
-                        }
-                    } else if left < avoid {
-                        let f = ((avoid - left) / avoid).clamp(0.25, 1.0);
-                        self.steering.wander_angle = 0.0;
-                        self.steering.manual(Vec2::new(f, 0.0));
-                    } else if right < avoid {
-                        let f = ((avoid - right) / avoid).clamp(0.25, 1.0);
-                        self.steering.wander_angle = std::f32::consts::PI;
-                        self.steering.manual(Vec2::new(-f, 0.0));
-                    } else {
-                        let draw = rand(self.world, 0.0, 1.0);
-                        self.steering.wander(host, 1.0, draw);
-                    }
-                }
-                self.steering.acc.y = 0.0;
+        let draw = rand(self.world, 0.0, 1.0);
+        self.steering.wander(host, 1.0, draw);
+    }
+
+    /// The hull the legs are in (right, else left), else the character's.
+    fn leg_hull(&self) -> Option<Entity> {
+        use abyssal_content::characters::ragdoll::LimbType;
+        let rd = self.world.get::<Ragdoll>(self.body.e);
+        [LimbType::RightLeg, LimbType::LeftLeg]
+            .into_iter()
+            .find_map(|t| {
+                rd?.limbs
+                    .iter()
+                    .find(|l| l.limb_type == t && !l.severed)?
+                    .hull
+            })
+            .or(self.body.hull)
+    }
+
+    /// The direction out of a very small room (§7.6): toward the hull
+    /// behind the closest fully open gap the character can walk through.
+    fn next_room(&self, room: &HullState) -> Option<f32> {
+        let me = self.body.pos;
+        let mut best: Option<(f32, f32)> = None;
+        for &g in &room.gaps {
+            let Some(gap) = self.world.get::<GapState>(g) else {
+                continue;
+            };
+            let top = gap.rect.y as f32;
+            let bottom = top - gap.rect.h as f32;
+            if gap.open < 1.0 || me[1] > top || self.body.floor < bottom - GAP_FEET_MARGIN {
+                continue;
             }
-            _ => {
-                let draw = rand(self.world, 0.0, 1.0);
-                self.steering.wander(host, 1.0, draw);
+            let next = gap.links.iter().find_map(|&h| {
+                let s = self.world.get::<HullState>(h)?;
+                let other = s.rect != room.rect || s.sub != room.sub;
+                (other && Some(s.sub) == self.body.sub && s.rect.w as f32 >= SMALL_ROOM)
+                    .then(|| s.rect.center()[0])
+            });
+            let Some(x) = next else {
+                continue;
+            };
+            let d = (gap.rect.center()[0] - me[0]).abs();
+            if best.is_none_or(|b| d < b.0) {
+                best = Some((d, x));
             }
         }
+        best.map(|(_, x)| (x - me[0]).signum())
     }
+}
+
+/// The remembered door needs no waiting (§7): none, one to close, or one
+/// that is fully open.
+pub fn door_settled(world: &World, steering: &Steering) -> bool {
+    steering
+        .last_door
+        .is_none_or(|(d, open)| !open || world.get::<DoorState>(d).is_none_or(|s| s.amount >= 1.0))
+}
+
+/// The way off the stairs `on` toward the stairs `to` (§7.2 step 11): the
+/// end that leads up when `to` is higher, down when it is lower.
+pub(super) fn leave_stairs(world: &World, on: crate::EntityId, to: crate::EntityId) -> Option<f32> {
+    let index = world.get_resource::<super::graph::StairsIndex>()?;
+    let (on, to) = (index.0.get(&on)?, index.0.get(&to)?);
+    Some(if (to.y > on.y) == on.right { 1.0 } else { -1.0 })
 }
 
 /// Grabs a ladder with a forced-select `TryInteract` (§7.2 step 8).
@@ -1235,4 +1472,63 @@ pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
 
 fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
     (a[0] - b[0]).hypot(a[1] - b[1])
+}
+
+/// What the water of a room adds to a step through it (§4.8 step 4): deep
+/// water for those who would drown in it, an overfull room for those the
+/// pressure would hurt. Creatures that need no air do not care.
+fn flood_penalty(
+    air: &super::gear::Air,
+    has_suit: bool,
+    water: f32,
+    width: f32,
+    volume: f32,
+) -> f32 {
+    if !air.needs_air {
+        return 0.0;
+    }
+    let mut penalty = 0.0;
+    if width > 0.0 && water / width > 100.0 && !has_suit && !air.breathless {
+        penalty += DEEP_WATER_PENALTY;
+    }
+    if air.protection < LOW_PROTECTION && water > volume {
+        penalty += OVERFULL_PENALTY;
+    }
+    penalty
+}
+
+#[cfg(test)]
+mod flood_tests {
+    use super::flood_penalty;
+    use crate::sim::ai::gear::Air;
+
+    /// Audit N14: who a flooded room keeps away.
+    #[test]
+    fn water_costs_only_those_it_harms() {
+        let human = Air {
+            needs_air: true,
+            breathless: false,
+            protection: 0.0,
+            protected: false,
+        };
+        let cost = |a: Air, suit: bool, water: f32| flood_penalty(&a, suit, water, 100.0, 40_000.0);
+        assert_eq!(cost(human, false, 5_000.0), 0.0, "shallow");
+        assert_eq!(cost(human, false, 20_000.0), 500.0, "deep");
+        assert_eq!(cost(human, false, 40_001.0), 1500.0, "deep and overfull");
+        let monster = Air {
+            needs_air: false,
+            ..human
+        };
+        assert_eq!(cost(monster, false, 40_001.0), 0.0);
+        let suited = Air {
+            protection: 1.0e6,
+            ..human
+        };
+        assert_eq!(cost(suited, true, 40_001.0), 0.0);
+        let breathless = Air {
+            breathless: true,
+            ..human
+        };
+        assert_eq!(cost(breathless, false, 40_001.0), 1000.0);
+    }
 }

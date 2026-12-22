@@ -19,8 +19,8 @@ use abyssal_content::jobs::Team;
 use bevy_ecs::prelude::{Entity, Resource, World};
 
 use super::items;
+use super::objectives::combat::Mode;
 use crate::sim::characters::Ragdoll;
-use crate::sim::interaction::reach::Spaces;
 
 // Matches original behaviour: the security jobs (ai-human.md §6.9).
 const SECURITY_JOBS: [&str; 3] = [
@@ -42,6 +42,25 @@ pub struct Record {
     pub ceasefire: bool,
     /// Marking the player team hostile is not allowed (rescue targets).
     pub never_mark_player_team: bool,
+    /// Escorted by a mission (`missions.md` §7.8).
+    pub escorted: bool,
+    /// An escortee that is an enemy in disguise.
+    pub hostile_escortee: bool,
+    /// What an event's `CombatAction` made of this character.
+    pub event_combat: Option<EventCombat>,
+}
+
+/// The behaviour a `CombatAction` leaves on its NPC for good
+/// (`event-actions.md` §10.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct EventCombat {
+    /// An instigator: attacking it is no offence, and guards leave the
+    /// matter alone.
+    pub instigator: bool,
+    /// How guards react to its attacks (`None` = not at all).
+    pub guard_reaction: Option<Mode>,
+    /// How others react, and how it reacts to attacks it witnesses.
+    pub witness_reaction: Option<Mode>,
 }
 
 /// Conduct records by character entity.
@@ -78,6 +97,41 @@ pub fn acting_offensively(world: &World, e: Entity) -> bool {
 /// Marks the character as acting offensively.
 pub fn mark_offensive(world: &mut World, e: Entity) {
     record_mut(world, e).acting_offensively = true;
+}
+
+/// The character's event combat behaviour.
+pub fn event_combat(world: &World, e: Entity) -> Option<EventCombat> {
+    record(world, e).and_then(|r| r.event_combat)
+}
+
+/// Gives the character an event combat behaviour.
+pub fn set_event_combat(world: &mut World, e: Entity, behaviour: EventCombat) {
+    record_mut(world, e).event_combat = Some(behaviour);
+}
+
+/// An instigator of an event fight.
+pub fn is_instigator(world: &World, e: Entity) -> bool {
+    event_combat(world, e).is_some_and(|c| c.instigator)
+}
+
+/// The character is escorted by a mission.
+pub fn is_escorted(world: &World, e: Entity) -> bool {
+    record(world, e).is_some_and(|r| r.escorted)
+}
+
+/// Marks an escorted character.
+pub fn set_escorted(world: &mut World, e: Entity) {
+    record_mut(world, e).escorted = true;
+}
+
+/// The character is a hostile escortee.
+pub fn is_hostile_escortee(world: &World, e: Entity) -> bool {
+    record(world, e).is_some_and(|r| r.hostile_escortee)
+}
+
+/// Marks a hostile escortee.
+pub fn set_hostile_escortee(world: &mut World, e: Entity) {
+    record_mut(world, e).hostile_escortee = true;
 }
 
 /// The character has a ceasefire.
@@ -119,10 +173,12 @@ pub fn is_security(world: &World, e: Entity) -> bool {
 
 /// The submarine a character or item is in.
 pub fn sub_of(world: &World, e: Entity) -> Option<usize> {
+    // An item somebody carries is where its carrier is.
+    let root = items::root_of(world, e);
     world
-        .get::<Ragdoll>(e)
+        .get::<Ragdoll>(root)
         .and_then(|r| r.sub)
-        .or_else(|| super::targets::item_sub(world, items::root_of(world, e)))
+        .or_else(|| super::targets::item_sub(world, root))
 }
 
 /// The submarine of the linked-sub family root (outpost modules and
@@ -140,6 +196,11 @@ fn family(world: &World, sub: usize) -> usize {
         }
     }
     at
+}
+
+/// Submarine `sub` belongs to the linked family of `root`.
+pub(crate) fn part_of(world: &World, sub: usize, root: usize) -> bool {
+    family(world, sub) == family(world, root)
 }
 
 /// `GetConnectedSubs().Contains(b)`: the same submarine, a docked one (any
@@ -173,27 +234,93 @@ pub fn sub_team(world: &World, sub: usize) -> Team {
     }
 }
 
+/// Who killed a character, if anybody did.
+pub fn killer_of(world: &World, dead: Entity) -> Option<Entity> {
+    let id = items::id_of(world, dead)?;
+    let killer = world
+        .get_resource::<crate::sim::characters::health::Healths>()?
+        .0
+        .get(&id)?
+        .cause_of_death
+        .as_ref()?
+        .killer?;
+    items::entity_of(world, killer)
+}
+
+/// Two characters of the same team, both able to act (the crew a bot shares
+/// its work with).
+pub fn fellow(world: &World, a: Entity, b: Entity) -> bool {
+    crate::sim::info::team_of(world, a) == crate::sim::info::team_of(world, b)
+        && world
+            .get::<crate::sim::characters::Character>(b)
+            .is_some_and(|c| c.enabled && c.alive && !c.incapacitated && !c.removed)
+}
+
+/// The character may use the items of submarine `sub`: its own team's, or a
+/// friendly outpost for friendly NPCs.
+pub fn may_use(world: &World, e: Entity, sub: usize) -> bool {
+    let (mine, team) = (crate::sim::info::team_of(world, e), sub_team(world, sub));
+    let outpost = world
+        .get_resource::<crate::sim::info::SubAccess>()
+        .and_then(|a| a.0.get(sub))
+        .is_some_and(|i| i.outpost);
+    team == mine
+        || (mine == Team::FriendlyNpc && outpost && super::hulls::teams_friendly(mine, team))
+}
+
+/// How well a bot fights (`ai-objectives.md` §10.1).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FightStats {
+    /// Aim speed (≥ 0.01).
+    pub aim_speed: f32,
+    /// Aim accuracy (0…1).
+    pub aim_accuracy: f32,
+    /// It fetches weapons no farther than this (px).
+    pub find_weapons_range: f32,
+}
+
+impl Default for FightStats {
+    fn default() -> Self {
+        Self {
+            aim_speed: 1.0,
+            aim_accuracy: 1.0,
+            find_weapons_range: f32::INFINITY,
+        }
+    }
+}
+
+/// The values of an outpost NPC's prefab; crew bots aim perfectly.
+pub fn fight_stats(world: &World, e: Entity) -> FightStats {
+    world
+        .get::<crate::sim::npcs::OutpostNpc>(e)
+        .map_or_else(FightStats::default, |n| n.fight)
+}
+
 /// World position of a character (collider) or item.
 pub fn position(world: &World, e: Entity) -> Option<[f32; 2]> {
     items::world_pos(world, e)
 }
 
-/// "Can see the target" (through windows): a ray between the two world
-/// positions that no wall blocks. Approximation: one ray between the
-/// centres (ai-human.md §6.9).
-pub fn can_see(world: &World, from: [f32; 2], to: [f32; 2], sub: Option<usize>) -> bool {
-    let spaces = Spaces::capture(world);
-    let a = spaces.to_solver(from, sub);
-    let b = spaces.to_solver(to, sub);
-    !super::nav::blocked(world, a, b, false)
-}
-
-/// The character `seer` can see `target`.
+/// The character `seer` can see `target` (a character or an item).
 pub fn sees(world: &World, seer: Entity, target: Entity) -> bool {
-    match (position(world, seer), position(world, target)) {
-        (Some(a), Some(b)) => can_see(world, a, b, sub_of(world, seer)),
+    if world.get::<Ragdoll>(target).is_some() {
+        return super::rays::sees_character(world, seer, target, false);
+    }
+    match (super::rays::eye(world, seer), position(world, target)) {
+        (Some(from), Some(to)) => super::rays::clear(
+            world,
+            from,
+            (to, super::enemy::perception::sub_of(world, target)),
+            items::id_of(world, target),
+        ),
         _ => false,
     }
+}
+
+/// `seer` can see the character `target`, also through door windows and
+/// glass: how witnesses look (`ai-human.md` §6.9).
+pub fn witnesses(world: &World, seer: Entity, target: Entity) -> bool {
+    super::rays::sees_character(world, seer, target, true)
 }
 
 /// Distance between two entities (px), infinite when unknown.
@@ -223,12 +350,15 @@ pub fn try_mark_team_hostile(world: &mut World, e: Entity, team: Team) -> bool {
             return false;
         }
     }
-    // Pets that attack when provoked: hook (no pets yet).
+    crate::sim::pets::owner_turns_hostile(world, e, team);
     let mut r = record_mut(world, e);
     if r.hostile_teams.contains(&team) {
         return false;
     }
     r.hostile_teams.push(team);
+    if own == Team::FriendlyNpc && crate::sim::npcs::outpost_of_others(world) {
+        crate::sim::events::effect_events::announce_hostility(world);
+    }
     true
 }
 

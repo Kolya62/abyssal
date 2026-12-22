@@ -64,8 +64,9 @@ pub enum ServiceWindow {
         /// The merchant's faction (may be empty).
         faction: String,
     },
-    /// A window Abyssal does not have yet: the notice names it.
-    NotImplemented(InteractionType),
+    /// Another service's window (`services`). The notice names those that
+    /// do not exist yet.
+    Service(InteractionType),
 }
 
 /// The NPC interaction handler's client part (§4.1 step 2, §4.2) for a
@@ -79,20 +80,8 @@ pub fn use_service(sim: &mut Simulation, npc: EntityId, player: EntityId) -> Opt
             key: view.merchant,
             faction: view.faction,
         },
-        other => ServiceWindow::NotImplemented(other),
+        other => ServiceWindow::Service(other),
     })
-}
-
-/// The own-text key of the "not implemented yet" notice of a window that
-/// does not exist yet.
-pub fn window_name_key(kind: InteractionType) -> &'static str {
-    match kind {
-        InteractionType::Crew => "npc-service-crew",
-        InteractionType::Upgrade => "npc-service-upgrade",
-        InteractionType::PurchaseSub => "npc-service-submarines",
-        InteractionType::MedicalClinic => "npc-service-clinic",
-        _ => "npc-service-map",
-    }
 }
 
 /// Opens the window a service NPC asked for and closes the store when the
@@ -101,28 +90,35 @@ pub fn window_name_key(kind: InteractionType) -> &'static str {
 pub fn apply_service(
     request: Option<ServiceWindow>,
     store: &mut super::store::StoreView,
-    session: Option<&mut abyssal_world::session::GameSession>,
-    sim: &mut Simulation,
+    services: &mut super::services::Services,
+    view: &mut abyssal_world::round::RoundView<'_>,
     prefabs: &abyssal_content::prefabs::MapPrefabs,
     controlled: Option<EntityId>,
     language: Option<&str>,
 ) {
-    if !sim.take_npc_waits_ended().is_empty() && store.is_open() {
-        store.close();
+    if !view.sim.take_npc_waits_ended().is_empty() {
+        if store.is_open() {
+            store.close();
+        }
+        services.close();
     }
     let Some(request) = request else {
         return;
     };
     match request {
         ServiceWindow::Store { key, faction } => {
-            match store.open_from_merchant(&key, &faction, session, sim, prefabs, controlled) {
+            let session = view.session.as_deref_mut();
+            match store.open_from_merchant(&key, &faction, session, view.sim, prefabs, controlled) {
                 Ok(k) => tracing::info!("store \"{k}\" opened by its merchant"),
                 Err(e) => tracing::warn!("merchant store: {e}"),
             }
         }
-        ServiceWindow::NotImplemented(kind) => {
+        ServiceWindow::Service(kind) => {
+            if services.open(kind, view) {
+                return;
+            }
             let own = abyssal_l10n::fluent::Localizer::new(language);
-            let text = own.tr(window_name_key(kind));
+            let text = own.tr("npc-service-map");
             tracing::info!("{} window requested (not implemented yet)", kind.name());
             store.show_notice(&text);
         }

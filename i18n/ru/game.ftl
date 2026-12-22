@@ -28,10 +28,22 @@ round-start-failed =
 
     Сохранения не изменены.
 
-# Notices of outpost NPC services whose window does not exist yet
+# Notice of an outpost NPC whose window does not exist yet (mods only)
 # (npc-interactions.md §4.2).
-npc-service-crew = Найм экипажа в Abyssal пока не реализован.
-npc-service-upgrade = Улучшения подлодки в Abyssal пока не реализованы.
-npc-service-submarines = Покупка и смена подлодок в Abyssal пока не реализованы.
-npc-service-clinic = Медицинская клиника в Abyssal пока не реализована.
 npc-service-map = Карта кампании в Abyssal пока не реализована.
+
+# Read-outs on the campaign map. The original shows these English words in every language: do not translate.
+map-flux = JOVIAN FLUX
+map-latitude = LAT
+map-longitude = LON
+
+gfx-anti-aliasing = Сглаживание
+gfx-anti-aliasing-tooltip = Убирает «лесенки» на краях стен, повёрнутых предметов и теней. Текст и интерфейс остаются чёткими. В оригинальной игре этого нет.
+gfx-anti-aliasing-off = Выкл.
+gfx-anti-aliasing-fxaa = FXAA (быстрое)
+gfx-anti-aliasing-smaa = SMAA (лучше)
+gfx-world-resolution = Разрешение мира
+gfx-world-resolution-tooltip = Рисует мир крупнее окна и уменьшает его: самая чистая картинка, но нагрузка на видеокарту до четырёх раз выше. В оригинальной игре этого нет.
+gfx-world-resolution-window = Как у окна
+gfx-mipmaps = Мипмапы
+gfx-mipmaps-tooltip = Убирают мерцание мелких деталей, когда камера отдалена. Занимают на треть больше видеопамяти. В оригинальной игре этого нет.

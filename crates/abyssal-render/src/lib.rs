@@ -7,6 +7,7 @@
 mod capture;
 mod gpu;
 pub mod level;
+mod mips;
 mod sprite;
 mod surface;
 mod texture;

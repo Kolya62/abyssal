@@ -9,9 +9,10 @@ notes = "Transforms, world view, zoom limits, global zoom scale, free camera and
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/CameraTransition.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal/src/view/cinematics.rs"
 source = "reference"
-notes = "Tutorial end transition. (spec: docs/specs/tutorial-runtime.md §5.3)"
+notes = "Tutorial end transition. (spec: docs/specs/tutorial-runtime.md §5.3) Opening and closing pan of a round. (spec: docs/specs/round-flow.md §6.2, §8) The looks at the boss of the last level: crates/abyssal/src/view/end_scene.rs. (spec: missions.md §7.14)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/ChatManager.cs"
@@ -100,7 +101,7 @@ notes = "Coroutine stage after screen and network updates; delta time; runs whil
 original = "Barotrauma/BarotraumaShared/SharedSource/DebugConsole.cs"
 status = "implemented"
 source = "reference"
-notes = "fixwalls/fixhulls: −100000 per section of every wall. (spec: docs/specs/wall-damage.md §4.5) Abyssal: spawn adds humans to the crew (H key, spawn_crew_human). Abyssal: shared command parts implemented (debug-console.md §20). Sub editor: editwater/editfire toggles used in the editor. (spec: docs/specs/sub-editor/04-hulls-gaps-waypoints.md §4.8) Talents: `givetalent`, `unlocktalents`, `giveexperience`. (spec: docs/specs/talents/06-ui.md §7)"
+notes = "fixwalls/fixhulls: −100000 per section of every wall. (spec: docs/specs/wall-damage.md §4.5) Abyssal: spawn adds humans to the crew (H key, spawn_crew_human). Abyssal: shared command parts implemented (debug-console.md §20). Sub editor: editwater/editfire toggles used in the editor. (spec: docs/specs/sub-editor/04-hulls-gaps-waypoints.md §4.8) Talents: `givetalent`, `unlocktalents`, `giveexperience`. (spec: docs/specs/talents/06-ui.md §7) Abyssal 2026-12-22: togglecampaignteleport."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Enums.cs"

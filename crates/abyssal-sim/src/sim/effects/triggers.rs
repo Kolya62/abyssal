@@ -20,7 +20,9 @@ use super::apply::{
 };
 use super::target::{self, Target};
 use super::{EffectLibrary, EffectRef, ItemFx, SpeedStack, StateKey};
-use crate::sim::characters::health::{AfflictionEffectRequest, HealthEvent, HealthEvents, Healths};
+use crate::sim::characters::health::{
+    AfflictionEffectRequest, HealthEvent, HealthEvents, Healths, HuskStage,
+};
 use crate::sim::characters::{Character, Ragdoll};
 use crate::sim::components::{ItemCondition, ItemRef};
 use crate::sim::doors::DoorState;
@@ -174,6 +176,11 @@ pub(crate) fn run_component_on_active(world: &mut World, e: Entity, k: usize) {
     if !comp.mask.contains(ActionType::OnActive) {
         return;
     }
+    // A controller's effects need its user and run with its own update
+    // (`interaction.md` §9.4 step 9).
+    if name == "controller" {
+        return;
+    }
     // The holdable (`holdable.md` §4.1): while active and its body is
     // enabled (held, or worn in one of its own head/clothes slots), also
     // when broken (its broken update is the normal update).
@@ -195,6 +202,14 @@ pub(crate) fn run_component_on_active(world: &mut World, e: Entity, k: usize) {
         .is_some_and(|c| c.value <= 0.0)
     {
         // A broken component runs its broken update instead.
+        return;
+    }
+    // A projectile's own rule: its user, and what it last hit as the use
+    // target (`projectiles.md` §7).
+    if let Some(args) = crate::sim::weapons::projectile::active_args(world, e, k) {
+        if let Some(args) = args {
+            apply_component_effects(world, e, k, ActionType::OnActive, &args);
+        }
         return;
     }
     if !component_active(world, e, k) {
@@ -445,8 +460,38 @@ pub(crate) fn process_inventory_hooks(world: &mut World) {
                 };
                 apply_item_effects(world, i, ActionType::OnPicked, &args);
             }
+            InventoryEvent::AutoInject { item, character } => inject(world, item, character),
+            InventoryEvent::SetContainedActive { item, active } => {
+                if let Some(i) = world.resource::<EntityIndex>().get(item) {
+                    for k in 0..super::component_count(world, i) as u16 {
+                        let _ = super::props::write(
+                            world,
+                            Target::Component(i, k),
+                            "isactive",
+                            super::Value::Bool(active),
+                        );
+                    }
+                }
+            }
             _ => {}
         }
+    }
+}
+
+/// A worn container injects one of its items into its wearer
+/// (`item-containers.md` §7.2).
+fn inject(world: &mut World, item: crate::EntityId, character: crate::EntityId) {
+    let index = world.resource::<EntityIndex>();
+    let (Some(i), Some(c)) = (index.get(item), index.get(character)) else {
+        return;
+    };
+    let args = ApplyArgs {
+        character: Some(c),
+        use_target: Some(Target::Character(c)),
+        ..ApplyArgs::new(1.0)
+    };
+    for action in [ActionType::OnSuccess, ActionType::OnUse] {
+        apply_item_effects(world, i, action, &args);
     }
 }
 
@@ -545,7 +590,9 @@ pub(crate) fn character_action(world: &mut World, e: Entity, action: ActionType,
     let own = world
         .get_resource::<EffectLibrary>()
         .and_then(|l| l.characters.get(&species).cloned());
-    if let Some(own) = own {
+    if let Some(own) = own
+        && own.effects.iter().any(|d| d.action == action)
+    {
         for (i, def) in own.effects.iter().enumerate() {
             if def.action != action {
                 continue;
@@ -555,6 +602,10 @@ pub(crate) fn character_action(world: &mut World, e: Entity, action: ActionType,
                 key: StateKey::Character(e, i as u32),
             };
             character_effect(world, e, &eff, action, dt, None, None);
+        }
+        // The limbs join in when the character itself has something to do.
+        if !matches!(action, ActionType::OnDamaged | ActionType::OnSevered) {
+            super::limbs::all_limbs(world, e, action, dt);
         }
     }
     if action != ActionType::OnActive {
@@ -573,11 +624,7 @@ fn character_effect(
     use_target: Option<Target>,
 ) {
     let def = eff.def.clone();
-    if action == ActionType::OnDamaged
-        && (!def.required_afflictions.is_empty() || def.only_player_triggered)
-    {
-        // The last attack result and players are not tracked yet: required
-        // afflictions cannot match and no attacker is a player.
+    if action == ActionType::OnDamaged && !super::limbs::damage_passes(world, e, &def) {
         return;
     }
     let me = Target::Character(e);
@@ -689,7 +736,7 @@ fn affliction_effect(
     source: Option<crate::EntityId>,
 ) {
     let def = eff.def.clone();
-    if action == ActionType::OnDamaged && !def.required_afflictions.is_empty() {
+    if action == ActionType::OnDamaged && !super::limbs::damage_passes(world, e, &def) {
         return;
     }
     with_state(world, eff.key, |s| s.user = source);
@@ -845,6 +892,14 @@ pub(crate) fn late_health_events(world: &mut World) {
 }
 
 fn handle_health_events(world: &mut World) {
+    let mut hits = Vec::new();
+    let mut husks = Vec::new();
+    let mut notes = Vec::new();
+    let warned = crate::sim::difficulty::rules(world).husk_warning;
+    let player = world
+        .get_resource::<crate::sim::crew::CrewState>()
+        .and_then(|c| c.controlled);
+    let mut growths = Vec::new();
     let (requests, deaths) = {
         let mut requests = Vec::new();
         let len = {
@@ -854,6 +909,34 @@ fn handle_health_events(world: &mut World) {
             events.0.retain(|ev| match ev {
                 HealthEvent::AfflictionEffects { character, request } => {
                     requests.push((*character, *request));
+                    false
+                }
+                HealthEvent::Damaged { character, damage } => {
+                    hits.push((*character, damage.clone()));
+                    false
+                }
+                HealthEvent::HuskMessage { character, stage } => {
+                    let told = warned || *stage != HuskStage::Dormant;
+                    // The player reads about it in the HUD.
+                    let own = player == Some(*character);
+                    if told && !own {
+                        notes.push((*character, *stage));
+                    }
+                    told && own
+                }
+                HealthEvent::HuskTransformation {
+                    character,
+                    affliction,
+                } => {
+                    husks.push((*character, affliction.clone()));
+                    false
+                }
+                HealthEvent::HuskAppendage {
+                    character,
+                    affliction,
+                    attach,
+                } => {
+                    growths.push((*character, affliction.clone(), *attach));
                     false
                 }
                 _ => true,
@@ -883,6 +966,74 @@ fn handle_health_events(world: &mut World) {
     for character in deaths {
         if let Some(e) = index(world, character) {
             character_action(world, e, ActionType::OnBroken, 1.0);
+            let_go(world, e);
+        }
+    }
+    for (character, damage) in hits {
+        if let Some(e) = index(world, character) {
+            damaged(world, e, *damage);
+        }
+    }
+    for (character, stage) in notes {
+        complain_of_husk(world, character, stage);
+    }
+    for (character, affliction, attach) in growths {
+        if let Some(e) = index(world, character) {
+            crate::sim::husks::appendage(world, e, &affliction, attach);
+        }
+    }
+    for (character, affliction) in husks {
+        if let Some(e) = index(world, character) {
+            crate::sim::spawner::queue_husk(world, e, affliction);
+        }
+    }
+}
+
+/// A bot tells of its infection (`afflictions.md` §7.2 "Messages").
+fn complain_of_husk(world: &mut World, character: crate::EntityId, stage: HuskStage) {
+    let line = match stage {
+        HuskStage::Dormant => "dialoghuskdormant",
+        HuskStage::Transition => "dialoghuskcantspeak",
+        _ => return,
+    };
+    let bot = world
+        .resource::<EntityIndex>()
+        .get(character)
+        .is_some_and(|e| crate::sim::events::world::is_bot(world, e));
+    if bot {
+        let mut rng = world.resource_mut::<crate::sim::Unsynced>();
+        // Matches original behaviour: it needs a moment to notice.
+        let delay = abyssal_core::random::range_f32(&mut rng.0, 0.5, 5.0);
+        crate::sim::ai::say(world, character, line, &[], delay, 0.0);
+    }
+}
+
+/// A hit did damage: the `OnDamaged` effects of the character, then of the
+/// limb (§3.2). Several hits of a tick come one after the other, each with
+/// its own result.
+fn damaged(world: &mut World, e: Entity, damage: crate::sim::characters::health::LastDamage) {
+    let limb = damage.limb;
+    let id = world.get::<Character>(e).map(|c| c.id);
+    if let Some(mut healths) = world.get_resource_mut::<Healths>()
+        && let Some(h) = id.and_then(|id| healths.0.get_mut(&id))
+    {
+        let source = h.last_damage.as_ref().and_then(|l| l.source);
+        h.last_damage = Some(crate::sim::characters::health::LastDamage { source, ..damage });
+    }
+    character_action(world, e, ActionType::OnDamaged, 1.0);
+    super::limbs::limb_action(world, e, limb, ActionType::OnDamaged, 1.0);
+}
+
+/// A dead character lets go of what is in its hands (`physics.md` §6.9.5),
+/// unless they are cuffed; what it wears at the same time stays on.
+fn let_go(world: &mut World, e: Entity) {
+    if world.get::<Ragdoll>(e).is_none_or(Ragdoll::hands_locked) {
+        return;
+    }
+    let worn = crate::sim::ai::items::worn(world, e);
+    for item in crate::sim::ai::items::held(world, e) {
+        if !worn.contains(&item) {
+            crate::sim::ai::items::drop_item(world, e, item);
         }
     }
 }
@@ -892,6 +1043,7 @@ fn handle_health_events(world: &mut World) {
 pub(crate) fn resolve_speed_stacks(world: &mut World) {
     let mut q = world.query::<(&mut SpeedStack, &mut Ragdoll)>();
     for (mut s, mut rd) in q.iter_mut(world) {
+        rd.anim.speed_stack = [s.greatest, s.smallest];
         rd.anim.speed_multiplier = s.resolve();
     }
 }

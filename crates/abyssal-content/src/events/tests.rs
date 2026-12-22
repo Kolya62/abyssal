@@ -32,7 +32,7 @@ const FILE: &str = r#"<RandomEvents>
       <NoSuchAction/>
       <StatusEffect/>
       <OnRoundEndAction><SetDataAction identifier="k" value="1"/></OnRoundEndAction>
-      <MissionAction/>
+      <AddScoreAction/>
     </ScriptedEvent>
     <MonsterEvent identifier="mon" characterfile="Crawler" amount="3" spawntype="mainpath,Cave"/>
     <WeirdEvent identifier="odd"/>
@@ -70,7 +70,7 @@ fn loads_prefabs_sets_and_actions() {
             "Label",
             "tutorialsegmentaction",
             "CheckItemAction",
-            "MissionAction"
+            "AddScoreAction"
         ]
     );
     assert!(def.on_round_end.is_some());
@@ -272,4 +272,70 @@ fn settings_are_ordered_by_difficulty() {
     assert_eq!(c.settings[0].cooldown, 60.0);
     assert_eq!(c.settings[0].default_threshold, 0.2);
     assert_eq!(c.settings[1].threshold_increase, 0.0005);
+}
+
+#[test]
+fn campaign_actions() {
+    let doc = Document::parse(
+        r#"<RandomEvents><EventPrefabs><ScriptedEvent identifier="e">
+        <MissionAction missiontag="cargo" expireafter="3"/>
+        <MissionAction MissionIdentifier="m" createunlocknotification="false" locationtype="City, Outpost"
+            minlocationdistance="4" maxlocationdistance="2" targetlocation="MissionEndLocation"/>
+        <MissionAction/>
+        <ReputationAction targettype="Faction" identifier="guild" increase="-2.5"/>
+        <ReputationAction increase="1"/>
+        <GiveSkillExpAction skill="helm" amount="5"/>
+        <GiveExpAction targettag="t" amount="500"/>
+        <UnlockPathAction/>
+        <CheckReputationAction targettype="faction" identifier="guild" condition="gte 20"/>
+      </ScriptedEvent></EventPrefabs></RandomEvents>"#,
+    )
+    .unwrap();
+    let c = EventContent::build(&[src(&doc, 0, true)], &[]);
+    let def = c.prefab("e").unwrap().scripted().unwrap().clone();
+    let mission = |i: usize| match &def.actions[i].kind {
+        ActionKind::Mission(m) => m.clone(),
+        other => panic!("{other:?}"),
+    };
+    let m = mission(0);
+    assert_eq!((m.tag.as_str(), m.expire_after), ("cargo", 3));
+    assert!(m.notification && m.mark_discovered && m.further_on_map && m.unlock_initial);
+    assert_eq!((m.min_distance, m.max_distance), (0, i32::MAX));
+    assert_eq!(
+        (m.difficulty, m.map_position),
+        ([0.0, f32::MAX], [0.0, 1.0])
+    );
+    let m = mission(1);
+    assert!(
+        !m.notification && !m.mark_discovered,
+        "follows the notification"
+    );
+    assert_eq!(m.location_types, ["City", "Outpost"]);
+    assert_eq!(m.target, actions::MissionTarget::MissionEndLocation);
+    assert!(matches!(
+        def.actions[3].kind,
+        ActionKind::Reputation {
+            increase: -2.5,
+            range: [f32::MIN, f32::MAX],
+            target: actions::ReputationTarget::Faction,
+            ..
+        }
+    ));
+    assert!(matches!(
+        &def.actions[8].kind,
+        ActionKind::Binary {
+            check: actions::Check::Data {
+                reputation: Some(actions::ReputationTarget::Faction),
+                ..
+            },
+            ..
+        }
+    ));
+    assert!(
+        def.actions
+            .iter()
+            .all(|a| a.support() == ActionSupport::Implemented)
+    );
+    // Distances, no mission, no target type, no target tag.
+    assert_eq!(c.errors.len(), 4, "{:?}", c.errors);
 }

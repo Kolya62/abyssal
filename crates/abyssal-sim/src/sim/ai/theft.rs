@@ -27,6 +27,7 @@ use super::{HumanAis, conduct, items};
 use crate::EntityId;
 use crate::sim::Simulation;
 use crate::sim::characters::Character;
+use crate::sim::crew::CrewState;
 use crate::sim::interaction::ItemInteract;
 
 // Matches original behaviour: theft constants (ai-human.md §6.7).
@@ -81,6 +82,22 @@ pub fn carries_illegitimate(world: &World, e: Entity) -> bool {
     items::inventory_items(world, e)
         .into_iter()
         .any(|i| illegitimate(world, i))
+}
+
+/// What comes out of an item belongs to whom the item belonged to.
+pub(crate) fn same_owner(world: &mut World, from: Entity, new: Entity) {
+    let ids = items::id_of(world, from).zip(items::id_of(world, new));
+    let Some((from, new)) = ids else { return };
+    if let Some(mut s) = world.get_resource_mut::<Illegitimate>()
+        && s.0.contains(&from)
+    {
+        s.0.insert(new);
+    }
+    if let Some(mut s) = world.get_resource_mut::<Stolen>()
+        && s.0.contains(&from)
+    {
+        s.0.insert(new);
+    }
 }
 
 /// Items inside an item, recursively.
@@ -206,13 +223,30 @@ pub fn item_taken(world: &mut World, item: Entity, thief: Entity) {
     }
 }
 
+/// A search found a stolen item on somebody who keeps it: the outpost holds
+/// it against the crew.
+pub fn found_on(world: &mut World, item: Entity, thief: Entity) {
+    let (Some(id), Some(by)) = (items::id_of(world, item), items::id_of(world, thief)) else {
+        return;
+    };
+    crate::sim::campaign::push_event(
+        world,
+        crate::sim::campaign::CampaignEvent::ItemStolen {
+            item: id,
+            identifier: items::identifier(world, item).unwrap_or_default(),
+            contents: Vec::new(),
+            thief: by,
+            noticed: true,
+        },
+    );
+}
+
 /// Cameras and characters noticing a theft. Returns whether anybody did.
 fn notice(world: &mut World, item: Entity, thief: Entity) -> bool {
     let Some(thief_pos) = conduct::position(world, thief) else {
         return false;
     };
     let thief_sub = conduct::sub_of(world, thief);
-    let thief_team = crate::sim::info::team_of(world, thief);
     let mut noticed = false;
     // Cameras of the thief's submarine.
     let cameras: Vec<Entity> = world
@@ -231,7 +265,7 @@ fn notice(world: &mut World, item: Entity, thief: Entity) -> bool {
             continue;
         };
         if (p[0] - thief_pos[0]).hypot(p[1] - thief_pos[1]) > NOTICE_RANGE
-            || !conduct::can_see(world, p, thief_pos, sub)
+            || !super::rays::character_seen_from(world, (p, sub), thief, true)
         {
             continue;
         }
@@ -251,19 +285,10 @@ fn notice(world: &mut World, item: Entity, thief: Entity) -> bool {
         .clone();
     let mut spoke = false;
     for other in chars {
-        if other == thief || crate::sim::info::team_of(world, other) == thief_team {
+        if other == thief {
             continue;
         }
-        let active = world
-            .get::<Character>(other)
-            .is_some_and(|c| c.alive && !c.incapacitated && !c.removed && c.stun <= 0.0);
-        if !active
-            || crate::sim::info::info_of(world, other).is_none_or(|i| i.job.is_none())
-            || !world.resource::<HumanAis>().0.contains_key(&other)
-            || is_player(world, other)
-            || conduct::distance(world, other, thief) > NOTICE_RANGE
-            || !conduct::sees(world, other, thief)
-        {
+        if !minds(world, other, thief) {
             continue;
         }
         if fire && items::has_tag(world, item, "fireextinguisher") {
@@ -294,6 +319,72 @@ fn notice(world: &mut World, item: Entity, thief: Entity) -> bool {
     noticed
 }
 
+/// A player pulled out a plant of another team, or poured its water away
+/// (§6.7): the outpost minds, somebody complains, one guard comes.
+pub(crate) fn plant_uprooted(world: &mut World, planter: Entity, offender: Entity) {
+    let Some(sub) = super::targets::item_sub(world, planter) else {
+        return;
+    };
+    let team = crate::sim::info::team_of(world, offender);
+    if team == conduct::sub_team(world, sub) || !is_player(world, offender) {
+        return;
+    }
+    crate::sim::campaign::push_event(
+        world,
+        crate::sim::campaign::CampaignEvent::PlantUprooted { sub },
+    );
+    let chars = world
+        .resource::<crate::sim::EntityOrder>()
+        .characters
+        .clone();
+    let mut spoke = false;
+    for other in chars {
+        if other == offender || !minds(world, other, offender) {
+            continue;
+        }
+        if !spoke {
+            super::vandalism::watch(world, other, offender);
+            if let Some(id) = world.get::<Character>(other).map(|c| c.id) {
+                let delay = super::nav::rand(world, 0.5, 1.0);
+                super::say(world, id, "dialogplantuprooted", &[], delay, 10.0);
+            }
+            spoke = true;
+        }
+        let arrest = |world: &mut World, officer| {
+            trigger_security(
+                world,
+                officer,
+                offender,
+                Some(Mode::Arrest),
+                CombatOptions::default(),
+            )
+        };
+        if !arrest(world, other) {
+            let team = crate::sim::info::team_of(world, other);
+            // One guard at a time.
+            if guards_by_distance(world, team, offender)
+                .into_iter()
+                .any(|o| arrest(world, o))
+            {
+                return;
+            }
+        }
+    }
+}
+
+/// An unhurt bot with a job and of another team that sees the offender.
+fn minds(world: &World, other: Entity, offender: Entity) -> bool {
+    crate::sim::info::team_of(world, other) != crate::sim::info::team_of(world, offender)
+        && world
+            .get::<Character>(other)
+            .is_some_and(|c| c.alive && !c.incapacitated && !c.removed && c.stun <= 0.0)
+        && crate::sim::info::info_of(world, other).is_some_and(|i| i.job.is_some())
+        && world.resource::<HumanAis>().0.contains_key(&other)
+        && !is_player(world, other)
+        && conduct::distance(world, other, offender) <= NOTICE_RANGE
+        && conduct::witnesses(world, other, offender)
+}
+
 /// The theft arrest of one security officer (the theft's own trigger).
 fn arrest(world: &mut World, officer: Entity, item: Entity, thief: Entity) -> bool {
     // An "inspect everyone" request to the find-thieves loop: hook (no
@@ -316,6 +407,13 @@ fn arrest(world: &mut World, officer: Entity, item: Entity, thief: Entity) -> bo
 /// "Call the others": the security officers of `team` in order of
 /// distance to the thief; the first that accepts.
 fn call_any_guard(world: &mut World, team: Team, item: Entity, thief: Entity) -> bool {
+    guards_by_distance(world, team, thief)
+        .into_iter()
+        .any(|o| arrest(world, o, item, thief))
+}
+
+/// The characters of a team, the nearest to `thief` first.
+pub(super) fn guards_by_distance(world: &World, team: Team, thief: Entity) -> Vec<Entity> {
     let mut officers: Vec<(f32, Entity)> = world
         .resource::<crate::sim::EntityOrder>()
         .characters
@@ -325,12 +423,44 @@ fn call_any_guard(world: &mut World, team: Team, item: Entity, thief: Entity) ->
         .map(|c| (conduct::distance(world, c, thief), c))
         .collect();
     officers.sort_by(|a, b| a.0.total_cmp(&b.0));
-    officers
-        .into_iter()
-        .any(|(_, o)| arrest(world, o, item, thief))
+    officers.into_iter().map(|(_, o)| o).collect()
 }
 
 impl Simulation {
+    /// The end of a round (`round-flow.md` §9.1 step 1): whoever of the crew
+    /// is still aboard somebody else's submarine or outpost drops what is
+    /// stolen there. Returns the dropped items.
+    pub fn drop_stolen_goods(&mut self) -> Vec<EntityId> {
+        let world = self.world();
+        let crew = world
+            .get_resource::<CrewState>()
+            .map(|s| s.members.clone())
+            .unwrap_or_default();
+        let mut goods = Vec::new();
+        for id in crew {
+            let Some(e) = items::entity_of(world, id) else {
+                continue;
+            };
+            let abroad = conduct::sub_of(world, e).is_some_and(|s| {
+                conduct::sub_team(world, s) != crate::sim::info::team_of(world, e)
+            });
+            if !abroad {
+                continue;
+            }
+            for i in items::inventory_items(world, e) {
+                if illegitimate(world, i)
+                    && let Some(item) = items::id_of(world, i)
+                {
+                    goods.push((item, id));
+                }
+            }
+        }
+        for &(item, holder) in &goods {
+            self.drop_item(item, Some(holder));
+        }
+        goods.into_iter().map(|(i, _)| i).collect()
+    }
+
     /// Sets the items that are illegitimate to take (`reputation.md` §4.3:
     /// not allowed to steal, spawned in a non-player outpost or sub, and
     /// the level's outpost is not the player team's).

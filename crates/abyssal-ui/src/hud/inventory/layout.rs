@@ -353,6 +353,34 @@ pub fn character_positions(
     pos
 }
 
+/// Moves the health-interface slots into the health window's panel (§2.8):
+/// under the limb they belong to, the others stacked from the top left.
+pub fn health_positions(
+    m: &Metrics,
+    panel: &super::HealthPanel,
+    types: &[u32],
+    positions: &mut [[i32; 2]],
+) {
+    let [w, h] = m.slot;
+    let mut y = panel.area.y;
+    for (&t, at) in types.iter().zip(positions) {
+        if !is_health(t) {
+            continue;
+        }
+        *at = match panel.limbs.iter().find(|(s, _)| *s == t) {
+            Some((_, limb)) => [
+                limb.center()[0] - w / 2,
+                int(limb.bottom() as f32 - h as f32 * 1.5),
+            ],
+            None => {
+                let at = [panel.area.x, y];
+                y += h + m.spacing;
+                at
+            }
+        };
+    }
+}
+
 /// The rectangles of one slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SlotGeom {

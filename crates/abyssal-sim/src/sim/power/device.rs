@@ -129,6 +129,8 @@ pub struct Battery {
     /// Maximum output at ≥ 10 % charge (kW).
     pub max_output: f32,
     capacity: f32,
+    /// The item's talent stat (1 = none).
+    pub talent_capacity: f32,
     charge: f32,
     max_recharge_speed: f32,
     recharge_speed: f32,
@@ -143,6 +145,9 @@ pub struct Battery {
     pub output_disabled: bool,
     /// Charge at the last network send (§6.5 step 1, tracked only).
     pub last_sent_charge: f32,
+    /// Somebody set the recharge speed since the round began; bots without
+    /// an order leave it alone then.
+    pub tuned: bool,
 }
 
 impl Default for Battery {
@@ -151,6 +156,7 @@ impl Default for Battery {
         Self {
             max_output: 10.0,
             capacity: 10.0,
+            talent_capacity: 1.0,
             charge: 0.0,
             max_recharge_speed: 10.0,
             recharge_speed: 0.0,
@@ -160,14 +166,15 @@ impl Default for Battery {
             current_output: 0.0,
             output_disabled: false,
             last_sent_charge: 0.0,
+            tuned: false,
         }
     }
 }
 
 impl Battery {
-    /// Capacity × talent multiplier (no talents yet: 1).
+    /// Capacity × talent multiplier.
     pub fn effective_capacity(&self) -> f32 {
-        self.capacity
+        self.capacity * self.talent_capacity
     }
 
     /// Stored energy (kW·min).
@@ -211,6 +218,7 @@ impl Battery {
         let v = nclamp(v, 0.0, self.max_recharge_speed);
         let step = nmax(self.max_recharge_speed * 0.1, 1.0);
         self.recharge_speed = (v / step).round_ties_even() * step;
+        self.tuned = true;
     }
 
     /// Efficiency setter: [0, 1].
@@ -468,7 +476,7 @@ impl Default for Reactor {
 }
 
 impl Reactor {
-    /// Max power output × talent multiplier (no talents yet: 1).
+    /// Max power output with the talent factor the reactor put in.
     pub fn max_power(&self) -> f32 {
         self.max_power_output
     }
@@ -725,10 +733,13 @@ impl Device {
             }
             // pumps-vents-oxygen.md §5.1: made active at construction.
             Role::Consumer(ConsumerKind::OxygenGenerator) => self.active = true,
-            // engine-steering.md §2, sonar.md §2.1, §5.1: active from
+            // engine-steering.md §2, §7, sonar.md §2.1, §5.1: active from
             // construction.
             Role::Consumer(
-                ConsumerKind::Engine | ConsumerKind::Sonar | ConsumerKind::SonarTransducer,
+                ConsumerKind::Engine
+                | ConsumerKind::Steering
+                | ConsumerKind::Sonar
+                | ConsumerKind::SonarTransducer,
             ) => self.active = true,
             // status-monitor.md §2.2: active from construction.
             Role::Consumer(ConsumerKind::MiniMap) => self.active = true,
@@ -809,6 +820,7 @@ impl Device {
                 "rechargespeed" => {
                     if let Some(v) = f() {
                         bat.set_recharge_speed(v);
+                        bat.tuned = false;
                     }
                 }
                 "exponentialrechargespeed" => bat.exponential = b(),

@@ -3,8 +3,8 @@
 
 //! World indicators: the shared indicator primitive (distance fade, the
 //! screen-edge offset mode with angle de-overlap and the pointing arrow)
-//! and its first user, the broken-item icons.
-//! Rules: `docs/specs/character-hud.md` §11.1, §11.4.
+//! and its users here, the icons of broken items and of orders.
+//! Rules: `docs/specs/character-hud.md` §11.1, §11.3, §11.4.
 
 use std::f32::consts::{PI, TAU};
 use std::sync::Arc;
@@ -13,6 +13,7 @@ use super::model::HudCamera;
 use super::paint;
 use crate::color::Color;
 use crate::draw::{DrawCmd, TextureKey, UiDrawList};
+use crate::hud::inventory::Icon;
 use crate::ui::Ui;
 
 // Matches original behaviour: indicator constants (character-hud.md §11.1,
@@ -32,6 +33,11 @@ pub const BROKEN_RANGE: [f32; 2] = [100.0, f32::INFINITY];
 /// Broken-item icons: max distance of the distance alpha from the
 /// character (§11.2: full up to 500, 0 at 1000).
 pub const BROKEN_MAX_DISTANCE: f32 = 1000.0;
+
+/// Icons of standing reports: max distance of the distance alpha and size
+/// (§11.3).
+pub const ORDER_MAX_DISTANCE: f32 = 450.0;
+const SMALL_ORDER: f32 = 0.5;
 
 /// The distance alpha of HUD indicators (§11.2): min((max − d) ÷ max × 2, 1)
 /// with d = distance from the character to the target.
@@ -171,6 +177,82 @@ pub struct BrokenItem {
     pub max_condition: f32,
 }
 
+/// The icon of an order at its target (§11.3).
+#[derive(Debug, Clone, PartialEq)]
+pub struct OrderIcon {
+    /// World position of the target (drawn frame).
+    pub position: [f32; 2],
+    /// The order's symbol.
+    pub icon: Icon,
+    /// The order's colour.
+    pub color: Color,
+    /// Alpha.
+    pub alpha: f32,
+    /// A standing report: half size, right on its target. Else the full
+    /// indicator, which stays on the screen and points to the target.
+    pub small: bool,
+    /// How many icons the same target already has.
+    pub nth: usize,
+}
+
+/// Alpha of an active order's icon: fading ones by the seconds left,
+/// standing ones by the distance to the character (§11.3).
+pub fn order_alpha(fade_out: Option<f32>, character: [f32; 2], target: [f32; 2]) -> f32 {
+    match fade_out {
+        Some(left) => (left / 10.0).clamp(0.2, 1.0),
+        None => distance_alpha(character, target, ORDER_MAX_DISTANCE),
+    }
+}
+
+/// Draws the icons of orders and reports at their targets (§11.3).
+pub fn draw_orders(
+    ui: &mut Ui,
+    list: &mut UiDrawList,
+    indicators: &mut Indicators,
+    camera: &HudCamera,
+    orders: &[OrderIcon],
+) {
+    let arrow = paint::slot_icon(ui, "Arrow");
+    let g = ui.scale().scale;
+    for o in orders {
+        let [_, _, w, h] = o.icon.source;
+        // Several on one target stand side by side.
+        let at = [o.position[0] + w * 1.5 * o.nth as f32, o.position[1]];
+        let color = o.color.mul_alpha(o.alpha);
+        if o.small {
+            let scale = (MAX_SYMBOL_WIDTH / w.max(1.0)).min(1.0) * SMALL_ORDER * g;
+            let c = camera.to_screen(at);
+            let (w, h) = (w * scale, h * scale);
+            let color = color.mul_alpha(o.alpha);
+            paint::icon_quad(list, &o.icon, [c[0] - w / 2.0, c[1] - h / 2.0, w, h], color);
+            continue;
+        }
+        let Some(p) = indicators.place(at, camera, BROKEN_RANGE, w, 1.0, g, None) else {
+            continue;
+        };
+        let color = color.mul_alpha(p.alpha);
+        let (w, h) = (w * p.scale, h * p.scale);
+        let dst = [p.centre[0] - w / 2.0, p.centre[1] - h / 2.0, w, h];
+        paint::icon_quad(list, &o.icon, dst, color);
+        if let (Some(a), Some(at)) = (&arrow, p.arrow) {
+            pointer(list, a, at, color);
+        }
+    }
+}
+
+/// The arrow from an icon at the screen's edge towards its target.
+fn pointer(list: &mut UiDrawList, a: &Icon, (at, rotation): ([f32; 2], f32), color: Color) {
+    let (w, h) = (a.source[2] * ARROW_SCALE, a.source[3] * ARROW_SCALE);
+    list.cmds.push(DrawCmd::Rotated {
+        texture: TextureKey::File(Arc::clone(&a.texture)),
+        dst: [at[0] - w / 2.0, at[1] - h / 2.0, w, h],
+        src: Some(a.source),
+        color: color.to_f32(),
+        rotation,
+        pivot: at,
+    });
+}
+
 /// The icon colour (§11.4): lerp(gui.Red, gui.Orange × 0.5, c ÷ M).
 pub fn broken_color(ui: &Ui, item: &BrokenItem) -> Color {
     let red = paint::named(ui, "Red", Color::rgba(245, 105, 105, 255));
@@ -231,16 +313,8 @@ pub fn draw_broken_items(
             [p.centre[0] - w / 2.0, p.centre[1] - h / 2.0, w, h],
             color,
         );
-        if let (Some(a), Some((at, rotation))) = (&arrow, p.arrow) {
-            let (w, h) = (a.source[2] * ARROW_SCALE, a.source[3] * ARROW_SCALE);
-            list.cmds.push(DrawCmd::Rotated {
-                texture: TextureKey::File(Arc::clone(&a.texture)),
-                dst: [at[0] - w / 2.0, at[1] - h / 2.0, w, h],
-                src: Some(a.source),
-                color: color.to_f32(),
-                rotation,
-                pivot: at,
-            });
+        if let (Some(a), Some(at)) = (&arrow, p.arrow) {
+            pointer(list, a, at, color);
         }
     }
 }
@@ -254,6 +328,7 @@ mod tests {
             position: [0.0, 0.0],
             zoom: 1.0,
             screen: [1920.0, 1080.0],
+            ..HudCamera::default()
         }
     }
 
@@ -283,6 +358,16 @@ mod tests {
         // Not clamped: the icon sits on the target (300 px above the centre).
         assert!((p.centre[1] - 240.0).abs() < 1e-3, "{:?}", p.centre);
         assert!(p.arrow.is_none());
+    }
+
+    #[test]
+    fn reports_fade_and_standing_ones_need_the_viewer_near() {
+        let me = [0.0, 0.0];
+        assert_eq!(order_alpha(Some(60.0), me, [9000.0, 0.0]), 1.0);
+        assert_eq!(order_alpha(Some(5.0), me, me), 0.5);
+        assert_eq!(order_alpha(Some(0.5), me, me), 0.2);
+        assert_eq!(order_alpha(None, me, [225.0, 0.0]), 1.0);
+        assert!(order_alpha(None, me, [450.0, 0.0]) <= 0.0);
     }
 
     #[test]

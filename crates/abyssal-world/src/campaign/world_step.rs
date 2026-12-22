@@ -40,6 +40,11 @@ pub struct WorldStepInput<'a> {
     pub stores: &'a StoreContent,
     /// Location name texts.
     pub texts: &'a dyn MapTexts,
+    /// The location the round was played at: its missions do not expire.
+    /// `None`: the current one.
+    pub round_location: Option<usize>,
+    /// Levels passed so far (automatic missions).
+    pub passed_levels: i32,
 }
 
 fn population_of(content: &MapContent, loc: &Location) -> Population {
@@ -91,7 +96,7 @@ fn with_stores<R>(
         faction: faction.as_deref(),
         secondary_faction: secondary_faction.as_deref(),
         steps_since_visited: *world_steps_since_visited,
-        extra_specials: 0,
+        extra_specials: content.extra_specials,
     };
     f(stores, &view)
 }
@@ -125,7 +130,8 @@ fn step(
     report: &mut WorldStepReport,
 ) {
     let content = input.content;
-    // 1. Missions advance (missions are not modelled yet).
+    // 1. Missions advance.
+    crate::map::missions::world_step(map, input.round_location.or(map.current_location));
     // 2.
     for i in 0..map.locations.len() {
         let visited = map.visited.contains(&i);
@@ -205,7 +211,16 @@ fn step(
     report
         .reputation
         .extend(super::reputation::recover(campaign, content));
-    // 5. Automatic missions (missions spec): not modelled yet.
+    // 5. Automatic missions (`missions.md` §4.6).
+    crate::map::automatic::across_map(
+        map,
+        content,
+        &crate::map::automatic::FactionInput {
+            reputation: &|f| super::reputation::value(campaign, f),
+            passed_levels: input.passed_levels,
+        },
+        unsynced,
+    );
     // 6.
     if let Some(cur) = map.current_location
         && let Some(loc) = map.locations.get_mut(cur)
@@ -319,6 +334,7 @@ pub fn radiation_step(map: &mut CampaignMap, content: &MapContent, steps: i32) {
             && !was_critical
             && map.locations[i].is_critically_radiated(radiation.as_ref())
         {
+            map.locations[i].missions.clear();
             map.locations[i].initial_missions.clear();
             outposts -= 1;
         }

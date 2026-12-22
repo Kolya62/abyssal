@@ -10,9 +10,7 @@
 //!
 //! Not modelled (no data yet): level cells (outside a submarine the point is
 //! only snapped), structures accepting attachments (`allowattachitems`),
-//! outpost modules, other teams, the `MaxAttachableCount` stat (a
-//! `limitedattachable` item is refused, as for a user without character
-//! info), attach-as prefabs, multiplayer requests.
+//! outpost modules, other teams, attach-as prefabs, multiplayer requests.
 
 use bevy_ecs::prelude::{Entity, World};
 
@@ -22,7 +20,7 @@ use crate::sim::characters::Ragdoll;
 use crate::sim::effects::target::{HullRects, character_world_position, sub_origin};
 use crate::sim::interaction::{Interactor, ItemInteract};
 use crate::sim::inventory::with_world_inventories;
-use crate::sim::{ItemRef, LocalRect, Physics, SubIndex};
+use crate::sim::{EntityOrder, ItemRef, LocalRect, Physics, SubIndex};
 
 /// Max attach distance (px): 0.95 × the default interact distance 120.
 // Matches original behaviour: attach reach (`holdable.md` §13).
@@ -273,7 +271,7 @@ pub fn can_attach(world: &World, user: Entity, item: Entity, p: [f32; 2]) -> boo
     let prefab = world.get::<ItemRef>(item).map(|r| r.prefab);
     if a.max_per_sub >= 0 || a.max_per_hull >= 0 {
         let attached: Vec<Entity> = world
-            .resource::<crate::sim::EntityOrder>()
+            .resource::<EntityOrder>()
             .items
             .iter()
             .copied()
@@ -300,9 +298,12 @@ pub fn can_attach(world: &World, user: Entity, item: Entity, p: [f32; 2]) -> boo
             }
         }
     }
-    // 5.5. No `MaxAttachableCount` stat yet.
+    // 5.5. As many as the user's talents allow in this submarine.
     if a.limited_attachable {
-        return false;
+        let (now, most) = attach_limit(world, user, item);
+        if now >= most {
+            return false;
+        }
     }
     // 6. Strictly inside the current hull.
     if let Some((_, r)) = hull {
@@ -310,6 +311,32 @@ pub fn can_attach(world: &World, user: Entity, item: Entity, p: [f32; 2]) -> boo
     }
     // 7. No structures accept attachments and no level cells: no.
     false
+}
+
+/// How many items of this kind are attached in the user's submarine, and
+/// how many the user may attach (0 without the talent).
+fn attach_limit(world: &World, user: Entity, item: Entity) -> (i32, i32) {
+    let now = attached_here(world, user, item);
+    (now, may_attach(world, user, item))
+}
+
+fn may_attach(world: &World, user: Entity, item: Entity) -> i32 {
+    let id = crate::sim::events::world::item_identifier(world, item).unwrap_or_default();
+    let stat = abyssal_content::talents::stats::StatType::MaxAttachableCount;
+    crate::sim::talents::saved_stat(world, user, stat, &id) as i32
+}
+
+/// How many are attached in the user's submarine.
+fn attached_here(world: &World, user: Entity, item: Entity) -> i32 {
+    let prefab = world.get::<ItemRef>(item).map(|r| r.prefab);
+    let sub = world.get::<Ragdoll>(user).and_then(|r| r.sub);
+    let items = &world.resource::<EntityOrder>().items;
+    items
+        .iter()
+        .filter(|&&e| e != item && world.get::<ItemRef>(e).map(|r| r.prefab) == prefab)
+        .filter(|&&e| world.get::<SubIndex>(e).map(|s| s.0) == sub)
+        .filter(|&&e| world.get::<ItemInteract>(e).is_some_and(|i| i.attached))
+        .count() as i32
 }
 
 /// A small pipe helper for readable chains.
@@ -347,7 +374,7 @@ fn overlaps(world: &World, item: Entity, p: [f32; 2]) -> bool {
     };
     let tags = &def.attach.disallow_over_tags;
     world
-        .resource::<crate::sim::EntityOrder>()
+        .resource::<EntityOrder>()
         .items
         .iter()
         .copied()
@@ -377,8 +404,9 @@ fn overlaps(world: &World, item: Entity, p: [f32; 2]) -> bool {
             let Some(r) = world.get::<LocalRect>(e).map(|r| r.0) else {
                 return false;
             };
-            let sub = world.get::<SubIndex>(e).map_or(0, |s| s.0);
-            let o = sub_origin(world, sub);
+            let o = world
+                .get::<SubIndex>(e)
+                .map_or([0.0; 2], |s| sub_origin(world, s.0));
             let (x0, y1) = (r.x as f32 + o[0], r.y as f32 + o[1]);
             let (x1, y0) = (x0 + r.w as f32, y1 - r.h as f32);
             !(p[0] + half[0] < x0
@@ -403,6 +431,20 @@ pub(crate) fn use_attachable(world: &mut World, user: Entity, item: Entity) -> b
         return false;
     };
     if !can_attach(world, user, item, p) {
+        let limited = super::holdable_def(world, item).is_some_and(|d| d.attach.limited_attachable);
+        if let Some(uid) = gid(world, user).filter(|_| limited) {
+            let (attached, limit) = attach_limit(world, user, item);
+            if attached >= limit {
+                super::super::event(
+                    world,
+                    super::super::WeaponEvent::AttachRefused {
+                        user: uid,
+                        attached,
+                        limit,
+                    },
+                );
+            }
+        }
         return false;
     }
     let (Some(iid), uid) = (gid(world, item), gid(world, user)) else {

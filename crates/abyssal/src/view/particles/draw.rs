@@ -96,9 +96,9 @@ impl Filter {
     }
 }
 
-/// The calls of a level-less game-screen frame, in [`ParticleLists`] field
-/// order (§8.4 table without the level background call).
-pub const CALLS: [Filter; 8] = [
+/// The calls of a game-screen frame, in [`ParticleLists`] field order, the
+/// level background call last (§8.4 table).
+pub const CALLS: [Filter; 9] = [
     // §3.2 step 5, behind subs.
     Filter {
         blend: ParticleBlend::AlphaBlend,
@@ -151,6 +151,14 @@ pub const CALLS: [Filter; 8] = [
         target: DrawTarget::AIR,
         in_sub: None,
         background: Some(false),
+    },
+    // Step 5, behind the level walls: the only call that draws the
+    // background order (`level-rendering.md` §4.2 step 3).
+    Filter {
+        blend: ParticleBlend::AlphaBlend,
+        target: DrawTarget::WATER,
+        in_sub: Some(false),
+        background: Some(true),
     },
 ];
 
@@ -212,7 +220,7 @@ fn quad(
 pub fn lists(system: &ParticleSystem, table: &SpriteTable, env: &Env) -> ParticleLists {
     let mut live: Vec<&Particle> = system.live().collect();
     live.sort_by_key(|p| std::cmp::Reverse(p.serial));
-    let mut out: [Vec<SceneSprite>; 8] = Default::default();
+    let mut out: [Vec<SceneSprite>; CALLS.len()] = Default::default();
     for p in live {
         let Some(prefab) = system.prefabs().prefabs.get(p.prefab) else {
             continue;
@@ -236,6 +244,7 @@ pub fn lists(system: &ParticleSystem, table: &SpriteTable, env: &Env) -> Particl
         sub_additive,
         light_water,
         light_air,
+        level_background,
     ] = out;
     ParticleLists {
         behind_alpha,
@@ -246,7 +255,7 @@ pub fn lists(system: &ParticleSystem, table: &SpriteTable, env: &Env) -> Particl
         sub_additive,
         light_water,
         light_air,
-        backdrop: Vec::new(),
-        hull_decals: Vec::new(),
+        level_background,
+        ..ParticleLists::default()
     }
 }

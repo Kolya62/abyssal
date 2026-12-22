@@ -8,7 +8,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use abyssal_render::world::{TextureOptions, WorldFrame, WorldRenderer};
+use abyssal_render::world::{
+    AntiAliasing, ImageQuality, TextureOptions, WorldFrame, WorldRenderer,
+};
 use abyssal_render::{GpuContext, GpuOptions, WindowSurface, wgpu};
 use abyssal_ui::{UiDrawList, UiRenderer};
 use crossbeam_channel::{Receiver, TryRecvError};
@@ -46,7 +48,29 @@ pub enum RenderMsg {
     },
     /// The `compresstextures` setting changed: textures loaded from now
     /// on follow it, loaded ones stay (`docs/adr/0023-texture-pipeline.md`).
-    TextureCompression(bool),
+    ///
+    /// Mipmaps on or off concerns loaded textures too: the world renderer
+    /// is made anew (`docs/adr/0026-anti-aliasing-and-mipmaps.md`).
+    Textures {
+        /// The `compresstextures` setting.
+        compress: bool,
+        /// The mipmaps setting.
+        mipmaps: bool,
+    },
+    /// Anti-aliasing and the size of the world image changed.
+    Quality(ImageQuality),
+}
+
+/// The image quality the settings ask for.
+pub fn image_quality(g: &abyssal_config::GraphicsSettings) -> ImageQuality {
+    ImageQuality {
+        anti_aliasing: match g.anti_aliasing {
+            abyssal_config::AntiAliasing::Off => AntiAliasing::Off,
+            abyssal_config::AntiAliasing::Fxaa => AntiAliasing::Fxaa,
+            abyssal_config::AntiAliasing::Smaa => AntiAliasing::Smaa,
+        },
+        supersampling: g.world_resolution.factor(),
+    }
 }
 
 /// Settings the render thread needs.
@@ -62,6 +86,10 @@ pub struct RenderSetup {
     pub screenshot_frame: u32,
     /// The `compresstextures` setting (BC7 through Abyssal's cache).
     pub compress_textures: bool,
+    /// Smaller copies of the world's textures.
+    pub mipmaps: bool,
+    /// Anti-aliasing and the size of the world image.
+    pub quality: ImageQuality,
 }
 
 /// Abyssal's BC7 texture cache folder (`docs/adr/0023-texture-pipeline.md`):
@@ -110,7 +138,7 @@ fn render_loop(
         (started.elapsed() - gpu_ready).as_secs_f64() * 1000.0
     );
     let mut world: Option<WorldRenderer> = None;
-    let mut textures = texture_options(&gpu, setup.compress_textures);
+    let mut textures = texture_options(&gpu, setup.compress_textures, setup.mipmaps);
     let mut drawn = 0_u32;
     let mut last_frame = Instant::now();
     let mut counted = (0_u32, Instant::now());
@@ -129,8 +157,20 @@ fn render_loop(
                     setup.vsync = vsync;
                     setup.frame_limit = frame_limit;
                 }
-                Ok(RenderMsg::TextureCompression(on)) => {
-                    textures.loader.set_compress(on, &gpu, texture_cache_dir());
+                Ok(RenderMsg::Quality(quality)) => {
+                    setup.quality = quality;
+                    if let Some(w) = &mut world {
+                        w.set_quality(quality);
+                    }
+                }
+                Ok(RenderMsg::Textures { compress, mipmaps }) => {
+                    let loader = &mut textures.loader;
+                    loader.set_compress(compress, &gpu, texture_cache_dir());
+                    if mipmaps != setup.mipmaps {
+                        setup.mipmaps = mipmaps;
+                        *loader = loader.clone().with_mipmaps(mipmaps);
+                        world = None;
+                    }
                     if let Some(w) = &mut world {
                         w.set_texture_loader(textures.loader.clone());
                     }
@@ -188,8 +228,9 @@ fn render_loop(
             let renderer = world.get_or_insert_with(|| {
                 let _hitch = tracing::trace_span!(target: "abyssal::hitch", "pipelines").entered();
                 let started = Instant::now();
-                let renderer =
+                let mut renderer =
                     WorldRenderer::with_textures(&gpu, surface.format(), textures.clone());
+                renderer.set_quality(setup.quality);
                 tracing::info!(
                     "world renderer (pipelines) created in {:.0} ms",
                     started.elapsed().as_secs_f64() * 1000.0
@@ -291,13 +332,14 @@ fn render_loop(
 /// How the world renderer loads textures. `ABYSSAL_TEXTURES=reference`
 /// selects the pipeline before ADR 0023 (all scene textures at once, RGBA8)
 /// for measurements and render checks.
-fn texture_options(gpu: &GpuContext, compress: bool) -> TextureOptions {
+fn texture_options(gpu: &GpuContext, compress: bool, mipmaps: bool) -> TextureOptions {
     if std::env::var("ABYSSAL_TEXTURES").is_ok_and(|v| v == "reference") {
         tracing::info!("textures: reference pipeline (ABYSSAL_TEXTURES=reference)");
         return TextureOptions::reference();
     }
     TextureOptions {
-        loader: abyssal_render::TextureLoader::new(gpu, compress, texture_cache_dir()),
+        loader: abyssal_render::TextureLoader::new(gpu, compress, texture_cache_dir())
+            .with_mipmaps(mipmaps),
         ..TextureOptions::default()
     }
 }
@@ -315,6 +357,12 @@ fn render_check(
 ) {
     use abyssal_render::world::{ImageDiff, render_offscreen};
     if std::env::var_os("ABYSSAL_RENDER_CHECK").is_none() {
+        return;
+    }
+    if let Some(folder) = std::env::var_os("ABYSSAL_SHOTS").map(PathBuf::from) {
+        // Only this one: with the uncompressed textures of the check below
+        // as well, 4 GB of graphics memory do not suffice.
+        quality_check(gpu, format, current, frame, size, &folder);
         return;
     }
     let draw = |options: TextureOptions| render_offscreen(gpu, format, options, frame, size);
@@ -343,6 +391,59 @@ fn render_check(
             );
         }
         (a, b, c) => tracing::warn!("render check failed: {:?}", [a.err(), b.err(), c.err()]),
+    }
+}
+
+/// With `ABYSSAL_SHOTS=<folder>` too: the frame with every image quality
+/// setting as a picture, and what each costs
+/// (`docs/adr/0026-anti-aliasing-and-mipmaps.md`).
+fn quality_check(
+    gpu: &GpuContext,
+    format: wgpu::TextureFormat,
+    current: &TextureOptions,
+    frame: &WorldFrame,
+    size: (u32, u32),
+    folder: &std::path::Path,
+) {
+    use abyssal_render::world::time_offscreen;
+    /// Frames until every texture is loaded, and frames measured.
+    const COUNTS: (usize, usize) = (80, 80);
+    for (name, anti_aliasing, supersampling, mipmaps) in [
+        ("off", AntiAliasing::Off, 1.0, false),
+        ("fxaa", AntiAliasing::Fxaa, 1.0, false),
+        ("smaa", AntiAliasing::Smaa, 1.0, false),
+        ("x1.5", AntiAliasing::Off, 1.5, false),
+        ("x2", AntiAliasing::Off, 2.0, false),
+        ("mipmaps", AntiAliasing::Off, 1.0, true),
+        ("smaa-x2-mipmaps", AntiAliasing::Smaa, 2.0, true),
+    ] {
+        // The textures and targets of the last one are freed first.
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        let quality = ImageQuality {
+            anti_aliasing,
+            supersampling,
+        };
+        let mut options = current.clone();
+        options.loader = options.loader.with_mipmaps(mipmaps);
+        let timed = time_offscreen(gpu, format, options, quality, frame, size, COUNTS);
+        let Ok((image, mut times)) = timed else {
+            tracing::warn!("quality check: {name} failed");
+            continue;
+        };
+        // Other programs only ever make a frame slower: the fastest and the
+        // middle one say more than the mean.
+        times.sort_unstable();
+        let ms = |i: usize| times.get(i).map_or(0.0, |t| t.as_secs_f64() * 1000.0);
+        tracing::info!(
+            "quality check: {name}: {:.2} ms a frame, fastest {:.2}",
+            ms(times.len() / 2),
+            ms(0)
+        );
+        let path = folder.join(format!("quality-{name}.png"));
+        let kind = image::ExtendedColorType::Rgba8;
+        if let Err(e) = image::save_buffer(&path, &image, size.0, size.1, kind) {
+            tracing::warn!("{}: {e}", path.display());
+        }
     }
 }
 
@@ -427,9 +528,13 @@ impl FrameStats {
         record.sort_by(f64::total_cmp);
         let record_mean = record.iter().sum::<f64>() / record.len().max(1) as f64;
         let record_max = record.last().copied().unwrap_or(0.0);
+        // The first frame loads every texture (hundreds of ms), so the mean
+        // of a short run says nothing about an ordinary frame.
+        let record_median = record.get(record.len() / 2).copied().unwrap_or(0.0);
         tracing::info!(
             "frame stats: {} world frames, mean {mean:.2} ms, median {:.2} ms, p95 {:.2} ms, \
-             max {:.2} ms; world recording mean {record_mean:.3} ms, max {record_max:.1} ms; \
+             max {:.2} ms; world recording median {record_median:.3} ms, mean {record_mean:.3} ms, \
+             max {record_max:.1} ms; \
              world textures {} ({:.1} MiB), GUI textures {} ({:.1} MiB); resident memory {rss}",
             sorted.len(),
             at(0.5),

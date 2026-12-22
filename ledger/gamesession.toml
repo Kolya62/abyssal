@@ -31,7 +31,8 @@ status = "todo"
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/GameModes/CampaignMode.cs"
 status = "studying"
 source = "reference"
-notes = "Overlay show/hide, NPC tab opening. (spec: docs/specs/campaign-ui/README.md S1) ShowCampaignUI side effects, immediate delivery rule, NPC store opening. (spec: docs/specs/store.md §5.2, §9.1) NPC menu interaction → campaign interface tab, chat box handling. (spec: docs/specs/npc-interactions.md §4.2, §5) End-round button, fuel and outpost safety checks, summary screen with background round start, transition overlay. (spec: docs/specs/round-flow.md §7.6, §8, §11) Abyssal 2026-12-21 (outpost NPCs): the store opens from its merchant with the merchant faction; other service windows show an Abyssal 'not implemented yet' notice (crates/abyssal/src/view/npcs.rs). Abyssal 2026-12-21: end-round button label and click (crates/abyssal/src/view/campaign.rs, abyssal-ui screens/round_summary.rs); fuel check, safety check and auto-open todo."
+rust = "crates/abyssal/src/view/campaign.rs"
+notes = "Overlay show/hide, NPC tab opening. (spec: docs/specs/campaign-ui/README.md S1) ShowCampaignUI side effects, immediate delivery rule, NPC store opening. (spec: docs/specs/store.md §5.2, §9.1) NPC menu interaction → campaign interface tab, chat box handling. (spec: docs/specs/npc-interactions.md §4.2, §5) End-round button, fuel and outpost safety checks, summary screen with background round start, transition overlay. (spec: docs/specs/round-flow.md §7.6, §8, §11) Abyssal 2026-12-21 (outpost NPCs): the store opens from its merchant with the merchant faction; other service windows show an Abyssal 'not implemented yet' notice (crates/abyssal/src/view/npcs.rs). Abyssal 2026-12-21: end-round button label and click (crates/abyssal/src/view/campaign.rs, abyssal-ui screens/round_summary.rs); fuel check, safety check and auto-open todo. Abyssal 2026-12-22: fuel check and outpost safety check in crates/abyssal-world/src/campaign/leave.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/GameModes/MultiPlayerCampaign.cs"
@@ -44,7 +45,7 @@ original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/GameModes/Singl
 status = "implemented"
 source = "reference"
 rust = "crates/abyssal-world/src/session/"
-notes = "Save data: docs/specs/save-format.md §5.2, §8.1. Abyssal: save element read/write implemented (crates/abyssal-formats/src/save/session/campaign.rs); runtime behaviour not. New campaign, first level, transitions. (spec: campaign-map.md §5.4, §10.3) Overlay pause and close input. (spec: docs/specs/campaign-ui/README.md S1) Campaign interface close keys, pause only on the map tab, controls disabled while shown. (spec: docs/specs/npc-interactions.md §5.2–§5.3) Session creation, initial level, initial camera, level transition, per-tick mode update, game over, campaign end, save element order. (spec: docs/specs/round-flow.md §2–§8, §10, §13, §15) Abyssal (partial, round-flow §28): new campaign and loaded save sessions, initial level data, on-load save, pause-menu exits in crates/abyssal-world/src/{session,round,flow}/; transitions, game over, campaign end, initial camera sequence todo. Abyssal 2026-12-21 (campaign chain 1b): level transitions, round end, round-end save, game over and the summary screen in crates/abyssal-world/src/campaign/ and flow/ (round-flow §28); campaign end and the initial camera sequence todo."
+notes = "Save data: docs/specs/save-format.md §5.2, §8.1. Abyssal: save element read/write implemented (crates/abyssal-formats/src/save/session/campaign.rs); runtime behaviour not. New campaign, first level, transitions. (spec: campaign-map.md §5.4, §10.3) Overlay pause and close input. (spec: docs/specs/campaign-ui/README.md S1) Campaign interface close keys, pause only on the map tab, controls disabled while shown. (spec: docs/specs/npc-interactions.md §5.2–§5.3) Session creation, initial level, initial camera, level transition, per-tick mode update, game over, campaign end, save element order. (spec: docs/specs/round-flow.md §2–§8, §10, §13, §15) Abyssal (partial, round-flow §28): new campaign and loaded save sessions, initial level data, on-load save, pause-menu exits in crates/abyssal-world/src/{session,round,flow}/; transitions, game over, initial camera sequence todo. Abyssal 2026-12-21 (campaign chain 1b): level transitions, round end, round-end save, game over and the summary screen in crates/abyssal-world/src/campaign/ and flow/ (round-flow §28); the initial camera sequence todo. Abyssal 2026-12-22: map opening, forced map, pause and end-round now in crates/abyssal/src/view/campaign.rs. Campaign end: crates/abyssal-world/src/campaign/ending.rs and crates/abyssal/src/play/ending.rs (campaign-map.md §10.6, round-flow.md §15)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/GameModes/TestGameMode.cs"
@@ -72,15 +73,17 @@ notes = "Abyssal: tab menu toggle, keys and talent dot implemented (tab-menu.md 
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/HintManager.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal/src/view/hints.rs"
 source = "reference"
-notes = "Tutorial mode: no hints / no bot conversations / switch and hidden list. (spec: docs/specs/tutorial-runtime.md §3.4)"
+notes = "Tutorial mode: no hints / no bot conversations / switch and hidden list. (spec: docs/specs/tutorial-runtime.md §3.4) In-game hints; open triggers are listed in the spec. (spec: docs/specs/hints.md) Abyssal 2026-12-22: autopilot, checkpoint, helped submarine, relocation and deconstruction hints; what is left is in the spec."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/MedicalClinic.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-world/src/services/clinic.rs"
 source = "reference"
-notes = "Healable test, prices with 16-bit casts, pending heals, heal-all and refusal; single-player double call. (spec: docs/specs/campaign-ui/04-medical-clinic.md §3, §6)"
+notes = "Healable test, prices with 16-bit casts, pending heals, heal-all and refusal; single-player double call. (spec: docs/specs/campaign-ui/04-medical-clinic.md §3, §6) Abyssal 2026-12-22: single player."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/ObjectiveManager.cs"
@@ -101,13 +104,14 @@ status = "todo"
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/RoundSummary.cs"
 status = "implemented"
 source = "reference"
-notes = "Abyssal: tab-menu parts implemented (tab-menu.md). Summary frame layout, crew rows, placement, game-over buttons. (spec: docs/specs/campaign-ui/05-round-summary.md) Round summary frame, header choice and crew status todo. (spec: docs/specs/round-flow.md §12) Abyssal 2026-12-21: summary content crates/abyssal-world/src/campaign/summary.rs, frame abyssal-ui/src/screens/round_summary.rs (simplified, round-flow §28 item 2)."
+notes = "Abyssal: tab-menu parts implemented (tab-menu.md). Summary frame layout, crew rows, placement, game-over buttons. (spec: docs/specs/campaign-ui/05-round-summary.md) Round summary frame, header choice and crew status todo. (spec: docs/specs/round-flow.md §12) Abyssal 2026-12-21: summary content crates/abyssal-world/src/campaign/summary.rs, frame abyssal-ui/src/screens/round_summary.rs (simplified, round-flow §28 item 2). Abyssal 2026-12-22: mission entries with icons and marks (missions.md §9.4). The summary stays open over the running next round; rows and marks appear one after the other. Abyssal 2026-12-22: job icons, reputation panel with bars and path notices, summary over the running world after the crew died."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/UpgradeManager.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal/src/view/services/upgrades.rs"
 source = "reference"
-notes = "NPC speech. (spec: docs/specs/campaign-ui/03-upgrades-shipyard.md §3.8) Upgrade refusal line and sound. (spec: docs/specs/npc-interactions.md §4.2)"
+notes = "NPC speech. (spec: docs/specs/campaign-ui/03-upgrades-shipyard.md §3.8) Upgrade refusal line and sound. (spec: docs/specs/npc-interactions.md §4.2) Abyssal 2026-12-22: NPC lines and refusal."
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/GameSession/CargoManager.cs"
@@ -162,7 +166,7 @@ original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/CargoManager.cs
 status = "implemented"
 rust = "crates/abyssal-world/src/store/trade.rs"
 source = "reference"
-notes = "Abyssal: cargo crate creation for start items (hook for delivery). Save data: docs/specs/save-format.md §5.12. Abyssal: save element read/write implemented (crates/abyssal-formats/src/save/session/campaign.rs); runtime behaviour not. Crates, purchase transaction, sellable items, delivery to sub/character, ID cards, cargo save/load. (spec: docs/specs/store.md §5–§7, §11) Abyssal 2026-12-21: crates, purchase, sale, round-end stock update, cargo list and the cargo element (crates/abyssal-world/src/store/trade.rs); delivery to the sub and to a character in crates/abyssal-sim/src/sim/supplies/cargo.rs and sim/trade.rs. Not yet: ID card initialisation of buyers, the Cargo interaction icon, plugin hooks."
+notes = "Abyssal: cargo crate creation for start items (hook for delivery). Save data: docs/specs/save-format.md §5.12. Abyssal: save element read/write implemented (crates/abyssal-formats/src/save/session/campaign.rs); runtime behaviour not. Crates, purchase transaction, sellable items, delivery to sub/character, ID cards, cargo save/load. (spec: docs/specs/store.md §5–§7, §11) Abyssal 2026-12-21: crates, purchase, sale, round-end stock update, cargo list and the cargo element (crates/abyssal-world/src/store/trade.rs); delivery to the sub and to a character in crates/abyssal-sim/src/sim/supplies/cargo.rs and sim/trade.rs. Not yet: ID card initialisation of buyers, the Cargo interaction icon, plugin hooks. Abyssal 2026-12-22 (audit SU3-SU6, SU8): crates on shelves and of docked submarines, bought ID cards, immediate delivery into carried containers, floor under crates."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/CrewManager.cs"
@@ -273,15 +277,17 @@ notes = "Round-start order of sub loading only. (spec: docs/specs/submarine-form
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/HireManager.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-world/src/services/hiring.rs"
 source = "reference"
-notes = "(spec: campaign-map.md §9.3) (spec: docs/specs/campaign-ui/02-crew-hiring.md §1, §10) Hire price with talent multiplier, 6 hireables, pending-hire rename. (spec: docs/specs/round-flow.md §16.1)"
+notes = "(spec: campaign-map.md §9.3) (spec: docs/specs/campaign-ui/02-crew-hiring.md §1, §10) Hire price with talent multiplier, 6 hireables, pending-hire rename. (spec: docs/specs/round-flow.md §16.1) Abyssal 2026-12-22: talent stats read as 0."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/MedicalClinic.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-world/src/services/clinic.rs"
 source = "reference"
-notes = "Healable test, prices with 16-bit casts, pending heals, heal-all and refusal; single-player double call. (spec: docs/specs/campaign-ui/04-medical-clinic.md §3, §6)"
+notes = "Healable test, prices with 16-bit casts, pending heals, heal-all and refusal; single-player double call. (spec: docs/specs/campaign-ui/04-medical-clinic.md §3, §6) Abyssal 2026-12-22: single player; no instigator mark."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/ReadyCheck.cs"
@@ -295,6 +301,7 @@ notes = "Used at campaign start and end. (spec: docs/specs/round-flow.md §6.2, 
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/UpgradeManager.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-world/src/services/refit/mod.rs"
 source = "reference"
-notes = "Save data: docs/specs/save-format.md §5.13. Abyssal: save element read/write implemented (crates/abyssal-formats/src/save/session/campaign.rs); runtime behaviour not. Displayed level, purchase order, swap/cancel/uninstall, linked groups. (spec: docs/specs/campaign-ui/03-upgrades-shipyard.md §1, §3.8, §4.4) Upgrade refusal line and sound. (spec: docs/specs/npc-interactions.md §4.2)"
+notes = "Save data: docs/specs/save-format.md §5.13. Abyssal: save element read/write implemented (crates/abyssal-formats/src/save/session/campaign.rs); runtime behaviour not. Displayed level, purchase order, swap/cancel/uninstall, linked groups. (spec: docs/specs/campaign-ui/03-upgrades-shipyard.md §1, §3.8, §4.4) Upgrade refusal line and sound. (spec: docs/specs/npc-interactions.md §4.2) Abyssal 2026-12-22: levels, purchases, exchanges, sanity check at round start; talent stats read as 0."

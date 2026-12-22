@@ -10,11 +10,14 @@
 //! [`TabMenuModel`] and passes the frame's keys; the menu owns its GUI
 //! tree, rebuilt whenever a tab is selected (§3.3).
 
-mod build;
+pub(crate) mod build;
 mod campaign;
 mod character;
 pub mod model;
 pub mod rules;
+mod talents;
+#[cfg(test)]
+mod talents_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -32,11 +35,14 @@ use crate::screens::main_menu::MenuTexts;
 use crate::style::State;
 use crate::ui::{NodeId, Ui, UiEvent, UiResources, UiSound};
 
+pub(crate) use campaign::{draw_bar, faction_list, tier_color};
 pub use model::{
-    CampaignView, FactionView, GameMode, JobView, LocationView, MemberView, MissionEntry,
-    MissionTabView, SkillView, SubTreeView, SubView, TabMenuModel, TalentTreeView, TalentView,
+    CampaignView, FactionView, GameMode, JobView, LocationView, MemberTalents, MemberView,
+    MissionEntry, MissionTabView, SkillView, SubTreeView, SubView, TabMenuModel, TalentTreeView,
+    TalentView, UnlockNotice,
 };
 pub use rules::Tab;
+pub use talents::TalentAction;
 
 /// One frame of input (bindings resolved by the client).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -71,11 +77,13 @@ pub struct TabMenuOutput {
     pub open: bool,
     /// The menu was opened or closed this frame.
     pub toggled: bool,
+    /// What the player did in the talent tree.
+    pub talents: Vec<TalentAction>,
 }
 
 /// A custom-drawn component.
 #[derive(Debug, Clone)]
-enum Custom {
+pub(crate) enum Custom {
     /// A head portrait: top-left aligned (§4.5) or centred (§8.2).
     Head { icon: Icon, centred: bool },
     /// An icon fitted and centred in its rectangle.
@@ -86,6 +94,16 @@ enum Custom {
     Bar { normalized: f32, min: f32, max: f32 },
     /// The experience bar (§8.4).
     Progress { value: f32 },
+    /// The sprite of a style in the style's colour (§8.3 corner icons).
+    Style(&'static str),
+    /// A talent's icon on its button.
+    Talent {
+        icon: Icon,
+        color: Color,
+        button: NodeId,
+    },
+    /// How long a button has been held (`gui-layout.md` §10.4).
+    Hold { part: f32 },
 }
 
 /// What the current build holds.
@@ -108,6 +126,10 @@ struct Built {
     talents_of: Option<u16>,
     /// The Talents tab was built for the controlled character.
     talents_for_controlled: bool,
+    /// The talent area.
+    talents: Option<talents::Area>,
+    /// The root of the showcase popups.
+    popups: Option<NodeId>,
 }
 
 /// The info tab menu.
@@ -118,6 +140,14 @@ pub struct TabMenu {
     built: Built,
     screen: (u32, u32),
     resized: bool,
+    /// A mouse button was clicked or the wheel moved since the last frame.
+    pointer_used: bool,
+    actions: Vec<TalentAction>,
+    /// Characters whose reset the player put off, and the refund points
+    /// they had then: a new point asks again.
+    declined: HashMap<u16, i32>,
+    /// The submarine's picture was clicked (§5.1a).
+    preview_wanted: bool,
 }
 
 impl std::fmt::Debug for TabMenu {
@@ -139,7 +169,16 @@ impl TabMenu {
             built: Built::default(),
             screen,
             resized: false,
+            pointer_used: false,
+            actions: Vec::new(),
+            declined: HashMap::new(),
+            preview_wanted: false,
         })
+    }
+
+    /// The full-screen preview of the submarine was asked for (once).
+    pub fn take_preview(&mut self) -> bool {
+        std::mem::take(&mut self.preview_wanted)
     }
 
     /// The GUI tree (tests, measurements).
@@ -158,6 +197,10 @@ impl TabMenu {
             self.ui.resize((*w, *h));
             self.resized = true;
         }
+        self.pointer_used |= matches!(
+            ev,
+            InputEvent::Button { pressed: false, .. } | InputEvent::Wheel(_)
+        );
         self.ui.input(ev);
     }
 
@@ -177,6 +220,23 @@ impl TabMenu {
             .tabs
             .iter()
             .map(|(t, id)| (*t, self.ui.rect(*id)))
+            .collect()
+    }
+
+    /// The talent buttons of the current build with their identifiers, and
+    /// the Reset and Apply buttons.
+    pub fn talent_buttons(&self) -> Vec<(String, Rect)> {
+        let Some(a) = &self.built.talents else {
+            return Vec::new();
+        };
+        let named = |n: &str, id| (n.to_owned(), self.ui.rect(id));
+        a.slots
+            .iter()
+            .map(|s| named(&s.talent.identifier, s.button))
+            .chain([
+                named("reset", a.footer.reset),
+                named("apply", a.footer.apply),
+            ])
             .collect()
     }
 
@@ -239,8 +299,10 @@ impl TabMenu {
                 self.build(model, t);
             }
             self.menu_update(model, t);
+            self.update_talents(model, input, t);
             let events = self.ui.update(input.dt);
             self.handle_events(&events, model, t);
+            self.hold_talents(input.dt);
             self.arrow_keys(input, model, t);
             if (input.info_tab || input.escape) && !input.text_focus {
                 self.toggle(model, t);
@@ -249,6 +311,7 @@ impl TabMenu {
         if self.open && !was_open {
             self.ui.update(0.0);
         }
+        out.talents = std::mem::take(&mut self.actions);
         out.sounds = self.ui.take_sounds();
         out.open = self.open;
         out.toggled = self.open != was_open;
@@ -292,7 +355,12 @@ impl TabMenu {
                         self.show_talents_in_holder(c, model, t);
                         return;
                     }
-                    // The preview button does nothing (D4).
+                    if self.talent_click(*id, model, t) {
+                        continue;
+                    }
+                    if self.built.preview == Some(*id) {
+                        self.preview_wanted = true;
+                    }
                 }
                 UiEvent::Chosen(list, index) if Some(*list) == self.built.crew_list => {
                     if let Some(&(_, id, _)) = self.built.rows.get(*index) {
@@ -331,11 +399,12 @@ impl TabMenu {
 
     /// Adds a custom-drawn child filling `parent` (drawn after the
     /// parent's earlier children).
-    fn add_custom(&mut self, parent: NodeId, c: Custom) {
+    fn add_custom(&mut self, parent: NodeId, c: Custom) -> NodeId {
         let id = self
             .ui
             .custom(Some(parent), crate::ui::Layout::rel(1.0, 1.0));
         self.built.custom.insert(id, c);
+        id
     }
 
     /// Draws the menu (blocker, frame, tabs) and its tool tips.
@@ -350,23 +419,13 @@ impl TabMenu {
             }
         });
         self.built.custom = custom;
+        self.draw_talents(list);
         // The talent dot on the Talents button (§3.5).
-        let points = model
-            .controlled
-            .and_then(|c| model.member(c))
-            .map_or(0, |m| m.talent_points);
-        if points > 0
+        if model.talent_dot()
             && let Some((_, b)) = self.built.tabs.iter().find(|(t, _)| *t == Tab::Talents)
         {
-            let r = rules::dot_rect(self.ui.rect(*b));
-            crate::hud::crew::draw_style(
-                &mut self.ui,
-                list,
-                "TalentPointNotification",
-                State::None,
-                r,
-                None,
-            );
+            let button = self.ui.rect(*b);
+            self.dot(list, button);
         }
         self.ui.draw_tooltip_layer(list);
     }
@@ -381,9 +440,13 @@ impl TabMenu {
         rects: [Rect; 3],
         selected: [bool; 3],
         command_disabled: bool,
-        talent_points: i32,
+        talent_dot: bool,
     ) {
         if !self.open {
+            // The crew HUD draws the buttons; the dot is this menu's.
+            if talent_dot && rects[2].w > 0 {
+                self.dot(list, rects[2]);
+            }
             return;
         }
         let mouse = self.ui.mouse_pos();
@@ -405,21 +468,25 @@ impl TabMenu {
             });
             crate::hud::crew::draw_style(&mut self.ui, list, styles[i], state, *r, color);
         }
-        if talent_points > 0 {
-            let r = rules::dot_rect(rects[2]);
-            crate::hud::crew::draw_style(
-                &mut self.ui,
-                list,
-                "TalentPointNotification",
-                State::None,
-                r,
-                None,
-            );
+        if talent_dot {
+            self.dot(list, rects[2]);
         }
+    }
+
+    /// The talent dot on a button (§3.5).
+    fn dot(&mut self, list: &mut UiDrawList, button: Rect) {
+        crate::hud::crew::draw_style(
+            &mut self.ui,
+            list,
+            "TalentPointNotification",
+            State::None,
+            rules::dot_rect(button),
+            None,
+        );
     }
 }
 
-fn draw_custom(ui: &mut Ui, list: &mut UiDrawList, c: &Custom, r: Rect) {
+pub(crate) fn draw_custom(ui: &mut Ui, list: &mut UiDrawList, c: &Custom, r: Rect) {
     match c {
         Custom::Head { icon, centred } => {
             let [_, _, w, h] = icon.source;
@@ -450,15 +517,52 @@ fn draw_custom(ui: &mut Ui, list: &mut UiDrawList, c: &Custom, r: Rect) {
             let (dw, dh) = (w * k, h * k);
             let cx = r.x as f32 + r.w as f32 / 2.0;
             let cy = r.y as f32 + r.h as f32 / 2.0;
-            list.clip(Some(r.to_f32()));
+            let outer = list.clip_inside(r.to_f32());
             paint::icon_quad(list, icon, [cx - dw / 2.0, cy - dh / 2.0, dw, dh], *color);
-            list.clip(None);
+            list.clip(outer);
         }
         Custom::Bar {
             normalized,
             min,
             max,
-        } => campaign::draw_bar(ui, list, r, *normalized, *min, *max),
+        } => draw_bar(ui, list, r, *normalized, *min, *max),
+        Custom::Style(name) => {
+            let color = ui.resources().styles.style(name).map(|s| s.color);
+            if let Some(s) = paint::style_sprite(ui, name, State::None) {
+                paint::ui_sprite(ui, list, &s, r, color.unwrap_or(Color::WHITE));
+            }
+        }
+        Custom::Talent {
+            icon,
+            color,
+            button,
+        } => {
+            let locked = talents::LOCKED_ICON;
+            let c = if !ui.is_enabled(*button) {
+                locked.scale(0.5)
+            } else if ui.is_pressed(*button) {
+                locked
+            } else if ui.hovered_button() == Some(*button) {
+                color.lerp(Color::WHITE, 0.7)
+            } else {
+                *color
+            };
+            paint::icon_fit(list, icon, r.to_f32(), c, 1.0);
+        }
+        Custom::Hold { part } => {
+            if *part > 0.0 {
+                let c = if *part < 1.0 {
+                    paint::named(ui, "gui.Yellow", Color::rgba(255, 255, 0, 255))
+                } else {
+                    paint::named(ui, "gui.Green", Color::rgba(0, 255, 0, 255))
+                };
+                let w = r.w as f32 * part;
+                list.rect(
+                    [r.x as f32, r.y as f32, w, r.h as f32],
+                    c.scale(0.33).to_f32(),
+                );
+            }
+        }
         Custom::Progress { value } => {
             let green = paint::named(ui, "gui.Green", Color::rgba(0, 255, 0, 255));
             paint::progress_bar(

@@ -226,3 +226,41 @@ console-ballastflora-unknown = 밸러스트 플로라 "{ $name }"이(가) 없습
 console-ballastflora-growthwarp = 밸러스트 플로라 성장 가속: 다음 { $amount }개의 가지가 연속된 틱에 자랍니다.
 # review
 console-ballastflora-usage = 사용법: ballastflora infect [식별자] | ballastflora growthwarp [수]
+
+# Talents and experience (docs/specs/talents/06-ui.md §7).
+# review
+console-talent-unknown = 재능 "{ $name }"을(를) 찾을 수 없습니다.
+# review
+console-talent-given = { $name }: 재능 "{ $talent }" 획득.
+# review
+console-talent-job-unknown = 직업 "{ $name }"을(를) 찾을 수 없습니다.
+# review
+console-talent-no-tree = 직업 "{ $name }"에는 재능이 없습니다.
+# review
+console-experience-missing = 경험치 양을 입력하세요.
+# review
+console-experience-no-info = 이 캐릭터는 경험치를 얻을 수 없습니다.
+# review
+console-experience-bad = "{ $value }"은(는) 정수가 아닙니다.
+# review
+console-experience-given = { $name }: 경험치 { $amount } 추가됨
+# review
+console-garden-number = 숫자를 입력하세요.
+# review
+console-garden-delay = 식물이 { $value }초마다 성장을 시도합니다.
+# review
+console-garden-speed = 식물의 생장 속도: { $value }배.
+# review
+console-garden-health = 식물 { $count }개의 체력을 { $value }%로 설정했습니다.
+# review
+console-tainted-no-gene = 커서 아래에 유전 물질이 없습니다.
+# review
+console-tainted-on = 유전 물질이 이제 오염되었습니다.
+# review
+console-tainted-off = 유전 물질이 이제 깨끗합니다.
+# review
+console-campaign-teleport-on = 캠페인 지도에서 순간이동이 켜졌습니다. 장소를 두 번 클릭하면 이동하고, Alt를 누르고 있으면 바로 불러옵니다.
+# review
+console-campaign-teleport-off = 캠페인 지도에서 순간이동이 꺼졌습니다.
+# review
+console-no-campaign = 진행 중인 캠페인이 없습니다.

@@ -18,6 +18,7 @@
 use abyssal_content::characters::LimbType;
 use abyssal_content::prefabs::MapPrefabs;
 use abyssal_content::status_effects::ActionType;
+use abyssal_content::talents::program::Trigger;
 use abyssal_core::random::range_f32;
 use bevy_ecs::prelude::{Entity, Resource, World};
 
@@ -25,6 +26,7 @@ use crate::EntityId;
 use crate::sim::characters::{Character, Ragdoll};
 use crate::sim::effects::{ApplyArgs, ItemFx, Target, apply_component_effects};
 use crate::sim::interaction::{InteractionEvent, ItemInteract};
+use crate::sim::talents::AbilityObject;
 use crate::sim::{EntityIndex, GameId, ItemRef, Simulation, Unsynced};
 
 /// The skill roll's draw range (§1): success iff the draw < DoS.
@@ -111,8 +113,8 @@ pub fn roll_succeeds(draw: f32, dos: f32) -> bool {
     draw < dos
 }
 
-/// The healer's functional hands (non-severed hand limbs; handcuffs are a
-/// hook).
+/// The healer's functional hands (non-severed hand limbs; a healer with
+/// locked hands cannot interact at all).
 fn hand_count(rd: &Ragdoll) -> u32 {
     rd.limbs
         .iter()
@@ -145,18 +147,19 @@ fn health_index(rd: &Ragdoll, limb: usize) -> Option<usize> {
 }
 
 /// The limb a health-window drop lands on (§2.2): with
-/// `requireamputablelimb` the first amputable, non-severed limb of the
-/// selected limb health (prostheses are a hook), else the first limb of
-/// that health, else the main limb.
+/// `requireamputablelimb` the first amputable limb of the selected limb
+/// health that is neither severed nor `replaced` by a prosthesis, else the
+/// first limb of that health, else the main limb.
 pub fn drop_limb(
     rd: &Ragdoll,
     limb_health: Option<usize>,
     require_amputable: bool,
+    replaced: &dyn Fn(usize) -> bool,
 ) -> Result<Option<usize>, TreatmentRefusal> {
     let of_health = |i: usize| limb_health.is_some() && health_index(rd, i) == limb_health;
     if require_amputable {
-        let found =
-            (0..rd.limbs.len()).find(|&i| of_health(i) && amputable(rd, i) && !rd.limbs[i].severed);
+        let found = (0..rd.limbs.len())
+            .find(|&i| of_health(i) && amputable(rd, i) && !rd.limbs[i].severed && !replaced(i));
         return match found {
             Some(i) => Ok(Some(i)),
             None if (0..rd.limbs.len()).any(|i| of_health(i) && amputable(rd, i)) => {
@@ -263,7 +266,15 @@ pub fn apply_treatment(
             .and_then(|ii| ii.components.get(k))
             .is_some_and(|c| c.delete_on_use);
     }
-    // 5. The talent hook `OnApplyTreatment`.
+    // 5. The healer's talents.
+    if let Some(healer) = healer {
+        let mut about = AbilityObject {
+            item: Some(item),
+            limb: limb_target,
+            ..AbilityObject::character(patient)
+        };
+        crate::sim::talents::raise(world, healer, Trigger::OnApplyTreatment, &mut about);
+    }
     // 6.
     if delete && world.get_entity(item).is_ok() {
         crate::sim::weapons::spawn::remove_item(world, item);
@@ -325,7 +336,11 @@ impl Simulation {
             .world()
             .get::<Ragdoll>(p)
             .ok_or(TreatmentRefusal::Unknown)?;
-        let limb = drop_limb(rd, limb_health, fact.require_amputable_limb)?;
+        let fitted = self
+            .world()
+            .get_resource::<crate::sim::characters::prosthetics::Prostheses>();
+        let replaced = |i: usize| fitted.is_some_and(|f| f.replaced(patient, i));
+        let limb = drop_limb(rd, limb_health, fact.require_amputable_limb, &replaced)?;
         apply_treatment(self.world_mut(), Some(h), p, i, limb)
     }
 

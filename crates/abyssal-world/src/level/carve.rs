@@ -132,6 +132,7 @@ impl Gen<'_, '_> {
                     position_type,
                     cave: None,
                     ruin: None,
+                    submarine: None,
                     is_valid: true,
                 });
             }

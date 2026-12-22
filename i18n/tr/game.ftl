@@ -43,15 +43,33 @@ round-start-failed =
 
     Kayıtların değiştirilmedi.
 
-# Notices of outpost NPC services whose window does not exist yet
+# Notice of an outpost NPC whose window does not exist yet (mods only)
 # (npc-interactions.md §4.2).
 # review
-npc-service-crew = Mürettebat kiralama henüz Abyssal'da uygulanmadı.
-# review
-npc-service-upgrade = Denizaltı yükseltmeleri henüz Abyssal'da uygulanmadı.
-# review
-npc-service-submarines = Denizaltı satın alma ve değiştirme henüz Abyssal'da uygulanmadı.
-# review
-npc-service-clinic = Tıp kliniği henüz Abyssal'da uygulanmadı.
-# review
 npc-service-map = Sefer haritası henüz Abyssal'da uygulanmadı.
+
+# Read-outs on the campaign map. The original shows these English words in every language: do not translate.
+map-flux = JOVIAN FLUX
+map-latitude = LAT
+map-longitude = LON
+
+# review
+gfx-anti-aliasing = Kenar yumuşatma
+# review
+gfx-anti-aliasing-tooltip = Duvarların, dönmüş nesnelerin ve gölgelerin tırtıklı kenarlarını yumuşatır. Yazılar ve arayüz keskin kalır. Orijinal oyunda yoktur.
+# review
+gfx-anti-aliasing-off = Kapalı
+# review
+gfx-anti-aliasing-fxaa = FXAA (hızlı)
+# review
+gfx-anti-aliasing-smaa = SMAA (daha iyi)
+# review
+gfx-world-resolution = Dünya çözünürlüğü
+# review
+gfx-world-resolution-tooltip = Dünyayı pencereden büyük çizip küçültür: en temiz görüntü, ama ekran kartına dört kata kadar fazla iş. Orijinal oyunda yoktur.
+# review
+gfx-world-resolution-window = Pencere gibi
+# review
+gfx-mipmaps = Mipmap'ler
+# review
+gfx-mipmaps-tooltip = Kamera uzaktayken küçük ayrıntıların titremesini azaltır. Üçte bir daha fazla ekran belleği kullanır. Orijinal oyunda yoktur.

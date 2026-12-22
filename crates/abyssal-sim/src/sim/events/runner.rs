@@ -62,6 +62,9 @@ pub(crate) struct EvCtx {
     /// Go-to objectives this event gave to bots (uid per bot), for
     /// `NPCWaitAction` (§10.16).
     pub gotos: HashMap<Entity, Vec<u64>>,
+    /// The mission that triggered the event (its place in the round's
+    /// list).
+    pub mission: Option<usize>,
 }
 
 /// A sub-action group (§2.3).
@@ -152,6 +155,8 @@ pub(crate) enum St {
     },
     /// `TriggerAction`.
     Trigger(Box<super::actions::Trig>),
+    /// `MissionAction`: done, its generator (kept across resets).
+    Mission(bool, Box<abyssal_core::random::MtRandom>),
     /// NPC actions: done, affected NPCs, chosen targets, random pool.
     Npc {
         done: bool,
@@ -194,6 +199,14 @@ impl Node {
                 recheck: false,
             },
             ActionKind::Trigger(_) => St::Trigger(Box::default()),
+            ActionKind::Mission(_) => St::Mission(
+                false,
+                Box::new(
+                    sh.mission_generator
+                        .clone()
+                        .unwrap_or_else(|| abyssal_core::random::MtRandom::from_u32(0)),
+                ),
+            ),
             ActionKind::NpcWait { .. }
             | ActionKind::NpcFollow { .. }
             | ActionKind::NpcOperateItem { .. } => St::Npc {
@@ -386,8 +399,24 @@ pub(crate) struct ScriptedEvent {
 
 impl ScriptedEvent {
     pub fn new(prefab: Arc<EventPrefab>, def: Arc<ScriptedDef>, uid: u64, sh: &mut Shared) -> Self {
-        let nodes = def.actions.iter().map(|d| Node::new(d, sh)).collect();
-        let round_end = def.on_round_end.as_ref().map(|d| Node::new(d, sh));
+        let mut node = |d: &Arc<ActionDef>, built: usize| {
+            sh.mission_generator = Some(super::campaign::mission_generator(
+                sh.event_seed,
+                &prefab.identifier,
+                built,
+            ));
+            Node::new(d, sh)
+        };
+        let nodes = def
+            .actions
+            .iter()
+            .enumerate()
+            .map(|(i, d)| node(d, i))
+            .collect();
+        let round_end = def
+            .on_round_end
+            .as_ref()
+            .map(|d| node(d, def.before_round_end));
         Self {
             ctx: EvCtx {
                 uid,
@@ -396,6 +425,7 @@ impl ScriptedEvent {
                 state: EventState::Incomplete,
                 finished: false,
                 gotos: HashMap::new(),
+                mission: None,
             },
             nodes,
             index: 0,
@@ -542,10 +572,9 @@ pub(crate) fn dispatch_inputs(sim: &mut Simulation, sh: &mut Shared, active: &mu
         return;
     }
     for e in active.iter_mut() {
-        let ActiveEvent::Scripted(ev) = e else {
+        let Some(ScriptedEvent { ctx, nodes, .. }) = e.scripted_mut() else {
             continue;
         };
-        let ScriptedEvent { ctx, nodes, .. } = &mut **ev;
         let mut cx = Cx {
             sim: &mut *sim,
             sh: &mut *sh,

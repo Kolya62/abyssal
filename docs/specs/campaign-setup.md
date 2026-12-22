@@ -491,8 +491,8 @@ Selecting an entry (click, arrow keys, or from code):
 
 - **Image button** 1.0 × 0.5 (top half), no style, tool tip `previewsubmarine`,
   focusable only when the sub's XML is available; clicking opens the full-screen
-  submarine preview (out of scope: `C/Screens/SubmarinePreview.cs`; Abyssal stub: do
-  nothing or show a "not implemented" message).
+  submarine preview (`C/Screens/SubmarinePreview.cs`; Abyssal: `view/sub_preview.rs`, test
+  `the_picture_opens_the_preview`).
   - Image source: the sub's preview image, else the preview image of the first saved
     sub whose internal name equals this one's (case-insensitive).
   - No image: a text block filling the button with `SubPreviewImageNotFound` if the sub
@@ -1012,7 +1012,7 @@ is selected.
 | Character prefabs and character info (species config, heads, vars, colours, names file, head attachments, job skills) | Crew members, names, appearance menu | Available (2026-12-21) |
 | Character portrait and head sprite rendering | Portrait, head selection list | Available (2026-12-21; portrait composed on the CPU, §6.3.1) |
 | Plugin hooks | Radiation tick box | None registered |
-| Full-screen submarine preview | Image button click | No action |
+| Full-screen submarine preview | Image button click | Opens it (2026-12-22) |
 | Game session / campaign start | Hand-off §7.2 step 4 | Log and stay on the menu |
 | GUI: number input (§5.4), horizontal list box used as a pager, strikethrough extension, live text getter, common text-scale normalisation, grid drop-down with non-text items, mouse-rectangle clamping flag | Throughout | Implement in the GUI crate |
 
@@ -1056,7 +1056,7 @@ crew composition, random names, name commit rules, start checks. Not yet:
   vanilla) for the portrait and the head list; the head list's glow is drawn under
   the list background instead of over it (§6.6);
 - the page-switch focus flags (quirk §11.3 is not reproduced: the inactive page
-  is clipped away instead), debug draw, the full-screen sub preview;
+  is clipped away instead), debug draw;
 - the common text scale of the specs list (§4.6 step 6) and the `Expand` icon;
 - sub previews are written once as PNG files to Abyssal's cache folder
   (`~/.cache/abyssal/sub-previews`) because textures load from files;

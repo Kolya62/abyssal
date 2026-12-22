@@ -94,6 +94,8 @@ pub struct ContainerState {
     pub subs: Vec<Vec<ContainableDef>>,
     /// Per-slot restrictions.
     pub rules: Vec<SlotRule>,
+    /// The slots from this one on have no icon (after legacy upgrades).
+    pub plain_from: Option<usize>,
     /// Updated by the item loop.
     pub active: bool,
     /// Active contained effects.
@@ -118,6 +120,13 @@ pub struct ContainerState {
     /// `containablerestrictions` of this instance, lower-cased (saved,
     /// editable; `initial-supplies.md` §5.2 step 4.3).
     pub containable_restrictions: Vec<String>,
+}
+
+/// Would slot `slot` of a container of this kind take an item of the prefab
+/// (its containable rules only, §3.3)?
+pub fn prefab_fits_slot(def: &ItemContainerDef, slot: usize, item: &InventoryDef) -> bool {
+    let state = ContainerState::new(def, 0, &[]);
+    state.slot_matches(slot, item, &item.tags)
 }
 
 impl ContainerState {
@@ -156,8 +165,22 @@ impl ContainerState {
                 s.capacity,
             ));
         }
+        // Matches original behaviour: a replaced list holds for the slots of
+        // sub-containers too, and the slots counted from the end are
+        // cleared.
+        if upgrades.iter().any(|u| !u.containables.is_empty()) {
+            rules.iter_mut().for_each(|r| r.list = None);
+        }
+        let plain_from = upgrades
+            .iter()
+            .any(|u| u.clear_sub_containers)
+            .then(|| rules.len() - def.main_capacity().min(rules.len()));
+        if let Some(k) = plain_from {
+            rules[k..].iter_mut().for_each(|r| r.max_stack = max);
+        }
         Self {
             index,
+            plain_from,
             def: def.clone(),
             main,
             subs: def
@@ -382,6 +405,13 @@ impl Inventories {
             return false;
         };
         if user.is_some() && !c.def.allow_drag_and_drop {
+            return false;
+        }
+        if self
+            .inv(inv)
+            .owner_item()
+            .is_some_and(|o| f.refuses_combining(o))
+        {
             return false;
         }
         let Some(def) = f.def(item) else {

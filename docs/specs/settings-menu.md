@@ -269,6 +269,12 @@ Right column (note: it starts with a spacer):
 
 `framelimit` and `specularity` are not shown (`settings.md` §3).
 
+**Abyssal additions** (not in the original; `docs/adr/0026-anti-aliasing-and-mipmaps.md`), under the
+texture compression tick box of the left column, all off by default: *Anti-aliasing* (drop-down: off,
+FXAA, SMAA), *World resolution* (drop-down: as the window, ×1.5, ×2) and *Mipmaps* (tick box), with our
+own texts (`gfx-…` in `i18n/`). They apply at once; mipmaps load the world's textures again. The
+launcher's graphics page has the same three under "Abyssal extras".
+
 ## 5. Audio & voice chat tab
 
 ### 5.1 Building and rebuilding

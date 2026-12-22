@@ -15,7 +15,9 @@ use crate::text::Alignment;
 use crate::ui::{Layout, NodeId, StyleRef, Ui};
 
 use super::build::{gi, measure, plain, text};
-use super::model::{CampaignView, FactionView, MissionEntry, MissionTabView, TabMenuModel};
+use super::model::{
+    CampaignView, FactionView, MissionEntry, MissionTabView, TabMenuModel, UnlockNotice,
+};
 use super::rules::{self, ReputationTier};
 use super::{Custom, TabMenu};
 
@@ -93,6 +95,212 @@ pub fn draw_bar(ui: &mut Ui, list: &mut UiDrawList, r: Rect, n: f32, min: f32, m
     );
 }
 
+/// Fills a list with the faction elements (§7.4), equally high, and gives
+/// the parts [`super::draw_custom`] draws.
+pub(crate) fn faction_list(
+    ui: &mut Ui,
+    content: NodeId,
+    factions: &[FactionView],
+    t: &dyn MenuTexts,
+) -> Vec<(NodeId, Custom)> {
+    let mut factions = factions.to_vec();
+    rules::sort_factions(&mut factions);
+    let mut drawn = Vec::new();
+    let elements: Vec<Element> = factions
+        .iter()
+        .map(|f| faction_element(ui, content, f, t, &mut drawn))
+        .collect();
+    // The icon grows with the element and leaves the texts less room, which
+    // can make them higher: a second pass settles it.
+    for _ in 0..2 {
+        let d = elements
+            .iter()
+            .map(|e| ui.text_size(e.description)[1] * 1.1 + 1.25 * e.notice_h as f32)
+            .fold(0.0, f32::max) as i32;
+        for e in &elements {
+            let r = ui.rect(e.description);
+            ui.set_abs_size(e.description, [r.w, d]);
+            ui.set_fixed_size(e.description, true);
+            let spacing = gi(ui, 10.0);
+            let children: Vec<i32> = ui
+                .children(e.column)
+                .iter()
+                .map(|c| {
+                    if *c == e.description {
+                        d
+                    } else {
+                        ui.rect(*c).h
+                    }
+                })
+                .collect();
+            let h = rules::element_height(e.header_h, &children, spacing);
+            let er = ui.rect(e.element);
+            ui.set_abs_size(e.element, [er.w, h]);
+        }
+        ui.recompute();
+        for e in &elements {
+            e.fit(ui);
+        }
+        ui.recompute();
+    }
+    drawn
+}
+
+fn faction_element(
+    ui: &mut Ui,
+    content: NodeId,
+    f: &FactionView,
+    t: &dyn MenuTexts,
+    drawn: &mut Vec<(NodeId, Custom)>,
+) -> Element {
+    let mut custom = |ui: &mut Ui, parent: NodeId, c: Custom| {
+        drawn.push((ui.custom(Some(parent), Layout::rel(1.0, 1.0)), c));
+    };
+    let element = plain(ui, content, Layout::rel(1.0, 0.1));
+    if let Some(p) = f.portrait.clone() {
+        let back = plain(ui, element, Layout::rel(1.0, 1.0));
+        ui.set_ignore_layout(back, true);
+        let color = f.icon_color.scale(0.2);
+        custom(ui, back, Custom::Portrait { icon: p, color });
+    }
+    let row = ui.group(
+        Some(element),
+        Layout::rel(0.95, 0.9).anchor(Anchor::Center),
+        true,
+        Anchor::CenterRight,
+    );
+    ui.set_group(row, gi(ui, 5.0), 0.0, true);
+    let icon = plain(ui, row, Layout::rel(0.7, 0.7).basis(ScaleBasis::Smallest));
+    let column = ui.group(Some(row), Layout::rel(1.0, 1.0), false, Anchor::TopLeft);
+    ui.set_group(column, gi(ui, 10.0), 0.0, true);
+    ui.recompute();
+    let cw = ui.rect(column).w;
+    let header_h = gi(ui, 40.0);
+    let header = text(
+        ui,
+        column,
+        Layout::abs(cw, header_h),
+        &f.name,
+        Alignment::CENTER_LEFT,
+        "SubHeadingFont",
+    );
+    ui.set_text_padding(header, [0.0; 4]);
+    ui.set_fixed_size(header, true);
+    let bar_row = ui.group(
+        Some(column),
+        Layout::abs((0.8 * cw as f32) as i32, gi(ui, 20.0)),
+        true,
+        Anchor::CenterLeft,
+    );
+    ui.set_fixed_size(bar_row, true);
+    ui.set_group(bar_row, 0, 0.05, true);
+    let bar = plain(ui, bar_row, Layout::rel(0.8, 1.0));
+    let value = text(
+        ui,
+        bar_row,
+        Layout::rel(0.5, 1.0),
+        &value_text(ui, f, t),
+        Alignment::CENTER_LEFT,
+        "SubHeadingFont",
+    );
+    ui.set_text_padding(value, [0.0; 4]);
+    if rules::shows_recovery(f) {
+        let tip = t.game("reputationrecovery.tooltip").replace(
+            "[threshold]",
+            &(f.recovery_threshold.trunc() as i32).to_string(),
+        );
+        ui.set_tooltip(bar, Some(tip.clone()));
+        ui.set_tooltip(value, Some(tip));
+    }
+    let s5 = gi(ui, 5.0);
+    let sp = plain(ui, column, Layout::abs(cw, s5));
+    ui.set_limits(sp, [0, s5], [i32::MAX, i32::MAX]);
+    let description = ui.text(
+        Some(column),
+        Layout::rel(0.8, 0.0),
+        &f.short_description,
+        Alignment::TOP_LEFT,
+        StyleRef::Default,
+    );
+    ui.set_text_options(description, Some("SmallFont"), true, None);
+    ui.set_text_padding(description, [0.0; 4]);
+    ui.fit_text_height(description);
+    if !f.description.is_empty() && f.description != f.short_description {
+        ui.set_tooltip(description, Some(f.description.clone()));
+    }
+    let sp = plain(ui, column, Layout::abs(cw, s5));
+    ui.set_limits(sp, [0, s5], [i32::MAX, i32::MAX]);
+    if let Some(i) = f.icon.clone() {
+        let color = f.icon_color;
+        custom(ui, icon, Custom::Icon { icon: i, color });
+    }
+    custom(
+        ui,
+        bar,
+        Custom::Bar {
+            normalized: f.normalized,
+            min: f.min,
+            max: f.max,
+        },
+    );
+    let notice_h = f
+        .unlock_notice
+        .as_ref()
+        .map_or(0, |n| path_notice(ui, element, n, t));
+    Element {
+        element,
+        column,
+        description,
+        row,
+        icon,
+        header,
+        bar_row,
+        bar,
+        value,
+        header_h,
+        notice_h,
+    }
+}
+
+/// The notice about a locked path at the foot of a faction's element
+/// (§7.7); returns its height.
+fn path_notice(ui: &mut Ui, element: NodeId, n: &UnlockNotice, t: &dyn MenuTexts) -> i32 {
+    let name = t.game(ReputationTier::of(n.normalized).key());
+    let needed = rules::format_reputation(&t.game("reputationformat"), &name, n.required);
+    let tag = |c: Color, s: &str| format!("‖color:{},{},{}‖{s}‖end‖", c.r, c.g, c.b);
+    let needed = tag(tier_color(ui, n.normalized), &needed);
+    let orange = paint::named(ui, "gui.Orange", Color::rgba(255, 165, 0, 255));
+    let s = t
+        .game("lockedpathreputationrequirement")
+        .replace("[reputation]", &needed)
+        .replace("[biomename]", &tag(orange, &n.biome));
+    let id = ui.text(
+        Some(element),
+        Layout::rel(0.8, 0.0)
+            .anchor(Anchor::BottomCenter)
+            .offset(0, gi(ui, 3.0)),
+        &s,
+        Alignment::CENTER,
+        StyleRef::Named("GUIButtonRound"),
+    );
+    ui.set_ignore_layout(id, true);
+    ui.set_text_options(id, None, true, None);
+    if let Some(c) = ui.state_colors(id) {
+        ui.set_state_colors(id, c.map(|c| c.lerp(Color::rgba(0, 0, 0, c.a), 0.8)));
+    }
+    let normal = paint::named(ui, "TextColorNormal", Color::rgba(228, 217, 167, 255));
+    ui.set_text_color(id, normal);
+    ui.recompute();
+    if ui.text_width(id) > ui.rect(id).w as f32 * 0.7 {
+        ui.set_text_options(id, Some("SmallFont"), true, None);
+    }
+    let h = ui.fit_text_height(id).max(gi(ui, 30.0));
+    let w = ui.rect(id).w;
+    ui.set_abs_size(id, [w, h]);
+    ui.set_fixed_size(id, true);
+    h
+}
+
 impl TabMenu {
     /// The balance frame below the holder (§3.7, single player).
     pub(super) fn build_balance(
@@ -150,146 +358,9 @@ impl TabMenu {
         ui.set_list_selectable(list, false);
         ui.recompute();
         let content = ui.list_content(list);
-        let mut factions = campaign.factions.clone();
-        rules::sort_factions(&mut factions);
-        let mut elements = Vec::new();
-        for f in &factions {
-            elements.push(self.faction_element(content, f, t));
-        }
-        // Height equalisation (§7.4).
-        let ui = &mut self.ui;
-        let d = elements
-            .iter()
-            .map(|e| e.description_h as f32 * 1.1)
-            .fold(0.0, f32::max) as i32;
-        for e in &elements {
-            let r = ui.rect(e.description);
-            ui.set_abs_size(e.description, [r.w, d]);
-            ui.set_fixed_size(e.description, true);
-            let spacing = gi(ui, 10.0);
-            let children: Vec<i32> = ui
-                .children(e.column)
-                .iter()
-                .map(|c| {
-                    if *c == e.description {
-                        d
-                    } else {
-                        ui.rect(*c).h
-                    }
-                })
-                .collect();
-            let h = rules::element_height(e.header_h, &children, spacing);
-            let er = ui.rect(e.element);
-            ui.set_abs_size(e.element, [er.w, h]);
-        }
-        ui.recompute();
-    }
-
-    fn faction_element(&mut self, content: NodeId, f: &FactionView, t: &dyn MenuTexts) -> Element {
-        let ui = &mut self.ui;
-        let element = plain(ui, content, Layout::rel(1.0, 0.1));
-        if let Some(p) = f.portrait.clone() {
-            let back = plain(ui, element, Layout::rel(1.0, 1.0));
-            ui.set_ignore_layout(back, true);
-            self.add_custom(
-                back,
-                Custom::Portrait {
-                    icon: p,
-                    color: f.icon_color.scale(0.2),
-                },
-            );
-        }
-        let ui = &mut self.ui;
-        let row = ui.group(
-            Some(element),
-            Layout::rel(0.95, 0.9).anchor(Anchor::Center),
-            true,
-            Anchor::CenterRight,
-        );
-        ui.set_group(row, gi(ui, 5.0), 0.0, true);
-        let icon = plain(ui, row, Layout::rel(0.7, 0.7).basis(ScaleBasis::Smallest));
-        let column = ui.group(Some(row), Layout::rel(1.0, 1.0), false, Anchor::TopLeft);
-        ui.set_group(column, gi(ui, 10.0), 0.0, true);
-        ui.recompute();
-        let cw = ui.rect(column).w;
-        let header_h = gi(ui, 40.0);
-        let header = text(
-            ui,
-            column,
-            Layout::abs(cw, header_h),
-            &f.name,
-            Alignment::CENTER_LEFT,
-            "SubHeadingFont",
-        );
-        ui.set_text_padding(header, [0.0; 4]);
-        ui.set_fixed_size(header, true);
-        let bar_row = ui.group(
-            Some(column),
-            Layout::abs((0.8 * cw as f32) as i32, gi(ui, 20.0)),
-            true,
-            Anchor::CenterLeft,
-        );
-        ui.set_fixed_size(bar_row, true);
-        ui.set_group(bar_row, 0, 0.05, true);
-        let bar = plain(ui, bar_row, Layout::rel(0.8, 1.0));
-        let value = text(
-            ui,
-            bar_row,
-            Layout::rel(0.5, 1.0),
-            &value_text(ui, f, t),
-            Alignment::CENTER_LEFT,
-            "SubHeadingFont",
-        );
-        if rules::shows_recovery(f) {
-            let tip = t.game("reputationrecovery.tooltip").replace(
-                "[threshold]",
-                &(f.recovery_threshold.trunc() as i32).to_string(),
-            );
-            ui.set_tooltip(bar, Some(tip.clone()));
-            ui.set_tooltip(value, Some(tip));
-        }
-        let s5 = gi(ui, 5.0);
-        let sp = plain(ui, column, Layout::abs(cw, s5));
-        ui.set_limits(sp, [0, s5], [i32::MAX, i32::MAX]);
-        let description = ui.text(
-            Some(column),
-            Layout::rel(0.8, 0.0),
-            &f.short_description,
-            Alignment::TOP_LEFT,
-            StyleRef::Default,
-        );
-        ui.set_text_options(description, Some("SmallFont"), true, None);
-        ui.set_text_padding(description, [0.0; 4]);
-        let description_h = ui.fit_text_height(description);
-        if !f.description.is_empty() && f.description != f.short_description {
-            ui.set_tooltip(description, Some(f.description.clone()));
-        }
-        let sp = plain(ui, column, Layout::abs(cw, s5));
-        ui.set_limits(sp, [0, s5], [i32::MAX, i32::MAX]);
-        if let Some(i) = f.icon.clone() {
-            self.add_custom(
-                icon,
-                Custom::Icon {
-                    icon: i,
-                    color: f.icon_color,
-                },
-            );
-        }
-        self.add_custom(
-            bar,
-            Custom::Bar {
-                normalized: f.normalized,
-                min: f.min,
-                max: f.max,
-            },
-        );
-        Element {
-            element,
-            column,
-            description,
-            header_h,
-            description_h,
-        }
+        let drawn = faction_list(ui, content, &campaign.factions, t);
+        self.built.custom.extend(drawn);
+        self.ui.recompute();
     }
 
     /// The Mission tab (§6).
@@ -470,8 +541,9 @@ impl TabMenu {
         }
         entries.extend(m.events.iter());
         let count = entries.len();
+        let mut built = Vec::new();
         for (i, e) in entries.into_iter().enumerate() {
-            self.mission_entry(lc, e, &model.language);
+            built.push(self.mission_entry(lc, e, &model.language));
             if i + 1 < count {
                 let ui = &mut self.ui;
                 let sep = ui.frame(
@@ -482,11 +554,22 @@ impl TabMenu {
                 ui.set_focusable(sep, false);
             }
         }
+        // The scroll bar may have made the list narrower.
+        self.ui.recompute();
+        for (row, column, gap, size) in built {
+            self.ui.fit_text_column(row, column, gap, size);
+        }
         self.ui.recompute();
     }
 
-    /// One mission entry (§6.5).
-    fn mission_entry(&mut self, parent: NodeId, e: &MissionEntry, _language: &str) {
+    /// One mission entry (§6.5): its row, its text column, the gap and the
+    /// least height.
+    fn mission_entry(
+        &mut self,
+        parent: NodeId,
+        e: &MissionEntry,
+        _language: &str,
+    ) -> (NodeId, NodeId, i32, i32) {
         let ui = &mut self.ui;
         let s = rules::mission_icon_size(
             measure(ui, "SubHeadingFont", "T")[1],
@@ -501,32 +584,26 @@ impl TabMenu {
             ui.set_fixed_size(id, true);
             (id, i)
         });
-        let col = ui.group(
-            Some(row),
-            Layout::rel(0.744, 1.0),
-            false,
-            Anchor::CenterLeft,
-        );
+        let col = ui.group(Some(row), Layout::rel(0.744, 1.0), false, Anchor::TopLeft);
         ui.set_group(col, gi(ui, 5.0), 0.0, false);
         ui.recompute();
         let cw = ui.rect(col).w;
-        let mut total = 0;
         let gap = gi(ui, 5.0);
         if !e.header.is_empty() {
             let h = ui.text(
                 Some(col),
-                Layout::abs(cw, 0),
+                Layout::rel(1.0, 0.0),
                 &e.header,
                 Alignment::TOP_LEFT,
                 StyleRef::Default,
             );
             ui.set_text_options(h, Some("SubHeadingFont"), true, None);
-            total += ui.fit_text_height(h) + gap;
         }
         if e.difficulty > 0 {
             let dh = measure(ui, "Font", "T")[1].ceil() as i32;
             let drow = ui.group(Some(col), Layout::abs(cw, dh), true, Anchor::TopLeft);
             ui.set_group(drow, 1, 0.0, false);
+            ui.indent_like_text(drow, col);
             let green = paint::named(ui, "gui.Green", Color::rgba(0, 255, 0, 255));
             let orange = paint::named(ui, "gui.Orange", Color::rgba(255, 165, 0, 255));
             let red = paint::named(ui, "gui.Red", Color::rgba(255, 0, 0, 255));
@@ -540,20 +617,18 @@ impl TabMenu {
                 ui.set_color(d, c);
                 ui.set_rich_tooltip(d, e.difficulty_tooltip.clone());
             }
-            total += dh + gap;
         }
-        for s in &e.texts {
+        for t in &e.texts {
             let id = ui.text(
                 Some(col),
-                Layout::abs(cw, 0),
-                s,
+                Layout::rel(1.0, 0.0),
+                t,
                 Alignment::TOP_LEFT,
                 StyleRef::Default,
             );
             ui.set_text_options(id, Some("Font"), true, None);
-            total += ui.fit_text_height(id) + gap;
         }
-        ui.set_abs_size(row, [pw, total.max(s)]);
+        ui.fit_text_column(row, col, gap, s);
         if let Some((id, i)) = icon {
             self.add_custom(
                 id,
@@ -573,6 +648,7 @@ impl TabMenu {
                 ui.set_focusable(o, false);
             }
         }
+        (row, col, gap, s)
     }
 }
 
@@ -582,6 +658,62 @@ struct Element {
     element: NodeId,
     column: NodeId,
     description: NodeId,
+    row: NodeId,
+    icon: NodeId,
+    header: NodeId,
+    bar_row: NodeId,
+    bar: NodeId,
+    value: NodeId,
     header_h: i32,
-    description_h: i32,
+    /// Height of the path notice (0 without one).
+    notice_h: i32,
+}
+
+impl Element {
+    /// Fits the parts to the column's width. A value too long for its share
+    /// of the bar's row takes some of the bar's (Abyssal's own rule,
+    /// `AGENTS.md` §5).
+    fn fit(&self, ui: &mut Ui) {
+        // The icon is as wide as its element is high; stretching the row
+        // would get there only after several passes.
+        let row = ui.rect(self.row);
+        let cw = row.w - ui.rect(self.icon).w - gi(ui, 5.0);
+        ui.set_abs_size(self.column, [cw, row.h]);
+        ui.set_abs_size(self.header, [cw, self.header_h]);
+        ui.set_text_scale(self.header, 1.0);
+        let name = ui.text_width(self.header);
+        if name > cw as f32 {
+            ui.set_text_scale(self.header, cw as f32 / name);
+        }
+        let row = ui.rect(self.bar_row);
+        let mut width = (0.8 * cw as f32) as i32;
+        let gap = (0.05 * width as f32) as i32;
+        // The bar keeps its good third.
+        ui.set_text_scale(self.value, 1.0);
+        let most = 0.62 * cw as f32;
+        let whole = ui.text_width(self.value);
+        if whole > most {
+            ui.set_text_scale(self.value, (most / whole).max(0.7));
+        }
+        let needed = ui.text_width(self.value).ceil() as i32 + 2;
+        let mut value = ((width - gap) as f32 * 0.5 / 1.3) as i32;
+        if needed > value {
+            width = cw;
+            value = needed;
+        }
+        let gap = (0.05 * width as f32) as i32;
+        ui.set_abs_size(self.bar_row, [width, row.h]);
+        // Fonts shrink less than the bar at low resolutions.
+        let high = row.h.max(ui.text_size(self.value)[1].ceil() as i32);
+        ui.set_abs_size(self.value, [value, high]);
+        ui.set_abs_size(self.bar, [(width - gap - value).max(1), row.h]);
+        for id in [self.value, self.bar] {
+            ui.set_fixed_size(id, true);
+        }
+        let h = ui.rect(self.description).h;
+        let w = (0.8 * cw as f32) as i32;
+        ui.set_abs_size(self.description, [w, h]);
+        ui.fit_text_height(self.description);
+        ui.set_abs_size(self.description, [w, h]);
+    }
 }

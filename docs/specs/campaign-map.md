@@ -554,8 +554,10 @@ location with `iterations = min(trunc(sqrt(length × iterationMultiplier)), 5)` 
 current distance, float; the square root in double) and offset `length ×
 displacementMultiplier`. It subdivides every segment once per iteration, drawing one
 `Range(−offset, offset)` per subdivided segment: **2^iterations − 1 draws** in total. The
-points are only drawn on screen; only the draw count matters for parity. Generated on the
-synced stream in §4.14 and for every connection in §6.1 step 12, and for every connection
+geometry is the jagged line of `level-generation.md` §8.3 without bounds: each segment is split
+at its midpoint moved along its left normal by the drawn offset, and the offset halves after each
+iteration. The points are only drawn on screen; only the draw count matters for parity. Generated on the
+synced stream in §4.14 and for every connection in §6.1 step 11, and for every connection
 when a map is loaded (§13.5). See §16 item 2.
 
 ### 4.16 Orphans and biomes
@@ -1087,18 +1089,31 @@ are rebuilt. Single-player save-and-quit updates the store stock when in a frien
 ### 10.6 End of campaign
 
 1. Crew negative afflictions removed (health spec); plugin hook.
-2. Every connection: difficulty := its biome's adjusted max; new level data (§5.2, recomputed
-   length from the current positions!) keeping the forced outpost parameters; hunting
-   grounds := "originally had"; beacon inactive; not passed.
-3. Every location: new level data (§5.1 with the biome's adjusted max, seed with the current
-   index) keeping forced outpost parameters; reset: back to the original type if it differs
-   and changes are allowed (§3.6) and drop the pending change; clear the last change message,
-   stores, missions and event history; unlock initial missions (synced stream).
-4. Clear discovery and visit history; set location to the start location; clear the
-   selection; radiation back to its starting amount; turns in radiation 0; faction
-   reputations to their initial values; campaign metadata except keys starting with
-   `campaign.`, `upgrade.`, `tiermodifier` cleared; event log cleared; save (single player).
+2. Every connection, in list order: difficulty := its biome's adjusted max; new level data
+   (§5.2: the seeds of the two locations' **old** level data, the stored connection length
+   (§4.6; the length is only computed when a connection is created), so the beacon station is
+   drawn again) keeping the forced outpost parameters; hunting grounds := "originally had";
+   beacon inactive; not passed. Locks stay as they are: opened gates stay open.
+3. Every location, in list order: new level data (§5.1 with the biome's adjusted max, seed
+   with the current index and the name the location has **now**, before its type changes back)
+   keeping forced outpost parameters; reset: back to the original type if it differs and
+   changes are allowed (§3.6; unsynced draws; its initial missions and stores are dropped
+   again right away) and drop the pending change; clear the last change message, stores,
+   missions and event history; unlock initial missions (synced stream). Not reset: visits
+   counted, world steps since visited, taken items, killed characters, price multipliers,
+   the cooldown and the proximity timers.
+4. Clear discovery, visit and remote-visit history (the furthest discovered location is the
+   start location; the client also drops the news and covers the map with fog again except
+   around the start); set location to the start location; clear the selection; radiation back
+   to its starting amount; turns in radiation 0; faction reputations to their initial values;
+   campaign metadata except keys starting with `campaign.`, `upgrade.`, `tiermodifier`
+   (letter case ignored) removed; event log cleared; save (single player). The reputations are
+   metadata too (`reputation.md`), so the save has no entry for them: a missing entry means
+   the initial value.
 5. `campaign.endings` +1; tutorial disabled.
+
+The end locations' generation parameters and forced outposts of §4.23 step 7 are not chosen
+again here; loading the save runs that step anyway.
 
 ## 11. Synchronisation in multiplayer
 
@@ -1121,7 +1136,15 @@ threshold 10 turns, minimum outposts 3, max −1 (none).
   location and its neighbours; turns in radiation +1; an outpost that becomes critical (turns
   > threshold) loses its missions and the count drops by one.
 - **Critically radiated** = turns in radiation > threshold (only when the map has radiation).
-- Character damage while in the radiated part of a level: health spec / later.
+- **In a level** between two locations, while the start or the end location is in the
+  radiation (enabled): every damage delay (s) each living character, monsters included,
+  gets the affliction `jovianradiation` (missing: `radiationsickness`). Its map x = the
+  locations' x interpolated by how far it is between the level's start and end position
+  (clamped); depth = amount − that x; ≤ 0 → nothing. Added strength = (damage amount −
+  the affliction's first strength change) × delay, but the affliction never exceeds 25 ×
+  ⌈depth ÷ 250⌉ this way. Not in outpost levels. (`campaign/radiation.rs`. The data's
+  `radiationdamagemultipliedperpixeldistance` is not the name the original reads; its
+  default is the same 250.)
 
 ## 13. The map in the campaign save
 
@@ -1479,15 +1502,16 @@ item 2 (reproduce both). Item 3 is a licence question; the user decided it (see 
   bump; identifier order (§2.7). `MapContent::from_reports` reads the load reports.
 - `names.rs`: §3.5 (pools from English keys, unused filter, `Next() mod`, formats from the
   current language only, forced and raw names); `MapTexts` over `TextStore`s.
-- `rules.rs`: §3.3, §3.4, §3.6, §3.7, §3.8 (the synced/unsynced pick only; missions are
-  instantiated by the missions system), §4.15 draw counts.
+- `rules.rs`: §3.3, §3.4, §3.6, §3.7, §3.8 (the pick; `missions.rs` `settle` unlocks it at
+  the end of generation, loading or a type change), §4.15 draw counts.
+- `missions.rs` (2026-12-22): available and selected missions per location, their world step
+  (§10.4 step 1) and `<missions>` (§13.2); `missions.md` "Implementation status".
 - `level_data.rs`: §5.1–§5.3 (`initial_depth` is shared with the parity test).
 - `generate.rs`: §4.1–§4.23 and §6.1, client and dedicated-server variants (§17 item 2);
   unsynced draws on a caller-supplied stream (§17 item 1 (a)); the Voronoi solver is
   `abyssal_core::voronoi` (§17 item 3), end points rounded to float here.
 - `save.rs`: §13 load (all steps of §13.5 incl. legacy forms) and write (§13.1–§13.6), with
-  unknown attributes/children, the `store`/`lifetimestock`/`missions` children (opaque until
-  the store and mission systems exist) and unchanged value text kept; legacy attributes
+  unknown attributes/children and unchanged value text kept; legacy attributes
   (`endlocation`, `discovered`, `killedcharacters`, `basename`, `changetimer…`,
   `EventsExhausted`) are migrated, not kept (save-format.md §12.5); map `version` written as
   the higher of 1.15.40.0 and the loaded stamp (save-format.md §12.6).
@@ -1526,9 +1550,10 @@ the next level, else from the loaded connection level when the current location 
 outpost (the original's map save rule). Tests: `campaign::tests` (transition table, map
 effects, world steps with a type change after its delay, recovery), `tests/campaign_rounds.rs`.
 
-Not implemented yet: hires (§9.3), missions in the world steps (§10.4 steps 1 and 5), the
-mission-driven pending type changes (kept, not advanced), the campaign end (§10.6), teleports,
-the type-change notification on screen (logged), the map screen (§14). The level data and
+Mission-driven pending type changes advance and apply since 2026-12-22 (kept as they are when
+the mission's prefab is missing). Automatic missions in the world steps (§10.4 step 5): `map/automatic.rs`,
+since 2026-12-22. The campaign end (§10.6): `campaign/ending.rs`, since
+2026-12-22. Teleports: `campaign-ui/01-campaign-map.md` §3.5. Not implemented yet: hires (§9.3). Map screen: `campaign-ui/01-campaign-map.md` status. The level data and
 parameter choice duplicate `level/data.rs` and `level/params.rs` (written in parallel from
 `level-generation.md`); to be merged.
 

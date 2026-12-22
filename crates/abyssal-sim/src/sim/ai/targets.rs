@@ -20,6 +20,7 @@ use std::collections::HashMap;
 
 use abyssal_content::prefabs::MapPrefabs;
 use abyssal_content::prefabs::ai_target::AiTargetDef;
+use abyssal_content::talents::stats::StatType;
 use bevy_ecs::prelude::{Component, Entity, Resource, World};
 
 use crate::sim::characters::{Character, Ragdoll, ragdoll::velocity};
@@ -31,6 +32,7 @@ use crate::sim::{GameId, ItemCondition, ItemRef, Physics, STEP, SubIndex};
 
 /// The chat speak range (px), used for the sound of talking characters.
 pub const SPEAK_RANGE: f32 = 2200.0;
+const TALK_VOLUME: f32 = 0.5;
 // Matches original behaviour: hull sight range by sub speed (§4.7.2).
 const HULL_SIGHT: [f32; 2] = [1000.0, 5000.0];
 const HULL_SOUND_DECAY: f32 = 1000.0;
@@ -64,6 +66,8 @@ pub struct AiTarget {
     pub needs_update: bool,
     /// Indetectable flag (§4.5).
     pub indetectable: bool,
+    /// Characters: how long the flag lasts without being set again (s).
+    hidden_for: f32,
     /// Sector width (rad); `TAU` = full circle (§4.6).
     pub sector: f32,
     /// Sector direction.
@@ -77,6 +81,10 @@ pub struct AiTarget {
     /// Smoothed light brightness of an item's light (§4.7.3 light writer).
     pub brightness: f32,
 }
+
+// Matches original behaviour: time a character stays indetectable after the
+// flag was set (s).
+const HIDDEN_FOR: f32 = 0.1;
 
 impl AiTarget {
     fn base() -> Self {
@@ -93,6 +101,7 @@ impl AiTarget {
             static_sound: false,
             needs_update: true,
             indetectable: false,
+            hidden_for: 0.0,
             sector: std::f32::consts::TAU,
             sector_dir: [1.0, 0.0],
             human_only: false,
@@ -190,6 +199,13 @@ impl AiTarget {
         } else {
             self.needs_update = false;
         }
+    }
+
+    /// Sets the flag (§4.5): an effect that hides a character sets it anew
+    /// all the time, and it lasts a little longer than that.
+    pub fn set_indetectable(&mut self, on: bool) {
+        self.indetectable = on;
+        self.hidden_for = if on { HIDDEN_FOR } else { 0.0 };
     }
 
     /// Indetectable (§4.5): the flag or both ranges ≤ 0.
@@ -300,6 +316,15 @@ pub fn ensure_item(world: &mut World, e: Entity) {
         t.max_sound = r;
     }
     world.entity_mut(e).insert(t);
+}
+
+/// The loudest an item can be: a running scooter (`misc-items.md` §5.3).
+pub(crate) fn full_noise(world: &mut World, e: Entity) {
+    ensure_item(world, e);
+    if let Some(mut t) = world.get_mut::<AiTarget>(e) {
+        let max = t.max_sound;
+        t.set_sound(max);
+    }
 }
 
 /// Step 3 of the item update (§4.4): the fade while the flag is set.
@@ -537,6 +562,12 @@ pub(crate) fn update_characters(world: &mut World) {
                 .entity_mut(e)
                 .insert(AiTarget::character(100.0, 100.0));
         }
+        if let Some(mut t) = world.get_mut::<AiTarget>(e)
+            && t.indetectable
+        {
+            t.hidden_for -= dt;
+            t.indetectable = t.hidden_for >= 0.0;
+        }
         let (mass, speed) = {
             let Some(rd) = world.get::<Ragdoll>(e) else {
                 continue;
@@ -547,10 +578,29 @@ pub(crate) fn update_characters(world: &mut World) {
                 .map_or(0.0, |c| velocity(solver, c.body).length());
             (rd.mass, v)
         };
+        // Talking draws monsters (§4.7.1).
+        let talk = world
+            .get::<crate::sim::crew::chat::Speech>(e)
+            .map_or(0.0, |s| s.text_chat_volume);
+        let heard = if talk > 0.0 {
+            let id = world.get::<Character>(e).map(|c| c.id);
+            let clear = id.map_or(1.0, |id| {
+                1.0 - crate::sim::crew::impediment_of(world, id) / 100.0
+            });
+            talk * TALK_VOLUME * SPEAK_RANGE * clear
+        } else {
+            0.0
+        };
+        let [seen, noisy] = [
+            StatType::SightRangeMultiplier,
+            StatType::SoundRangeMultiplier,
+        ]
+        .map(|s| 1.0 + crate::sim::talents::health_stat(world, e, s));
         let Some(mut t) = world.get_mut::<AiTarget>(e) else {
             continue;
         };
         let (sight, sound) = character_ranges(mass, speed, t.visibility, t.noise, alive);
+        let sight = sight * seen;
         let s = smooth(t.sight, sight, dt);
         if !s.is_nan() {
             t.set_sight(s);
@@ -558,7 +608,7 @@ pub(crate) fn update_characters(world: &mut World) {
         match sound {
             None => t.set_sound(0.0),
             Some(target) => {
-                let s = smooth(t.sound, target, dt);
+                let s = smooth(t.sound, target.max(heard) * noisy, dt);
                 if !s.is_nan() {
                     t.set_sound(s);
                 }

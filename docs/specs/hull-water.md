@@ -475,7 +475,7 @@ flow force, counter, dt = step × counter). Additions:
 2. Flow force = (0, 0). Count down the outside-collider raycast timer by dt.
 3. If room-to-room-ness changed since the last run: refresh the outside collider (a
    physics edge that keeps ragdolls out of level walls next to an outside gap; it only
-   does work when a level is loaded, see §8.5).
+   does work when a level is loaded, §5.4, §8.5).
 4. If `open` is exactly 0 or there are no links: smoothed force = (0, 0); stop.
 5. If both links are the same hull: stop (smoothed force keeps its value).
 6. Oxygen equalisation (§6).
@@ -498,6 +498,44 @@ one, the smoothed force jumps to the new force; otherwise
 at construction and restarts at 1.0 whenever `open` increases; it only counts down while
 the gap runs past step 5. Readers of the smoothed force: items in the gap's hulls, ragdolls
 (§10), debug arrows and vertical-gap particles.
+
+### 5.4 The outside barrier (exact; settled 2026-12-22)
+
+Sources: `S/Map/Gap.cs` (constructor, `Update`, `RefreshOutsideCollider`,
+`UpdateOutsideColliderState`), `S/Characters/Animation/Ragdoll.cs` (`PreventOutsideCollision`),
+`S/Map/Submarine.cs` (`CheckVisibility`), `S/Map/Levels/Level.cs` (`GetCells`).
+
+An opening that leads straight into rock or another vessel gets a wall that only characters feel.
+- **Body**: every gap owns a static edge as long as the longer side of its rectangle, centred on
+  the body, category Wall, collides with Character only, disabled at first, removed with the gap.
+- **Who asks**: each character in a submarine, every tick after its hull detection
+  (`ragdoll.md` §5 step 8), for every gap of its hull that leads outside and lies on its side
+  (horizontal gap: its y within the gap's, edges included, and the sign of its x against the
+  hull's centre equals the sign of the gap's centre; vertical gap: the same with x and y
+  swapped). Also the gap itself, in a run in which its room-to-room-ness changed, and once at
+  creation.
+- **A refresh**: a room-to-room gap, a closed one (open ≤ 0), one without a submarine or without
+  a hull → the barrier goes off. Otherwise, only when the gap's timer has run out (≤ 0): test
+  (below), then timer := **0.1 s** when the barrier is on, else **1.5 s**. The timer counts down
+  by the run's dt in every run of the gap (§5.1, §5.2 step 2), so it is throttled like the gap.
+- **The test**, only with a level: out = the direction from the hull's centre to the gap's, along
+  the gap's axis (sign, 0 when equal); c = the gap's world centre.
+  1. c lies inside a level cell (cells of the grid square and its neighbours, extra walls
+     included) → on, at c, across `out`.
+  2. A ray from c, 5 m along `out`, against Level, Wall and repairable-wall fixtures, not
+     sensors, not the hull fixtures of any submarine body, not platforms, stairs and missing wall
+     sections. A fixture the ray starts in does not count (the wall around a breach).
+     Nothing hit → off. The body of the gap's **own** submarine hit → nothing changes (double
+     walls). Anything else → on, at the hit point, across the hit's normal.
+- The place is converted from the world into the submarine's hidden space; the edge does not
+  follow the submarine between two tests.
+
+The barrier stands where the rock begins, not in the opening: with rock 2 m away a character can
+still step out into the space between, where it leaves the hull (`ragdoll.md` §12.1).
+
+Example: a breach 200 px high, rock 80 px to the right of its centre, out = (1, 0), normal
+(−1, 0): a vertical edge 200 px long, 80 px to the right of the breach, tested every 0.1 s
+while somebody stands beside it.
 
 ## 6. Oxygen equalisation
 
@@ -929,6 +967,10 @@ the in-game debug console):
   (§10).
 
 ## 18. Implementation status (Abyssal)
+
+Outside barrier (§5.4, 2026-12-22): `crates/abyssal-sim/src/sim/gap_barriers.rs`, refreshed after all
+ragdolls instead of inside each one's update. A gap gets its body and its first test when a character
+first stands beside it, not at creation. Tests: `crates/abyssal-sim/tests/gap_barriers.rs`.
 
 2026-12-21: §8.5 damage depth: `sim/level.rs` `DamageDepth` is refreshed every tick before
 the hulls (level loaded, sub body, real-world depth of the sub's world y deeper than the

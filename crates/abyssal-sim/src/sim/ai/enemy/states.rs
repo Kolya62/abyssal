@@ -8,31 +8,28 @@
 //! flee), §13.1 (idle), §13.4 (follow), §14 (eating); the exit search is
 //! docs/specs/ai-core.md §3.8.
 //!
-//! Not implemented: patrol (§13.2; Patrol behaves like Idle), play dead and
-//! hiding poses (§13.3; PlayDead only ragdolls), the crush-depth and level
-//! edge rules (no levels), eating items' pull and removal (items are only
-//! damaged), FleeTo/HideTo poses.
+//! Patrolling is [`super::patrol`], the pose in a shelter [`super::hiding`].
 
 use abyssal_content::characters::ai::AiState;
 use abyssal_physics::Vec2;
 use bevy_ecs::prelude::{Entity, World};
 
 use super::attack::{break_doors_on_path, path_seek, update_attack};
-use super::perception::{Kind, hull_of, is_chasing, kind_of, perceiving_range, world_pos};
+use super::perception::{Kind, hull_of, is_chasing, kind_of, perceiving_range, sub_of, world_pos};
 use super::{Enemy, dist, host_m};
 use crate::sim::ai::body::{Body, origin};
 use crate::sim::characters::{Character, Ragdoll};
-use crate::sim::doors::DoorState;
-use crate::sim::water::{GapState, HullState};
 use crate::sim::{EntityOrder, STEP};
 
 // Matches original behaviour: constants of ai-enemy.md §20 and ai-core.md §3.8.
 const REACHED_MEMORY: f32 = 50.0;
 const FEAR: f32 = 2.0;
-const EXIT_RETRY: f32 = 2.0;
-const EXIT_CLOSE: f32 = 100.0;
-const EXIT_PASSING: f32 = 250.0;
 const EAT_REACH_CAP: f32 = 2.0;
+/// Part of the crush depth from which an idle creature swims up.
+const DEEP: f32 = 0.75;
+/// Obstacle avoidance weights (`ai-pathfinding.md` §8.1).
+const AVOID_SLOW: f32 = 5.0;
+const AVOID_FAST: f32 = 15.0;
 
 /// Runs the state (§3 step 11); true = the update aborts (§3 last note).
 pub fn run_state(world: &mut World, e: Entity, body: &mut Body, en: &mut Enemy) -> bool {
@@ -43,8 +40,14 @@ pub fn run_state(world: &mut World, e: Entity, body: &mut Body, en: &mut Enemy) 
             en.steering.reset();
             false
         }
-        AiState::Idle | AiState::Patrol => {
+        AiState::Idle => {
             idle(world, e, body, en, true);
+            false
+        }
+        AiState::Patrol => {
+            if !super::patrol::update(world, body, en) {
+                idle(world, e, body, en, true);
+            }
             false
         }
         AiState::PlayDead => {
@@ -91,6 +94,18 @@ pub fn idle(world: &mut World, e: Entity, body: &Body, en: &mut Enemy, follow_la
             super::set_state(world, e, en, AiState::PlayDead);
             return;
         }
+    } else if super::patrol::patrols(&en.params) {
+        // It still idles in this update.
+        super::set_state(world, e, en, AiState::Patrol);
+    }
+    // Close to its crush depth it swims straight up (§13.1).
+    if !en.steering.indoor
+        && world.contains_resource::<crate::sim::level::LevelState>()
+        && crate::sim::ai::gear::depth(world, e) > super::crush_depth(world, e) * DEEP
+    {
+        en.steering.manual(Vec2::new(0.0, 1.0));
+        en.avoid(world, body, AVOID_SLOW);
+        return;
     }
     if follow_last && follow_last_target(world, e, body, en) {
         return;
@@ -129,14 +144,26 @@ pub fn idle(world: &mut World, e: Entity, body: &Body, en: &mut Enemy, follow_la
             visible: &visible,
             priority: 1.0,
         };
-        nav.wander_indoor(radius, true);
+        nav.wander_indoor(radius, false);
     } else {
-        let host = world
-            .get::<Ragdoll>(e)
-            .map_or(Vec2::ZERO, |r| r.target_movement);
-        let draw = super::value(world);
-        en.steering.wander(host, 1.0, draw);
+        wander(world, body, en);
+        if body.in_water {
+            en.avoid(world, body, AVOID_SLOW);
+        }
     }
+}
+
+/// Wander that turns back at the level's sides (`ai-pathfinding.md` §6.3).
+fn wander(world: &mut World, body: &Body, en: &mut Enemy) {
+    let host = world
+        .get::<Ragdoll>(body.e)
+        .map_or(Vec2::ZERO, |r| r.target_movement);
+    let draw = super::value(world);
+    let width = world
+        .get_resource::<crate::sim::level::LevelState>()
+        .map(|l| l.info.width);
+    en.steering
+        .wander_inside(host, 1.0, draw, width.map(|w| (body.world[0], w)));
 }
 
 /// §13.1 step 3; true when it steered (done).
@@ -160,7 +187,9 @@ fn follow_last_target(world: &mut World, e: Entity, body: &Body, en: &mut Enemy)
     }
     match en.memory_of(t).map(|m| m.location) {
         Some(loc) => {
-            if dist(body.world, loc) < REACHED_MEMORY {
+            if dist(body.world, loc) < REACHED_MEMORY
+                || super::bounds::outside_zone(world, en, body.world).is_some()
+            {
                 super::set_target(world, e, en, None);
                 en.last = None;
                 return false;
@@ -168,6 +197,7 @@ fn follow_last_target(world: &mut World, e: Entity, body: &Body, en: &mut Enemy)
             let host = host_m(world, body, body.world);
             let target = host_m(world, body, loc);
             en.steering.seek_simple(host, target, 5.0);
+            en.avoid(world, body, AVOID_FAST);
             true
         }
         None => {
@@ -283,50 +313,97 @@ fn follow_family(world: &mut World, e: Entity, body: &mut Body, en: &mut Enemy) 
             super::set_state(world, e, en, AiState::HideTo);
         }
         en.run = true;
-        follow(world, e, body, en, tp);
+        follow(world, e, body, en, t, tp);
     } else {
         if en.state == AiState::HideTo {
             super::set_state(world, e, en, AiState::Hiding);
         }
         en.margin = (en.margin - STEP as f32).clamp(0.0, r);
         match en.state {
-            AiState::GoTo | AiState::FleeTo | AiState::Hiding => en.steering.reset(),
+            AiState::GoTo => en.steering.reset(),
+            AiState::FleeTo | AiState::Hiding => {
+                en.steering.reset();
+                let o = entry.as_ref().map_or([0.0; 2], |p| p.offset);
+                let at = [tp[0] + o[0], tp[1] + o[1]];
+                super::hiding::settle(world, e, body, en, t, at);
+            }
             _ => idle(world, e, body, en, true),
         }
     }
     false
 }
 
-/// The attacker a protector goes for (§4.3 Protect).
+/// The attacker a protector goes for (§4.3 Protect): the latest one that
+/// is neither of its own kind nor of the protected one's. A pet goes for
+/// players and friends only when they did real harm.
 fn protect_target(world: &World, e: Entity, en: &Enemy, protected: Entity) -> Option<Entity> {
-    let ais = world.get_resource::<super::EnemyAis>()?;
-    let list = &ais.0.get(&protected)?.attackers;
+    use crate::sim::ai::hulls::{same_kind, teams_friendly};
+    let list = match world.get_resource::<super::EnemyAis>()?.0.get(&protected) {
+        Some(ai) => &ai.attackers,
+        None => world
+            .get_resource::<super::HumanAttackers>()?
+            .0
+            .get(&protected)?,
+    };
     let threshold = en.current().map_or(0.0, |c| c.threshold);
+    // `None` outside and in submarines of no team alike.
+    let team = |c: Entity| {
+        sub_of(world, c)
+            .map(|s| crate::sim::ai::conduct::sub_team(world, s))
+            .filter(|t| *t != abyssal_content::jobs::Team::None)
+    };
+    let mine = team(e);
     list.iter().rev().find_map(|&(a, damage)| {
         let ch = world.get::<Character>(a)?;
-        let ok = ch.alive
-            && !ch.incapacitated
-            && !ch.removed
-            && !ch.species.eq_ignore_ascii_case(&en.species)
-            && world
-                .get::<Character>(protected)
-                .is_some_and(|p| !p.species.eq_ignore_ascii_case(&ch.species))
-            && (!crate::sim::ai::hulls::friendly(world, e, a) || damage >= threshold);
-        ok.then_some(a)
+        if ch.incapacitated || !ch.alive || ch.removed {
+            return None;
+        }
+        if same_kind(world, e, a) || same_kind(world, protected, a) || team(a) != mine {
+            return None;
+        }
+        let friend = crate::sim::events::world::is_player(world, a)
+            || teams_friendly(
+                crate::sim::info::team_of(world, e),
+                crate::sim::info::team_of(world, a),
+            );
+        (!friend || damage >= threshold).then_some(a)
     })
 }
 
 /// Follow (§13.4).
-fn follow(world: &mut World, e: Entity, body: &Body, en: &mut Enemy, tp: [f32; 2]) {
+fn follow(world: &mut World, e: Entity, body: &Body, en: &mut Enemy, t: Entity, tp: [f32; 2]) {
     let host = host_m(world, body, body.world);
     let target = host_m(world, body, tp);
-    if en.steering.indoor {
-        path_seek(world, body, en, target, 2.0);
-        if en.steering.path_unreachable() {
-            super::give_up(world, e, en);
-        }
-    } else {
+    if !en.steering.indoor {
         en.steering.seek_simple(host, target, 5.0);
+        if body.in_water {
+            en.avoid(world, body, AVOID_FAST);
+        }
+        return;
+    }
+    // Swimming in a room the target can be seen from: straight at it.
+    let swims = body.in_water || !world.get::<Ragdoll>(e).is_some_and(|r| r.params.can_walk);
+    let ruin = body.sub.is_none_or(|s| {
+        world
+            .get_resource::<super::SubInfo>()
+            .and_then(|i| i.subs.get(s))
+            .is_some_and(|f| f.ruin)
+    });
+    let near = kind_of(world, t) == Some(Kind::Character)
+        && hull_of(world, t).is_some_and(|h| en.visible.contains(&h));
+    if body.hull.is_some() && swims && !ruin && near {
+        let mut d = target - host;
+        if d.length_squared() > 0.0 {
+            d.normalize();
+            en.steering.manual(d);
+        }
+    } else if body.hull.is_some() {
+        path_seek(world, body, en, target, 2.0);
+    } else {
+        path_seek(world, body, en, target, 5.0);
+    }
+    if en.steering.path_unreachable() {
+        super::give_up(world, e, en);
     }
 }
 
@@ -365,14 +442,17 @@ fn observe(world: &mut World, e: Entity, body: &mut Body, en: &mut Enemy) -> boo
             if v.length_squared() > 0.0 {
                 v.normalize();
             }
-            if d < 0.75 * a {
+            // Too close it backs off at full speed, else it creeps closer.
+            en.use_steering_length = d >= 0.75 * a;
+            if en.use_steering_length {
+                en.steering.manual(0.2 * v);
+            } else {
                 en.reverse = true;
                 en.run = true;
                 en.steering.manual(-0.2 * v);
-            } else {
-                en.steering.manual(0.2 * v);
             }
-            en.use_steering_length = true;
+        } else {
+            crate::sim::ai::objectives::face(world, e, body.world[0], tp[0]);
         }
         en.observe_timer -= STEP as f32;
         if en.observe_timer < 0.0 {
@@ -381,7 +461,7 @@ fn observe(world: &mut World, e: Entity, body: &mut Body, en: &mut Enemy) -> boo
     } else {
         en.run = d > 2.0 * a;
         en.margin = (en.margin - STEP as f32).max(0.0);
-        follow(world, e, body, en, tp);
+        follow(world, e, body, en, t, tp);
     }
     false
 }
@@ -412,16 +492,15 @@ pub fn escape(world: &mut World, e: Entity, body: &Body, en: &mut Enemy) {
         if is_char {
             steer_away(world, body, en, tp);
         } else {
-            let host = world
-                .get::<Ragdoll>(e)
-                .map_or(Vec2::ZERO, |r| r.target_movement);
-            let draw = super::value(world);
-            en.steering.wander(host, 1.0, draw);
+            wander(world, body, en);
+            if body.hull.is_none() {
+                en.avoid(world, body, AVOID_SLOW);
+            }
         }
     }
 }
 
-fn steer_away(world: &World, body: &Body, en: &mut Enemy, from: Option<[f32; 2]>) {
+fn steer_away(world: &mut World, body: &Body, en: &mut Enemy, from: Option<[f32; 2]>) {
     en.steering.reset();
     let mut v = from.map_or(Vec2::new(0.0, 1.0), |p| {
         Vec2::new(body.world[0] - p[0], body.world[1] - p[1])
@@ -433,129 +512,14 @@ fn steer_away(world: &World, body: &Body, en: &mut Enemy, from: Option<[f32; 2]>
         v = Vec2::new(0.0, 1.0);
     }
     v.normalize();
-    let _ = world;
     en.steering.manual(v);
-}
-
-fn gap_world(world: &World, g: &GapState) -> [f32; 2] {
-    let c = g.rect.center();
-    let o = origin(world, Some(g.sub));
-    [c[0] + o[0], c[1] + o[1]]
+    en.avoid(world, body, AVOID_SLOW);
 }
 
 /// The exit search and steering (`ai-core.md` §3.8); returns "passing".
 fn exit_search(world: &mut World, body: &Body, en: &mut Enemy) -> bool {
-    let dt = STEP as f32;
-    if en.escape.searched {
-        en.escape.timer -= dt;
-        if en.escape.timer <= 0.0 {
-            en.escape.searched = false;
-        }
-    }
-    if body.hull.is_some() && en.steering.indoor {
-        if !en.escape.searched {
-            let gaps = world.resource::<EntityOrder>().gaps.clone();
-            let mut b = body.clone();
-            b.break_doors = en.caps.doors;
-            let mut best: Option<(f32, Entity)> = None;
-            for g in gaps {
-                if Some(g) == en.escape.gap || en.escape.unreachable.contains(&g) {
-                    continue;
-                }
-                let Some(gs) = world.get::<GapState>(g) else {
-                    continue;
-                };
-                if Some(gs.sub) != body.sub || gs.is_room_to_room() {
-                    continue;
-                }
-                let door = world
-                    .resource::<EntityOrder>()
-                    .items
-                    .iter()
-                    .copied()
-                    .find(|&i| world.get::<DoorState>(i).is_some_and(|d| d.gap == Some(g)));
-                let ok = match door {
-                    Some(d) => crate::sim::ai::nav::can_access_door(world, &b, d),
-                    None => gs.open >= 1.0 && gs.size() >= en.sizes.min_gap,
-                };
-                if !ok {
-                    continue;
-                }
-                if gs.flow_target == body.hull {
-                    best = Some((0.0, g));
-                    break;
-                }
-                let d2 = {
-                    let p = gap_world(world, gs);
-                    (p[0] - body.world[0]).powi(2) + (p[1] - body.world[1]).powi(2)
-                };
-                if en.escape.gap.is_none() && best.is_none_or(|(bd, _)| d2 < bd) {
-                    best = Some((d2, g));
-                }
-            }
-            if let Some((_, g)) = best {
-                en.escape.gap = Some(g);
-            }
-            en.escape.searched = true;
-            en.escape.timer = EXIT_RETRY;
-        } else if let Some(g) = en.escape.gap
-            && world
-                .get::<GapState>(g)
-                .is_some_and(|gs| gs.flow_target != body.hull)
-            && en.steering.path_unreachable()
-        {
-            en.escape.unreachable.push(g);
-            en.escape.gap = None;
-            en.escape.searched = false;
-        }
-    }
-    let Some(g) = en.escape.gap else {
-        en.escape = super::EscapeState::default();
-        return false;
-    };
-    let Some(gs) = world.get::<GapState>(g).cloned() else {
-        en.escape.gap = None;
-        return false;
-    };
-    let gp = gap_world(world, &gs);
-    let d = [gp[0] - body.world[0], gp[1] - body.world[1]];
-    let len = d[0].hypot(d[1]);
-    let close = len < EXIT_CLOSE;
-    let closed_door = world.resource::<EntityOrder>().items.iter().any(|&i| {
-        world
-            .get::<DoorState>(i)
-            .is_some_and(|ds| ds.gap == Some(g) && !ds.open && !ds.broken)
-    });
-    if body.hull.is_none()
-        || (close && !closed_door)
-        || !en.steering.indoor
-        || en.steering.path_unreachable()
-        || en.steering.path_finished()
-    {
-        en.steering.reset();
-        en.steering.reset_path();
-        let v = if body.hull.is_none() || close {
-            match gs.flow_target.and_then(|h| world.get::<HullState>(h)) {
-                Some(h) => {
-                    let c = h.rect.center();
-                    let o = origin(world, Some(h.sub));
-                    Vec2::new(gp[0] - (c[0] + o[0]), gp[1] - (c[1] + o[1]))
-                }
-                None => Vec2::new(-d[0], -d[1]),
-            }
-        } else {
-            Vec2::new(d[0], d[1])
-        };
-        let mut v = v;
-        if v.length_squared() > 0.0 {
-            v.normalize();
-            en.steering.manual(v);
-        }
-        return len < EXIT_PASSING;
-    }
-    let target = host_m(world, body, gp);
-    path_seek(world, body, en, target, 1.0);
-    false
+    let b = super::attack::nav_body(body, en);
+    crate::sim::ai::exit::step(world, &b, &mut en.steering, &mut en.escape, &en.visible)
 }
 
 /// Eating (§14).
@@ -580,15 +544,19 @@ pub fn eat(world: &mut World, e: Entity, body: &Body, en: &mut Enemy) {
         let spaces = crate::sim::interaction::reach::Spaces::capture(world);
         rd.limbs
             .iter()
-            .filter(|l| !l.severed && l.limb_type == abyssal_content::characters::LimbType::Head)
-            .filter_map(|l| {
-                let p = spaces.to_world(solver.body(l.body)?.position(), rd.sub);
+            .enumerate()
+            .filter(|(_, l)| {
+                !l.severed && l.limb_type == abyssal_content::characters::LimbType::Head
+            })
+            .map(|(i, l)| {
+                let at = crate::sim::characters::drag::mouth_position(solver, rd, i);
+                let p = spaces.to_world(at, rd.sub);
                 let ext = crate::sim::weapons::attack::shape_extent(l.width, l.height, l.radius);
-                Some((p, ext))
+                (p, ext, i)
             })
             .min_by(|a, b| dist(a.0, tp).total_cmp(&dist(b.0, tp)))
     });
-    let Some((mouth_pos, mouth_ext)) = mouth else {
+    let Some((mouth_pos, mouth_ext, mouth_limb)) = mouth else {
         tracing::warn!("enemy AI: no mouth limb to eat with");
         crate::sim::characters::drag::release(world, e);
         super::give_up(world, e, en);
@@ -624,12 +592,8 @@ pub fn eat(world: &mut World, e: Entity, body: &Body, en: &mut Enemy) {
             }
         }
         _ => {
-            let speed = world
-                .get::<crate::sim::interaction::Interactor>(e)
-                .map_or(10.0, |s| s.eating_speed);
-            if let Some(c) = world.get::<crate::sim::ItemCondition>(t).map(|c| c.value) {
-                crate::sim::repair::set_condition(world, t, c - 0.02 * speed * STEP as f32);
-            }
+            let to = [tp[0] - mouth_pos[0], tp[1] - mouth_pos[1]];
+            super::eating::gnaw(world, e, en, t, mouth_limb, to);
         }
     }
     let mut v = target - host;

@@ -28,6 +28,7 @@ use abyssal_formats::save::session::{
 use abyssal_formats::save::write::{WriteOptions, gzip};
 
 use crate::flow::{BuildError, SavePayload, SaveRequest};
+use crate::map::drawing::MapMemory;
 use crate::map::save::LoadOptions;
 use crate::map::{
     CampaignMap, GenerationMode, GenerationOptions, StoreTexts, WorldHostility, generate,
@@ -109,12 +110,18 @@ pub struct GameSession {
     /// (round-flow §8; the original's `NextLevel`). `None` = the initial
     /// level of §4.
     pub next_round: Option<NextRound>,
+    /// What bots left in the outpost came aboard: the next round says so.
+    pub items_relocated: bool,
     /// The level data of the round that runs or ran last (`map` save:
     /// `currentlocationconnection`, root `nextleveltype`).
     pub round_level: Option<crate::map::LevelData>,
     /// The summary of the round that just ended, shown over the next round
     /// until closed (round-flow §11 step 3).
     pub pending_summary: Option<crate::campaign::RoundSummary>,
+    /// The outpost services between saves: candidates for hire.
+    pub services: crate::services::Services,
+    /// What the map screen keeps while the session lives.
+    pub map_memory: MapMemory,
 }
 
 /// The next round's level (round-flow §7.5 "Load a new level").
@@ -225,14 +232,17 @@ impl GameSession {
             archive,
             map,
             synced: loaded.synced,
+            map_memory: MapMemory::new(loaded.crack_lines),
             unsynced,
             first_round: false,
             saved_on_start: true,
             pending_crew: Vec::new(),
             info_ids: InfoIdCounter::default(),
             next_round: None,
+            items_relocated: false,
             round_level: None,
             pending_summary: None,
+            services: crate::services::Services::default(),
         })
     }
 
@@ -358,6 +368,7 @@ impl GameSession {
             archive,
             map: generated.map,
             synced: generated.synced,
+            map_memory: MapMemory::new(generated.crack_lines),
             unsynced,
             first_round: true,
             saved_on_start: false,
@@ -365,8 +376,10 @@ impl GameSession {
             info_ids: ids,
             trade: crate::store::Trade::default(),
             next_round: None,
+            items_relocated: false,
             round_level: None,
             pending_summary: None,
+            services: crate::services::Services::default(),
         })
     }
 
@@ -391,6 +404,12 @@ impl GameSession {
     pub fn current_sub(&self) -> Option<&SubEntry> {
         let name = &self.archive.session.submarine;
         self.archive.subs.iter().find(|s| &s.name == name)
+    }
+
+    /// The game version that wrote the session document.
+    pub fn saved_version(&self) -> abyssal_sim::submarine::Version {
+        let text = self.archive.session.version.to_string();
+        abyssal_sim::submarine::parse_version(&text).unwrap_or_default()
     }
 
     /// Brings the session document up to date for writing

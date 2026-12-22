@@ -66,13 +66,55 @@ pub struct Brain {
     pub stow: Option<u64>,
     /// A combat objective with priority > 0 exists (find safety, §14.2).
     pub combat_active: bool,
+    /// A return objective with priority > 0 exists (find safety, §14.2).
+    pub returning: bool,
+    /// It rescues somebody or is on a trip outside: a reason to be out
+    /// there.
+    pub out_on_duty: bool,
+    /// It always attacks (somebody sent it to board an enemy).
+    pub fearless: bool,
+    /// It decides nothing for this long (s).
+    pub pause: f32,
     /// Attack and heal memory (`ai-human.md` §6.4).
     pub attacks: super::reactions::AttackMemory,
     /// Intruders spotted by this tick's report (§5.1 step 1).
     pub spotted: Vec<Entity>,
+    /// Somebody seen with the body of a fellow they killed (§5.1 step 5).
+    pub body_dragger: Option<Entity>,
     /// Objectives an objective's callback adds to the manager after the
     /// decision (`ai-human.md` §6.3 abort callbacks).
     pub follow_ups: Vec<super::objective::Objective>,
+    /// The facing stays as set in this decision, whatever the movement.
+    pub keep_facing: bool,
+    /// What the bot last went to that has an AI target (the selected AI
+    /// target, `ai-core.md` §3.4).
+    pub ai_target: Option<Entity>,
+    /// State of the way outside (`ai-pathfinding.md` §8.2).
+    pub outside: super::outside::Outside,
+    /// The objective has nothing to do this tick: stroll as when idle.
+    pub wander: bool,
+    /// A bot this one treats: it holds still.
+    pub hold_still: Option<Entity>,
+    /// Somebody treats it: it stands still this tick.
+    pub freeze: bool,
+    /// How long a stranger has been dragging it, and how much longer it
+    /// refuses quickly.
+    pub dragged: [f32; 2],
+    /// It treats somebody right now.
+    pub treating: bool,
+    /// Too long outside: no fight is started any more
+    /// (`ai-objectives.md` §17.7).
+    pub peaceful_outside: bool,
+    /// Some autonomous objective failed since they were made.
+    pub objectives_failed: bool,
+    /// The autonomous objectives are to be made anew (§13.2 step 2).
+    pub recreate: bool,
+    /// Time to the next look at the ceiling (§8.1), and what it found.
+    pub ceiling: (f32, bool),
+    /// The objective crouches this tick.
+    pub crouch: bool,
+    /// Time to the next look for enemies (§6.2).
+    pub enemy_check: f32,
     /// The death of the character was handled (§6.8 hostile marking).
     pub death_handled: bool,
 }
@@ -105,9 +147,28 @@ impl Brain {
             unequipped: Vec::new(),
             stow: None,
             combat_active: false,
+            returning: false,
+            out_on_duty: false,
+            fearless: false,
+            pause: 0.0,
             attacks: super::reactions::AttackMemory::default(),
             spotted: Vec::new(),
+            body_dragger: None,
             follow_ups: Vec::new(),
+            keep_facing: false,
+            ai_target: None,
+            outside: super::outside::Outside::default(),
+            wander: false,
+            hold_still: None,
+            freeze: false,
+            dragged: [0.0; 2],
+            treating: false,
+            peaceful_outside: false,
+            objectives_failed: false,
+            recreate: false,
+            ceiling: (0.0, false),
+            crouch: false,
+            enemy_check: 0.0,
             death_handled: false,
         }
     }

@@ -455,6 +455,47 @@ pub fn carries_tank(world: &World, character: Entity, min: f32) -> bool {
         .any(|i| items::has_tag(world, i, OXYGEN_TAG) && items::condition_pct(world, i) >= min)
 }
 
+/// What a character needs of air and pressure protection (`ai-pathfinding.md`
+/// §4.8, §7.1 step 3.2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Air {
+    /// Needs air.
+    pub needs_air: bool,
+    /// Its low-oxygen resistance is 1: it cannot suffocate.
+    pub breathless: bool,
+    /// Pressure protection (m).
+    pub protection: f32,
+    /// Immune to pressure or protected at this depth.
+    pub protected: bool,
+}
+
+impl Air {
+    /// Reads the facts of any character; one without health needs air.
+    pub fn read(world: &World, character: Entity) -> Self {
+        let health = items::id_of(world, character)
+            .and_then(|id| world.get_resource::<Healths>()?.0.get(&id));
+        let (Some(h), Some(r)) = (health, world.get_resource::<AfflictionRegistry>()) else {
+            return Self {
+                needs_air: true,
+                breathless: false,
+                protection: 0.0,
+                protected: false,
+            };
+        };
+        let resistance =
+            r.0.prefabs
+                .get(h.known.oxygenlow)
+                .map_or(0.0, |p| h.resistance(&r.0, p, None));
+        let immune = !h.needs_air || h.has_flag(&r.0, "immunetopressure") || h.god_mode;
+        Self {
+            needs_air: h.needs_air,
+            breathless: !h.needs_air || resistance >= 1.0,
+            protection: h.pressure_protection,
+            protected: immune || h.pressure_protection >= depth(world, character),
+        }
+    }
+}
+
 /// The bot's own gear facts for one decision.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Facts {
@@ -537,7 +578,12 @@ impl Facts {
 /// Refreshes the bot's gear facts and the hull of the item its current
 /// order operates (once per decision, before the safety flags).
 pub(crate) fn refresh(m: &super::manager::Manager, cx: &mut super::objective::Cx<'_>) {
-    let own_sub = cx.body.sub.is_some();
+    // Only in a submarine of the bot's own team (§7.2).
+    let team = crate::sim::info::team_of(cx.world, cx.me());
+    let own_sub = cx
+        .body
+        .sub
+        .is_some_and(|s| super::conduct::sub_team(cx.world, s) == team);
     cx.brain.gear = Facts::read(cx.world, cx.me(), own_sub);
     cx.brain.order_item_hull = match m.current_order_objective().map(|o| &o.kind) {
         Some(super::objective::Kind::Operate(op)) => {
@@ -549,6 +595,14 @@ pub(crate) fn refresh(m: &super::manager::Manager, cx: &mut super::objective::Cx
         .objectives
         .iter()
         .any(|o| matches!(o.kind, super::objective::Kind::Combat(_)) && o.priority > 0.0);
+    cx.brain.returning = m
+        .objectives
+        .iter()
+        .any(|o| matches!(o.kind, super::objective::Kind::Return(_)));
+    cx.brain.out_on_duty = m.current_objective().is_some_and(|c| {
+        use super::objective::Kind;
+        c.any_active(&|o| matches!(o.kind, Kind::Rescue(_) | Kind::Trip(_)))
+    });
 }
 
 /// §7.1 for the bot at a hull (`None` = outside).
@@ -669,6 +723,7 @@ mod tests {
                     room_name: String::new(),
                     ambient_light: [0; 4],
                     ballast_flora: None,
+                    paint: String::new(),
                 },
                 &r,
                 0,

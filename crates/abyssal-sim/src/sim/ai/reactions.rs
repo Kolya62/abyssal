@@ -8,14 +8,13 @@
 //! Rules: docs/specs/ai-human.md §3 steps 1–2, §6.1–§6.6, §6.8 (hostile
 //! mark on death).
 //!
-//! Not modelled (no data yet): instigators, escorts, event combat
-//! behaviours, mental states, alien infections, CPR (the exemption is a
-//! hook), karma-penalty afflictions (the total damage equals the vitality
-//! damage), pets.
+//! Not modelled (no data yet): escorts, alien infections, CPR
+//! (the exemption is a hook), karma-penalty afflictions (the total damage
+//! equals the vitality damage), pets.
 
 use bevy_ecs::prelude::{Entity, World};
 
-use super::conduct;
+use super::conduct::{self, EventCombat};
 use super::controller::Controller;
 use super::hulls;
 use super::objective::{Kind, Objective, Tag};
@@ -60,6 +59,8 @@ pub struct AttackMemory {
     pub heal: Vec<(Entity, f32)>,
     /// All damage each attacker did so far.
     pub dealt: Vec<(Entity, f32)>,
+    /// What each attacker did lately; fades with time.
+    pub grudges: Vec<(Entity, f32)>,
     /// Respond timer.
     pub respond_timer: f32,
     /// Frozen after reacting while incapacitated.
@@ -72,6 +73,30 @@ pub struct AttackMemory {
 }
 
 impl AttackMemory {
+    /// How much `attacker` hurt the bot lately.
+    pub fn grudge(&self, attacker: Entity) -> f32 {
+        self.grudges
+            .iter()
+            .find(|g| g.0 == attacker)
+            .map_or(0.0, |g| g.1)
+    }
+
+    /// Remembers damage by an attacker.
+    fn resent(&mut self, attacker: Entity, damage: f32) {
+        match self.grudges.iter_mut().find(|g| g.0 == attacker) {
+            Some(g) => g.1 += damage,
+            None => self.grudges.push((attacker, damage)),
+        }
+    }
+
+    /// Slowly forgets, little damage more slowly.
+    pub fn forgive(&mut self, dt: f32) {
+        for g in &mut self.grudges {
+            g.1 -= if g.1 < 2.0 { dt * 0.5 } else { dt };
+        }
+        self.grudges.retain(|g| g.1 > 0.0);
+    }
+
     /// Accumulates into a pool: the same attacker adds up.
     fn accumulate(pool: &mut Vec<Hit>, attacker: Option<Entity>, real: f32, total: f32) {
         match pool.iter_mut().find(|h| h.0 == attacker) {
@@ -140,6 +165,13 @@ pub struct ModeFacts {
     pub enemy_around: bool,
     /// C is a security officer.
     pub security: bool,
+    /// C is a witness with an event combat behaviour (step 5).
+    pub witness_event: Option<EventCombat>,
+    /// The instigator that is around (step 6): the attacker is none and is
+    /// friendly to C.
+    pub instigator: Option<EventCombat>,
+    /// The attacker's event combat behaviour (step 7).
+    pub attacker_event: Option<EventCombat>,
     /// The attacker is a friendly NPC (step 7).
     pub attacker_friendly_npc: bool,
     /// The attacker is a criminal (step 8).
@@ -178,8 +210,7 @@ pub fn mode_for(f: ModeFacts) -> Option<Mode> {
     decide(f).mode
 }
 
-/// The full mode table (§6.5.1) with its marks. Instigators and event
-/// combat behaviours (steps 5–6) have no data yet: there are none.
+/// The full mode table (§6.5.1) with its marks.
 pub fn decide(f: ModeFacts) -> Decision {
     let none = Decision::default();
     let with = |mode: Mode| Decision {
@@ -233,14 +264,31 @@ pub fn decide(f: ModeFacts) -> Decision {
     if f.forced_offensive {
         return with(Mode::Offensive);
     }
-    // 7. A friendly NPC attacker (nobody is mentally unstable: no mental
-    // states yet): guards fight it, others flee.
+    // 5.
+    if let Some(e) = f.witness_event.filter(|_| !f.security) {
+        return Decision {
+            mode: e.witness_reaction,
+            ..none
+        };
+    }
+    // 6. Guards leave a fight with an instigator alone.
+    if let Some(e) = f.instigator {
+        return Decision {
+            mode: e.witness_reaction.filter(|_| !f.security),
+            fighting_enemy: true,
+            ..none
+        };
+    }
+    // 7. A friendly NPC attacker (nobody of the two mentally unstable):
+    // guards fight it, others flee, unless its event says otherwise.
     if f.attacker_friendly_npc {
-        return with(if f.security {
-            Mode::Offensive
-        } else {
-            Mode::Retreat
-        });
+        let mode = match (f.attacker_event, f.security) {
+            (Some(e), true) => e.guard_reaction,
+            (Some(e), false) => e.witness_reaction,
+            (None, true) => Some(Mode::Offensive),
+            (None, false) => Some(Mode::Retreat),
+        };
+        return Decision { mode, ..none };
     }
     // 8.
     let mut d = none;
@@ -300,7 +348,8 @@ pub fn is_bot(world: &World, ais: &HumanAis, e: Entity) -> bool {
     ais.0.contains_key(&e) && !is_player(world, e)
 }
 
-fn job_of(world: &World, e: Entity) -> Option<String> {
+/// The job of a character.
+pub fn job_of(world: &World, e: Entity) -> Option<String> {
     crate::sim::info::info_of(world, e)
         .and_then(|i| i.job.as_ref().map(|j| j.identifier().to_owned()))
 }
@@ -314,7 +363,7 @@ fn in_combat(c: &Controller) -> bool {
 }
 
 fn fights_intruders(c: &Controller) -> bool {
-    c.manager.has_tag(Tag::Loop(LoopTag::FightIntruders))
+    c.brain.fearless || c.manager.has_tag(Tag::Loop(LoopTag::FightIntruders))
 }
 
 /// §6.4: an attack result reaches the victim's controller.
@@ -340,6 +389,7 @@ pub fn on_attacked(
             Some(l) => l.1 = damage,
             None => m.latest.push((a, damage)),
         }
+        m.resent(a, damage);
     }
     let player = is_player(world, victim);
     if ch.incapacitated || ch.stun > 0.0 {
@@ -418,7 +468,8 @@ pub fn respond(
         return;
     }
     // 4–6.
-    let same_team = team_of(world, attacker) == team_of(world, victim);
+    let same_team = team_of(world, attacker) == team_of(world, victim)
+        || (team_of(world, attacker) == Team::Team1 && conduct::is_escorted(world, victim));
     let attacker_is_bot = world
         .get_resource::<HumanAis>()
         .is_some_and(|a| is_bot(world, a, attacker));
@@ -431,7 +482,7 @@ pub fn respond(
         return;
     }
     // 7.
-    let (minor, major) = thresholds(same_team, false);
+    let (minor, major) = thresholds(same_team, conduct::is_instigator(world, attacker));
     let friendly = hulls::friendly(world, victim, attacker);
     let security = conduct::is_security(world, victim);
     let victim_visible = c.brain.visible.clone();
@@ -460,8 +511,11 @@ pub fn respond(
             Some(d) => d.1 += real,
             None => c.brain.attacks.dealt.push((attacker, real)),
         }
-        // Accidental: a bot hit (no mental states, no event behaviours).
-        if attacker_is_bot {
+        // Accidental: a bot hit, unless an event makes the bot fight or one
+        // of the two is out of its mind.
+        let unstable =
+            super::mind::unstable(world, victim) || super::mind::unstable(world, attacker);
+        if attacker_is_bot && !unstable && conduct::event_combat(world, attacker).is_none() {
             if bot && (!same_team || (!security && dmg > minor)) {
                 add_combat(world, victim, c, attacker, Mode::Retreat, Some(0.0));
             }
@@ -473,12 +527,12 @@ pub fn respond(
             fighting_enemy |= inform_others(world, &ctx, dmg);
         }
         if bot {
-            let facts = facts_for(world, victim, c, &ctx, dmg);
+            let facts = facts_for(world, victim, c, &ctx, dmg, false);
             let d = decide(facts);
             fighting_enemy |= d.fighting_enemy;
             apply_marks(world, attacker, c, d);
             let mode = d.mode;
-            if attacker_player && !current_is_combat(c) {
+            if attacker_player && !conduct::is_instigator(world, victim) && !current_is_combat(c) {
                 let line = match mode {
                     Some(Mode::Defensive | Mode::Retreat) => Some(if security {
                         "dialogattackedbyfriendlysecurityresponse"
@@ -507,6 +561,7 @@ pub fn respond(
         // `reputation.md` §4.1: the campaign checks the teams and the
         // controlled attacker; the damage is the latest hit's.
         if !fighting_enemy
+            && !conduct::is_instigator(world, victim)
             && victim_ch.as_ref().is_some_and(|v| v.alive)
             && let (Some(npc), Some(by)) = (
                 victim_ch.as_ref().map(|v| v.id),
@@ -536,7 +591,7 @@ pub fn respond(
         inform_others(world, &ctx, 0.0);
     }
     if bot {
-        let facts = facts_for(world, victim, c, &ctx, real);
+        let facts = facts_for(world, victim, c, &ctx, real, false);
         if let Some(mode) = decide(facts).mode {
             add_combat(world, victim, c, attacker, mode, Some(0.0));
         }
@@ -583,15 +638,58 @@ fn current_is_combat(c: &Controller) -> bool {
 }
 
 /// C's last active combat objective targets the attacker.
-fn targets(c: &Controller, attacker: Entity) -> bool {
+pub(super) fn targets(c: &Controller, attacker: Entity) -> bool {
     c.manager.objectives.iter().rev().any(|o| match &o.kind {
         Kind::Combat(k) => k.enemy == attacker,
         _ => false,
     })
 }
 
-/// The mode facts of character `who` (with its controller `c`).
-fn facts_for(world: &World, who: Entity, c: &Controller, a: &Attack<'_>, damage: f32) -> ModeFacts {
+/// An instigator is around (§6.5.1 step 6): the attacked bot, C, or an
+/// active one in C's submarine and visible hulls.
+fn instigator_near(
+    world: &World,
+    who: Entity,
+    c: &Controller,
+    victim: Entity,
+) -> Option<EventCombat> {
+    let of = |e: Entity| conduct::event_combat(world, e).filter(|x| x.instigator);
+    if let Some(e) = of(victim).or_else(|| of(who)) {
+        return Some(e);
+    }
+    let records = world.get_resource::<conduct::Conduct>()?;
+    if !records
+        .0
+        .values()
+        .any(|r| r.event_combat.is_some_and(|x| x.instigator))
+    {
+        return None;
+    }
+    let sub = sub_of(world, who);
+    world
+        .resource::<crate::sim::EntityOrder>()
+        .characters
+        .iter()
+        .find_map(|&e| {
+            let ch = world.get::<Character>(e)?;
+            let near = !ch.removed
+                && !ch.incapacitated
+                && sub_of(world, e) == sub
+                && ch.hull.is_some_and(|h| c.brain.visible.contains(&h));
+            of(e).filter(|_| near)
+        })
+}
+
+/// The mode facts of character `who` (with its controller `c`); `witness`
+/// = it saw the attack on another character.
+fn facts_for(
+    world: &World,
+    who: Entity,
+    c: &Controller,
+    a: &Attack<'_>,
+    damage: f32,
+    witness: bool,
+) -> ModeFacts {
     let c_sub = sub_of(world, who);
     let a_sub = sub_of(world, a.attacker);
     // §6.5.1 step 3: a character in C's submarine that the attacked bot
@@ -620,7 +718,14 @@ fn facts_for(world: &World, who: Entity, c: &Controller, a: &Attack<'_>, damage:
         is_victim: who == a.victim,
         enemy_around,
         security: conduct::is_security(world, who),
-        attacker_friendly_npc: team_of(world, a.attacker) == Team::FriendlyNpc,
+        witness_event: conduct::event_combat(world, who).filter(|_| witness),
+        instigator: (c_friendly_to_attacker && !conduct::is_instigator(world, a.attacker))
+            .then(|| instigator_near(world, who, c, a.victim))
+            .flatten(),
+        attacker_event: conduct::event_combat(world, a.attacker),
+        attacker_friendly_npc: team_of(world, a.attacker) == Team::FriendlyNpc
+            && !super::mind::unstable(world, a.attacker)
+            && !super::mind::unstable(world, a.victim),
         attacker_criminal: conduct::is_criminal(world, a.attacker),
         already_targeting: targets(c, a.attacker),
         attacker_infected: false,
@@ -725,8 +830,7 @@ pub fn add_combat_with(
 
 /// §6.7 "security trigger": a security bot whose current objective is not
 /// combat gets a combat objective (delay = reaction time). Returns whether
-/// it accepted. The completion callback (clearing structure-damage
-/// accumulators) has nothing to clear yet.
+/// it accepted.
 pub fn trigger_security(
     world: &mut World,
     officer: Entity,
@@ -792,7 +896,10 @@ fn inform_others(world: &mut World, a: &Attack<'_>, damage: f32) -> bool {
         if sub_of(world, other) != victim_sub || sub_of(world, other) != attacker_sub {
             continue;
         }
-        if job_of(world, other).is_none() || is_player(world, other) {
+        if job_of(world, other).is_none()
+            || is_player(world, other)
+            || conduct::is_instigator(world, other)
+        {
             continue;
         }
         let Some(mut c) = world.resource_mut::<HumanAis>().0.remove(&other) else {
@@ -818,14 +925,14 @@ fn inform_others(world: &mut World, a: &Attack<'_>, damage: f32) -> bool {
             .into_iter()
             .flatten()
             .any(|h| c.brain.visible.contains(&h))
-            || conduct::sees(world, other, attacker);
+            || conduct::witnesses(world, other, attacker);
         if !witness
             && (victim_down || team_of(world, other) != victim_team || !c.manager.orders.is_empty())
         {
             put_back(world, c);
             continue;
         }
-        let facts = facts_for(world, other, &c, a, damage);
+        let facts = facts_for(world, other, &c, a, damage, witness);
         let d = decide(facts);
         fighting_enemy |= d.fighting_enemy;
         apply_marks(world, attacker, &mut c, d);
@@ -845,7 +952,7 @@ fn inform_others(world: &mut World, a: &Attack<'_>, damage: f32) -> bool {
                 let Some(oc) = world.resource::<HumanAis>().0.get(&officer) else {
                     continue;
                 };
-                let of = facts_for(world, officer, oc, a, damage);
+                let of = facts_for(world, officer, oc, a, damage, witness);
                 let od = decide(of);
                 fighting_enemy |= od.fighting_enemy;
                 trigger_security(world, officer, attacker, od.mode, CombatOptions::default());
@@ -883,16 +990,7 @@ pub fn deaths(world: &mut World, chars: &[Entity]) {
         if !dead || c {
             continue;
         }
-        let Some(id) = world.get::<Character>(e).map(|ch| ch.id) else {
-            continue;
-        };
-        let killer = world
-            .get_resource::<crate::sim::characters::health::Healths>()
-            .and_then(|h| h.0.get(&id))
-            .and_then(|h| h.cause_of_death.as_ref())
-            .and_then(|c| c.killer)
-            .and_then(|k| items::entity_of(world, k));
-        if let Some(k) = killer {
+        if let Some(k) = conduct::killer_of(world, e) {
             mark_killer_team(world, e, k);
         }
     }
@@ -920,4 +1018,58 @@ pub fn react_to_intruder(world: &mut World, bot: Entity, c: &mut Controller, ene
         Mode::Defensive
     };
     add_combat(world, bot, c, enemy, mode, None);
+}
+
+/// Somebody an outpost NPC sees dragging the body of one of its own team,
+/// killed by the dragger's team (§5.1 step 5). A dead instigator deserved it.
+// Matches original behaviour: the NPC knows who the killer was.
+pub fn body_dragger(world: &World, me: Entity) -> Option<Entity> {
+    let my_team = team_of(world, me);
+    if matches!(my_team, Team::Team1 | Team::Team2) {
+        return None;
+    }
+    let sub = conduct::sub_of(world, me)?;
+    if !world
+        .get_resource::<crate::sim::info::SubAccess>()?
+        .0
+        .get(sub)?
+        .outpost
+    {
+        return None;
+    }
+    let chars = &world.resource::<crate::sim::EntityOrder>().characters;
+    chars.iter().copied().find(|&other| {
+        let Some(body) = crate::sim::characters::drag::selected(world, other) else {
+            return false;
+        };
+        world.get::<Character>(body).is_some_and(|c| !c.alive)
+            && team_of(world, body) == my_team
+            && !conduct::is_instigator(world, body)
+            && !conduct::is_instigator(world, other)
+            && conduct::killer_of(world, body)
+                .is_some_and(|k| team_of(world, k) == team_of(world, other))
+            && conduct::sees(world, me, other)
+    })
+}
+
+/// Speaks up against [`body_dragger`]: guards arrest, the others flee.
+pub fn react_to_dragged_body(world: &mut World, bot: Entity, c: &mut Controller, dragger: Entity) {
+    let (line, mode) = if conduct::is_security(world, bot) {
+        ("dialogdraggingcorpsereactionsecurity", Mode::Arrest)
+    } else {
+        ("dialogdraggingcorpsereaction", Mode::Retreat)
+    };
+    if let Some(id) = items::id_of(world, bot) {
+        let delay = super::nav::rand(world, 0.5, 1.0);
+        let line = super::Line {
+            identifier: line,
+            key: "dialogdraggingcorpsereaction",
+            fallback: None,
+            args: &[],
+            delay,
+            interval: 10.0,
+        };
+        super::say_line(world, id, &line, None);
+    }
+    add_combat(world, bot, c, dragger, mode, None);
 }

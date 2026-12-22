@@ -866,10 +866,32 @@ fn the_users_campaign_continues_into_the_next_round() {
     let main = round.info.main_sub;
     let lvl = round.level.level.clone().expect("generated level");
     let pos = round.sim.physics().submarine_world_position(main).unwrap();
-    let target = [lvl.end_exit.x as f32, lvl.end_exit.y as f32];
+    // An outpost there: stop below it (the exit is its centre) and go in.
+    let outpost = round.level.end_outpost;
+    let below = if outpost.is_some() { 3000.0 } else { 0.0 };
+    let target = [lvl.end_exit.x as f32, lvl.end_exit.y as f32 - below];
     round
         .sim
         .move_submarine(main, [target[0] - pos[0], target[1] - pos[1]]);
+    if let Some(outpost) = outpost {
+        let me = round.info.controlled.expect("controlled");
+        let points: Vec<[f32; 2]> = round
+            .sim
+            .waypoints()
+            .iter()
+            .filter(|w| w.sub == outpost)
+            .map(|w| round.sim.spawn_point_position(w))
+            .collect();
+        let inside = points.into_iter().any(|at| {
+            round.sim.teleport_character(me, at);
+            round.sim.tick();
+            round
+                .sim
+                .character_brief(me)
+                .is_some_and(|b| b.sub == Some(outpost))
+        });
+        assert!(inside, "the player is in the end outpost");
+    }
     refresh_transition(&mut round.view(), &content);
     // An outpost level without a destination: the map's choice (here the
     // first unlocked neighbour) makes "leave" available.

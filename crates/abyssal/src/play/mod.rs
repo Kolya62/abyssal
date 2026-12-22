@@ -9,7 +9,9 @@
 
 pub(crate) mod client;
 pub(crate) mod console;
+pub(crate) mod ending;
 pub(crate) mod flow;
+pub mod input_queue;
 pub(crate) mod loading;
 mod mods;
 mod readout;
@@ -81,7 +83,7 @@ pub struct Content {
     /// UI sounds and music of the enabled packages (`audio.md` §2).
     pub sounds: sound::SoundContent,
     /// Structure and item prefabs (`map-entity-prefabs.md`).
-    pub prefabs: abyssal_content::prefabs::MapPrefabs,
+    pub prefabs: Arc<abyssal_content::prefabs::MapPrefabs>,
     /// Particle prefabs (`particles.md` §2).
     pub particles: abyssal_content::prefabs::particles::ParticlePrefabs,
     /// Character prefabs (`character-params.md`).
@@ -95,10 +97,21 @@ pub struct Content {
     pub talents: Arc<abyssal_content::talents::TalentContent>,
     /// Outpost generation content (`outpost-generation.md` §2).
     pub outposts: Arc<abyssal_content::outposts::OutpostContent>,
-    /// Campaign map content (`campaign-map.md` §2).
+    /// What the campaign map screen draws
+    /// (`campaign-ui/01-campaign-map.md` §1).
+    pub campaign_map: Arc<abyssal_content::campaign_map::CampaignMapContent>,
+    /// Slideshows of the campaign's start and end.
+    pub slideshows: Vec<abyssal_content::slideshows::Slideshow>,
+    /// The in-game hints (`hints.md` §1).
+    pub hints: abyssal_content::hints::HintFile,
+    /// Campaign map content (`campaign-map.md` §2) with the mission prefabs.
     pub map: Arc<abyssal_world::map::MapContent>,
+    /// Faction prefabs (`tab-menu.md` §7.2).
+    pub factions: Arc<abyssal_content::factions::FactionPrefabs>,
     /// Level object prefabs (`level-objects.md` §2).
     pub level_objects: Arc<abyssal_content::level_objects::LevelObjectPrefabs>,
+    /// The creatures far behind the level (`level-creatures.md` §12).
+    pub background_creatures: Arc<abyssal_content::background_creatures::BackgroundCreatures>,
     /// Shared copies of the prefabs and character prefabs for round builds
     /// on the build thread (ADR 0021 §4).
     pub shared: flow::SharedPrefabs,
@@ -248,7 +261,7 @@ const SUB_TYPES: &[&str] = &[
 
 /// Writes a preview PNG into the cache folder and returns its path; the
 /// renderer loads textures from files.
-fn cache_preview(png: &[u8]) -> Option<PathBuf> {
+pub(crate) fn cache_preview(png: &[u8]) -> Option<PathBuf> {
     use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
     let dir = dirs::cache_dir()?.join("abyssal").join("sub-previews");
     let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one(png);
@@ -603,6 +616,7 @@ pub(crate) fn load_content_with(
     let mut item_files = Vec::new();
     let mut human: Option<(&ContentPackage, &Document)> = None;
     let mut sound_docs: Vec<(usize, &ContentPackage, &Document)> = Vec::new();
+    let mut slideshow_docs: Vec<(&ContentPackage, &Document)> = Vec::new();
     for report in &loaded {
         let owner = &selected[report.package];
         for (entry, result) in &report.files {
@@ -631,6 +645,8 @@ pub(crate) fn load_content_with(
                 item_files.push((report.package, file));
             } else if entry.kind.eq_ignore_ascii_case("sounds") {
                 sound_docs.push((report.package, owner, doc));
+            } else if entry.kind.eq_ignore_ascii_case("slideshows") {
+                slideshow_docs.push((owner, doc));
             } else if entry.kind.eq_ignore_ascii_case("character") {
                 let root = doc.root.child("Character").unwrap_or(&doc.root);
                 if root
@@ -688,6 +704,19 @@ pub(crate) fn load_content_with(
         r.early(&fonts, &text_files);
     }
 
+    let mut slideshows = Vec::new();
+    for (owner, doc) in &slideshow_docs {
+        let mut errors = Vec::new();
+        let resolve = resolve_for(owner);
+        let cx = abyssal_content::prefabs::sprite::TextureContext {
+            folder: "",
+            resolve: &resolve,
+        };
+        abyssal_content::slideshows::read(&doc.root, cx, &mut slideshows, &mut errors);
+        for e in errors {
+            tracing::error!("{}: slideshow: {e}", owner.name);
+        }
+    }
     // Highest priority first, as the packages are ordered.
     let resolve_sound = |index: usize, file: &str| {
         sound_docs
@@ -721,6 +750,10 @@ pub(crate) fn load_content_with(
             .resolve(&install.root.join(rel))
             .and_then(|r| std::fs::read(r.path).ok())
     };
+    let hints = read_install("hintmanager.xml")
+        .and_then(|bytes| Document::parse_bytes(&bytes).ok())
+        .map(|doc| abyssal_content::hints::HintFile::parse(&doc.root))
+        .unwrap_or_default();
     let settings_root = read_install("serversettings.xml")
         .and_then(|bytes| Document::parse_bytes(&bytes).ok())
         .map(|doc| doc.root);
@@ -878,13 +911,13 @@ pub(crate) fn load_content_with(
         save_folder: PathBuf::new(),
     };
 
-    let prefabs = abyssal_content::prefabs::build_from_reports(
+    let prefabs = Arc::new(abyssal_content::prefabs::build_from_reports(
         &selected,
         &loaded,
         packages,
         &install.root,
         &resolver,
-    );
+    ));
     for (package, error) in &prefabs.errors {
         tracing::warn!("{}: {error}", selected[*package].name);
     }
@@ -972,13 +1005,12 @@ pub(crate) fn load_content_with(
     tracing::info!("{} level generation entries", levels.entries.len());
     milestone(90.0);
 
-    // Factions are read (and their errors reported) now; the campaign
-    // keeps them once it exists (`tab-menu.md` §12).
+    // Factions for the campaign's Reputation tab (`tab-menu.md` §12).
     let factions = abyssal_content::factions::build_from_reports(&loaded);
     for (package, error) in &factions.errors {
         tracing::warn!("{}: {error}", selected[*package].name);
     }
-    let talents = abyssal_content::talents::build_from_reports(&loaded);
+    let talents = Arc::clone(&crew.talents);
     for (package, error) in &talents.errors {
         tracing::warn!("{}: {error}", selected[*package].name);
     }
@@ -999,10 +1031,39 @@ pub(crate) fn load_content_with(
     for (package, error) in &level_objects.errors {
         tracing::warn!("{}: {error}", selected[*package].name);
     }
-    let map = abyssal_world::map::MapContent::from_reports(&loaded);
+    let background_creatures =
+        abyssal_content::background_creatures::BackgroundCreatures::build_from_reports(
+            &selected,
+            &loaded,
+            packages,
+            &install.root,
+            &resolver,
+        );
+    for (package, error) in &background_creatures.errors {
+        tracing::warn!("{}: {error}", selected[*package].name);
+    }
+    let missions = abyssal_content::missions::build_from_reports(
+        &selected,
+        &loaded,
+        packages,
+        &install.root,
+        &resolver,
+    );
+    for (package, error) in &missions.errors {
+        tracing::warn!("{}: {error}", selected[*package].name);
+    }
+    tracing::info!("{} mission prefabs", missions.prefabs.len());
+    let map = abyssal_world::map::MapContent::from_reports(&loaded).with_missions(missions);
     for e in &map.errors {
         tracing::warn!("campaign map content: {e}");
     }
+    let campaign_map = abyssal_content::campaign_map::build_from_reports(
+        &selected,
+        &loaded,
+        packages,
+        &install.root,
+        &resolver,
+    );
     let outposts = abyssal_content::outposts::build_from_reports(&loaded);
     for (package, error) in &outposts.errors {
         tracing::warn!("{}: {error}", selected[*package].name);
@@ -1041,17 +1102,22 @@ pub(crate) fn load_content_with(
         mods,
         sounds,
         shared: flow::SharedPrefabs {
-            prefabs: Arc::new(prefabs.clone()),
+            prefabs: Arc::clone(&prefabs),
             characters: Arc::new(characters.clone()),
         },
         prefabs,
         particles,
         characters,
         map: Arc::new(map),
+        campaign_map: Arc::new(campaign_map),
+        slideshows,
+        hints,
+        factions: Arc::new(factions),
         level_objects: Arc::new(level_objects),
+        background_creatures: Arc::new(background_creatures),
         crew: Arc::new(crew),
         levels: Arc::new(levels),
-        talents: Arc::new(talents),
+        talents,
         outposts: Arc::new(outposts),
         events: Arc::new(events),
     })
@@ -1175,7 +1241,13 @@ impl App {
             .map_or((1920, 1080), |m| (m.size().width, m.size().height));
         let (width, height) = g.window_size(desktop);
         let mut attributes = Window::default_attributes()
-            .with_title("Abyssal")
+            // A scripted run stands still and closes by itself: its window
+            // must not be taken for a game that hangs.
+            .with_title(if self.screenshot.is_some() {
+                "Abyssal [automatic test]"
+            } else {
+                "Abyssal"
+            })
             .with_window_icon(abyssal_launcher::window_icon())
             .with_inner_size(winit::dpi::PhysicalSize::new(width, height));
         // An automatic size in windowed mode fills the screen like the
@@ -1185,7 +1257,7 @@ impl App {
             some => attributes.with_fullscreen(some),
         };
         let system = system_info(&monitors, monitor.as_ref());
-        let window = Arc::new(event_loop.create_window(attributes)?);
+        let window = Arc::new(event_loop.create_window(abyssal_launcher::named(attributes))?);
         // The GUI draws the style's cursor sprites (`gui-layout.md` §6); the
         // submarine view draws them through the character HUD
         // (`character-hud.md` §14).
@@ -1213,6 +1285,7 @@ impl App {
         let console_log = self.console_log.take();
         let (frames_in, frames_out) = triple_buffer::triple_buffer(&render::Frame::default());
         let (input_tx, input_rx) = crossbeam_channel::unbounded();
+        let input_rx = input_queue::InputQueue::new(input_rx);
         let (render_tx, render_rx) = crossbeam_channel::unbounded();
         let setup = render::RenderSetup {
             window: Arc::clone(&window),
@@ -1225,6 +1298,8 @@ impl App {
             screenshot: self.screenshot.clone(),
             screenshot_frame: self.script.screenshot_frame.max(1),
             compress_textures: g.compress_textures,
+            mipmaps: g.mipmaps,
+            quality: render::image_quality(g),
         };
         let proxy = self.proxy.clone();
         let render = std::thread::Builder::new()
@@ -1315,6 +1390,8 @@ impl App {
                             size: started.size,
                             rate_hz: rate,
                             sound: started.sound,
+                            backdrop: None,
+                            summary: None,
                             console_log,
                             input: input_rx,
                             frames: frames_in,
@@ -1399,9 +1476,12 @@ impl App {
         let hz = GuiRate::for_settings(g.vsync, frame_limit, running.refresh);
         running.rate.set(hz);
         tracing::info!("GUI updates at {hz} Hz");
-        let _ = running
-            .render
-            .send(render::RenderMsg::TextureCompression(g.compress_textures));
+        let _ = running.render.send(render::RenderMsg::Textures {
+            compress: g.compress_textures,
+            mipmaps: g.mipmaps,
+        });
+        let quality = render::image_quality(g);
+        let _ = running.render.send(render::RenderMsg::Quality(quality));
         self.settings.graphics = g.clone();
     }
 

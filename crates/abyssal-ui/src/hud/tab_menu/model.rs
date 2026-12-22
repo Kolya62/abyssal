@@ -7,8 +7,11 @@
 //! Rules: docs/specs/tab-menu.md §4.1, §5, §6, §7.1, §8, §12.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use abyssal_content::factions::FactionReputation;
+use abyssal_content::jobs::CharacterInfo;
+use abyssal_content::talents::TalentTree;
 use abyssal_formats::sub_info::SubInfo;
 
 use crate::color::Color;
@@ -77,10 +80,28 @@ pub struct MemberView {
     pub skills: Vec<SkillView>,
     /// Alive.
     pub alive: bool,
-    /// Experience points (0 until talents exist, `character-info.md` §14).
-    pub experience: i32,
-    /// Available talent points.
-    pub talent_points: i32,
+    /// The character's talents (`None`: nothing can be managed).
+    pub talents: Option<MemberTalents>,
+}
+
+impl MemberView {
+    /// Something can be chosen in the talent tree: the dot on the tab
+    /// button (`talents/02-trees-and-unlocking.md` §7.3).
+    fn has_talent_points(&self, tree: Option<&TalentTree>) -> bool {
+        let info = self.talents.as_ref().map(|t| &*t.info);
+        info.is_some_and(|i| {
+            i.available_talent_points(tree) > 0 && tree.is_some_and(|t| !t.all_unlocked(i))
+        })
+    }
+}
+
+/// What the talent area reads of a character.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MemberTalents {
+    /// The character's info.
+    pub info: Arc<CharacterInfo>,
+    /// Its talents outside the tree of its job, without hidden ones.
+    pub extra: Vec<TalentView>,
 }
 
 /// The main sub (§5).
@@ -107,11 +128,17 @@ pub struct TalentView {
     pub icon: Option<Icon>,
     /// `coloroverride`.
     pub color_override: Option<Color>,
+    /// The tracked permanent stat and its maximum.
+    pub tracked: Option<(String, f32)>,
+    /// A showcase: the talents it stands for.
+    pub showcase: Option<Vec<TalentView>>,
 }
 
 /// A sub-tree (§8.3).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SubTreeView {
+    /// Identifier.
+    pub identifier: String,
     /// The display name.
     pub name: String,
     /// The primary sub-tree.
@@ -127,6 +154,8 @@ pub struct TalentTreeView {
     pub job: String,
     /// Sub-trees in order.
     pub subtrees: Vec<SubTreeView>,
+    /// The tree with its rules.
+    pub rules: Arc<TalentTree>,
 }
 
 /// A faction of the Reputation tab (§7).
@@ -162,8 +191,19 @@ pub struct FactionView {
     pub recovery_threshold: f32,
     /// Recovery per world step.
     pub recovery_per_step: f32,
-    /// The path-unlock notice (§7.7, needs the campaign map).
-    pub unlock_notice: Option<String>,
+    /// The path-unlock notice (§7.7).
+    pub unlock_notice: Option<UnlockNotice>,
+}
+
+/// A locked path to the next biome that this faction opens (§7.7).
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnlockNotice {
+    /// The reputation needed.
+    pub required: f32,
+    /// The same, 0…1 of the faction's range.
+    pub normalized: f32,
+    /// The biome's name.
+    pub biome: String,
 }
 
 impl FactionView {
@@ -292,6 +332,16 @@ impl TabMenuModel {
     /// A crew member.
     pub fn member(&self, id: u16) -> Option<&MemberView> {
         self.crew.iter().find(|m| m.id == id)
+    }
+
+    /// The controlled character has talents to choose.
+    pub fn talent_dot(&self) -> bool {
+        let member = self.controlled.and_then(|c| self.member(c));
+        member.is_some_and(|m| {
+            let job = m.job.as_ref();
+            let tree = job.and_then(|j| self.tree(&j.identifier));
+            m.has_talent_points(tree.map(|t| &*t.rules))
+        })
     }
 
     /// A job's talent tree.

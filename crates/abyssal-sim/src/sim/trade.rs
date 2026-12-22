@@ -8,12 +8,18 @@
 //!
 //! Rules: docs/specs/store.md §5.5, §6.1–§6.3, §9.4 (owned label).
 
+use abyssal_content::prefabs::inventory::{InventoryDef, slot};
 use bevy_ecs::prelude::{Entity, World};
 
 use crate::EntityId;
+use crate::sim::characters::Ragdoll;
 use crate::sim::interaction::ItemInteract;
-use crate::sim::inventory::{InvId, Inventories, InventoryDefs, Kind, Owner};
+use crate::sim::inventory::{
+    Facts, InvId, Inventories, Inventory, InventoryDefs, Kind, Owner, PutOptions,
+    with_world_inventories,
+};
 use crate::sim::supplies::PlacedOrigin;
+use crate::sim::weapons::spawn;
 use crate::sim::{EntityOrder, GameId, ItemCondition, ItemRef, Simulation, SubIndex};
 
 /// A container above an item.
@@ -212,45 +218,78 @@ impl Simulation {
         identifier: &str,
         quantity: i32,
     ) -> Vec<EntityId> {
+        let Some(prefab) = self.prefab_index(identifier) else {
+            tracing::warn!("bought item \"{identifier}\" has no prefab");
+            return Vec::new();
+        };
+        let world = self.world_mut();
+        let Some(buyer) = world
+            .get_resource::<crate::sim::EntityIndex>()
+            .and_then(|i| i.get(character))
+        else {
+            return Vec::new();
+        };
         let mut out = Vec::new();
         for _ in 0..quantity.max(0) {
-            if let Some(id) = self.spawn_item_in_inventory(character, identifier) {
-                out.push(id);
+            let sub = world.get::<Ragdoll>(buyer).and_then(|r| r.sub);
+            let target = crate::sim::effects::Target::Character(buyer);
+            let at = crate::sim::effects::target_position(world, target).unwrap_or([0.0; 2]);
+            let Some(id) = spawn::create_item(world, prefab, sub, at).and_then(|e| gid(world, e))
+            else {
                 continue;
-            }
-            let carried: Vec<EntityId> = self
-                .world()
-                .get_resource::<Inventories>()
-                .and_then(|s| {
-                    let inv = s.character_inventory(character)?;
-                    Some(s.get(inv)?.all_items())
-                })
-                .unwrap_or_default();
-            let mut placed = None;
-            for c in carried {
-                if let Some(id) = self.spawn_item_in_container(c, 0, identifier) {
-                    placed = Some(id);
-                    break;
-                }
-            }
-            if placed.is_none() {
-                let sub = self
-                    .world()
-                    .get_resource::<crate::sim::EntityIndex>()
-                    .and_then(|i| i.get(character))
-                    .and_then(|e| self.world().get::<crate::sim::characters::Ragdoll>(e))
-                    .and_then(|r| r.sub);
-                let at = self
-                    .camera_inputs(character)
-                    .map_or([0.0; 2], |c| c.position);
-                placed = self.spawn_item_at(identifier, at, sub);
-            }
-            if let Some(id) = placed {
-                out.push(id);
+            };
+            out.push(id);
+            if !hand_over(world, character, id) {
+                crate::sim::item_bodies::ensure_body(world, id, None, 0.0);
             }
         }
         out
     }
+}
+
+/// Puts a bought item into the buyer's inventory, never by itself into a
+/// slot of the health window (an implant would replace a limb), else into
+/// the first container the buyer carries that shows what is in it.
+fn hand_over(world: &mut World, character: EntityId, item: EntityId) -> bool {
+    let put = PutOptions::default;
+    // What the buyer carries when the item does not fit in directly.
+    let carried = with_world_inventories(world, |s, f| {
+        let Some(inv) = s.character_inventory(character) else {
+            return Some(Vec::new());
+        };
+        let combinations: Vec<u32> = f
+            .def(item)
+            .map(InventoryDef::allowed_slots)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|c| c & !slot::HEALTH_INTERFACE_SLOTS != 0)
+            .collect();
+        if s.put_auto(f, item, inv, None, Some(&combinations), put()) {
+            return None;
+        }
+        Some(s.get(inv).map(Inventory::all_items).unwrap_or_default())
+    });
+    let carried = match carried {
+        Some(None) => return true,
+        Some(Some(carried)) => carried,
+        None => return false,
+    };
+    let open: Vec<_> = carried
+        .into_iter()
+        .filter_map(|c| {
+            let store = world.get_resource::<Inventories>()?;
+            let first = *store.owned_by(c).first()?;
+            let shown = store.get(first)?.container()?.def.draw_inventory;
+            let e = world.resource::<crate::sim::EntityIndex>().get(c)?;
+            let reachable = crate::sim::interaction::reach::container_accessible(world, e, 0);
+            (shown && reachable).then_some(first)
+        })
+        .collect();
+    with_world_inventories(world, |s, f| {
+        open.into_iter()
+            .any(|inv| s.put_auto(f, item, inv, None, None, put()))
+    })
+    .unwrap_or(false)
 }
 
 impl Simulation {

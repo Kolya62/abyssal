@@ -6,18 +6,18 @@
 //! child objects. Data only; drawing, triggers at runtime and the object
 //! grid belong to the client and the runtime.
 //!
-//! Rules: `docs/specs/level-objects.md` §4.2–§4.7 (§4.8 grid and depth
-//! jitter, §4.9 nest objects not yet).
+//! Rules: `docs/specs/level-objects.md` §4.2–§4.7, §4.9 (§4.8 grid and
+//! depth jitter: the client's `view/level_objects.rs`).
 
 use abyssal_content::level_objects::{LevelObjectPrefab, LevelObjectPrefabs, alignment, spawn_pos};
 use abyssal_core::perlin::{noise_map, noise01};
 use abyssal_core::random::vector;
 use abyssal_sim::EntityKind;
 
-use super::graph::{CellId, CellType};
-use super::math::{Vec2, point_segment_distance_squared};
+use super::graph::{CellId, CellType, Geometry};
+use super::math::{IPoint, Vec2, point_segment_distance_squared};
 use super::round::Late;
-use super::{CaveId, ExtraWallKind, PositionType};
+use super::{CaveId, ExtraWallKind, Level, LevelGenError, LevelRng, PositionType, TunnelId};
 
 /// A placed level object (not an entity, §1).
 #[derive(Debug, Clone, PartialEq)]
@@ -125,51 +125,67 @@ fn alignment_ok(prefab: &LevelObjectPrefab, s: &SpawnPosition) -> bool {
     s.alignment == alignment::ANY || contains_flag(prefab.alignment, s.alignment)
 }
 
-impl Late<'_, '_, '_, '_> {
-    /// Wall edge spawn positions of `cells` (§4.2 item 1 or the cave form).
-    fn edge_positions(&self, cells: &[CellId], cave_edges: bool, out: &mut Vec<SpawnPosition>) {
-        let geo = &self.g.level.geometry;
-        for &c in cells {
-            for &e in &geo.cells[c].edges {
-                let edge = &geo.edges[e];
-                if !edge.solid || edge.outside_level || edge.next_to_cave != cave_edges {
-                    continue;
-                }
-                let n = geo.edge_normal(e, Some(c));
-                let types = if cave_edges {
-                    vec![spawn_pos::CAVE_WALL, spawn_pos::CAVE_WALL]
-                } else {
-                    let mut t = vec![spawn_pos::WALL];
-                    if edge.next_to_main_path {
-                        t.push(spawn_pos::MAIN_PATH_WALL);
-                    }
-                    if edge.next_to_side_path {
-                        t.push(spawn_pos::SIDE_PATH_WALL);
-                    }
-                    t
-                };
-                out.push(SpawnPosition::new(
-                    edge.p1,
-                    edge.p2,
-                    n,
-                    types,
-                    alignment_of(n),
-                ));
+/// Wall edge spawn positions of `cells` (§4.2 item 1 or the cave form);
+/// `keep` = the edge counts.
+fn edge_positions(
+    geo: &Geometry,
+    cells: &[CellId],
+    cave_edges: bool,
+    keep: &dyn Fn(Vec2, Vec2) -> bool,
+    out: &mut Vec<SpawnPosition>,
+) {
+    for &c in cells {
+        for &e in &geo.cells[c].edges {
+            let edge = &geo.edges[e];
+            if !edge.solid
+                || edge.outside_level
+                || edge.next_to_cave != cave_edges
+                || !keep(edge.p1, edge.p2)
+            {
+                continue;
             }
+            let n = geo.edge_normal(e, Some(c));
+            let types = if cave_edges {
+                vec![spawn_pos::CAVE_WALL, spawn_pos::CAVE_WALL]
+            } else {
+                let mut t = vec![spawn_pos::WALL];
+                if edge.next_to_main_path {
+                    t.push(spawn_pos::MAIN_PATH_WALL);
+                }
+                if edge.next_to_side_path {
+                    t.push(spawn_pos::SIDE_PATH_WALL);
+                }
+                t
+            };
+            out.push(SpawnPosition::new(
+                edge.p1,
+                edge.p2,
+                n,
+                types,
+                alignment_of(n),
+            ));
         }
     }
+}
 
+impl Late<'_, '_, '_, '_> {
     /// §4.2: the available spawn positions.
     fn spawn_positions(&self) -> Vec<SpawnPosition> {
         let lvl = &self.g.level;
         let mut out = Vec::new();
         let all: Vec<CellId> = lvl.grid.all_cells().collect();
-        self.edge_positions(&all, false, &mut out);
+        edge_positions(&self.g.level.geometry, &all, false, &|_, _| true, &mut out);
         if let Some(i) = lvl.sea_floor_wall {
             let wall = &lvl.extra_walls[i];
             debug_assert_eq!(wall.kind, ExtraWallKind::SeaFloor);
             let mut sea = Vec::new();
-            self.edge_positions(&wall.cells, false, &mut sea);
+            edge_positions(
+                &self.g.level.geometry,
+                &wall.cells,
+                false,
+                &|_, _| true,
+                &mut sea,
+            );
             for s in &mut sea {
                 s.types = vec![spawn_pos::SEA_FLOOR];
             }
@@ -266,17 +282,6 @@ impl Late<'_, '_, '_, '_> {
         out
     }
 
-    /// "Close to the start/end" (§25) of a truncated point.
-    fn close_to(&self, p: Vec2, start: bool, d: f32) -> bool {
-        let lvl = &self.g.level;
-        let (a, b) = if start {
-            (lvl.start, lvl.start_exit)
-        } else {
-            (lvl.end, lvl.end_exit)
-        };
-        point_segment_distance_squared(p.trunc(), a, b) < f64::from(d) * f64::from(d)
-    }
-
     /// Stage 21 (`Reset` and the check value are the caller's).
     pub(super) fn level_objects(&mut self) {
         let Some(reg) = self.content.level_objects else {
@@ -320,8 +325,8 @@ impl Late<'_, '_, '_, '_> {
                     let centre = (s.p1 + s.p2) * 0.5;
                     if typed
                         && s.length >= prefab.min_surface_width
-                        && (at_start || !self.close_to(centre, true, width * 0.2))
-                        && (at_end || !self.close_to(centre, false, width * 0.2))
+                        && (at_start || !self.g.level.close_to(centre, true, width * 0.2))
+                        && (at_end || !self.g.level.close_to(centre, false, width * 0.2))
                         && alignment_ok(prefab, s)
                     {
                         idx.push(j);
@@ -361,27 +366,15 @@ impl Late<'_, '_, '_, '_> {
                 .into_iter()
                 .filter(|&i| contains_flag(reg.prefabs[i].spawn_pos, spawn_pos::CAVE_WALL))
                 .collect();
-            let mut cells: Vec<CellId> = Vec::new();
-            let geo = &self.g.level.geometry;
-            for &t in &cave.tunnels {
-                for &c in &self.g.level.tunnels[t].cells {
-                    for &e in &geo.cells[c].edges {
-                        let e = &geo.edges[e];
-                        if !e.next_to_cave {
-                            continue;
-                        }
-                        for side in [e.cell1, e.cell2].into_iter().flatten() {
-                            if geo.cells[side].cell_type == CellType::Solid
-                                && !cells.contains(&side)
-                            {
-                                cells.push(side);
-                            }
-                        }
-                    }
-                }
-            }
+            let cells = self.g.level.cave_cells(&cave.tunnels, &|_, _| true);
             let mut positions = Vec::new();
-            self.edge_positions(&cells, true, &mut positions);
+            edge_positions(
+                &self.g.level.geometry,
+                &cells,
+                true,
+                &|_, _| true,
+                &mut positions,
+            );
             let mut cache: Vec<Option<(Vec<usize>, Vec<f32>)>> = vec![None; reg.prefabs.len()];
             for _ in 0..cave.params.level_object_amount.max(0) {
                 let weights: Vec<f32> = available
@@ -437,6 +430,33 @@ impl Late<'_, '_, '_, '_> {
         }
     }
 
+    /// §4.6: one object in the level.
+    fn place_object(
+        &mut self,
+        reg: &LevelObjectPrefabs,
+        pi: usize,
+        s: Option<&SpawnPosition>,
+        cave: Option<CaveId>,
+    ) {
+        let level = &mut self.g.level;
+        Placer {
+            size: [level.width as f32, level.height as f32],
+            rng: &mut *self.g.rng,
+            objects: &mut level.objects,
+        }
+        .place_object(reg, pi, s, cave);
+    }
+}
+
+/// Places objects into a list.
+struct Placer<'a, 'r> {
+    /// Level size.
+    size: [f32; 2],
+    rng: &'a mut LevelRng<'r>,
+    objects: &'a mut Vec<LevelObject>,
+}
+
+impl Placer<'_, '_> {
     /// §4.6–§4.7: one object (and its children).
     fn place_object(
         &mut self,
@@ -453,22 +473,22 @@ impl Late<'_, '_, '_, '_> {
         {
             r = s.normal.x.atan2(s.normal.y);
         }
-        r += self.g.rng.range_f(
+        r += self.rng.range_f(
             prefab.random_rotation[0],
             prefab.random_rotation[1],
             "objects.rotation",
         );
-        let (w, h) = (self.g.level.width as f32, self.g.level.height as f32);
+        let [w, h] = self.size;
         let (mut pos, e) = match s {
             None => {
-                let x = self.g.rng.range_f(0.0, w, "objects.x");
-                let y = self.g.rng.range_f(0.0, h, "objects.y");
+                let x = self.rng.range_f(0.0, w, "objects.x");
+                let y = self.rng.range_f(0.0, h, "objects.y");
                 (Vec2::new(x, y), Vec2::new(1.0, 0.0))
             }
             Some(s) => {
                 let e = (s.p1 - s.p2).div_scalar(s.length);
                 let half = prefab.min_surface_width / 2.0;
-                let t = self.g.rng.range_f(half, s.length - half, "objects.along");
+                let t = self.rng.range_f(half, s.length - half, "objects.along");
                 (s.p2 + e * t, e)
             }
         };
@@ -479,30 +499,27 @@ impl Late<'_, '_, '_, '_> {
                     let dir = if s.normal.length_squared() > 0.001 {
                         s.normal
                     } else {
-                        let v = vector(&mut *self.g.rng, 1.0);
+                        let v = vector(&mut *self.rng, 1.0);
                         Vec2::new(v[0], v[1])
                     };
-                    pos = pos + dir * self.g.rng.range_f(off[0], off[1], "objects.offset");
+                    pos = pos + dir * self.rng.range_f(off[0], off[1], "objects.offset");
                 }
-                None => self.warn(format!(
+                None => tracing::warn!(
                     "level object {}: random offset without a spawn position",
                     prefab.identifier
-                )),
+                ),
             }
         }
         let z = self
-            .g
             .rng
             .range_f(prefab.depth_range[0], prefab.depth_range[1], "objects.z");
         let scale = self
-            .g
             .rng
             .range_f(prefab.min_size, prefab.max_size, "objects.scale");
         self.create_object(prefab, pi, pos, z, scale, r, cave);
         for child in &prefab.child_objects {
             let count =
-                self.g
-                    .rng
+                self.rng
                     .range_i(child.min_count, child.max_count + 1, "objects.child_count");
             for _ in 0..count {
                 let candidates: Vec<usize> = reg
@@ -514,21 +531,16 @@ impl Late<'_, '_, '_, '_> {
                     continue;
                 }
                 let n = i32::try_from(candidates.len()).unwrap_or(i32::MAX);
-                let k =
-                    usize::try_from(self.g.rng.range_i(0, n, "objects.child_pick")).unwrap_or(0);
+                let k = usize::try_from(self.rng.range_i(0, n, "objects.child_pick")).unwrap_or(0);
                 let ci = candidates[k.min(candidates.len() - 1)];
                 let cp = &reg.prefabs[ci];
-                let along = self.g.rng.range_f(-0.5, 0.5, "objects.child_pos");
+                let along = self.rng.range_f(-0.5, 0.5, "objects.child_pos");
                 let cpos = pos + e * along * prefab.min_surface_width;
                 let cz = self
-                    .g
                     .rng
                     .range_f(cp.depth_range[0], cp.depth_range[1], "objects.z");
-                let cs = self
-                    .g
-                    .rng
-                    .range_f(cp.min_size, cp.max_size, "objects.scale");
-                let cr = r + self.g.rng.range_f(
+                let cs = self.rng.range_f(cp.min_size, cp.max_size, "objects.scale");
+                let cr = r + self.rng.range_f(
                     cp.random_rotation[0],
                     cp.random_rotation[1],
                     "objects.rotation",
@@ -554,7 +566,7 @@ impl Late<'_, '_, '_, '_> {
             -1
         } else {
             let n = i32::try_from(prefab.sprites.len()).unwrap_or(i32::MAX);
-            self.g.rng.int(n, "objects.sprite")
+            self.rng.int(n, "objects.sprite")
         };
         let (c, s) = (rotation.cos(), rotation.sin());
         let triggers = prefab
@@ -574,12 +586,12 @@ impl Late<'_, '_, '_, '_> {
             for o in prefab.overrides.iter().flatten() {
                 if !o.sprites.is_empty() {
                     let n = i32::try_from(o.sprites.len()).unwrap_or(i32::MAX);
-                    sprite_index = self.g.rng.int(n, "objects.override_sprite");
+                    sprite_index = self.rng.int(n, "objects.override_sprite");
                     break;
                 }
             }
         }
-        self.g.level.objects.push(LevelObject {
+        self.objects.push(LevelObject {
             prefab: pi,
             position: [pos.x, pos.y, z],
             scale,
@@ -588,6 +600,104 @@ impl Late<'_, '_, '_, '_> {
             parent_cave: cave,
             triggers,
         });
+    }
+}
+
+impl Level {
+    /// The nest objects of a mission (§4.9): on the cave walls within
+    /// `radius` of `centre`. The synced streams are reseeded and continue
+    /// from there. The caller adds them to the simulation and the view.
+    pub fn nest_objects(
+        &self,
+        reg: &LevelObjectPrefabs,
+        cave: CaveId,
+        centre: IPoint,
+        radius: f32,
+        amount: i32,
+        rng: &mut LevelRng<'_>,
+    ) -> Result<Vec<LevelObject>, LevelGenError> {
+        rng.reset().map_err(|_| LevelGenError::Seed)?;
+        let Some(cave) = self.caves.get(cave) else {
+            return Ok(Vec::new());
+        };
+        let mut available: Vec<usize> = reg
+            .by_numeric_id()
+            .into_iter()
+            .filter(|&i| contains_flag(reg.prefabs[i].spawn_pos, spawn_pos::NEST_WALL))
+            .collect();
+        let near = |a: Vec2, b: Vec2| {
+            point_segment_distance_squared(centre, a.trunc(), b.trunc())
+                <= f64::from(radius).powi(2)
+        };
+        let cells = self.cave_cells(&cave.tunnels, &near);
+        let mut positions = Vec::new();
+        edge_positions(&self.geometry, &cells, true, &near, &mut positions);
+        let mut out: Vec<LevelObject> = Vec::new();
+        for _ in 0..amount.max(0) {
+            let weights: Vec<f32> = available
+                .iter()
+                .map(|&i| reg.prefabs[i].cave_commonness(&cave.params.identifier, true))
+                .collect();
+            let total = weights.iter().map(|w| f64::from(*w)).sum::<f64>() as f32;
+            if total <= 0.0 {
+                continue;
+            }
+            let Some(k) = rng.weighted(&weights, "objects.nest_prefab") else {
+                continue;
+            };
+            let pi = available[k];
+            let prefab = &reg.prefabs[pi];
+            let fitting: Vec<&SpawnPosition> = positions
+                .iter()
+                .filter(|s| s.length >= prefab.min_surface_width && alignment_ok(prefab, s))
+                .collect();
+            let w: Vec<f32> = fitting.iter().map(|s| s.weight(prefab)).collect();
+            let at = rng
+                .weighted(&w, "objects.nest_position")
+                .map(|j| fitting[j]);
+            if at.is_none() && prefab.spawn_pos != spawn_pos::NONE {
+                continue;
+            }
+            Placer {
+                size: [self.width as f32, self.height as f32],
+                rng: &mut *rng,
+                objects: &mut out,
+            }
+            .place_object(reg, pi, at, None);
+            let placed = self
+                .objects
+                .iter()
+                .chain(&out)
+                .filter(|o| o.prefab == pi)
+                .count();
+            if placed >= usize::try_from(prefab.max_count).unwrap_or(0) {
+                available.retain(|&x| x != pi);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The solid cells at the kept cave edges of a cave's tunnels, first
+    /// occurrences only (§4.5 step 2).
+    fn cave_cells(&self, tunnels: &[TunnelId], keep: &dyn Fn(Vec2, Vec2) -> bool) -> Vec<CellId> {
+        let geo = &self.geometry;
+        let mut cells: Vec<CellId> = Vec::new();
+        for &t in tunnels {
+            for &c in &self.tunnels[t].cells {
+                for &e in &geo.cells[c].edges {
+                    let e = &geo.edges[e];
+                    if !e.next_to_cave || !keep(e.p1, e.p2) {
+                        continue;
+                    }
+                    for side in [e.cell1, e.cell2].into_iter().flatten() {
+                        if geo.cells[side].cell_type == CellType::Solid && !cells.contains(&side) {
+                            cells.push(side);
+                        }
+                    }
+                }
+            }
+        }
+        cells
     }
 }
 

@@ -91,6 +91,8 @@ pub enum PanelKind {
     CircuitBox(Box<super::circuit_box::CircuitBoxModel>),
     /// `Repairable` (`repair.md` §8).
     Repair(Box<super::repair::RepairModel>),
+    /// `Planter` (`growables.md` §15).
+    Planter(Box<super::planter::PlanterModel>),
 }
 
 impl PanelKind {
@@ -113,6 +115,7 @@ impl PanelKind {
             Self::ConnectionPanel(_) => "ConnectionPanel",
             Self::CircuitBox(_) => "CircuitBox",
             Self::Repair(_) => "Repairable",
+            Self::Planter(_) => "Planter",
         }
     }
 
@@ -134,6 +137,7 @@ impl PanelKind {
             Self::ConnectionPanel(_) => 13,
             Self::CircuitBox(_) => 14,
             Self::Repair(_) => 15,
+            Self::Planter(_) => 16,
         }
     }
 }
@@ -674,14 +678,20 @@ pub struct MonitorModel {
 pub struct SteeringModel {
     /// Has power.
     pub powered: bool,
+    /// `DisableControls`, written by effects (tutorials): the switches are
+    /// off.
+    pub disabled: bool,
     /// `AutoPilot`.
     pub autopilot: bool,
     /// `MaintainPos`.
     pub maintain_pos: bool,
     /// `LevelStartSelected`, `LevelEndSelected`.
     pub level_selected: [bool; 2],
-    /// Start and end location names (none without a level).
+    /// Start and end location names (none without a location: an empty
+    /// start label, no end box).
     pub level_names: [Option<String>; 2],
+    /// An outpost level: the end box has no text.
+    pub outpost_level: bool,
     /// Descent velocity (km/h), velocity (km/h), depth (m) of the status box.
     pub status: [f32; 3],
     /// Docking mode (§6.4; never without docking targets).
@@ -689,6 +699,26 @@ pub struct SteeringModel {
     /// A port reachable from `toggle_docking` is docked: the docking box
     /// shows the undock button (§6.4).
     pub docking_undock: bool,
+    /// The sonar's zoom (nudge distance, §6.5; 0 = 1).
+    pub zoom: f32,
+}
+
+/// An end of the level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LevelEnd {
+    /// The level start.
+    Start,
+    /// The level end.
+    End,
+}
+
+/// The autopilot destinations of the radio boxes (§6.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SteeringDestination {
+    /// Maintain position.
+    Maintain,
+    /// A level end.
+    Level(LevelEnd),
 }
 
 /// Steering graphics drawn inside the sonar view (§6.6).
@@ -698,8 +728,14 @@ pub struct SteeringView {
     pub powered: bool,
     /// Autopilot.
     pub autopilot: bool,
-    /// Maintain position with a position.
+    /// The position to maintain, unless a level destination is selected.
     pub maintain: Option<[f32; 2]>,
+    /// The selected level destination and its location name (the outer
+    /// `None`: maintain position; the inner: the location is unknown).
+    pub destination: Option<(LevelEnd, Option<String>)>,
+    /// The autopilot steers towards an ice spire
+    /// (`sonar-level-content.md` §9).
+    pub ice_spire: bool,
     /// Steering input S.
     pub input: [f32; 2],
     /// Target velocity V.
@@ -757,20 +793,91 @@ pub struct PressureWarning {
     pub crush_depth: f32,
 }
 
-/// A level line a ping walks (`sonar-level-content.md` §4.2–§4.3): world
-/// end points, line and z steps (zoom 1), Destructible blips.
+/// What a line echoes like (its blip colours).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SonarEcho {
+    /// Rock and hulls.
+    #[default]
+    Plain,
+    /// Ice that can be broken.
+    Destructible,
+    /// A closed door.
+    Door,
+}
+
+/// A line a ping walks (`sonar-level-content.md` §4.2–§4.4, §5): an edge of
+/// the level or of a submarine.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct SonarLevelLine {
+pub struct SonarLine {
     /// First end point (world px, y up).
     pub a: [f32; 2],
     /// Second end point.
     pub b: [f32; 2],
-    /// Line step.
+    /// Line step (zoom 1).
     pub line_step: f32,
-    /// Z step.
+    /// Z step (zoom 1).
     pub z_step: f32,
-    /// Destructible blip colours.
-    pub destructible: bool,
+    /// Its colours.
+    pub echo: SonarEcho,
+    /// Strength of the echo; `None`: the ping's own.
+    pub strength: Option<f32>,
+    /// Each end is off by a vector of this length (px).
+    pub blur: f32,
+    /// The sector of a passive ping does not limit it.
+    pub everywhere: bool,
+}
+
+/// Something heard now, for a passive sonar (§7.5).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SonarNoiseView {
+    /// World position (px, y up).
+    pub position: [f32; 2],
+    /// How far it reaches (px).
+    pub range: f32,
+    /// The sector it goes to: direction and width (rad).
+    pub sector: Option<([f32; 2], f32)>,
+    /// The lines around it.
+    pub lines: Vec<SonarLine>,
+}
+
+/// Something that jams the sonar (`sonar-level-content.md` §3.7).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SonarJammerView {
+    /// World position (px, y up).
+    pub position: [f32; 2],
+    /// Strength of the noise around it.
+    pub strength: f32,
+    /// How much it blanks its direction.
+    pub mask: f32,
+    /// It works only where a ping has come (not level objects).
+    pub limited: bool,
+}
+
+/// A current of water, maybe with spores of ballast flora
+/// (`sonar-level-content.md` §3.4, §3.5).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SonarCurrentView {
+    /// World position (px, y up).
+    pub position: [f32; 2],
+    /// Radius (px).
+    pub radius: f32,
+    /// Flow (px/s).
+    pub flow: [f32; 2],
+    /// It weakens towards the rim.
+    pub falloff: bool,
+    /// It carries spores.
+    pub spores: bool,
+}
+
+/// A creature noticed from afar (`sonar-level-content.md` §3.8).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SonarDistantView {
+    /// World position (px, y up).
+    pub position: [f32; 2],
+    /// Mass.
+    pub mass: f32,
+    /// It is noticed from this far (px).
+    pub range: f32,
 }
 
 /// The sprites of a sonar element (`<ScreenBackground>`, …).
@@ -792,6 +899,48 @@ pub struct SonarSprites {
     pub blip: Option<Icon>,
     /// `LineSprite`.
     pub line: Option<Icon>,
+}
+
+/// A marker of the sonar display (§7.8, `sonar-level-content.md` §8).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SonarMarker {
+    /// The name shown with the distance.
+    pub label: String,
+    /// Its icon (`None`: the red outline square).
+    pub icon: Option<Icon>,
+    /// World position (px).
+    pub position: [f32; 2],
+    /// Drawn on the inner rim (0.95 R) when it lies outside: submarines.
+    pub inner_rim: bool,
+    /// The label shows only with the mouse on the icon (minerals).
+    pub label_on_hover: bool,
+    /// Path distance (px) of a marker beyond the sonar's range
+    /// (`sonar-level-content.md` §8.8).
+    pub path_distance: Option<f32>,
+}
+
+/// A docking port on the display (§7.7).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SonarPortView {
+    /// World centre (px).
+    pub position: [f32; 2],
+    /// Item size (px).
+    pub size: [f32; 2],
+    /// Docks sideways: its strip stands upright.
+    pub horizontal: bool,
+}
+
+/// The docking indicator (§7.7).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct DockingView {
+    /// World centre of the own port (px).
+    pub source: [f32; 2],
+    /// World centre of the target port (px).
+    pub target: [f32; 2],
+    /// The target port's distance tolerance (px).
+    pub tolerance: [f32; 2],
+    /// Distance at which docking mode begins (px).
+    pub threshold: f32,
 }
 
 /// A sonar for its interface (§7, §8).
@@ -826,15 +975,35 @@ pub struct SonarModel {
     pub contacts: Vec<SonarContact>,
     /// Sprites.
     pub sprites: SonarSprites,
+    /// The docking ports to show.
+    pub ports: Vec<SonarPortView>,
+    /// The ports of docking mode.
+    pub docking: Option<DockingView>,
+    /// Markers in draw order.
+    pub markers: Vec<SonarMarker>,
     /// Steering drawn inside the view (nav terminal).
     pub steering: Option<SteeringView>,
     /// Explosions since the last frame: position, attack range, structure
     /// or item damage > 0, EMP strength (`sonar-level-content.md` §7).
     pub explosions: Vec<([f32; 2], f32, bool, f32)>,
-    /// The level's lines around the transducer centre for active pings
-    /// (`sonar-level-content.md` §4.1 step 3); empty without a level or
-    /// when the sonar is in a hull and detects sub walls.
-    pub level_lines: Vec<SonarLevelLine>,
+    /// The lines around the transducer centre for active pings
+    /// (`sonar-level-content.md` §4.1 steps 1 to 3): submarines, then the
+    /// level.
+    pub lines: Vec<SonarLine>,
+    /// What a passive sonar hears in this frame.
+    pub noises: Vec<SonarNoiseView>,
+    /// What jams it.
+    pub jammers: Vec<SonarJammerView>,
+    /// The water currents around it.
+    pub currents: Vec<SonarCurrentView>,
+    /// Beyond the level's side edges: 0.001 × the distance (px), towards
+    /// the level (`sonar-level-content.md` §3.6).
+    pub drift: f32,
+    /// Huge creatures in the distance.
+    pub distant: Vec<SonarDistantView>,
+    /// `RightLayout`: the view stands left and the control box top right,
+    /// as on a nav terminal.
+    pub right_layout: bool,
 }
 
 /// A change an interface asks for.
@@ -855,6 +1024,12 @@ pub enum MachineAction {
     CancelFabrication(ItemId),
     /// Activate or stop the deconstructor.
     Deconstruct(ItemId, bool),
+    /// Pull the plant out of the planter, or plant what is in hand.
+    Uproot(ItemId),
+    /// Pour the planter's contents out.
+    EmptyPlanter(ItemId),
+    /// Wanted water level of the planter := value (%).
+    PlanterTarget(ItemId, f32),
     /// Pump power button.
     PumpToggle(ItemId),
     /// Pump flow % := value.
@@ -915,8 +1090,11 @@ pub enum SonarAction {
 pub enum SteeringAction {
     /// Autopilot on or off.
     Autopilot(bool),
-    /// Maintain position on or off (off turns the autopilot off).
-    MaintainPos(bool),
+    /// A destination box was selected (`engine-steering.md` §7.4).
+    Destination(SteeringDestination),
+    /// A nudge button (§6.5): move the position to maintain by this many px
+    /// (y up).
+    Nudge([f32; 2]),
     /// Steering input S := value (px, y up; clamped by the setter).
     Input([f32; 2]),
     /// Position to maintain := value (world px).

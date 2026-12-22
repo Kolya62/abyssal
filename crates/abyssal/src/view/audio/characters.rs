@@ -21,6 +21,9 @@ pub const LADDER_INTERVAL: f64 = 0.4;
 /// Minimum time between a character's splash sounds (§8.5).
 // Matches original behaviour: 0.5 s per character.
 pub const SPLASH_INTERVAL: f64 = 0.5;
+/// Time between two impact sounds of one item (§6.8).
+// Matches original behaviour: 0.2 s per item.
+const IMPACT_INTERVAL: f64 = 0.2;
 /// Hull water depth above which footsteps may be water footsteps (§8.4).
 // Matches original behaviour: more than 5 px of water.
 pub const STEP_WATER_DEPTH: f32 = 5.0;
@@ -141,10 +144,22 @@ pub struct StepTimes {
     pub limb: HashMap<usize, f64>,
     /// Last splash time (s).
     pub splash: Option<f64>,
-    /// Limbs in water at the previous tick.
-    pub in_water: HashMap<usize, bool>,
-    /// The character's hull at the previous tick.
-    pub hull: Option<usize>,
+}
+
+/// When each item's impact sound played last (§6.8).
+#[derive(Debug, Default)]
+pub struct ImpactTimes(HashMap<abyssal_sim::EntityId, f64>);
+
+impl ImpactTimes {
+    /// More than 0.2 s passed since the item's last sound; notes this one.
+    pub fn due(&mut self, item: abyssal_sim::EntityId, now: f64) -> bool {
+        self.0.retain(|_, t| now - *t <= IMPACT_INTERVAL);
+        if self.0.contains_key(&item) {
+            return false;
+        }
+        self.0.insert(item, now);
+        true
+    }
 }
 
 impl StepTimes {
@@ -255,6 +270,18 @@ mod tests {
             );
         }
         (sounds, dec, HullGraph::default())
+    }
+
+    /// An item that rattles along the floor is heard five times a second at
+    /// most, each item for itself.
+    #[test]
+    fn impacts_are_spaced_per_item() {
+        use abyssal_sim::EntityId;
+        let mut t = ImpactTimes::default();
+        assert!(t.due(EntityId(1), 1.0));
+        assert!(!t.due(EntityId(1), 1.1));
+        assert!(t.due(EntityId(2), 1.1));
+        assert!(t.due(EntityId(1), 1.25));
     }
 
     #[test]

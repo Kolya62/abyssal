@@ -107,9 +107,8 @@ impl Simulation {
         id: EntityId,
         mut act: impl FnMut(&mut Logic) -> Option<logic::Outs>,
     ) -> bool {
-        let Some(item) = self.power_item(id) else {
-            return false;
-        };
+        // Carried devices have no connections; their panels work anyway.
+        let item = self.power_item(id);
         let Some(e) = self.world.resource::<EntityIndex>().get(id) else {
             return false;
         };
@@ -129,7 +128,9 @@ impl Simulation {
         };
         match outs {
             Some(outs) => {
-                logic::send_outs(&mut self.world, item, outs);
+                if let Some(item) = item {
+                    logic::send_outs(&mut self.world, item, outs);
+                }
                 true
             }
             None => false,
@@ -184,9 +185,13 @@ impl Simulation {
     /// Presses button element `element` of the custom interface of item
     /// `id` (§25.3).
     pub fn press_interface_button(&mut self, id: EntityId, element: usize) -> bool {
-        self.panel_action(id, |k| match k {
+        let pressed = self.panel_action(id, |k| match k {
             Logic::CustomInterface(c) => Some(c.press(element, None)),
             _ => None,
-        })
+        });
+        if pressed && let Some(e) = self.world.resource::<EntityIndex>().get(id) {
+            super::interface_effects::pressed(&mut self.world, e, element);
+        }
+        pressed
     }
 }

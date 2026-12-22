@@ -1,0 +1,246 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! The hiring window's side of the game screen: what it shows of the
+//! campaign, and carrying out what the player asks for.
+//!
+//! Rules: `docs/specs/campaign-ui/02-crew-hiring.md`.
+
+use abyssal_content::jobs::CharacterInfo;
+use abyssal_ui::screens::crew_hiring::{
+    HiringAction, HiringModel, HiringScreen, List, Person, SkillLine,
+};
+use abyssal_ui::screens::main_menu::MenuTexts;
+use abyssal_ui::{Color, UiSound};
+use abyssal_world::campaign::reputation;
+use abyssal_world::round::{RoundContent, RoundView};
+use abyssal_world::services::hiring::{self, Named};
+
+use super::Shared;
+
+/// The hiring window and what it shows.
+pub struct HiringView {
+    pub(super) screen: HiringScreen,
+    pub(super) model: HiringModel,
+    /// Every faction's reputation as seen last.
+    reputations: Vec<f32>,
+}
+
+impl HiringView {
+    pub(super) fn new(screen: HiringScreen) -> Self {
+        Self {
+            screen,
+            model: HiringModel::default(),
+            reputations: Vec::new(),
+        }
+    }
+
+    /// Shows the window at the current location.
+    pub(super) fn open(&mut self, view: &mut RoundView<'_>, sh: &mut Shared) {
+        let Some(content) = view.campaign.content.clone() else {
+            return;
+        };
+        hiring::prepare(view, &content);
+        self.read(view, &content, sh);
+        self.screen.open();
+    }
+
+    /// One frame. Reputation is watched while the window is closed too.
+    pub(super) fn frame(
+        &mut self,
+        view: &mut RoundView<'_>,
+        dt: f32,
+        sh: &mut Shared,
+    ) -> Vec<UiSound> {
+        let Some(content) = view.campaign.content.clone() else {
+            return Vec::new();
+        };
+        let now: Vec<f32> = view
+            .session
+            .as_deref()
+            .and_then(|s| s.campaign())
+            .map(|c| {
+                let factions = &content.map.factions;
+                factions.iter().map(|f| reputation::value(c, f)).collect()
+            })
+            .unwrap_or_default();
+        if now != self.reputations {
+            if !self.reputations.is_empty() {
+                self.model.reputation_changes += 1;
+                self.model.revision += 1;
+            }
+            self.reputations = now;
+        }
+        if !self.screen.is_open() {
+            return Vec::new();
+        }
+        if self.model.balance != abyssal_world::services::balance(view)
+            || self.model.crew_size != hiring::crew_size(view)
+        {
+            self.read(view, &content, sh);
+        }
+        let (actions, sounds) = self.screen.update(dt, &self.model, &sh.texts);
+        let acted = actions.iter().any(|a| *a != HiringAction::Closed);
+        for a in actions {
+            match a {
+                HiringAction::Add(id) => {
+                    hiring::add_pending(view, id as u16);
+                }
+                HiringAction::Remove(id) => hiring::remove_pending(view, id as u16),
+                HiringAction::Clear => hiring::clear_pending(view),
+                HiringAction::Validate => {
+                    // The money message with its sound is the campaign HUD's.
+                    if hiring::validate(view, &content) > 0 {
+                        self.screen.hired(&self.model.location, &sh.texts);
+                        hiring::prepare(view, &content);
+                    }
+                }
+                HiringAction::Fire(record) => {
+                    hiring::fire(view, record);
+                }
+                HiringAction::Rename(list, id, name) => {
+                    let who = match list {
+                        List::Crew => Named::Crew(id),
+                        _ => Named::Pending(id as u16),
+                    };
+                    hiring::rename(view, who, &name);
+                }
+                HiringAction::Closed => {}
+            }
+        }
+        if acted {
+            self.read(view, &content, sh);
+        }
+        sounds
+    }
+
+    /// Reads the campaign for the window.
+    fn read(&mut self, view: &RoundView<'_>, content: &RoundContent, sh: &mut Shared) {
+        let controlled = view.sim.controlled();
+        let offer = hiring::offer(view);
+        let mut candidates = Vec::new();
+        let mut pending = Vec::new();
+        for c in offer.map_or(&[][..], |o| &o.available) {
+            let mut p = person(usize::from(c.info.id), &c.info, content, sh);
+            p.price = hiring::price(view, &c.info);
+            p.title.clone_from(&c.title);
+            p.trusted = hiring::enough_reputation(view, content, c);
+            if let Some((faction, least)) = &c.requirement {
+                let t = &sh.texts;
+                p.faction_color = content.map.faction(faction).map(|f| rgba(f.icon_color));
+                p.requirement = Some(
+                    t.game("campaignstore.reputationrequired")
+                        .replace("[amount]", &(*least as i32).to_string())
+                        .replace("[faction]", &t.game(&format!("faction.{faction}"))),
+                );
+            }
+            if offer.is_some_and(|o| o.pending.contains(&c.info.id)) {
+                pending.push(p);
+            } else {
+                candidates.push(p);
+            }
+        }
+        let crew = hiring::crew(view, content)
+            .iter()
+            .filter(|m| m.character.is_none() || m.character != controlled)
+            .map(|m| person(m.record, &m.info, content, sh))
+            .collect();
+        let offered = offer.is_some_and(|o| !o.available.is_empty());
+        self.model = HiringModel {
+            revision: self.model.revision + 1,
+            reputation_changes: self.model.reputation_changes,
+            balance: abyssal_world::services::balance(view),
+            candidates: offered.then_some(candidates),
+            pending,
+            crew,
+            crew_size: hiring::crew_size(view),
+            crew_max: hiring::MAX_CREW,
+            total: hiring::total(view),
+            location: super::location_name(view),
+            mouse_label: sh.texts.game("Input.LeftMouse"),
+        };
+    }
+}
+
+fn rgba(c: [u8; 4]) -> Color {
+    Color::rgba(c[0], c[1], c[2], c[3])
+}
+
+/// The job whose icon stands for a skill (`character-info.md` §4.3).
+fn icon_job(skill: &str) -> Option<&'static str> {
+    [
+        ("electrical", "engineer"),
+        ("helm", "captain"),
+        ("mechanical", "mechanic"),
+        ("medical", "medicaldoctor"),
+        ("weapons", "securityofficer"),
+    ]
+    .iter()
+    .find(|(s, _)| s.eq_ignore_ascii_case(skill))
+    .map(|(_, j)| *j)
+}
+
+/// What a row and its preview show of a character.
+fn person(id: usize, info: &CharacterInfo, content: &RoundContent, sh: &mut Shared) -> Person {
+    let job = info.job.as_ref();
+    let mut skills: Vec<_> = job.map(|j| j.skills.clone()).unwrap_or_default();
+    skills.sort_by(|a, b| b.level.total_cmp(&a.level));
+    let primary = job
+        .and_then(|j| j.prefab.primary_skill())
+        .and_then(|p| {
+            skills
+                .iter()
+                .find(|s| s.identifier.eq_ignore_ascii_case(&p.identifier))
+        })
+        .or(skills.first());
+    let job_color = job.map(|j| rgba(j.prefab.ui_color));
+    let skill_icon = primary.and_then(|s| {
+        let job = icon_job(&s.identifier)?;
+        let el = content.crew.jobs.get(job)?.icon.clone()?;
+        let icon = sh.icon(&format!("job {job}"), &el)?;
+        Some((icon, job_color.unwrap_or(Color::WHITE)))
+    });
+    let t = &sh.texts;
+    let category = sh.art.as_ref().and_then(|a| {
+        let (_, tags) = a
+            .looks
+            .vars
+            .iter()
+            .find(|(v, _)| v.eq_ignore_ascii_case(&a.menu_var))?;
+        let tag = info.head_tags().iter().find(|t| tags.contains(t))?;
+        Some((t.game(&a.menu_var), t.game(tag)))
+    });
+    let personality = info
+        .personality
+        .as_ref()
+        .and_then(|p| content.crew.traits.get(p))
+        .map(|p| p.display_name(&|k| t.game_opt(k)));
+    Person {
+        id,
+        name: info.name.clone(),
+        original_name: info.original_name.clone(),
+        job: job.map_or_else(String::new, |j| {
+            t.game(&format!("JobName.{}", j.identifier()))
+        }),
+        job_color,
+        trusted: true,
+        skill: primary.map(|s| s.level),
+        skill_icon,
+        salary: info.salary,
+        price: info.salary,
+        head: info.head.as_ref().map(|h| h.choice),
+        category,
+        personality,
+        skills: skills
+            .iter()
+            .map(|s| SkillLine {
+                name: t.game(&format!("SkillName.{}", s.identifier)),
+                description: t
+                    .game_opt(&format!("SkillDescription.{}", s.identifier))
+                    .unwrap_or_default(),
+                level: s.level,
+            })
+            .collect(),
+        ..Person::default()
+    }
+}

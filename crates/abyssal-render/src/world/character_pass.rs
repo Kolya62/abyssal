@@ -16,7 +16,8 @@ use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
 use super::characters::{
-    CharacterFrame, CharacterSprite, DeformMesh, FRAME_TEXTURE_BASE, HighlightFrame, MeshInstance,
+    CharacterFrame, CharacterSprite, DeformMesh, FRAME_TEXTURE_BASE, HighlightFrame, LevelLayer,
+    MeshInstance,
 };
 use super::{WHITE_TEXTURE, WorldSprite};
 use crate::{GpuContext, Texture};
@@ -55,6 +56,11 @@ struct FrameBuffers {
     /// Ranges into `meshes`: deferred, silhouettes.
     deferred_meshes: Range<u32>,
     silhouette_meshes: Range<u32>,
+    /// The limbs' glow sprites.
+    limb_glows: Range<u32>,
+    limb_glow_meshes: Range<u32>,
+    /// Level objects per layer: the mesh and sprite range of every run.
+    level_objects: [Vec<(Range<u32>, Range<u32>)>; 3],
     /// Texture and mask per sprite instance, cells per mesh instance.
     sprite_keys: Vec<(u32, Option<u32>)>,
     mesh_keys: Vec<(u32, u32)>,
@@ -156,6 +162,8 @@ impl CharacterPass {
             attr(Float32x4, 48, 5),
             // `pad[1]` of `WorldSprite`: the sprite mode.
             attr(Float32, 72, 6),
+            // `pad[2]`: the clip shape of `SpriteMode::Clip`.
+            attr(Float32, 76, 7),
         ];
         let mesh_attrs = [
             attr(Float32x2, 0, 0),
@@ -173,13 +181,19 @@ impl CharacterPass {
         let make = |label: &str,
                     vs: &str,
                     fs: &str,
-                    group2: &wgpu::BindGroupLayout,
+                    groups: &[&wgpu::BindGroupLayout],
                     stride: u64,
                     attributes: &[wgpu::VertexAttribute],
                     topology: wgpu::PrimitiveTopology| {
+            let bind_group_layouts: Vec<Option<&wgpu::BindGroupLayout>> =
+                [camera_layout, &texture_layout]
+                    .into_iter()
+                    .chain(groups.iter().copied())
+                    .map(Some)
+                    .collect();
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
-                bind_group_layouts: &[Some(camera_layout), Some(&texture_layout), Some(group2)],
+                bind_group_layouts: &bind_group_layouts,
                 immediate_size: 0,
             });
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -220,7 +234,7 @@ impl CharacterPass {
             "character sprites",
             "vs_sprite",
             "fs_sprite",
-            &texture_layout,
+            &[&texture_layout, &grid_layout],
             size_of::<WorldSprite>() as u64,
             &sprite_attrs,
             wgpu::PrimitiveTopology::TriangleStrip,
@@ -229,7 +243,7 @@ impl CharacterPass {
             "character meshes",
             "vs_mesh",
             "fs_mesh",
-            &grid_layout,
+            &[&grid_layout],
             size_of::<MeshInstance>() as u64,
             &mesh_attrs,
             wgpu::PrimitiveTopology::TriangleList,
@@ -243,6 +257,7 @@ impl CharacterPass {
                 address_mode_v: mode,
                 mag_filter: wgpu::FilterMode::Linear,
                 min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Linear,
                 ..wgpu::SamplerDescriptor::default()
             })
         };
@@ -388,10 +403,17 @@ impl CharacterPass {
         let silhouettes = push_sprites(&frame.silhouettes.sprites);
         let silhouette_queued = push_sprites(&frame.silhouettes.mesh_sprites);
         let front = push_sprites(&frame.front);
+        let limb_glows = push_sprites(&frame.limb_lights.sprites);
         let empty = HighlightFrame::default();
         let highlight = frame.highlight.as_ref().unwrap_or(&empty);
         let highlight_solid = push_sprites(&highlight.silhouettes);
         let highlight_blur = push_sprites(&highlight.blurred);
+        let object_sprites = frame
+            .level_objects
+            .each_ref()
+            .map(|runs| -> Vec<Range<u32>> {
+                runs.iter().map(|r| push_sprites(&r.sprites)).collect()
+            });
         let mut meshes: Vec<MeshInstance> = Vec::new();
         let mut mesh_keys = Vec::new();
         let mut push_meshes = |list: &[DeformMesh]| {
@@ -405,6 +427,14 @@ impl CharacterPass {
         };
         let deferred_meshes = push_meshes(&frame.deferred_meshes);
         let silhouette_meshes = push_meshes(&frame.silhouettes.meshes);
+        let limb_glow_meshes = push_meshes(&frame.limb_lights.meshes);
+        let mut object_sprites = object_sprites.into_iter();
+        let level_objects = frame.level_objects.each_ref().map(|runs| {
+            runs.iter()
+                .map(|r| push_meshes(&r.meshes))
+                .zip(object_sprites.next().unwrap_or_default())
+                .collect()
+        });
         let buffer = |label: &str, bytes: &[u8], usage: wgpu::BufferUsages| {
             (!bytes.is_empty()).then(|| {
                 gpu.device
@@ -420,7 +450,7 @@ impl CharacterPass {
         } else {
             frame.grids.clone()
         };
-        let grid = (!meshes.is_empty())
+        let grid = (!meshes.is_empty() || !sprites.is_empty())
             .then(|| {
                 buffer(
                     "deformation grids",
@@ -462,6 +492,9 @@ impl CharacterPass {
             raster: highlight.raster,
             deferred_meshes,
             silhouette_meshes,
+            limb_glows,
+            limb_glow_meshes,
+            level_objects,
             sprite_keys,
             mesh_keys,
         };
@@ -483,7 +516,7 @@ impl CharacterPass {
         camera: &wgpu::BindGroup,
         range: Range<u32>,
     ) {
-        let Some(buffer) = &self.frame.sprites else {
+        let (Some(buffer), Some(grid)) = (&self.frame.sprites, &self.frame.grid) else {
             return;
         };
         if range.is_empty() {
@@ -491,6 +524,7 @@ impl CharacterPass {
         }
         pass.set_pipeline(&self.sprite_pipeline);
         pass.set_bind_group(0, camera, &[]);
+        pass.set_bind_group(3, grid, &[]);
         pass.set_vertex_buffer(0, buffer.slice(..));
         let mut i = range.start;
         while i < range.end {
@@ -617,6 +651,35 @@ impl CharacterPass {
         self.draw_sprites(pass, camera, self.frame.deferred.clone());
     }
 
+    /// One layer of the level objects: run by run, meshes first
+    /// (`level-rendering.md` §9).
+    pub(crate) fn draw_level_objects(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        camera: &wgpu::BindGroup,
+        layer: LevelLayer,
+    ) {
+        for (meshes, sprites) in &self.frame.level_objects[layer as usize] {
+            self.draw_meshes(pass, camera, meshes.clone());
+            self.draw_sprites(pass, camera, sprites.clone());
+        }
+    }
+
+    /// Some limb has a glow sprite this frame.
+    pub(crate) fn has_limb_lights(&self) -> bool {
+        !self.frame.limb_glows.is_empty() || !self.frame.limb_glow_meshes.is_empty()
+    }
+
+    /// The limbs' glow sprites into their own black map (§7).
+    pub(crate) fn draw_limb_lights(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        camera: &wgpu::BindGroup,
+    ) {
+        self.draw_meshes(pass, camera, self.frame.limb_glow_meshes.clone());
+        self.draw_sprites(pass, camera, self.frame.limb_glows.clone());
+    }
+
     /// Light map silhouettes (§10.1): the solid batch, then the deformable
     /// batch (meshes first, its queued sprites at its end).
     pub(crate) fn draw_silhouettes(
@@ -632,8 +695,7 @@ impl CharacterPass {
 
 /// The highlight map pipelines (`item-sprites.md` §17.3): solid colour with
 /// the XNA Additive state, solid colour blur and scanlines with the XNA
-/// NonPremultiplied state (alpha blended like colour, so the map's alpha
-/// follows §17.3).
+/// NonPremultiplied state.
 fn highlight_pipelines(
     gpu: &GpuContext,
     camera_layout: &wgpu::BindGroupLayout,
@@ -671,13 +733,15 @@ fn highlight_pipelines(
         operation: wgpu::BlendOperation::Add,
     };
     use wgpu::BlendFactor::{One, OneMinusSrcAlpha, SrcAlpha};
+    // The original's graphics library blends this state's alpha with One,
+    // so the opaque map stays opaque (`world-rendering.md` §1.2).
     let additive = wgpu::BlendState {
         color: component(SrcAlpha, One),
         alpha: component(SrcAlpha, One),
     };
     let non_premultiplied = wgpu::BlendState {
         color: component(SrcAlpha, OneMinusSrcAlpha),
-        alpha: component(SrcAlpha, OneMinusSrcAlpha),
+        alpha: component(One, OneMinusSrcAlpha),
     };
     let make = |label: &str, vs: &str, fs: &str, sprites: bool, blend: wgpu::BlendState| {
         let buffers = [Some(wgpu::VertexBufferLayout {

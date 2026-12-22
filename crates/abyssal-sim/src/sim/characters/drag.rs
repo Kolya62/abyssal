@@ -21,6 +21,7 @@
 use std::collections::HashMap;
 
 use abyssal_content::characters::LimbType;
+use abyssal_content::talents::program::Trigger;
 use abyssal_physics::{JointKind, Vec2, World as Solver};
 use bevy_ecs::prelude::{Entity, Mut, World};
 
@@ -31,6 +32,7 @@ use super::update::{Cx, sign};
 use super::{Character, DISPLAY_TO_SIM};
 use crate::sim::interaction::reach::{self, Spaces};
 use crate::sim::interaction::{Interactor, ItemInteract};
+use crate::sim::talents::{AbilityObject, raise};
 use crate::sim::{EntityOrder, Physics};
 
 /// Max hold distance between the two characters (px, §2.5).
@@ -76,15 +78,14 @@ pub fn knocked_down_or_ragdolled(ch: &Character) -> bool {
     ch.ragdolled || knocked_down(ch)
 }
 
-/// Hands locked (handcuffs, the "lock hands" timer): an item hook, never
-/// locked yet.
-pub fn hands_locked(_rd: &Ragdoll) -> bool {
-    false
+/// Hands locked (handcuffs, §2.6).
+pub fn hands_locked(rd: &Ragdoll) -> bool {
+    rd.hands_locked()
 }
 
 /// At least one hand limb is left.
 pub fn has_hand(rd: &Ragdoll) -> bool {
-    !reach::hands_disabled(rd)
+    !reach::hands_lost(rd)
 }
 
 /// `IsDraggable`: not removed, or the ragdoll param `draggable` (always
@@ -101,8 +102,8 @@ fn is_bot(world: &World, e: Entity) -> bool {
             .is_some_and(|a| a.0.contains_key(&e))
 }
 
-/// `CanBeDraggedBy(target, holder)` (§1). Pets and the friendly-access
-/// rule need behaviours that do not exist yet (hooks: false).
+/// `CanBeDraggedBy(target, holder)` (§1). The friendly-access rule needs
+/// behaviour that does not exist yet (hook: false).
 pub fn can_be_dragged_by(world: &World, target: Entity, holder: Entity) -> bool {
     let (Some(tch), Some(trd)) = (world.get::<Character>(target), world.get::<Ragdoll>(target))
     else {
@@ -114,10 +115,62 @@ pub fn can_be_dragged_by(world: &World, target: Entity, holder: Entity) -> bool 
     if target == holder || !is_draggable(tch, trd) || !has_hand(hrd) {
         return false;
     }
+    // A friendly pet, unless it is up to something (`pets.md` §5).
+    let teams = [holder, target].map(|c| crate::sim::info::team_of(world, c));
+    if crate::sim::talents::is_pet(world, target)
+        && crate::sim::ai::hulls::teams_friendly(teams[0], teams[1])
+    {
+        return world
+            .get_resource::<crate::sim::ai::enemy::EnemyAis>()
+            .and_then(|a| a.0.get(&target))
+            .is_none_or(|en| !crate::sim::pets::aggressive(en.state));
+    }
     knocked_down_or_ragdolled(tch)
         || hands_locked(trd)
         || (is_bot(world, target)
             && crate::sim::info::team_of(world, target) == crate::sim::info::team_of(world, holder))
+}
+
+/// May `who` use the inventory of `owner`, distance aside (`inventory.md`
+/// §6.13, level "bots and pets")? The friendly-access rule needs behaviour
+/// that does not exist yet (hook: false).
+pub fn inventory_open_to(world: &World, owner: Entity, who: Entity) -> bool {
+    let (Some(ch), Some(rd)) = (world.get::<Character>(owner), world.get::<Ragdoll>(owner)) else {
+        return false;
+    };
+    let slots = world
+        .get_resource::<crate::sim::inventory::Inventories>()
+        .and_then(|s| s.get(s.character_inventory(ch.id)?))
+        .and_then(|i| match &i.kind {
+            crate::sim::inventory::Kind::Character(slots) => Some(slots),
+            crate::sim::inventory::Kind::Item(_) => None,
+        });
+    let Some(slots) = slots.filter(|_| !ch.removed) else {
+        return false;
+    };
+    if !slots.accessible_when_alive && ch.alive {
+        return owner == who && slots.accessible_by_owner;
+    }
+    let teams = [owner, who].map(|c| crate::sim::info::team_of(world, c));
+    owner == who
+        || !ch.alive
+        || knocked_down_or_ragdolled(ch)
+        || reach::hands_disabled(rd)
+        || (is_bot(world, owner) && teams[0] == teams[1])
+        || (crate::sim::talents::is_pet(world, owner)
+            && crate::sim::ai::hulls::friendly(world, who, owner))
+}
+
+impl crate::sim::Simulation {
+    /// [`inventory_open_to`] for ids.
+    pub fn inventory_open_to(&self, owner: crate::EntityId, who: crate::EntityId) -> bool {
+        let world = self.world();
+        let index = world.resource::<crate::sim::EntityIndex>();
+        match (index.get(owner), index.get(who)) {
+            (Some(o), Some(w)) => inventory_open_to(world, o, w),
+            _ => false,
+        }
+    }
 }
 
 /// `CanBeHealedBy(target, healer)` (§1): the healer can act with a hand
@@ -157,7 +210,7 @@ pub fn can_be_healed_by(world: &World, target: Entity, healer: Entity) -> bool {
 }
 
 /// An ability flag of a character's health (talents, afflictions).
-fn ability_flag(world: &World, e: Entity, flag: &str) -> bool {
+pub(crate) fn ability_flag(world: &World, e: Entity, flag: &str) -> bool {
     let Some(id) = world.get::<Character>(e).map(|c| c.id) else {
         return false;
     };
@@ -237,6 +290,14 @@ fn set_relation(world: &mut World, holder: Entity, new: Option<Entity>) {
         && let Some(mut st) = world.get_mut::<Interactor>(n)
     {
         st.selected_by = Some(holder);
+    }
+    let mut about = AbilityObject {
+        character: new,
+        ..AbilityObject::default()
+    };
+    raise(world, holder, Trigger::OnLootCharacter, &mut about);
+    if let Some(body) = new {
+        crate::sim::corpses::loot(world, holder, body);
     }
 }
 
@@ -462,6 +523,37 @@ pub(crate) fn pulled_limb(
     ok(a).or(ok(b)).or(torso)
 }
 
+/// What the controllers need of held and used items.
+fn in_hand(world: &World, e: Entity, spaces: &Spaces) -> super::anim::InHand {
+    let Some(st) = world.get::<Interactor>(e) else {
+        return super::anim::InHand::default();
+    };
+    let held = crate::sim::weapons::hold::hand_items(world, e);
+    let seat = st.secondary.and_then(|s| world.get::<ItemInteract>(s));
+    let seated = st.selected.is_some()
+        && seat.is_some_and(|s| {
+            s.def.first_controller().is_some_and(|c| c.controls_pose())
+                && s.controllers.first().is_some_and(|c| c.user_in_position)
+        });
+    super::anim::InHand {
+        aim: st.input.aim.held,
+        full: held.map(|i| i.is_some()),
+        controls_pose: held.map(|i| {
+            i.is_some_and(|i| {
+                crate::sim::weapons::hold::holdable_def(world, i).is_some_and(|d| d.control_pose)
+            })
+        }),
+        used: st
+            .selected
+            .and_then(|i| reach::item_geo(world, i, spaces))
+            .map(|g| g.rect.center()),
+        seated,
+        rope: world
+            .get::<crate::sim::ropes::RopeFlags>(e)
+            .is_some_and(|f| f.holding),
+    }
+}
+
 /// Collects every hold before the controllers pass, marks held ragdolls,
 /// and runs the authority line-of-sight checks.
 pub(crate) fn prepare(world: &mut World, entities: &[Entity]) -> HashMap<Entity, Hold> {
@@ -479,6 +571,12 @@ pub(crate) fn prepare(world: &mut World, entities: &[Entity]) -> HashMap<Entity,
         }
     }
     let spaces = Spaces::capture(world);
+    for &e in entities {
+        let hand = in_hand(world, e, &spaces);
+        if let Some(mut rd) = world.get_mut::<Ragdoll>(e) {
+            rd.anim.hand = hand;
+        }
+    }
     let mut out = HashMap::new();
     for &e in entities {
         let Some(t) = selected(world, e) else {
@@ -613,16 +711,20 @@ fn severable_joints(rd: &Ragdoll) -> Vec<usize> {
 /// hit of `eatingspeed` on the main limb at the character's position. A
 /// cosmetic hit draws and builds its result but never changes the health;
 /// it is reported for the client's particles and blood decal
-/// ([`super::health::HealthEvent::CosmeticHit`]). At a bite a random
+/// ([`super::health::HealthEvent::LimbHit`]). At a bite a random
 /// severable joint is severed, or with none left the target is removed and
-/// the eater lets go. Dropping the inventory, `OnEating` effects and the
-/// pet hook are hooks.
+/// the eater lets go; a pet is fed (`pets.md` §7). Eating heals the eater.
 pub(crate) fn finish_eating(world: &mut World, ticks: &[EatTick]) {
     use abyssal_core::random::value;
     for t in ticks {
         let eating_speed = world
             .get::<Interactor>(t.holder)
             .map_or(0.0, |s| s.eating_speed);
+        let regeneration = world
+            .get_resource::<crate::sim::ai::enemy::EnemyAis>()
+            .and_then(|a| a.0.get(&t.holder))
+            .map_or(0.0, |en| en.regen_when_eating);
+        crate::sim::ai::enemy::eating::nourish(world, t.holder, regeneration);
         let pf = (t.speed / 2.0).clamp(0.02, 0.5);
         for (gate, affliction) in [(pf / 6.0, "internaldamage"), (pf, "bleeding")] {
             let hit = {
@@ -640,8 +742,16 @@ pub(crate) fn finish_eating(world: &mut World, ticks: &[EatTick]) {
             .get::<Ragdoll>(t.target)
             .map_or(Vec::new(), severable_joints);
         if joints.is_empty() {
+            // Small monsters leave what the victim carried.
+            let mass = |e| world.get::<Ragdoll>(e).map_or(0.0, |rd| rd.mass);
+            if mass(t.holder) < mass(t.target) {
+                for item in crate::sim::ai::items::inventory_items(world, t.target) {
+                    crate::sim::ai::items::drop_item(world, t.target, item);
+                }
+            }
             release(world, t.holder);
             super::remove_entity(world, t.target);
+            crate::sim::pets::ate_corpse(world, t.holder);
             continue;
         }
         let n = joints.len() as i32;
@@ -655,8 +765,7 @@ pub(crate) fn finish_eating(world: &mut World, ticks: &[EatTick]) {
 
 /// One cosmetic hit of eating (`animation.md` §16.8).
 fn cosmetic_hit(world: &mut World, target: Entity, affliction: &str, strength: f32) {
-    let mut report = None;
-    super::health::with_healths(world, &[target], |hc, ch, rd, env, solver| {
+    super::health::with_healths(world, &[target], |hc, _, rd, env, solver| {
         let (Some(limb), Some(prefab)) = (rd.main_limb(), hc.reg.index(affliction)) else {
             return;
         };
@@ -672,25 +781,9 @@ fn cosmetic_hit(world: &mut World, target: Entity, affliction: &str, strength: f
             ..super::health::LimbHit::default()
         };
         let a = super::health::AttackAffliction::new(prefab, strength);
-        let result = hc
-            .health
+        hc.health
             .cosmetic_hit(hc.reg, hc.rng, hc.body, limb, &[a], &hit);
-        report = Some(super::health::HealthEvent::CosmeticHit {
-            character: ch.id,
-            limb,
-            point: point.unwrap_or_default(),
-            afflictions: result
-                .afflictions
-                .iter()
-                .map(|&(p, s)| (hc.reg.prefabs[p].identifier.clone(), s))
-                .collect(),
-        });
     });
-    if let Some(ev) = report
-        && let Some(mut events) = world.get_resource_mut::<super::health::HealthEvents>()
-    {
-        events.0.push(ev);
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -963,6 +1056,22 @@ fn ladder_drag(
 // ---------------------------------------------------------------------------
 // `animation.md` §16.8: non-humanoid holders.
 
+/// The mouth of a head limb (m, the ragdoll's space): `mouthpos` in half
+/// sizes of the whole body, caps included.
+pub(crate) fn mouth_position(solver: &Solver, rd: &Ragdoll, limb: usize) -> Vec2 {
+    let l = &rd.limbs[limb];
+    let p = pose(solver, l.body);
+    let mp = rd
+        .params
+        .limbs
+        .iter()
+        .find(|p| p.id >= 0 && p.id as usize == l.id)
+        .map_or([0.0; 2], |p| p.mouth_pos);
+    let [w, h] = l.extent();
+    let local = Vec2::new(mp[0] * w / 2.0 * l.dir, mp[1] * h / 2.0);
+    p.position + super::anim::rotate_v(local, p.angle)
+}
+
 /// The non-humanoid drag and eating step (after the fish controller).
 /// Returns false when the hold broke.
 pub(crate) fn fish_step(
@@ -973,9 +1082,6 @@ pub(crate) fn fish_step(
     held: &mut Held<'_>,
     out: &mut PassResult,
 ) -> bool {
-    if held.rd.mass <= 0.0 || rd.mass / held.rd.mass <= 0.1 {
-        return true;
-    }
     let Some(head) = rd.limb_of_type(LimbType::Head) else {
         return true;
     };
@@ -999,10 +1105,7 @@ pub(crate) fn fish_step(
         rd.collider_pose(cx.solver)
             .map_or(hp.position, |p| p.position)
     } else {
-        let mp = head_params.map_or([0.0, 0.0], |p| p.mouth_pos);
-        let l = &rd.limbs[head];
-        let local = Vec2::new(mp[0] * l.width / 2.0 * rd.dir, mp[1] * l.height / 2.0);
-        hp.position + super::anim::rotate_v(local, hp.angle)
+        mouth_position(cx.solver, rd, head)
     };
     let Some(tm) = held.rd.main_limb() else {
         return true;
@@ -1104,6 +1207,7 @@ mod tests {
             impact_damage_timer: 0.0,
             knockback_cooldown: 0.0,
             strongest_impact: 0.0,
+            jolt: Default::default(),
             impact_tolerance: 0.0,
             max_vitality: 100.0,
             dead_buoyancy_multiplier: 1.0,

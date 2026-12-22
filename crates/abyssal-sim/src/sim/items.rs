@@ -76,6 +76,12 @@ pub enum Part {
     /// A discharger, trigger, propulsion, label or wall-condition
     /// component (index in the item's [`super::misc_items::MiscParts`]).
     Misc(usize),
+    /// A seed's plant (`growables.md` §6.5).
+    Plant,
+    /// A planter (`growables.md` §5).
+    Planter,
+    /// A gene (`genetics.md` §5).
+    Gene,
 }
 
 /// One modelled component of an item.
@@ -225,6 +231,15 @@ pub(crate) fn build_item(
         if name == "repairable" {
             push(Part::Repairable);
         }
+        if prefab.growable.as_ref().is_some_and(|g| g.component == k) {
+            push(Part::Plant);
+        }
+        if prefab.planter.as_ref().is_some_and(|p| p.component == k) {
+            push(Part::Planter);
+        }
+        if prefab.gene.as_ref().is_some_and(|g| g.component == k) {
+            push(Part::Gene);
+        }
         let saved = item.components.get(k).and_then(Option::as_ref);
         let cx = logic::BuildCx {
             prefab,
@@ -290,6 +305,8 @@ pub(crate) fn build_item(
         world.entity_mut(entity).insert(active_when);
     }
     super::lights::build(world, entity, prefab, item, prefab.has_body);
+    super::gardening::item_loaded(world, entity, prefab, item);
+    super::genetics::item_loaded(world, entity, prefab, item);
     if !misc.0.is_empty() {
         world.entity_mut(entity).insert(misc);
         super::misc_items::finish_load(world, entity);
@@ -306,7 +323,15 @@ pub(crate) fn build_item(
 
 /// Registers the item loop in [`TickSet::Items`].
 pub fn add_systems(schedule: &mut Schedule) {
-    schedule.add_systems(update_items.in_set(TickSet::Items));
+    schedule.add_systems(
+        (
+            super::level_items::update,
+            update_items,
+            super::item_bodies::update,
+        )
+            .chain()
+            .in_set(TickSet::Items),
+    );
 }
 
 /// The item stage (`game-loop.md` §3.3 step 5): every item that is not
@@ -318,6 +343,9 @@ fn update_items(world: &mut World, machines: &mut SystemState<MachineParams<'sta
     let round_time = (tick + 1) as f64 * super::clock::STEP;
     world.resource_scope(|world, mut net: bevy_ecs::world::Mut<PowerNet>| {
         net.begin_item_stage(|e| world.get::<Disabled>(e).is_some());
+        net.intensity = world
+            .get_resource::<super::music::Intensity>()
+            .map_or(0.5, |i| i.current);
     });
     {
         let mut bus = world.resource_mut::<SignalBus>();
@@ -330,9 +358,14 @@ fn update_items(world: &mut World, machines: &mut SystemState<MachineParams<'sta
     if let Some(only) = world.get_resource::<ItemLoopOnly>() {
         items.retain(|e| only.0.contains(e));
     }
+    let mut impacts = super::item_impacts::take(world);
     for e in items {
         if world.get::<Disabled>(e).is_some() {
             continue;
+        }
+        // The blows of the last step (`physics.md` §6.9.4).
+        if !impacts.is_empty() {
+            super::item_impacts::receive_queued(world, &mut impacts, e);
         }
         // Step 3: the AI target fade (`ai-core.md` §4.4).
         crate::sim::ai::targets::item_fade(world, e);
@@ -454,8 +487,9 @@ fn update_slot(
         }
         Part::Repairable => super::repair::update(world, e, slot.component, power),
         Part::Logic(index) => {
-            if let Some(p) = power {
-                logic::update(world, p, e, index);
+            match power {
+                Some(p) => logic::update(world, p, e, index),
+                None => logic::update_unwired(world, e, index),
             }
             // A controller's user (`interaction.md` §9.4).
             super::interaction::controller::item_update(world, e, index);
@@ -465,6 +499,9 @@ fn update_slot(
         Part::Deconstructor => super::fabricators::run::update_deconstructor(world, e),
         Part::Docking => super::docking::update(world, e),
         Part::Misc(index) => super::misc_items::update(world, e, power, index),
+        Part::Plant => super::gardening::update_plant(world, e),
+        Part::Planter => super::gardening::update_planter(world, e, power),
+        Part::Gene => super::genetics::update(world, e),
         Part::Container(index) => {
             super::inventory::update_container(world, e, power, index);
             // Containable effects run at the container's position.
@@ -578,7 +615,10 @@ pub(crate) fn deliver(
             | Part::Repairable
             | Part::Container(_)
             | Part::Fabricator
+            | Part::Plant
+            | Part::Gene
             | Part::Deconstructor => {}
+            Part::Planter => super::gardening::signal(world, entity, &name, &signal.value),
             Part::Logic(index) => logic::receive(world, item, entity, index, conn, &name, signal),
             Part::Docking => super::docking::signal(world, entity, &name, &signal.value),
             Part::Misc(index) => super::misc_items::signal(world, entity, index, &name, signal),
@@ -668,6 +708,9 @@ fn apply_generic(
         | Part::Fabricator
         | Part::Deconstructor
         | Part::Docking
+        | Part::Plant
+        | Part::Planter
+        | Part::Gene
         | Part::Misc(_) => {}
     }
 }
@@ -681,8 +724,14 @@ pub struct RuntimePrefabs(pub Vec<std::sync::Arc<ItemPrefab>>);
 /// components) what a loaded item gets: its place in the power net
 /// (connections and powered components), its item-loop parts in component
 /// order through [`build_item`], its durability and repair state and its
-/// trigger bodies. Runs once per item.
-pub(crate) fn register_runtime(world: &mut World, e: Entity, prefab_index: usize) {
+/// trigger bodies. `saved` is the record of an item that comes from a save.
+/// Runs once per item.
+pub(crate) fn register_runtime(
+    world: &mut World,
+    e: Entity,
+    prefab_index: usize,
+    saved: Option<&crate::entities::Item>,
+) {
     if world.get::<ItemParts>(e).is_some() {
         return;
     }
@@ -695,7 +744,10 @@ pub(crate) fn register_runtime(world: &mut World, e: Entity, prefab_index: usize
     let Some(id) = world.get::<super::GameId>(e).map(|g| g.0) else {
         return;
     };
-    let record = crate::submarine::default_item_record(prefab_index, &prefab);
+    let record = match saved {
+        Some(s) => s.clone(),
+        None => crate::submarine::default_item_record(prefab_index, &prefab),
+    };
     let rect = world
         .get::<super::LocalRect>(e)
         .map(|r| r.0)
@@ -711,7 +763,9 @@ pub(crate) fn register_runtime(world: &mut World, e: Entity, prefab_index: usize
         links: Vec::new(),
         kind: EntityKind::Item(Box::new(record.clone())),
     };
-    let sub_index = world.get::<super::SubIndex>(e).map_or(0, |s| s.0);
+    let sub_index = world
+        .get::<super::SubIndex>(e)
+        .map_or(super::components::NO_SUB, |s| s.0);
     let mut links = Vec::new();
     world.resource_mut::<PowerNet>().push_item(
         sub_index,
@@ -741,6 +795,10 @@ pub(crate) fn register_runtime(world: &mut World, e: Entity, prefab_index: usize
     }
     super::repair::runtime_item_state(world, e, prefab_index, &prefab, &record);
     super::misc_items::trigger::build_bodies(world, e);
+    super::level_items::item_loaded(world, e, prefab_index);
+    super::scanner::item_loaded(world, e, prefab_index);
+    super::occupant::item_loaded(world, e, prefab_index);
+    super::interaction::data::item_created(world, e);
 }
 
 /// Adds a component part built after the item loop's parts (fabricators,

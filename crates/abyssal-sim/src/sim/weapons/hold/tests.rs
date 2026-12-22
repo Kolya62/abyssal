@@ -66,6 +66,7 @@ fn input(dir: f32, right: bool, left: bool, item_angle: f32) -> PlaceInput {
         item_angle,
         aimable: true,
         use_hand_rotation: false,
+        wobble: 0.0,
     }
 }
 
@@ -302,6 +303,7 @@ fn body_input(dir: f32, right: bool, left: bool, item_angle: f32) -> PlaceInput 
         item_angle,
         aimable: true,
         use_hand_rotation: false,
+        wobble: 0.0,
     }
 }
 
@@ -388,4 +390,22 @@ fn full_body_revolver_idle() {
         // The gun hangs below the hand.
         assert!(p.centre.y < 0.91 - 0.1);
     }
+}
+
+/// `holdable.md` §6.6 (audit M16): hurt hands shake the aim, up to the
+/// strength 1; below 0.1 nothing shows.
+#[test]
+fn hurt_hands_wobble() {
+    use super::place::wobble;
+    assert_eq!(wobble(0.0, 12.0), 0.0);
+    assert_eq!(wobble(0.1, 12.0), 0.0);
+    let most = |s: f32| {
+        (0..2000)
+            .map(|i| wobble(s, i as f32 * 0.5).abs())
+            .fold(0.0, f32::max)
+    };
+    let (half, full) = (most(0.5), most(1.0));
+    assert!(full > 0.05 && full <= 0.625, "{full}");
+    assert!((half / full - 0.5).abs() < 1e-3);
+    assert_eq!(most(3.0), full);
 }

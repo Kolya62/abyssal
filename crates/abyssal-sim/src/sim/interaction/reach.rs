@@ -16,13 +16,14 @@ use abyssal_content::prefabs::inventory::PickableKind;
 use abyssal_physics::{BodyHandle, Vec2};
 use bevy_ecs::prelude::{Entity, World};
 
-use super::Interactor;
 use super::data::ItemInteract;
 use super::geometry::{WRect, body_distance, int_center, transform_trigger};
+use super::{Interactor, Notice, Tone};
 use crate::physics::category;
 use crate::sim::characters::{Character, CharacterStatics, Ragdoll};
 use crate::sim::doors::DoorState;
 use crate::sim::inventory::{InvId, Inventories, InventoryDefs, Kind, Owner, Placements};
+use crate::sim::walls::WallState;
 use crate::sim::water::SubFrames;
 use crate::sim::{
     Disabled, EntityIndex, GameId, ItemCondition, ItemRef, LocalRect, Physics, SubIndex,
@@ -159,11 +160,21 @@ pub struct Who {
     pub in_water: bool,
     /// Knocked down, ragdolled or stunned.
     pub knocked_down: bool,
+    /// Items worked from anywhere through a remote control
+    /// (`misc-item-components.md` §14).
+    pub remote: Vec<Entity>,
+    /// Aim assist (§4.3), the share of 100 px.
+    pub aim_assist: f32,
 }
 
-/// Both hands missing or severed ("both hands disabled", §3.1;
-/// handcuffs are an item hook).
+/// "Both hands disabled" (§3.1): locked by handcuffs
+/// (`cpr-and-dragging.md` §2.6) or lost.
 pub fn hands_disabled(rd: &Ragdoll) -> bool {
+    rd.hands_locked() || hands_lost(rd)
+}
+
+/// Both hands missing or severed.
+pub fn hands_lost(rd: &Ragdoll) -> bool {
     let has = |t| rd.limbs.iter().any(|l| l.limb_type == t && !l.severed);
     !has(LimbType::LeftHand) && !has(LimbType::RightHand)
 }
@@ -197,6 +208,8 @@ pub fn who(world: &World, e: Entity, spaces: &Spaces) -> Option<Who> {
         head_in_water: rd.head_in_water,
         in_water: rd.in_water,
         knocked_down: ch.ragdolled || ch.stun_value() > 0.0 || ch.incapacitated || !ch.alive,
+        remote: crate::sim::remote::targets(world, e),
+        aim_assist: super::focus::aim_assist_of(world, ch.id),
     })
 }
 
@@ -358,6 +371,9 @@ pub fn can_interact_with(
     if def.interact_distance == 0.0 && def.triggers.is_empty() {
         return None;
     }
+    if who.remote.contains(&e) {
+        return Some(0.0);
+    }
     let geo = item_geo(world, e, spaces)?;
     // 11. Body probe.
     let (lower, upper) = probe_points(who);
@@ -460,19 +476,34 @@ pub fn ray(world: &World, from: Vec2, to: Vec2) -> Option<RayHit> {
         .filter_map(|i| physics.0.submarine_body(i))
         .collect();
     let solver = physics.0.solver();
+    // The body of a holed wall that only repair tools feel, and what is left
+    // of a wall's own body beside the hole: a hit on a missing section lets
+    // the ray through.
+    let through_hole = |body: BodyHandle, point: Vec2| {
+        let wall = solver
+            .body(body)
+            .and_then(|b| u16::try_from(b.user_data).ok())
+            .and_then(|id| entity_of(world, EntityId(id)))
+            .and_then(|e| world.get::<WallState>(e));
+        wall.is_some_and(|w| {
+            let hidden = physics.0.hidden_position(w.sub).unwrap_or([0.0; 2]);
+            let local = [point.x * TO_PX - hidden[0], point.y * TO_PX - hidden[1]];
+            w.section_at(local).is_some_and(|i| w.is_hole(i))
+        })
+    };
     let mut best: Option<RayHit> = None;
     solver.ray_cast_filtered(
         from,
         to,
         category::WALL | category::REPAIRABLE_WALL,
-        |fh, _, _, fraction| {
+        |fh, point, _, fraction| {
             let Some(f) = solver.fixture(fh) else {
                 return -1.0;
             };
             let hull = statics.is_some_and(|s| {
                 u16::try_from(f.user_data).is_ok_and(|u| s.hulls.contains(&EntityId(u)))
             });
-            if f.is_sensor() || hull || subs.contains(&f.body()) {
+            if f.is_sensor() || hull || subs.contains(&f.body()) || through_hole(f.body(), point) {
                 return -1.0;
             }
             if best.is_none_or(|b| fraction < b.fraction) {
@@ -522,7 +553,7 @@ pub fn can_interact_character(world: &World, who: &Who, other: Entity, spaces: &
     let (Some(ch), Some(rd)) = (world.get::<Character>(other), world.get::<Ragdoll>(other)) else {
         return false;
     };
-    if ch.removed || !ch.enabled {
+    if ch.removed || !ch.enabled || crate::sim::presentation::is_invisible(world, other) {
         return false;
     }
     let Some(physics) = world.get_resource::<Physics>() else {
@@ -581,9 +612,11 @@ pub fn can_access_inventory(
                 || och.incapacitated
                 || !och.alive
                 || world.get::<Ragdoll>(oe).is_some_and(hands_disabled);
-            // Access levels for conscious friendly characters (bots, pets,
-            // opt-in) need teams and AI: only knocked-down owners here.
-            down && can_interact_character(world, who, oe, spaces)
+            // Of the conscious only friendly pets open their inventory here
+            // (`pets.md` §5); bots and opt-in need the access levels.
+            let pet = crate::sim::talents::is_pet(world, oe)
+                && crate::sim::ai::hulls::friendly(world, who.entity, oe);
+            (down || pet) && can_interact_character(world, who, oe, spaces)
         }
         Owner::Item { item, index } => {
             let Some(ie) = entity_of(world, item) else {
@@ -667,6 +700,19 @@ fn rule_matches(
         })
 }
 
+/// Does `item` match a rule of `asker`?
+pub fn item_matches(world: &World, asker: Entity, rule: &ItemRequirement, item: Entity) -> bool {
+    let (Some(defs), Some(placements), Some(id)) = (
+        world.get_resource::<InventoryDefs>(),
+        world.get_resource::<Placements>(),
+        game_id(world, item),
+    ) else {
+        return false;
+    };
+    candidate(world, defs, placements, id)
+        .is_some_and(|(c, card)| rule_matches(world, asker, rule, &c, card))
+}
+
 /// Has required items (§3.8, with the `Controller` and `ItemContainer`
 /// overrides of §9.2 and `item-containers.md` §11.1) for component `k` of
 /// item `e`: the result and the first failing rule's message.
@@ -675,7 +721,7 @@ pub fn has_required_items(
     character: Entity,
     e: Entity,
     k: usize,
-) -> (bool, Option<String>) {
+) -> (bool, Option<Notice>) {
     let Some(ii) = world.get::<ItemInteract>(e) else {
         return (false, None);
     };
@@ -691,19 +737,88 @@ pub fn has_required_items(
                     .is_some_and(|ch| !ch.removed);
                 let can_kick = d.selecting_kicks_character_out && live_user;
                 let can_use = d.can_be_selected_by_characters;
-                // Putting dragged characters in needs dragging (hook):
-                // never possible here.
-                if !can_kick && !can_use {
+                let dragged = d
+                    .allow_putting_in_other_characters
+                    .then(|| crate::sim::characters::drag::selected(world, character))
+                    .flatten();
+                let can_put = dragged.is_some_and(|c| can_be_put_inside(world, c));
+                let fail = |text: &str| Notice {
+                    text: text.to_owned(),
+                    tone: Tone::PickFail,
+                };
+                if can_put && can_kick {
+                    return (false, Some(fail("ItemMsgAlreadyHasCharacterFail")));
+                }
+                if !can_kick && !can_use && !can_put {
                     return (false, None);
                 }
+                if !can_kick && super::controller::spawn_container_full(world, e, d) {
+                    return (false, Some(fail("ItemMsgNotEnoughSpaceCharacterFail")));
+                }
             }
+        }
+        // A broken door has nothing to say; another one tells how it opens,
+        // whatever its rules say (`doors.md` §5.3).
+        ComponentRole::Door => {
+            if world.get::<DoorState>(e).is_some_and(|d| d.broken) {
+                return (false, None);
+            }
+            let text = if c.integrated_buttons {
+                "AccessDenied"
+            } else {
+                "DoorMsgCannotOpen"
+            };
+            let (has, _) = generic_required_items(world, character, e, c);
+            return (has, (!has).then(|| Notice::plain(text)));
         }
         ComponentRole::ItemContainer(index) if !container_accessible(world, e, index) => {
             return (false, None);
         }
         _ => {}
     }
-    generic_required_items(world, character, e, c)
+    let (has, text) = generic_required_items(world, character, e, c);
+    (has, text.map(Notice::plain))
+}
+
+/// The character drags somebody who fits into no machine to one that takes
+/// people (§9.2).
+pub(crate) fn drags_somebody_too_big(
+    world: &World,
+    character: Entity,
+    e: Entity,
+    k: usize,
+) -> bool {
+    let takes = world
+        .get::<ItemInteract>(e)
+        .and_then(|i| i.components.get(k)?.controller.as_ref())
+        .is_some_and(|d| d.allow_putting_in_other_characters);
+    takes
+        && crate::sim::characters::drag::selected(world, character).is_some_and(|c| {
+            let enters = world.get::<Ragdoll>(c).is_some_and(|r| {
+                r.can_enter() == abyssal_content::characters::CanEnterSubmarine::True
+            });
+            enters && !containable(world, c)
+        })
+}
+
+fn containable(world: &World, c: Entity) -> bool {
+    world
+        .get::<super::data::Containable>(c)
+        .is_some_and(|c| c.0)
+}
+
+/// Whether somebody dragged can be put into a machine (§9.2 "Can be put
+/// inside").
+pub(crate) fn can_be_put_inside(world: &World, c: Entity) -> bool {
+    use crate::sim::characters::drag::knocked_down_or_ragdolled;
+    let (Some(ch), Some(rd)) = (world.get::<Character>(c), world.get::<Ragdoll>(c)) else {
+        return false;
+    };
+    rd.can_enter() == abyssal_content::characters::CanEnterSubmarine::True
+        && containable(world, c)
+        && (knocked_down_or_ragdolled(ch)
+            || rd.hands_locked()
+            || crate::sim::talents::is_pet(world, c))
 }
 
 /// Accessible container (`item-containers.md` §11.1).
@@ -824,25 +939,29 @@ pub fn has_access(
 
 /// The running result of §3.8 over rules in check order with "any item
 /// matched" per rule: optional rules can only turn it on; a failing
-/// non-optional rule stops the scan.
+/// non-optional rule stops the scan. The message is that of the first rule
+/// that has one and left the result off.
 pub fn fold_rules(rules: &[(&ItemRequirement, bool)]) -> (bool, Option<String>) {
     let mut r = false;
+    let mut msg: Option<&str> = None;
     for &(rule, any) in rules {
-        if rule.optional {
-            r = r || any;
-            continue;
-        }
-        r = if any {
+        r = if rule.optional {
+            r || any
+        } else if any {
             !rule.require_empty
         } else {
             rule.match_on_empty || rule.require_empty
         };
         if !r {
-            let msg = (!rule.msg.is_empty()).then(|| rule.msg.clone());
-            return (false, msg);
+            if !rule.msg.is_empty() {
+                msg.get_or_insert(&rule.msg);
+            }
+            if !rule.optional {
+                break;
+            }
         }
     }
-    (r, None)
+    (r, msg.filter(|_| !r).map(str::to_owned))
 }
 
 /// The character holds (in a hand) an item matching one of the component's

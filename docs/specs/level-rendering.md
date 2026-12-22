@@ -498,12 +498,12 @@ shows 2 × (4,6,8) ÷ 255 × 128 ≈ (4, 6, 8); 1000 units inside the band it ha
 beyond it the black fill. The same texel in an edge strip shows × 0.8 ≈ (3, 4, 6). In a lamp's
 cone (light map saturated) the band shows up to 2 × its unlit colour, clamped.
 
----
-
-
 **Decided 2026-12-21 (coordinator; design decisions delegated by the user):** reproduce the
 original — on levels without static wall geometry the extra walls stay solid and undrawn, behind a
 named constant so it can be switched if the in-game check (§19 item 5) shows otherwise.
+
+---
+
 ## 8. Top and bottom barriers
 
 Drawn every frame in the §4.6 batch with the set's `WallEdge` texture (tw × th texels;
@@ -754,49 +754,60 @@ Use the same seed and parameter set in both (campaign or mission mode), the cons
    original; drawing them would look better but differ. Recommended: reproduce (compatibility
    first), behind a named constant so it can be changed if the check of §19.5 shows otherwise.
 
-## 20. Differences from the current Abyssal code
+## 20. Implementation status (Abyssal)
 
-State of `crates/abyssal-render/src/level/mod.rs`, `crates/abyssal-render/shaders/level.wgsl`,
-`crates/abyssal/src/view/level.rs`, `crates/abyssal/src/view/biome.rs`,
-`crates/abyssal/src/view/viewer.rs` and `crates/abyssal-render/src/world/renderer.rs` on
-2026-12-21:
+State on 2026-12-22. Code: `crates/abyssal-render/src/level/` (`scene.rs`: draw order and
+textures; `barriers.rs`; `mod.rs`: the pass), `crates/abyssal-render/shaders/level.wgsl`,
+`crates/abyssal/src/view/level.rs` (scene and per-frame walls), `view/level_effects.rs`
+(water scroll, flash, ambient), `view/level_objects.rs` (level objects), `view/biome.rs`
+(backdrop, particle layers), `view/audio/level_objects.rs` (object sounds, thunder). The
+numbers are those of the difference list this section held before.
 
-1. **Static wall order**: Abyssal draws per batch fill → band → edge; the original groups
-   batches by texture pair (all fills, all bands, all edges of a group; §7.2).
-2. **Extra wall order**: Abyssal draws all extra wall triangles, then all extra wall edges,
-   after the static walls. The original draws destructible walls first (behind the static
-   walls), each wall's triangles, overlay and edges together, and the sea floor last (§7.3).
-3. **Destructible textures**: Abyssal uses the set's `Wall`/`WallEdge` for every extra wall;
-   the original uses `DestructibleWall`/`DestructibleWallEdge` (fallback `Wall`/`WallEdge`) for
-   destructible ones (§7.4).
-4. **Destroyed overlay** (`WallDestroyed`) not drawn; fragments therefore lack their overlay.
-5. **Fade-out**: Abyssal shows a wall until it is destroyed (`LevelBody::visible`) and has no
-   alpha; the original fades the last second with the α² look (§7.1, §7.4).
-6. **Edge factor 0.8** missing (edges 25 % too bright).
-7. **Camera rotation** ignored by `level.wgsl` (shake/collapse rotation turns the sub but not
-   the level).
-8. **Early-out** with no static group not reproduced (§7.3).
-9. **Ambient**: computed in float without the byte truncation (Europan Ridge stays `4,16,4`
-   instead of `3,16,3`), no flash, same-frame instead of previous-frame value in the light map;
-   the LOS colour still uses the undarkened ambient (`world-rendering.md` §15).
-10. **Backdrop**: drawn without a `BackgroundTop` sprite (original: nothing); each sprite tiles
-    with its own size (original: S from the top sprite for both); sub-texel smooth instead of
-    whole-texel steps (§5). No vanilla visual difference except the 1-texel stepping.
-11. **Water particles**: wrap period includes `WaterParticleScale` (no half-tile jumps in
-    Hydrothermal/end sets); scroll uses `WaterParticleVelocity` directly, without the ramp from
-    zero and without level currents (§3.2, §6).
-12. **Background order inside the background target**: Abyssal draws backdrop + water
-    particles → walls → particles behind subs. Missing: back/mid/front level objects and
-    background creatures (not drawn at all), the Background-order particle call (§4.2 step 3;
-    `view/particles/draw.rs` has no such call, so `hydrosmoke`-type particles are never drawn).
-13. **`WavePos`** never moves (outdoor distortion static, indoor surface sines frozen, distort
-    post offset 0).
-14. **Top/bottom barriers** (black fills and edge strips) not drawn (§8).
-15. **Flash**, its sound, the level aberration share and the collapse effect not implemented
-    (§10–§11).
-16. **Culling**: none (free; no visible difference).
-17. Matches already: no level light/LOS occluders, walls in the background target and lit by
-    the light map, texture coordinates of the meshes, cave texture choice, depth factor formula.
+1. **Static wall order** (§7.2): done.
+2. **Extra wall order** (§7.3): done.
+3. **Destructible textures** with their fallbacks (§7.4): done.
+4. **Destroyed overlay** (§7.4), with the triangle-count rule: done. **Fragments** (2026-12-22):
+   `crates/abyssal/src/view/ice_fragments.rs` takes them from the simulation
+   (`Simulation::take_level_wall_events`), moves them (they touch nothing: their bodies have no
+   collision category) and makes the particles of hits and breaks; `LevelScene::pieces` draws
+   them between the destructible and the static walls. Install test `ice_falls_to_pieces`.
+5. **Fade-out** with the α² look (§7.1): done; only fragments fade in vanilla (see 4).
+6. **Edge factor 0.8**: done.
+7. **Camera rotation**: done for every world pass, not only the level: the spin of `camera.md`
+   §3.3 was computed but no shader applied it. The outdoor water quad always covers the
+   screen and its bump pattern does not turn (the original turns the quad with the view,
+   which leaves its corners uncovered). Marks of the HUD at places in the world turn with the
+   view (2026-12-22, `HudCamera::rotation`), what is drawn at them stays upright.
+8. **Early-out** (§7.3): done, constant `DRAW_EXTRA_WALLS_WITHOUT_STATIC`.
+9. **Ambient** (§4.1): done, incl. truncation, flash, the one-frame lag of the light map and
+   the LOS colour.
+10. **Backdrop** (§5): done.
+11. **Water particles** (§6): done, incl. the wrap quirk, the ramp from rest and the flow of
+    visible objects' triggers at full strength (the fluctuation of `level-objects.md` §5.3
+    needs the trigger runtime).
+12. **Background order** (§4.2, §4.3): back, mid and front level objects and the
+    Background-order particles are drawn. The background
+    creatures (`level-creatures.md` §12) swim between the back objects (2026-12-22). What
+    triggers control: `level-objects.md` §16.
+13. **`WavePos`** (§3.4): done (outdoor and indoor pattern, surface sines, post-process
+    distortion offset). It restarts at zero with every round.
+14. **Barriers** (§8): done.
+15. **Flash** (§10): done with its sound, and the end mission's extra flashes.
+    **Aberration share** (§11.1): done, both sources. **Collapse effect** (§11.2): done
+    2026-12-22 (`crates/abyssal/src/view/end_scene.rs`): in a level of the end biome every item
+    and structure outside the player's submarines has its own entry in the renderer's table of
+    submarine offsets, so the static scene moves on the GPU; items drawn per frame are moved on
+    the CPU. Wires, door leaves, lights, shadows and hull water of the ruin stay where they are,
+    **as in the original** (checked in the source 2026-12-22: only the sprites of `Item` and
+    `Structure` take the offset; components, light sources, hulls and occluders do not). Pictures: test
+    `the_last_level_falls_into_its_boss`.
+16. **Culling**: extra walls outside the view are skipped (free).
+17. **Time** (2026-12-22, release, 1920×1080, `time_a_crowded_level` in `view/level_scene_tests.rs`:
+    world, level and objects; no characters, particles or line of sight): recording takes
+    0.3–0.8 ms per frame, submitting 0.6–1.4 ms, at the places with the most objects (up to 686)
+    and lights (up to 496) of Cold Caverns, Europan Ridge and Great Sea. No frame of a trip through a
+    level records longer than 0.6 ms. The first frame loads all textures and takes 310–440 ms;
+    the "10 ms per frame" noted before was most likely the mean of a short run with that frame in it.
 
 ## 21. Cross-spec changes (applied 2026-12-21)
 

@@ -910,6 +910,8 @@ For record X with previous P, gaps g (X's) and q (P's):
       (left hull right + right hull left) / 2 (integer division); left hull right edge := mid;
       right hull left edge := mid; vertical: mid = (top hull bottom + bottom hull top) / 2; top
       hull bottom := mid, bottom hull top := mid; then delete the hallway hull.
+      Every hull that changes its size here (the long case below too) keeps its *percentage*
+      of oxygen, not its amount.
     - Hull otherwise: horizontal → spans from the left hull's right edge to the right hull's
       left edge (own y and height); vertical → spans from the bottom hull's top to the top
       hull's bottom (own x and width; top edge at the top hull's bottom).
@@ -1287,6 +1289,22 @@ fixed step (1/60 s), then update every powered item of the sub (the item list is
 before, so items created meanwhile are not updated). Fabricators and deconstructors do not
 progress while the level is generating. Whether these updates draw from the synced stream is
 UNVERIFIED (§23).
+
+### 17.2 What visitors may not do
+
+(`S/Map/Submarine.cs`, `S/Items/Components/Holdable/Holdable.cs`) When an outpost has loaded, for
+its own items and those of what is linked to it (lifts, shuttles):
+
+- connection panels are locked for the round, unless the generation parameters say
+  `alwaysrewireable` (5 vanilla sets) or the outpost has no parameters (made by hand);
+- attached holdables other than level resources cannot be taken off their walls (not in the
+  tutorials). An item with a locked connection panel cannot be taken off anywhere;
+- walls and devices become indestructible **in multiplayer only** (server setting, not in player
+  outposts, not with `alwaysdestructible`): in single player an outpost can be destroyed, and what
+  its people think of that is `ai-human.md` §6.7.
+
+Abyssal: `sim/outpost_rules.rs`, called when the round is built. A mission that hands the outpost
+over undoes both.
 
 ---
 

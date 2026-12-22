@@ -8,7 +8,7 @@
 //!
 //! Rules: `docs/specs/status-effects.md` (§1.2 state, §3.2 call sites, §4
 //! targets, §5 pipeline, §6 property writes, §7 afflictions, §8–§9 lists,
-//! §10–§11 actions as hooks), `docs/specs/conditionals.md` (evaluation over
+//! §10–§11 actions, carried out in `actions`), `docs/specs/conditionals.md` (evaluation over
 //! the ECS world). Content parsing lives in
 //! `abyssal_content::status_effects`.
 //!
@@ -21,8 +21,10 @@
 //! severing, AI, talents, events, sounds and particles) are reported in
 //! order as [`EffectHook`]s for the tick.
 
+mod actions;
 mod apply;
 mod env;
+pub(crate) mod limbs;
 mod lists;
 pub(crate) mod props;
 pub(crate) mod target;
@@ -43,14 +45,17 @@ use bevy_ecs::schedule::Schedule;
 
 use crate::EntityId;
 
+pub(crate) use actions::speak as speak_forced_lines;
 pub use apply::{
     ApplyArgs, apply_component_effects, apply_effect_list, apply_effect_single, apply_item_effects,
 };
+pub(crate) use apply::{apply_item_effect, reduce_all_limbs, with_state};
 pub(crate) use env::WorldEnv;
 pub use props::{PropType, Value};
 pub use target::Target;
 pub(crate) use target::{
-    character_items, component_name, container_item, hull_at, item_world_position, target_position,
+    character_items, component_name, contained_items, container_item, hull_at, item_world_position,
+    target_position,
 };
 pub(crate) use triggers::{
     item_post_components, item_pre_components, on_condition_changed, process_inventory_hooks,
@@ -69,11 +74,15 @@ pub enum StateKey {
     Containable(Entity, u16, u16, u16, u16),
     /// A character's own effect (species file), by index.
     Character(Entity, u32),
+    /// An effect of a limb: limb, effect index.
+    Limb(Entity, u16, u16),
     /// An affliction prefab's effect, shared by every character: prefab,
     /// effect index (`u16::MAX` = periodic), status effect index.
     Affliction(u32, u16, u16, u16),
     /// Effects run through the API (tests, debug tools).
     External(u64),
+    /// An effect of a talent's ability: the ability, effect index.
+    Ability(crate::sim::talents::AbilityKey, u16),
 }
 
 /// An effect definition and the key of its state.
@@ -99,6 +108,9 @@ pub struct EffectState {
     pub user: Option<EntityId>,
     /// Attack multiplier for the current application.
     pub attack_multiplier: f32,
+    /// The limb that executes the effect (attacks of a limb): what the
+    /// effect spawns starts there (§10.1).
+    pub source_limb: Option<Target>,
     /// The target list the last enqueue filled (delayed entries that follow
     /// their position read it, §9.3).
     pub scratch: Vec<Target>,
@@ -112,6 +124,7 @@ impl Default for EffectState {
             intervals: None,
             user: None,
             attack_multiplier: 1.0,
+            source_limb: None,
             scratch: Vec::new(),
         }
     }
@@ -194,8 +207,6 @@ pub enum HookKind {
     AiTriggers(Target),
     /// `<TalentTrigger>`s on a character.
     TalentTriggers(Target),
-    /// `<TriggerAnimation>`s on a character.
-    TriggerAnimations(Target),
     /// `<ForceSay>` on a character.
     ForceSay(Target),
     /// Experience, skills, talent refunds, talents and event targets of a
@@ -215,8 +226,17 @@ pub enum HookKind {
         /// The entity target for `spawnposition="Target"`.
         target: Option<Target>,
     },
-    /// `<SpawnCharacter>` entry (§10.2).
-    SpawnCharacter(usize),
+    /// `<SpawnCharacter>` entry (§10.2) and the effect's targets.
+    SpawnCharacter {
+        /// Entry index.
+        entry: usize,
+        /// The targets (what they carry and suffer can be passed on).
+        targets: Vec<Target>,
+    },
+    /// **[client]** only the sounds: the effect did not run because a
+    /// required item is missing (`PlaySoundOnRequiredItemFailure`, the alarm
+    /// of a diving suit without a tank).
+    Alarm,
     /// **[client]** sounds and particle emitters at the position (§12).
     Presentation {
         /// Play the sound (always in the core apply; first tick of a
@@ -232,10 +252,14 @@ pub enum HookKind {
 pub struct EffectHook {
     /// The effect.
     pub effect: Arc<StatusEffectDef>,
+    /// The effect object's state.
+    pub key: StateKey,
     /// The executing entity.
     pub entity: Option<Entity>,
     /// The effect's user.
     pub user: Option<EntityId>,
+    /// The limb that executes the effect, if one does.
+    pub source_limb: Option<Target>,
     /// The effect position (world px).
     pub position: [f32; 2],
     /// What.
@@ -403,6 +427,7 @@ pub(crate) fn on_character_spawned(
             effects: compile_all(&own, &ctx),
         }));
     }
+    limbs::compile(world, e);
     triggers::character_action(world, e, ActionType::OnSpawn, 1.0);
 }
 
@@ -558,6 +583,7 @@ pub fn build(world: &mut World, prefabs: &MapPrefabs) {
     world.insert_resource(EffectLists::default());
     world.insert_resource(EffectHooks::default());
     world.insert_resource(PropBags::default());
+    world.insert_resource(super::presentation::HiddenFaces::default());
     world.insert_resource(ClientProps::default());
     world.insert_resource(ReportedErrors::default());
     world.insert_resource(target::HullRects(super::signals::logic::hull_rects(world)));
@@ -600,7 +626,12 @@ pub fn build(world: &mut World, prefabs: &MapPrefabs) {
 /// pass, and the speed multiplier stack before the movement update.
 pub fn add_systems(schedule: &mut Schedule) {
     schedule.add_systems((
-        (triggers::character_effects, lists::process_lists)
+        (
+            super::lights::recover_vision,
+            super::presentation::recover,
+            triggers::character_effects,
+            lists::process_lists,
+        )
             .chain()
             .in_set(TickSet::StatusEffects),
         triggers::fire_effects.in_set(TickSet::Structures),
@@ -608,6 +639,9 @@ pub fn add_systems(schedule: &mut Schedule) {
             .chain()
             .in_set(TickSet::SpawnQueue),
         triggers::late_health_events.in_set(TickSet::Deferred),
+        limbs::tick
+            .in_set(TickSet::Animation)
+            .after(crate::sim::characters::ragdolls),
         clear_hooks.in_set(TickSet::NetworkApply),
     ));
 }
@@ -676,7 +710,7 @@ pub(crate) fn connection_effects(
             def: fx.effects[i as usize].clone(),
             key: StateKey::Item(e, i),
         };
-        apply::apply_item_effect(
+        apply_item_effect(
             world,
             e,
             &eff,
@@ -711,7 +745,7 @@ pub(crate) fn push_hook(world: &mut World, hook: EffectHook) {
 /// effects compiled outside the item library).
 pub(crate) fn set_state_user(world: &mut World, key: StateKey, user: Option<EntityId>) {
     if user.is_some() {
-        apply::with_state(world, key, |s| s.user = user);
+        with_state(world, key, |s| s.user = user);
     }
 }
 
@@ -722,7 +756,7 @@ pub(crate) fn set_item_user(world: &mut World, item: Entity, user: EntityId) {
         return;
     };
     for i in 0..fx.effects.len() {
-        apply::with_state(world, StateKey::Item(item, i as u32), |s| {
+        with_state(world, StateKey::Item(item, i as u32), |s| {
             s.user = Some(user)
         });
     }
@@ -759,6 +793,20 @@ impl super::Simulation {
         };
         apply_item_effects(&mut self.world, e, action, &ApplyArgs::new(dt));
         true
+    }
+
+    /// A switch property that effects write on some component of an item is
+    /// on (`DisableControls`).
+    pub fn component_flag(&self, item: EntityId, name: &str) -> bool {
+        let Some(e) = self.world.resource::<EntityIndex>().get(item) else {
+            return false;
+        };
+        self.world.get_resource::<PropBags>().is_some_and(|b| {
+            (0..component_count(&self.world, e) as u16).any(|k| {
+                let key = (Target::Component(e, k), name.to_owned());
+                b.0.get(&key) == Some(&Value::Bool(true))
+            })
+        })
     }
 
     /// Reads a property of a target by its original name (lower-case), as

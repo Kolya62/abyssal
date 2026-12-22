@@ -20,7 +20,10 @@ notes = "Abyssal: console key bindings implemented (debug-console.md §9)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Settings/IgnoredHints.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-config/src/original.rs"
+source = "reference"
+notes = "(spec: docs/specs/hints.md §4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Settings/MultiplayerPreferences.cs"
@@ -39,9 +42,10 @@ notes = "Frame, tabs, Graphics/Audio/Controls/Gameplay rows, pending copy, Apply
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Settings/CreatureMetrics.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-config/src/creatures.rs"
 source = "reference"
-notes = "Creature unlock list for the character editor. (spec: docs/specs/character-editor/01-screen.md §5.1, README D5)"
+notes = "Creature unlock list for the character editor. (spec: docs/specs/character-editor/01-screen.md §5.1, README D5) Species met and killed are kept in a file beside the settings. (spec: docs/specs/save-format.md §5.8.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Settings/GameSettings.cs"

@@ -378,6 +378,9 @@ Runs after the barriers and the start/end swap (`level-generation.md` §23 step 
    MaxLevelDifficulty] (inclusive, defaults 0 and 100) does not contain the level difficulty
    and those with non-empty `MissionTags`. Empty → error, no wrecks; done (even when a wreck
    is forced).
+   The info values are attributes of the file's root element (`submarine-format.md` §1);
+   `WreckContainsThalamus` is `Yes`, `No` or missing/`Unknown` (older files): then it is `Yes` when
+   any `Item` child element (name in any case) has the tag `thalamus` in its `tags`, else `No`.
 6. **Shuffle** placeable (synced).
 
 ### 4.2 Count
@@ -423,7 +426,9 @@ Runs after the barriers and the start/end swap (`level-generation.md` §23 step 
    `WreckHullFloodingChance`: water volume := max(current, hull volume × `Rf(min, max)`) with
    `WreckFloodingHullMin/MaxWaterPercentage` (fractions 0–1; second synced draw).
 3. Thalamus chance draw: `V()` (synced, **always** drawn) ≤ `ThalamusProbability`.
-4. "Has Thalamus items" := any item of the wreck whose prefab has the subcategory `thalamus`.
+4. "Has Thalamus items" := any item of the wreck whose prefab has the subcategory `thalamus`
+   (one exact name in any case; `category="Thalamus"` gives it too, `map-entity-prefabs.md` §2 —
+   which is how every vanilla Thalamus prefab gets it).
 5. Spawn := Forced → yes; Disabled → no; Random → the chance draw.
 6. Spawn and has items → create the wreck AI (§5.1); creation failing (no configuration) →
    remove the Thalamus items (§5.2). Otherwise → remove the Thalamus items (§5.2).
@@ -455,8 +460,9 @@ Inputs: the wreck. All picks below are on the synced stream and are part of leve
 2. **Configuration**: one uniform pick (`Pick`) among all wreck AI configurations sorted
    by numeric id (1 draw; none → creation fails: no AI, §4.4 step 6). The configuration is
    chosen at this point because loading the turrets needs it.
-3. **Turret ammunition**, per registered turret, per linked item with a container, per slot i
-   that is empty: candidates = all map entity prefabs that are item prefabs the container
+3. **Turret ammunition**, per registered turret, per linked item with a container (links followed
+   from item to item to any depth, each item once, depth first; the item's first container), per
+   slot i that is empty: candidates = all map entity prefabs that are item prefabs the container
    accepts in slot i and that are not in the configuration's forbidden ammunition list,
    sorted by numeric id (stable over the combined prefab collections); one `Pick` (1 draw, none
    if empty); a new item of that prefab is created at the container's position (entity id) and
@@ -496,7 +502,10 @@ world position, borders size). For each hull of the wreck in order:
 - skip if it has linked hulls; skip if any connected gap is open (> 0) or has a door item with
   condition ≤ 0, **and** that gap is to the outside or lies below the hull centre; skip if a
   Thalamus item (not tagged as a wire item) is in it; skip if smaller than S in either axis;
-- weight: 0 for airlocks; else distance factor lerp(1, 0.5, invlerp(0, max(B.w, B.h) ÷ 2,
+- weight: 0 for airlocks (the room name contains `airlock` in any case, **or** any loaded item of
+  any submarine that is *not* in this hull has the tag `airlock` — an inverted test in the
+  original, so one such item makes every other hull an airlock; no vanilla item or submarine has
+  the tag); else distance factor lerp(1, 0.5, invlerp(0, max(B.w, B.h) ÷ 2,
   |wreck − hull|)) × lerp(0.5, 1, invlerp(S.x, 2 S.x, hull width)) × lerp(0.5, 1, invlerp(S.y,
   1.1 S.y, hull height)) (invlerp clamped to [0, 1]);
 - add it if the weight > 0 **or** the list is still empty (so a zero-weight first candidate can
@@ -849,11 +858,32 @@ name, type, position clamp, area, Enemy POIs and the fallback pick, cell removal
 slot, the passage), §2.3 (ring rows and columns with corner links, removal inside walls with
 relinking and freed ids, entrances, path out), §2.4 (gap links by the `hull-water.md` §4.3
 probes, docking hatch skip, outward direction, preferred-direction multipliers, the
-outpost-only drop branch, warning), §2.5. Ruins in mirrored levels are flipped geometrically
-only (entity rects about the local origin with the truncation of `submarine-format.md` §7.2;
-component flips and the body rebuild are not done).
+outpost-only drop branch, warning), §2.5. Ruins in mirrored levels are flipped on their
+records before the simulation is built (`abyssal_sim::flip_x`: rects, flags, rotations, wire
+nodes, turret limits; what lies in a container stays), which gives the components the state of a
+saved flipped entity.
 
-Not yet: §2.2 crush depths, §3 (`SpawnSubOnPath`), §4 wrecks, §5 Thalamus, §6 corpses, §7
-beacon stations (the resets of stage 20 are made, so the check value stays right only without
-a beacon), §8.
+2026-12-22 (all in the round build; the level part keeps the draw order of §9):
+- §2.2 crush depths; §3 `level/sub_on_path.rs`; §4 and §7.1 `level/wrecks.rs`; §5.1–§5.2
+  `level/thalamus.rs`. `level::WreckRequest` and `BeaconRequest` carry the wishes of missions
+  (`round/mod.rs` fills them from the mission prefabs' `require…` flags; a specific wreck or
+  station by name is not filled by anyone yet). Results: `Level.contents` (`wrecks`, `beacon`,
+  `beacon_failed`).
+- §5.4–§5.5 `abyssal-sim/src/sim/thalamus.rs`: turrets through `weapons/auto_turret.rs`
+  (`turrets.md` §12) without power and against any team, jammed doors, first cells,
+  reinforcements from living organs, the 20 000 px rule, death with the brain. The colour fade of
+  a dead Thalamus (`Simulation::thalami`) is drawn since 2026-12-22: its parts of the static scene
+  have entries of their own in the table of submarine offsets (`view/end_scene.rs` `Loose`), its
+  other items are darkened by `view/items/mod.rs`.
+- §6 `abyssal-world/src/round/corpses.rs` (choice) and `abyssal-sim/src/sim/corpses.rs` (body,
+  items, wounds). Step 9: `Purse`; the money goes to the bank when
+  the player takes hold of the body (2026-12-22, `a_body_gives_up_its_money`). Not done: a husk (step 8) keeps the
+  husk species' own look instead of the human's.
+- §7.2–§7.4 `abyssal-sim/src/sim/beacon.rs`: `prepare_beacon_station`, `damage_beacon_station`
+  (nobody calls it yet: `DamageBeaconStationAction` is unsupported by the events), `beacon_active`.
+- Loot: the round passes the level to the item placer (`round::level::supply_level`), wrecks with a
+  Thalamus are marked for it.
 
+Checks: `level/wrecks_tests.rs` (fixture submarines), `sim::thalamus`, `auto_turret` and
+`submarine_edit` unit tests, install tests in `crates/abyssal-world/tests/level_contents_install.rs`.
+Not yet: §8 network.

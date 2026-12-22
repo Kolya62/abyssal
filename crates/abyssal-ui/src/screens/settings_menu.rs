@@ -8,7 +8,8 @@
 
 use abyssal_config::keys::{INPUT_TYPES, INVENTORY_DEFAULTS};
 use abyssal_config::{
-    DisplayMode, EnemyHealthBars, InteractionLabels, LosMode, Settings, UNLIMITED_LIGHTS, VoiceMode,
+    AntiAliasing, DisplayMode, EnemyHealthBars, InteractionLabels, LosMode, Settings,
+    UNLIMITED_LIGHTS, VoiceMode, WorldResolution,
 };
 
 use crate::color::Color;
@@ -139,6 +140,9 @@ enum Field {
     LightLimit,
     RadialDistortion,
     ChromaticAberration,
+    AntiAliasing,
+    WorldResolution,
+    Mipmaps,
     Particles,
     Output,
     Input,
@@ -229,6 +233,7 @@ impl Field {
             Self::CompressTextures => s.graphics.compress_textures,
             Self::RadialDistortion => s.graphics.radial_distortion,
             Self::ChromaticAberration => s.graphics.chromatic_aberration,
+            Self::Mipmaps => s.graphics.mipmaps,
             Self::MuteOnFocusLost => s.audio.mute_on_focus_lost,
             Self::DynamicRange => s.audio.dynamic_range_compression,
             Self::DirectionalVoice => s.audio.directional_voice_chat,
@@ -248,6 +253,7 @@ impl Field {
             Self::CompressTextures => s.graphics.compress_textures = v,
             Self::RadialDistortion => s.graphics.radial_distortion = v,
             Self::ChromaticAberration => s.graphics.chromatic_aberration = v,
+            Self::Mipmaps => s.graphics.mipmaps = v,
             Self::MuteOnFocusLost => s.audio.mute_on_focus_lost = v,
             Self::DynamicRange => s.audio.dynamic_range_compression = v,
             Self::DirectionalVoice => s.audio.directional_voice_chat = v,
@@ -648,6 +654,31 @@ impl SettingsMenu {
             .map(|(_, _, p)| *p)
     }
 
+    /// Texts of a page that stick out of their place, and rows that stick out
+    /// of the page or lie over the one above (tests, `AGENTS.md` §5).
+    pub fn layout_problems(&self, ui: &Ui, tab: Tab) -> Vec<String> {
+        let mut out = Vec::new();
+        let Some(page) = self.page(tab) else {
+            return out;
+        };
+        let whole = ui.rect(page);
+        for column in ui.children(page).iter().flat_map(|&row| ui.children(row)) {
+            let mut above = whole.y;
+            for id in ui.children(column) {
+                let r = ui.rect(id);
+                let w = ui.text_width(id);
+                if w > r.w as f32 + 1.0 {
+                    out.push(format!("{w} px of text in {r:?}"));
+                }
+                if r.y < above || r.bottom() > whole.bottom() {
+                    out.push(format!("{r:?} outside {whole:?} or over {above}"));
+                }
+                above = r.bottom();
+            }
+        }
+        out
+    }
+
     /// Tells the menu whether the Mods page has unsaved changes (they
     /// count as pending changes, `settings-menu.md` §11.1).
     pub fn set_mods_changed(&mut self, changed: bool) {
@@ -703,6 +734,19 @@ impl SettingsMenu {
         if let Some(tip) = tooltip {
             ui.set_tooltip(t, Some(texts.game(tip)));
         }
+    }
+
+    /// A label of our own with its tooltip (`<key>-tooltip`), on one line.
+    fn own_label(ui: &mut Ui, col: NodeId, texts: &dyn MenuTexts, key: &str) {
+        let t = ui.text(
+            Some(col),
+            Layout::rel(1.0, 0.06).anchor(Anchor::CenterLeft),
+            &texts.own(key, &[]),
+            Alignment::CENTER_LEFT,
+            StyleRef::Default,
+        );
+        ui.set_text_options(t, Some("SubHeadingFont"), false, None);
+        ui.set_tooltip(t, Some(texts.own(&format!("{key}-tooltip"), &[])));
     }
 
     fn spacer(ui: &mut Ui, col: NodeId) {
@@ -881,6 +925,7 @@ impl SettingsMenu {
             Some(texts.game("EnableTextureCompressionTooltip")),
             Field::CompressTextures,
         );
+        self.image_quality(ui, left, texts);
 
         Self::spacer(ui, right);
         Self::label(ui, right, texts, "LOSEffect", None);
@@ -932,6 +977,26 @@ impl SettingsMenu {
             None,
         );
         Self::spacer(ui, right);
+    }
+
+    /// Abyssal's own image quality settings, off by default (ADR 0026).
+    fn image_quality(&mut self, ui: &mut Ui, col: NodeId, texts: &dyn MenuTexts) {
+        let g = self.pending.graphics.clone();
+        let own = |key: &str| texts.own(key, &[]);
+        Self::spacer(ui, col);
+        Self::own_label(ui, col, texts, "gfx-anti-aliasing");
+        let kinds = AntiAliasing::ALL.map(|k| own(k.text()));
+        let selected = AntiAliasing::ALL.iter().position(|k| *k == g.anti_aliasing);
+        self.choice(ui, col, &kinds, selected, Field::AntiAliasing);
+        Self::spacer(ui, col);
+        Self::own_label(ui, col, texts, "gfx-world-resolution");
+        let window = own("gfx-world-resolution-window");
+        let sizes = WorldResolution::ALL.map(|r| r.label(&window));
+        let of = |r: &WorldResolution| *r == g.world_resolution;
+        let selected = WorldResolution::ALL.iter().position(of);
+        self.choice(ui, col, &sizes, selected, Field::WorldResolution);
+        let tip = own("gfx-mipmaps-tooltip");
+        self.tick(ui, col, &own("gfx-mipmaps"), Some(tip), Field::Mipmaps);
     }
 
     /// Audio and voice chat tab (`settings-menu.md` §5). Device lists come
@@ -1572,6 +1637,16 @@ impl SettingsMenu {
             Field::Los => {
                 if let Some(m) = LosMode::ALL.get(index) {
                     s.graphics.los_mode = *m;
+                }
+            }
+            Field::AntiAliasing => {
+                if let Some(k) = AntiAliasing::ALL.get(index) {
+                    s.graphics.anti_aliasing = *k;
+                }
+            }
+            Field::WorldResolution => {
+                if let Some(r) = WorldResolution::ALL.get(index) {
+                    s.graphics.world_resolution = *r;
                 }
             }
             Field::Output => {

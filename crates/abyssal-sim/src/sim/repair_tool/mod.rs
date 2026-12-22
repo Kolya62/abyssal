@@ -25,8 +25,7 @@
 //! from the `Used` interaction event like every component `OnUse` sound.
 //!
 //! Hooks (systems that do not exist yet): level walls and level objects
-//! (§7.2), level resources (§7.4 step 3), ballast flora (§7.5), planters
-//! (§6.6), turret-mounted barrels and ammo multipliers (§4.7), engine
+//! (§7.2), turret-mounted barrels and ammo multipliers (§4.7), engine
 //! parents (§4.6), AI use (§4.1), talents and stats (every stat reads 0),
 //! item quality (level 0), karma.
 
@@ -147,6 +146,25 @@ pub enum HitTarget {
 /// Client presentation and hooks of systems that do not exist yet.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RepairToolEvent {
+    /// A sprayer was used (`decals.md` §8.3).
+    Spray {
+        /// The sprayer.
+        item: EntityId,
+        /// Its prefab.
+        prefab: usize,
+        /// Component index.
+        component: usize,
+        /// The barrel (world px).
+        position: [f32; 2],
+        /// Direction of the barrel (rad).
+        angle: f32,
+        /// How far the spray flies (px).
+        distance: f32,
+        /// Where it meets a wall (world px).
+        hit: Option<[f32; 2]>,
+        /// Colour of the liquid.
+        color: [u8; 3],
+    },
     /// Barrel emitters after a successful use (§10.1).
     Barrel {
         /// The tool item.
@@ -395,7 +413,6 @@ pub(crate) fn use_tool(
         prefab,
         k,
         def,
-        defs: &defs,
         user,
         dos,
         dt,

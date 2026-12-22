@@ -1995,10 +1995,12 @@ Assumptions and deviations:
    growth are not done; overlap prevention handles the single window only (clamped into
    the item HUD area).
 5. Item names in the tooltip, drag label and sorting use the active language; interacting
-   access rules (INV §6.13), stolen items, orders, quality, healing cooldown, recipe and
-   skill hints, mod package lines and the DLC plugin hooks (§13.3) are hooks (no data yet).
+   access rules (INV §6.13), healing cooldown, mod package lines and the DLC plugin hooks (§13.3) are hooks (no data yet).
 6. Drag-and-drop give: allowed to any other character with an inventory (single player),
    never for `handlocker` items (no bots or pets exist).
+   Done 2026-12-22: stolen items, quality, recipe lines, skill hints (§9.3 step 9, also in the
+   store's tooltips) and the icons of items to be ignored or deconstructed with their undo click
+   (§5.6 steps 1–2, `HudOutput::order`).
 7. The cursor kinds of §8.10 and the camera freeze are not done (the view keeps the system
    cursor and its own camera).
 
@@ -2029,12 +2031,13 @@ minimum, rounding, signs, entry order and labels, sums, first-`Wearable` rule), 
 `tooltip_equipment_lines` (joining, blank description, order before the contents, colour
 range), install test `abyssal-ui/tests/equipment_lines_install.rs` (the §9.4.8 examples
 as (number, text key) pairs; passes on 1.15.40.0). Not yet: the `Quality` stat lines (no
-quality data, so the hook adds nothing) and the other component hooks (`GeneticMaterial`,
-hotkey lines), the prefab tooltip of §9.4.7 (no store yet).
+quality data, so the hook adds nothing), the hotkey lines, the prefab tooltip of §9.4.7 (no store yet).
+`GeneticMaterial` (2026-12-22): names and descriptions of genes, of the gene inside and of tainted
+ones (`view/inventory.rs` `gene_texts`, `genetics.md` §6).
 Settled 2026-12-21: the examples of §9.4.2 step 4 and §15.1 now follow step 3 (value from
 min(d, p)): d = 1.5 alone gives no line, d = p = 1.5 gives `+50%`; code and tests agree.
-Not yet: the health window boundary (§12: Right layout trigger, treatment drops,
-health-interface slots — the layout code supports Right/Left, the grabbed character's
-inventory is shown in the Left layout when the simulation reports a selected character),
-planters, the equip confirmation dialog, the container tag edit button,
+The health-interface slots (2026-12-22): shown in the health window's panel under their limbs, dimmed
+over an intact limb, with hover, dragging and tooltips (`prosthetics.md`, status).
+Not yet: column widths for very large slot scales,
+the equip confirmation dialog, the container tag edit button,
 the `<AlternativeLayout>`/linked frames, saving frame offsets, the Center layout (dead).

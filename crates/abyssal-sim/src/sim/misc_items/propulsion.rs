@@ -259,5 +259,8 @@ pub(crate) fn update(world: &mut World, item: Entity, index: usize) {
     });
     if off {
         super::set_active(world, item, k, false);
+    } else {
+        // Its noise draws monsters.
+        crate::sim::ai::targets::full_noise(world, item);
     }
 }

@@ -589,6 +589,31 @@ fn nav_terminal_rectangles_at_1080p() {
     );
 }
 
+/// SN6: with `RightLayout` the view stands left as on a nav terminal, the
+/// control box (its own size) top right.
+#[test]
+fn a_sonar_monitor_can_have_the_terminal_layout() {
+    let mut h = hud();
+    let m = model(
+        PanelKind::Sonar(Box::new(SonarModel {
+            zoom: 1.0,
+            range: 10_000.0,
+            signal: 1.0,
+            right_layout: true,
+            ..SonarModel::default()
+        })),
+        r#"<GuiFrame relativesize="0.6,0.60" anchor="Center" relativeoffset="0.12,-0.05" style="OuterGlow" color="0,0,0,0.8"/>"#,
+        HudProps::default(),
+    );
+    h.update(&MachineInput::default(), Some(&m), &NoTexts);
+    let r = rects(&h);
+    // 1.09 × the smaller side of 1152 × 648.
+    let view = r["sonar_view"];
+    assert!(near(view, Rect::new(614, 133, 706, 706)), "{view:?}");
+    let control = r["sonar_box"];
+    assert!(near(control, Rect::new(1357, 162, 380, 259)), "{control:?}");
+}
+
 #[test]
 fn sonar_monitor_rectangles_at_1080p() {
     // §8.3.
@@ -972,4 +997,544 @@ fn repair_fill_colours() {
     m.max_condition = 120.0;
     assert_eq!(repair_overlay_text(&m).as_deref(), Some("110%"));
     assert_eq!(repair_overlay_text(&repair_model(100.0)), None);
+}
+
+/// The nav terminal with the autopilot on and location names.
+fn autopilot_terminal(selected: usize, docking: bool) -> MachineModel {
+    let mut m = nav_terminal();
+    m.panels[0].kind = PanelKind::Steering(Box::new(SteeringModel {
+        powered: true,
+        autopilot: true,
+        maintain_pos: selected == 0,
+        level_selected: [selected == 1, selected == 2],
+        level_names: [Some("Start".into()), Some("End".into())],
+        docking_mode: docking,
+        zoom: 2.0,
+        ..SteeringModel::default()
+    }));
+    if let PanelKind::Sonar(s) = &mut m.panels[1].kind {
+        s.steering = Some(SteeringView {
+            powered: true,
+            autopilot: true,
+            destination: match selected {
+                0 => None,
+                1 => Some((LevelEnd::Start, None)),
+                _ => Some((LevelEnd::End, None)),
+            },
+            component: 1,
+            ..SteeringView::default()
+        });
+    }
+    m
+}
+
+/// Presses and releases the left button on element `name`; the steering
+/// actions and sounds of these frames.
+fn press(h: &mut MachineHud, m: &MachineModel, name: &str) -> (Vec<SteeringAction>, Vec<UiSound>) {
+    let r = rects(h)[name];
+    // Inside the tick box itself, left of the label.
+    let at = if name.ends_with("radio") {
+        [(r.x + r.h / 2) as f32, (r.y + r.h / 2) as f32]
+    } else {
+        [(r.x + r.w / 2) as f32, (r.y + r.h / 2) as f32]
+    };
+    let (mut actions, mut sounds) = (Vec::new(), Vec::new());
+    for (pressed, held) in [(None, false), (Some(true), true), (Some(false), false)] {
+        h.event(&match pressed {
+            None => InputEvent::PointerMoved(at),
+            Some(pressed) => InputEvent::Button {
+                button: crate::input::MouseButton::Left,
+                pressed,
+            },
+        });
+        let input = MachineInput {
+            mouse: at,
+            primary_held: held,
+            primary_down: held,
+            ..MachineInput::default()
+        };
+        let out = h.update(&input, Some(m), &NoTexts);
+        sounds.extend(out.sounds);
+        for a in out.actions {
+            if let MachineAction::Steering(_, _, s) = a {
+                actions.push(s);
+            }
+        }
+    }
+    (actions, sounds)
+}
+
+/// `engine-steering.md` §7.4, `machine-interfaces.md` §6.3, §16: a click on
+/// another destination selects it, one on the selected box only makes the
+/// tick sound; the mode switch has its own sound.
+#[test]
+fn destination_boxes_and_sounds() {
+    use SteeringDestination::{Level, Maintain};
+    let mut h = hud();
+    let m = autopilot_terminal(0, false);
+    h.update(&MachineInput::default(), Some(&m), &NoTexts);
+    for (name, d) in [
+        ("start_radio", Level(LevelEnd::Start)),
+        ("end_radio", Level(LevelEnd::End)),
+    ] {
+        let (actions, sounds) = press(&mut h, &m, name);
+        assert_eq!(actions, [SteeringAction::Destination(d)], "{name}");
+        assert_eq!(sounds, [UiSound::TickBox], "{name}");
+    }
+    let (actions, sounds) = press(&mut h, &m, "maintain_radio");
+    assert_eq!(actions, []);
+    assert_eq!(sounds, [UiSound::TickBox]);
+    let m = autopilot_terminal(2, false);
+    let (actions, _) = press(&mut h, &m, "maintain_radio");
+    assert_eq!(actions, [SteeringAction::Destination(Maintain)]);
+    let (actions, sounds) = press(&mut h, &m, "steering_switch");
+    assert_eq!(actions, [SteeringAction::Autopilot(false)]);
+    assert_eq!(sounds, [UiSound::UiSwitch]);
+}
+
+/// §6.5: a nudge button moves the position by 500 px ÷ zoom.
+#[test]
+fn nudge_buttons_move_the_position() {
+    let mut h = hud();
+    let m = autopilot_terminal(0, true);
+    h.update(&MachineInput::default(), Some(&m), &NoTexts);
+    let (actions, _) = press(&mut h, &m, "nudge_up");
+    assert_eq!(actions, [SteeringAction::Nudge([0.0, 250.0])]);
+}
+
+/// §6.6: a click in the view moves the position to maintain; with a level
+/// destination it only changes the (unused) steering input.
+#[test]
+fn view_clicks_keep_the_level_destination() {
+    let mut h = hud();
+    let m = autopilot_terminal(0, false);
+    h.update(&MachineInput::default(), Some(&m), &NoTexts);
+    let (actions, _) = press(&mut h, &m, "sonar_view");
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, SteeringAction::Position(_))),
+        "{actions:?}"
+    );
+    let m = autopilot_terminal(2, false);
+    let (actions, _) = press(&mut h, &m, "sonar_view");
+    assert!(!actions.is_empty());
+    assert!(
+        actions
+            .iter()
+            .all(|a| matches!(a, SteeringAction::Input(_))),
+        "{actions:?}"
+    );
+}
+
+/// The nav terminal's texts stay in their elements with the install's
+/// fonts and texts and a very long location name.
+#[test]
+#[ignore = "needs ABYSSAL_GAME_DIR"]
+fn autopilot_texts_fit_in_every_language() {
+    use std::path::PathBuf;
+    struct Texts(HashMap<String, String>);
+    impl HudTexts for Texts {
+        fn text(&self, tag: &str) -> Option<String> {
+            self.0.get(&tag.to_lowercase()).cloned()
+        }
+    }
+    let root = PathBuf::from(std::env::var_os("ABYSSAL_GAME_DIR").expect("ABYSSAL_GAME_DIR"));
+    let bytes = std::fs::read(root.join("Content/UI/style.xml")).expect("style.xml");
+    let doc = abyssal_xml::Document::parse_bytes(&bytes).expect("style.xml");
+    let base = root.clone();
+    let resolve = move |p: &str| Some(base.join(p)).filter(|p| p.exists());
+    let styles = Arc::new(StyleRegistry::build(&[crate::StyleSource {
+        root: &doc.root,
+        priority: 0,
+        resolve: &resolve,
+    }]));
+    let fonts: HashMap<_, _> = abyssal_font::collect_fonts(&[abyssal_font::StyleFile {
+        root: &doc.root,
+        priority: 0,
+        resolve: &resolve,
+    }]);
+    let fonts = Arc::new(fonts);
+    let mut problems = Vec::new();
+    for language in ["English", "Russian", "German"] {
+        let mut map = HashMap::new();
+        let dir = root.join("Content/Texts").join(language);
+        for f in std::fs::read_dir(&dir).expect("texts").flatten() {
+            let Ok(d) = abyssal_xml::Document::parse_bytes(&std::fs::read(f.path()).expect("file"))
+            else {
+                continue;
+            };
+            for c in &d.root.children {
+                map.entry(c.name.to_lowercase())
+                    .or_insert_with(|| c.text.clone().unwrap_or_default().replace("\\n", "\n"));
+            }
+        }
+        let texts = Texts(map);
+        assert!(texts.text("SteeringMaintainPos").is_some(), "{language}");
+        for size in [(1920, 1080), (1280, 720)] {
+            let res = UiResources {
+                styles: Arc::clone(&styles),
+                fonts: Arc::clone(&fonts),
+                install_root: Arc::from(root.as_path()),
+                language: language.into(),
+                hud_scale: 1.0,
+                inventory_scale: 1.0,
+                text_scale: 1.0,
+            };
+            let mut h = MachineHud::new(res, size).expect("hud");
+            for (selected, docking) in [(0, false), (1, false), (2, true)] {
+                let mut m = autopilot_terminal(selected, docking);
+                m.hud_area = Rect::new(0, 61, size.0 as i32, size.1 as i32 - 172);
+                m.language = language.into();
+                let long = "Nordwestliche Forschungsstation Überraschungsschlucht".to_owned();
+                if let PanelKind::Steering(s) = &mut m.panels[0].kind {
+                    s.level_names = [Some(long.clone()), Some(long.clone())];
+                }
+                if let PanelKind::Sonar(s) = &mut m.panels[1].kind
+                    && let Some(v) = &mut s.steering
+                {
+                    v.ice_spire = true;
+                    if let Some(d) = &mut v.destination {
+                        d.1 = Some(long.clone());
+                    }
+                }
+                for _ in 0..2 {
+                    h.update(&MachineInput::default(), Some(&m), &texts);
+                }
+                for (name, r, t) in h.debug_texts() {
+                    // A line is up to 3 px higher than its glyphs, so a
+                    // 16 px light label (1280 × 720) still shows whole.
+                    if t[0] > r.w as f32 + 1.0 || t[1] > r.h as f32 + 3.0 {
+                        problems.push(format!(
+                            "{language} {size:?} {selected} {name}: {t:?} in {r:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+const PLANTER_FRAME: &str = r#"<GuiFrame relativesize="0.2,0.455" minsize="450,341" anchor="CenterLeft" relativeoffset="0.05,-0.05" style="ItemUI"/>"#;
+
+fn growing() -> PlanterModel {
+    PlanterModel {
+        levels: [0.5, 0.25, 0.1],
+        target: Some(80.0),
+        powered: true,
+        can_empty: true,
+        plant: Some(PlanterPlant {
+            name: "bean".into(),
+            vines: 5,
+            vine_fraction: 0.2,
+            health: 0.9,
+            optimal: true,
+            ..PlanterPlant::default()
+        }),
+        ..PlanterModel::default()
+    }
+}
+
+fn click(h: &mut MachineHud, m: &MachineModel, at: Rect) -> Vec<MachineAction> {
+    let p = [(at.x + at.w / 2) as f32, (at.y + at.h / 2) as f32];
+    let button = |pressed| InputEvent::Button {
+        button: crate::input::MouseButton::Left,
+        pressed,
+    };
+    let mut out = Vec::new();
+    for (e, held) in [
+        (InputEvent::PointerMoved(p), false),
+        (button(true), true),
+        (button(false), false),
+    ] {
+        h.event(&e);
+        let input = MachineInput {
+            mouse: p,
+            primary_held: held,
+            ..MachineInput::default()
+        };
+        out.extend(h.update(&input, Some(m), &NoTexts).actions);
+    }
+    out
+}
+
+#[test]
+fn planter_panel_works() {
+    let mut h = hud();
+    let show = |p: PlanterModel| {
+        let kind = PanelKind::Planter(Box::new(p));
+        model(kind, PLANTER_FRAME, HudProps::default())
+    };
+    let m = show(growing());
+    h.update(&MachineInput::default(), Some(&m), &NoTexts);
+    let r = rects(&h);
+    let inside = |r: Rect, f: Rect| {
+        r.x >= f.x && r.y >= f.y && r.right() <= f.right() && r.bottom() <= f.bottom()
+    };
+    for n in ["slot", "water", "salt", "target", "uproot", "empty"] {
+        assert!(r[n].w > 0 && inside(r[n], r["frame"]), "{n}: {:?}", r[n]);
+    }
+    let (item, slot) = h.seed_slot().expect("slot");
+    assert!(item == 7 && slot.w == slot.h && inside(slot, r["slot"]));
+    assert_eq!(slot.right(), r["slot"].right());
+    // The buttons.
+    assert_eq!(click(&mut h, &m, r["uproot"]), [MachineAction::Uproot(7)]);
+    assert_eq!(
+        click(&mut h, &m, r["empty"]),
+        [MachineAction::EmptyPlanter(7)]
+    );
+    // Not while somebody works on it.
+    let busy = show(PlanterModel {
+        busy: true,
+        ..growing()
+    });
+    h.update(&MachineInput::default(), Some(&busy), &NoTexts);
+    assert_eq!(click(&mut h, &busy, r["uproot"]), []);
+    // A click beside the bar moves it one step.
+    let actions = click(&mut h, &m, r["target"]);
+    assert!(
+        matches!(actions[..], [MachineAction::PlanterTarget(7, v)] if (v - 70.0).abs() < 0.1),
+        "{actions:?}"
+    );
+}
+
+#[test]
+fn a_planters_health_takes_a_while_to_judge() {
+    let mut h = hud();
+    let kind = PanelKind::Planter(Box::new(growing()));
+    let m = model(kind, PLANTER_FRAME, HudProps::default());
+    let mut told = |seconds: f32| {
+        let input = MachineInput {
+            dt: seconds,
+            ..MachineInput::default()
+        };
+        h.update(&input, Some(&m), &NoTexts);
+        h.debug_words("health").expect("a text")
+    };
+    assert_eq!(told(0.1), "planter.plant.evaluating");
+    assert_eq!(told(4.0), "planter.plant.evaluating");
+    assert_eq!(told(2.0), "planter.plant.health.excellent.improving");
+}
+
+/// Texts, styles and fonts of the install.
+struct Install {
+    root: std::path::PathBuf,
+    styles: Arc<StyleRegistry>,
+    fonts: Arc<HashMap<&'static str, abyssal_font::FontDef>>,
+}
+
+struct InstallTexts(HashMap<String, String>);
+
+impl HudTexts for InstallTexts {
+    fn text(&self, tag: &str) -> Option<String> {
+        self.0.get(&tag.to_lowercase()).cloned()
+    }
+}
+
+impl Install {
+    fn load() -> Self {
+        let root = std::env::var_os("ABYSSAL_GAME_DIR").expect("ABYSSAL_GAME_DIR");
+        let root = std::path::PathBuf::from(root);
+        let bytes = std::fs::read(root.join("Content/UI/style.xml")).expect("style.xml");
+        let doc = abyssal_xml::Document::parse_bytes(&bytes).expect("style.xml");
+        let base = root.clone();
+        let resolve = move |p: &str| Some(base.join(p)).filter(|p| p.exists());
+        let styles = StyleRegistry::build(&[crate::StyleSource {
+            root: &doc.root,
+            priority: 0,
+            resolve: &resolve,
+        }]);
+        let fonts = abyssal_font::collect_fonts(&[abyssal_font::StyleFile {
+            root: &doc.root,
+            priority: 0,
+            resolve: &resolve,
+        }]);
+        Self {
+            root,
+            styles: Arc::new(styles),
+            fonts: Arc::new(fonts),
+        }
+    }
+
+    fn texts(&self, language: &str) -> InstallTexts {
+        let mut map = HashMap::new();
+        let dir = self.root.join("Content/Texts").join(language);
+        for f in std::fs::read_dir(&dir).expect("texts").flatten() {
+            let bytes = std::fs::read(f.path()).expect("file");
+            let Ok(d) = abyssal_xml::Document::parse_bytes(&bytes) else {
+                continue;
+            };
+            for c in &d.root.children {
+                map.entry(c.name.to_lowercase())
+                    .or_insert_with(|| c.text.clone().unwrap_or_default().replace("\\n", "\n"));
+            }
+        }
+        InstallTexts(map)
+    }
+
+    fn resources(&self, language: &str) -> UiResources {
+        UiResources {
+            styles: Arc::clone(&self.styles),
+            fonts: Arc::clone(&self.fonts),
+            install_root: Arc::from(self.root.as_path()),
+            language: language.into(),
+            hud_scale: 1.0,
+            inventory_scale: 1.0,
+            text_scale: 1.0,
+        }
+    }
+}
+
+const LONG_NAME: &str = "Überraschungsbohnenranke";
+
+/// The planter's and the research station's texts stay in their elements
+/// with the install's fonts and texts.
+#[test]
+#[ignore = "needs ABYSSAL_GAME_DIR"]
+fn planter_and_station_texts_fit_in_every_language() {
+    let install = Install::load();
+    let mut problems = Vec::new();
+    for language in ["English", "Russian", "German"] {
+        let texts = install.texts(language);
+        let mut shown = Vec::new();
+        for (vines, fraction, health) in [(1, 0.0, 0.9), (4, 0.2, 0.7), (20, 0.9, 0.1)] {
+            for (optimal, powered, decayed) in [
+                (true, true, false),
+                (false, false, false),
+                (false, true, true),
+            ] {
+                let mut p = growing();
+                p.powered = powered;
+                p.forbidden = true;
+                let plant = p.plant.as_mut().expect("plant");
+                plant.name = LONG_NAME.into();
+                (plant.vines, plant.vine_fraction) = (vines, fraction);
+                (plant.health, plant.optimal, plant.decayed) = (health, optimal, decayed);
+                plant.light = PlanterSupply::Low;
+                shown.push((PanelKind::Planter(Box::new(p)), PLANTER_FRAME));
+            }
+        }
+        let empty = PlanterModel {
+            plant: None,
+            powered: false,
+            ..growing()
+        };
+        shown.push((PanelKind::Planter(Box::new(empty)), PLANTER_FRAME));
+        for (button, info) in [
+            ("research", "research.infotext"),
+            ("refine", "refine.infotext"),
+            ("refine", "refine.missingitem"),
+            ("combine", "combine.missingitem"),
+            ("invalidinput", "novalidcombination"),
+        ] {
+            let t = |k: &str| texts.text(&format!("researchstation.{k}")).expect("text");
+            let kind = PanelKind::Deconstructor(Box::new(DeconstructorModel {
+                button_text: t(button),
+                info_text: t(info)
+                    .replace("[taintedprobability]", "100")
+                    .replace("[itemname]", LONG_NAME),
+                info_area_width: 0.5,
+                simultaneous: true,
+                active: false,
+                progress: 0.0,
+                powered: true,
+                input: None,
+                output: None,
+                input_empty: false,
+                non_deconstructable_slot: None,
+                occupied: Vec::new(),
+                button_enabled: true,
+                show_output: false,
+                preview: Vec::new(),
+            }));
+            shown.push((
+                kind,
+                r#"<GuiFrame relativesize="0.3,0.3" style="ItemUI" anchor="Center"/>"#,
+            ));
+        }
+        for size in [(1920, 1080), (1280, 720)] {
+            for (kind, frame) in &shown {
+                let mut h = MachineHud::new(install.resources(language), size).expect("hud");
+                let mut m = model(kind.clone(), frame, HudProps::default());
+                m.hud_area = Rect::new(0, 61, size.0 as i32, size.1 as i32 - 172);
+                m.language = language.into();
+                // Long enough to judge the plant's health.
+                for dt in [0.0, 0.1, 6.0, 0.1, 0.1] {
+                    let input = MachineInput {
+                        dt,
+                        ..MachineInput::default()
+                    };
+                    h.update(&input, Some(&m), &texts);
+                }
+                for (name, r, t) in h.debug_texts() {
+                    if t[0] > r.w as f32 + 1.0 || t[1] > r.h as f32 + 3.0 {
+                        let words = h.debug_words(&name);
+                        problems.push(format!(
+                            "{language} {size:?} {name}: {t:?} in {r:?} {words:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    problems.sort();
+    problems.dedup();
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// So do those of the plant information of the goggles, and the panel
+/// stays on the screen.
+#[test]
+#[ignore = "needs ABYSSAL_GAME_DIR"]
+fn plant_information_fits_in_every_language() {
+    use crate::hud::character::plant_info::{Level, PlantFacts, PlantInfo, frame, text_rects};
+    let install = Install::load();
+    let level = Level {
+        value: 0.123,
+        range: Some([0.2, 0.8]),
+    };
+    let effects = [
+        "salinitydamage",
+        "overfertilized",
+        "toodry",
+        "notenoughlight",
+        "underfertilized",
+        "optimal",
+    ];
+    let info = PlantInfo {
+        water: level,
+        fertilizer: level,
+        salinity: [3.5, 1.0],
+        light: Some(level),
+        plant: Some(PlantFacts {
+            name: LONG_NAME.into(),
+            health: [1234.5, 12345.6],
+            effects: effects.map(|k| (k, -12.34)).to_vec(),
+            oxygen: 1234.56,
+            products: vec![LONG_NAME.into(); 4],
+            rate: 1234.56,
+            ..PlantFacts::default()
+        }),
+    };
+    for language in ["English", "Russian", "German"] {
+        let texts = install.texts(language);
+        for size in [(1920, 1080), (1280, 720)] {
+            let mut ui = Ui::new(install.resources(language), size).expect("ui");
+            let panel = frame(&mut ui, &info, &texts);
+            assert!(panel.x >= 0 && panel.y >= 0 && panel.right() <= size.0 as i32);
+            assert!(
+                panel.bottom() <= size.1 as i32,
+                "{language} {size:?} {panel:?}"
+            );
+            for (cell, t) in text_rects(&mut ui, &info, &texts) {
+                let c = cell.to_f32();
+                assert!(cell.x >= panel.x && cell.right() <= panel.right());
+                assert!(
+                    t[0] >= c[0] - 0.5 && t[0] + t[2] <= c[0] + c[2] + 0.5 && t[3] <= c[3] + 6.0,
+                    "{language} {size:?}: {t:?} in {c:?}"
+                );
+            }
+        }
+    }
 }

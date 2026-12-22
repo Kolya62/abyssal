@@ -14,6 +14,11 @@ use crate::{EntityId, PhysicsScene, Rect};
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GameId(pub EntityId);
 
+/// The submarine index of an entity outside every submarine where a plain
+/// index is stored; such an entity has no [`SubIndex`] and its rectangle is
+/// in world coordinates.
+pub const NO_SUB: usize = usize::MAX;
+
 /// Index of the submarine the entity belongs to (load order).
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubIndex(pub usize);

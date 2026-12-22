@@ -201,6 +201,16 @@ pub struct LevelGenerationParams {
     pub wreck_flooding_hull_min_water_percentage: f32,
     pub wreck_flooding_hull_max_water_percentage: f32,
     pub force_beacon_station: String,
+    /// `ItemCount`: cap of the resources at path points
+    /// (`level-resources.md` §1.1; so are the next seven).
+    pub item_count: i32,
+    pub resource_interval_range: IPoint,
+    pub cave_resource_interval_range: IPoint,
+    pub resource_cluster_size_range: IPoint,
+    pub resource_spawn_chance: f32,
+    pub cave_resource_spawn_chance: f32,
+    pub abyss_resource_clusters_min: i32,
+    pub abyss_resource_clusters_max: i32,
     pub wall_texture_size: f32,
     pub wall_edge_texture_width: f32,
     pub wall_edge_expand_outwards_amount: f32,
@@ -278,6 +288,14 @@ impl Default for LevelGenerationParams {
             wreck_flooding_hull_min_water_percentage: 0.1,
             wreck_flooding_hull_max_water_percentage: 1.0,
             force_beacon_station: String::new(),
+            item_count: 100,
+            resource_interval_range: IPoint::new(19_200, 38_400),
+            cave_resource_interval_range: IPoint::new(9_600, 19_200),
+            resource_cluster_size_range: IPoint::new(3, 6),
+            resource_spawn_chance: 0.3,
+            cave_resource_spawn_chance: 1.0,
+            abyss_resource_clusters_min: 10,
+            abyss_resource_clusters_max: 40,
             wall_texture_size: 2048.0,
             wall_edge_texture_width: 2048.0,
             wall_edge_expand_outwards_amount: 120.0,
@@ -471,6 +489,18 @@ impl LevelGenerationParams {
                 float!(wreck_flooding_hull_max_water_percentage)
             }
             "forcebeaconstation" => self.force_beacon_station = v.to_owned(),
+            "itemcount" => int!(item_count),
+            "resourceintervalrange" => self.resource_interval_range = ser_point(v, errors),
+            "caveresourceintervalrange" => {
+                self.cave_resource_interval_range = ser_point(v, errors);
+            }
+            "resourceclustersizerange" => {
+                self.resource_cluster_size_range = ser_point(v, errors);
+            }
+            "resourcespawnchance" => float!(resource_spawn_chance),
+            "caveresourcespawnchance" => float!(cave_resource_spawn_chance),
+            "abyssresourceclustersmin" => int!(abyss_resource_clusters_min),
+            "abyssresourceclustersmax" => int!(abyss_resource_clusters_max),
             "walltexturesize" => float!(wall_texture_size),
             "walledgetexturewidth" => float!(wall_edge_texture_width),
             "walledgeexpandoutwardsamount" => float!(wall_edge_expand_outwards_amount),
@@ -514,6 +544,9 @@ pub struct Biome {
     pub min_difficulty: f32,
     /// `MaxDifficulty`.
     pub max_difficulty: f32,
+    /// `ExperienceFromMissionRewards`: experience per mark of a mission's
+    /// reward (`missions.md` §2.8, §6.6).
+    pub mission_experience: f32,
 }
 
 impl Biome {
@@ -539,6 +572,12 @@ impl Biome {
         };
         let min_difficulty = f("mindifficulty", 0.0);
         let max_difficulty = f("maxdifficulty", 100.0);
+        // Matches original behaviour: the default grows with the biome's
+        // minimum difficulty (`missions.md` §2.8).
+        let mission_experience = f(
+            "experiencefrommissionrewards",
+            0.09 + min_difficulty * 0.25 / 100.0,
+        );
         let end_biome_location_count = match el.attr("endbiomelocationcount") {
             None => 1,
             Some(v) => values::parse_i32(v).unwrap_or_else(|e| {
@@ -570,6 +609,7 @@ impl Biome {
             allowed_zones,
             min_difficulty,
             max_difficulty,
+            mission_experience,
         }
     }
 

@@ -11,19 +11,26 @@
 
 use std::collections::HashMap;
 
+use abyssal_content::talents::program::Trigger;
 use abyssal_sim::EntityId;
+use abyssal_sim::sim::characters::health::CauseOfDeathType;
 
 use super::capture::{self, ItemIndex};
+use super::path_notice;
 use super::reputation;
 use super::round_state::RoundNotice;
 use super::summary::{self, CrewRow, CrewStatus, Header, ReputationRow, RoundSummary};
+use super::talents::Been;
 use super::transition::{self, TransitionKind};
 use super::world_step::{self, WorldStepInput};
 use crate::flow::SaveRequest;
 use crate::map::model::TakenItem;
 use crate::map::{LevelData, StoreTexts};
-use crate::round::{BuiltRound, RoundContent};
+use crate::round::{BuiltRound, RoundContent, RoundView};
+use crate::services::refit::{document, swaps};
+use crate::services::shipyard;
 use crate::session::{GameSession, NextRound, unix_now};
+use crate::store::CrewStats;
 
 /// What ending a round produced.
 #[derive(Debug)]
@@ -34,6 +41,9 @@ pub struct RoundEnd {
     pub save: Option<SaveRequest>,
     /// The next round can start (a next level exists, not game over).
     pub next: bool,
+    /// The campaign ended: the ending is shown before the next round, no
+    /// summary.
+    pub ending: bool,
 }
 
 /// Prefab tags by identifier.
@@ -73,15 +83,39 @@ pub(crate) fn min_price(content: &RoundContent, identifier: &str) -> Option<i32>
     }
 }
 
+/// The status of a dead crew member: what it died of (§12).
+fn death(content: &RoundContent, round: &RoundView<'_>, id: EntityId) -> CrewStatus {
+    let health = round.sim.character_health(id);
+    let Some(cause) = health.and_then(|h| h.cause_of_death.as_ref()) else {
+        return CrewStatus::Unknown;
+    };
+    let kind = match cause.kind {
+        CauseOfDeathType::Affliction => {
+            let registry = &content.characters.afflictions;
+            let text = cause
+                .affliction
+                .and_then(|a| registry.prefabs.get(a))
+                .and_then(|p| p.cause_of_death_text(&|k| content.texts.lookup(k)));
+            return text.map_or(CrewStatus::Unknown, CrewStatus::Dead);
+        }
+        CauseOfDeathType::Unknown => return CrewStatus::Unknown,
+        CauseOfDeathType::Pressure => "Pressure",
+        CauseOfDeathType::Suffocation => "Suffocation",
+        CauseOfDeathType::Drowning => "Drowning",
+        CauseOfDeathType::Disconnected => "Disconnected",
+    };
+    CrewStatus::Dead(format!("CauseOfDeathDescription.{kind}"))
+}
+
 /// Builds the summary (round-flow §12) before dead crew leave.
 fn build_summary(
     content: &RoundContent,
-    round: &BuiltRound,
+    round: &RoundView<'_>,
     kind: TransitionKind,
     game_over: bool,
     world_steps: i32,
 ) -> RoundSummary {
-    let session = round.session.as_ref();
+    let session = round.session.as_deref();
     let controlled = round.sim.controlled();
     let mut crew: Vec<(i32, CrewRow)> = Vec::new();
     if let Some(c) = session.and_then(GameSession::campaign) {
@@ -99,7 +133,7 @@ fn build_summary(
                 Some(b) if b.alive && !b.removed => {
                     summary::alive_status(b.unconscious, b.vitality_ratio)
                 }
-                Some(_) => CrewStatus::Unknown,
+                Some(_) => live.map_or(CrewStatus::Unknown, |id| death(content, round, id)),
                 None if live.is_none() => CrewStatus::NewHire,
                 None => CrewStatus::Unknown,
             };
@@ -115,6 +149,7 @@ fn build_summary(
         }
     }
     crew.sort_by_key(|(i, _)| *i);
+    let mut notices = session.map_or_else(Vec::new, |s| path_notice::notices(content, &s.map));
     let mut reputation: Vec<ReputationRow> = content
         .map
         .factions
@@ -127,6 +162,10 @@ fn build_summary(
                 .map_or(f.initial_reputation, |c| reputation::value(c, f)),
             range: (f.min_reputation, f.max_reputation),
             menu_order: f.menu_order,
+            notice: notices
+                .iter()
+                .rposition(|n| n.faction.eq_ignore_ascii_case(&f.identifier))
+                .map(|i| notices.swap_remove(i)),
         })
         .collect();
     reputation.sort_by(|a, b| {
@@ -136,7 +175,10 @@ fn build_summary(
     });
     let main_at_end = round.campaign.available.at_end;
     let key = summary::header_key(kind, game_over, main_at_end);
-    let location = if summary::header_uses_end(kind, main_at_end) {
+    let location = if kind == TransitionKind::Teleport {
+        let here = session.and_then(|s| s.map.current_location);
+        round.campaign.teleport_to.or(here)
+    } else if summary::header_uses_end(kind, main_at_end) {
         round.campaign.level.end
     } else {
         round.campaign.level.start
@@ -155,22 +197,36 @@ fn build_summary(
         crew: crew.into_iter().map(|(_, r)| r).collect(),
         reputation,
         world_steps,
-        missions: Vec::new(),
+        missions: crate::missions::result::summary(content, round),
     }
+}
+
+/// The store content with what the crew's talents add to the specials.
+pub(super) fn stores_for(content: &RoundContent, crew: &CrewStats) -> crate::store::StoreContent {
+    let mut out = crate::store::campaign::content_of(content);
+    out.extra_specials = crew.extra_special_sales();
+    out
 }
 
 /// Round-flow §9.1 steps 1–4 and §10.5 (the parts Abyssal models): taken
 /// items with the stealing loss, the store stock, the crates, killed NPCs
 /// and pending store rebuilds.
-fn campaign_end_of_round(content: &RoundContent, round: &mut BuiltRound, transition: bool) {
+fn campaign_end_of_round(content: &RoundContent, round: &mut RoundView<'_>, transition: bool) {
     let outpost_level = round
         .campaign
         .level
         .data
         .as_ref()
         .is_some_and(|d| d.level_type == crate::map::LevelType::Outpost);
+    // Whoever is still in the outpost with stolen goods leaves them there.
+    if outpost_level {
+        for item in round.sim.drop_stolen_goods() {
+            tracing::info!("stolen item {} stays in the outpost", item.0);
+        }
+    }
     let items = ItemIndex::new(round.sim.item_saves());
     let briefs = round.sim.character_briefs();
+    let crew = CrewStats::of(round.sim);
     let outpost_subs: Vec<usize> = round
         .level
         .generated_outposts
@@ -205,7 +261,7 @@ fn campaign_end_of_round(content: &RoundContent, round: &mut BuiltRound, transit
         }
     }
     taken.sort_by_key(|(id, _, _)| id.0);
-    let Some(session) = round.session.as_mut() else {
+    let Some(session) = round.session.as_deref_mut() else {
         return;
     };
     let location_faction = session
@@ -247,7 +303,7 @@ fn campaign_end_of_round(content: &RoundContent, round: &mut BuiltRound, transit
                     "applying reputation loss for stealing {identifier} ({})",
                     -loss
                 );
-                if let Some(ch) = reputation::add(c, f, -loss, f32::MAX, 0.0)
+                if let Some(ch) = reputation::add(c, &crew, f, -loss, f32::MAX, 0.0)
                     && ch.increase() != 0
                 {
                     round.campaign.notices.push(RoundNotice::Reputation(ch));
@@ -255,7 +311,7 @@ fn campaign_end_of_round(content: &RoundContent, round: &mut BuiltRound, transit
             }
         }
         // Store stock (§9.1 step 2) and crates (step 3).
-        let stores = crate::store::campaign::content_of(content);
+        let stores = stores_for(content, &crew);
         if let Some(loc) = session.map.locations.get_mut(cur) {
             session
                 .trade
@@ -265,7 +321,7 @@ fn campaign_end_of_round(content: &RoundContent, round: &mut BuiltRound, transit
         if round.level.start_outpost.is_some()
             && let Some(loc) = session.map.locations.get_mut(cur)
         {
-            crate::round::npcs::register_killed(&mut round.sim, loc);
+            crate::round::npcs::register_killed(round.sim, loc);
         }
         // §10.5: stores marked by a mid-round type change.
         let mut rng = session.unsynced.clone();
@@ -286,7 +342,7 @@ fn campaign_end_of_round(content: &RoundContent, round: &mut BuiltRound, transit
                 faction: faction.as_deref(),
                 secondary_faction: secondary_faction.as_deref(),
                 steps_since_visited: *world_steps_since_visited,
-                extra_specials: 0,
+                extra_specials: stores.extra_specials,
             };
             crate::store::round_end_rebuild(st, &view, &stores, &mut rng);
         }
@@ -294,50 +350,140 @@ fn campaign_end_of_round(content: &RoundContent, round: &mut BuiltRound, transit
     }
 }
 
+/// Where the main submarine's shuttles are now (`submarine-format.md` §4.9
+/// step 3d).
+fn linked_places(round: &mut BuiltRound, main: usize) -> Option<super::linked::LinkedPlaces> {
+    use super::linked::{LinkedPlaces, Place};
+    let left = super::round_state::exit_input(&round.view()).left_behind(main);
+    let level = round.level.level.as_ref();
+    let mirrored = level.filter(|l| l.mirrored).map(|l| l.width as f32);
+    let at = |s: usize| round.sim.physics().submarine_world_position(s);
+    let origin = at(main)?;
+    let seed = level.map_or("", |l| l.seed.as_str());
+    let place = |s: usize| {
+        let p = at(s)?;
+        Some(if left.contains(&s) && !seed.is_empty() {
+            Place::LeftAt([mirrored.map_or(p[0], |w| w - p[0]), p[1]])
+        } else {
+            Place::Along([p[0] - origin[0], p[1] - origin[1]])
+        })
+    };
+    let main = round.records.submarines.get(main)?;
+    Some(LinkedPlaces::collect(seed, main, place))
+}
+
+/// What the save says about the origin of outpost items.
+fn origin_marks(round: &BuiltRound) -> super::origins::OriginMarks {
+    let data = round.campaign.level.data.as_ref();
+    let origins = round.campaign.origins.iter();
+    super::origins::OriginMarks {
+        seed: data.map_or_else(String::new, |d| d.seed.clone()),
+        items: origins.map(|(id, o)| (*id, o.allow_stealing)).collect(),
+    }
+}
+
 /// Captures the live round into the session (save-format §8.2 steps 2, 5):
 /// the regenerated submarine document and the crew records. Dead crew
 /// members leave the crew (§9.1 steps 5, 7).
 pub fn capture_round(content: &RoundContent, round: &mut BuiltRound) {
+    // What bots left in the outpost comes aboard first (`ai-human.md` §7.6).
+    if round.sim.bring_back_items() > 0
+        && let Some(s) = round.session.as_mut()
+    {
+        s.items_relocated = true;
+    }
+    // The crew changes to another submarine (`save-format.md` §8.2 step 4).
+    let mut luggage = shipyard::plan(round, content);
+    let switched = shipyard::changes_submarine(&round.view());
     let items = ItemIndex::new(round.sim.item_saves());
     let tags = tags_lookup(content);
     let names = job_name(content);
     let main = round.info.main_sub;
+    let shuttles = linked_places(round, main);
+    let origins = origin_marks(round);
     let Some(session) = round.session.as_mut() else {
         return;
     };
+    let live = super::live::Live::new(&round.sim, &content.prefabs);
+    let subs = &round.records.submarines;
     // The submarine document (§6.3).
     let mut sources: HashMap<EntityId, abyssal_xml::RawElement> =
         round.campaign.item_sources.clone();
-    if let (Some(entry), Some(sub)) = (
-        session.current_sub().cloned(),
-        round.records.submarines.get(main),
-    ) {
-        match capture::regenerate_sub(&entry, sub, main, &items, &tags) {
-            Ok(regen) => {
-                for (id, el) in regen.elements {
-                    sources.entry(id).or_insert(el);
+    let mut ids = HashMap::new();
+    if let Some(entry) = session.current_sub().cloned() {
+        // Exchanges ordered this round (`upgrades.md` §13.4).
+        let marks = swaps::marks(&session.services.refit, &entry.name);
+        let sim = &round.sim;
+        let mut edit = |mut doc: capture::Doc<'_>| {
+            live.write(&mut doc);
+            origins.write(&mut doc);
+            super::header::write(&mut doc, sim, subs, &items);
+            let root = doc.root;
+            if doc.sub == main {
+                if let Some(s) = &shuttles {
+                    s.write(root);
                 }
+                document::write_marks(root, &marks, &content.prefabs);
+            }
+            // Or it is filled again after loading (`initial-supplies.md` §3).
+            if sim.initial_supplies_spawned(doc.sub) {
+                root.set_attr("initialsuppliesspawned", "true");
+            }
+        };
+        let made = capture::regenerate_sub(
+            &entry,
+            subs,
+            main,
+            &items,
+            &sources,
+            Some(&content.prefabs),
+            &tags,
+            &mut edit,
+        );
+        match made {
+            Ok(regen) => {
+                let mut entry = regen.entry.clone();
+                if !luggage.items.is_empty() {
+                    luggage.pack(&items, &regen.elements);
+                    match shipyard::clear_out(&regen, subs, main, &luggage.items) {
+                        Ok(e) => entry = e,
+                        Err(e) => tracing::error!("clearing the submarine failed: {e}"),
+                    }
+                }
+                for (id, el) in regen.elements {
+                    sources.insert(id, el);
+                }
+                ids = regen.ids;
                 if let Some(e) = session
                     .archive
                     .subs
                     .iter_mut()
                     .find(|s| s.name == entry.name)
                 {
-                    *e = regen.entry;
+                    *e = entry;
                 }
             }
             Err(e) => tracing::error!("regenerating the submarine document failed: {e}"),
         }
     }
+    let records = capture::Records {
+        items: &items,
+        sources: &sources,
+        live: &live,
+        origins: &origins,
+    };
+    let orders = super::orders::OrderWriter::new(&round.sim, subs, main, &ids, switched);
     // The crew records.
     let controlled = round.sim.controlled();
     let mut dead: Vec<usize> = Vec::new();
     if let Some(c) = session.archive.session.campaign.as_mut() {
         for &(index, id) in &round.campaign.crew_records {
-            let alive = round
-                .sim
-                .character_brief(id)
-                .is_some_and(|b| b.alive && !b.removed);
+            // The id of somebody who is gone can belong to another now.
+            let alive = round.sim.in_crew_records(id)
+                && round
+                    .sim
+                    .character_brief(id)
+                    .is_some_and(|b| b.alive && !b.removed);
             let Some(rec) = c.crew.characters.get_mut(index) else {
                 continue;
             };
@@ -350,17 +496,80 @@ pub fn capture_round(content: &RoundContent, round: &mut BuiltRound) {
                 &round.sim,
                 id,
                 Some(id) == controlled,
-                &items,
-                &sources,
-                &tags,
+                &records,
+                &orders,
                 &names,
             );
         }
+        c.creatures.list = super::creatures::capture(
+            &round.sim,
+            &round.records,
+            &round.campaign.creatures,
+            &records,
+            &names,
+        );
         dead.sort_unstable();
         for i in dead.into_iter().rev() {
             c.crew.characters.remove(i);
         }
     }
+    shipyard::carry_out(round, content, &luggage);
+}
+
+/// §8 step 9: the world steps of a round played at `start`, what the
+/// player reads about them, and the results of missions they end.
+pub(super) fn progress_world(
+    content: &RoundContent,
+    round: &mut RoundView<'_>,
+    start: Option<usize>,
+    steps: i32,
+) {
+    let crew = CrewStats::of(round.sim);
+    let Some(session) = round.session.as_deref_mut() else {
+        return;
+    };
+    // Stores of the new current location (move to the next location).
+    let stores = stores_for(content, &crew);
+    let mut rng = session.unsynced.clone();
+    crate::store::campaign::ensure_current(&mut session.map, &stores, &mut rng);
+    let texts = StoreTexts {
+        english: &content.texts.english,
+        current: &content.texts.current,
+    };
+    let input = WorldStepInput {
+        content: &content.map,
+        stores: &stores,
+        texts: &texts,
+        round_location: start,
+        passed_levels: session
+            .campaign()
+            .map_or(0, |c| c.stats.total_passed_levels),
+    };
+    let report = match session.archive.session.campaign.as_mut() {
+        Some(c) => world_step::progress_world(&mut session.map, c, &input, steps, &mut rng),
+        None => Default::default(),
+    };
+    session.unsynced = rng;
+    session.map_memory.missions_ended(&session.map);
+    for t in &report.type_changes {
+        session.map_memory.type_changed(
+            &mut session.map,
+            t,
+            &|key| {
+                let texts = content.texts.current.variants(key);
+                texts.into_iter().map(abyssal_l10n::unescape).collect()
+            },
+            &mut session.unsynced,
+        );
+        tracing::info!(
+            "location {} ({}) changed its type ({})",
+            t.location,
+            t.previous_name,
+            t.message_tag
+        );
+    }
+    // Results of the world steps (`missions.md` §3.6).
+    crate::missions::result::run_outcomes(round, content);
 }
 
 /// The next round's level data and mirror flag (round-flow §7.5 "Load a
@@ -372,6 +581,46 @@ fn mirror_flag(session: &GameSession) -> bool {
         .is_some_and(|c| map.current_location != Some(c.locations[0]))
 }
 
+/// The part of the end that every round has (§9 steps 3a–3g): events,
+/// missions, talents, the summary and the campaign's end of round.
+fn finish(
+    content: &RoundContent,
+    round: &mut RoundView<'_>,
+    kind: TransitionKind,
+    game_over: bool,
+    steps: i32,
+    success: bool,
+) -> RoundSummary {
+    if success {
+        super::event_history::register(round, false);
+    }
+    // §9 step 3a: the round-end actions of the events, then 3c: the
+    // missions, before anything reads the crew, the bank or the map.
+    super::facts::sync(round, content);
+    round.sim.round_talents_mut().ending = true;
+    round.sim.run_round_end_actions();
+    super::round_state::drain_events(round, content, None);
+    if let Some(s) = round.session.as_deref_mut() {
+        s.map_memory.date_missions(&s.map);
+    }
+    crate::missions::end(round, content, kind);
+    crate::missions::result::run_outcomes(round, content);
+    // §9 step 3d.
+    round.sim.raise_crew_talents(Trigger::OnRoundEnd, None);
+    super::round_state::drain_events(round, content, None);
+    let summary = build_summary(content, round, kind, game_over, steps);
+    // §9 step 3g: the campaign end of round.
+    campaign_end_of_round(content, round, kind != TransitionKind::None);
+    summary
+}
+
+/// Ends the round because the crew died (§13.1): the summary to show over
+/// the world, which keeps running. Nothing is saved.
+pub fn game_over(content: &RoundContent, round: &mut RoundView<'_>) -> RoundSummary {
+    super::round_state::refresh_transition(round, content);
+    finish(content, round, TransitionKind::None, true, 0, false)
+}
+
 /// Ends the round with a transition (round-flow §7.6 "End the round now",
 /// §8) or, with `game_over`, the crew-dead end (§13.1, kind *none*).
 pub fn end_round(
@@ -381,6 +630,7 @@ pub fn end_round(
     game_over: bool,
 ) -> RoundEnd {
     super::round_state::refresh_transition(&mut round.view(), content);
+    let been = round.session.as_ref().map(|s| Been::at(&s.map));
     let next: Option<LevelData> = round
         .campaign
         .available
@@ -393,6 +643,7 @@ pub fn end_round(
             .crew_members()
             .iter()
             .any(|&c| round.sim.character_brief(c).is_some_and(|b| b.alive));
+    let from = round.session.as_ref().and_then(|s| s.map.current_location);
     // "End the round now" (§7.6): an empty next location becomes current
     // before "load a new level" computes the mirror flag (§7.5).
     if kind == TransitionKind::NextEmpty
@@ -408,15 +659,16 @@ pub fn end_round(
     } else {
         transition::world_steps(duration, kind)
     };
-    let summary = build_summary(content, round, kind, game_over, steps);
-    // §9 step 3g: the campaign end of round.
-    campaign_end_of_round(content, round, kind != TransitionKind::None);
-    if game_over || !success {
+    let summary = finish(content, &mut round.view(), kind, game_over, steps, success);
+    // The end of the campaign does not ask whether anybody lives (§15).
+    let ending = kind == TransitionKind::End && !game_over;
+    if game_over || !(success || ending) {
         // Nothing is saved (§13.1).
         return RoundEnd {
             summary,
             save: None,
             next: false,
+            ending: false,
         };
     }
     let level = round.campaign.level.clone();
@@ -425,6 +677,7 @@ pub fn end_round(
             summary,
             save: None,
             next: false,
+            ending: false,
         };
     };
     if let Some(c) = session.archive.session.campaign.as_mut() {
@@ -434,6 +687,9 @@ pub fn end_round(
         }
     }
     session.first_round = false;
+    if ending {
+        return super::ending::end_campaign(content, round, summary, steps);
+    }
     // §8 step 8: map effects.
     let mut metadata = session
         .archive
@@ -442,41 +698,23 @@ pub fn end_round(
         .as_mut()
         .map(|c| std::mem::take(&mut c.metadata))
         .unwrap_or_default();
-    let ok = transition::apply_map_effects(&mut session.map, kind, &level, None, &mut metadata);
+    let to = round.campaign.teleport_to;
+    let ok = transition::apply_map_effects(&mut session.map, kind, &level, to, &mut metadata);
     if let Some(c) = session.archive.session.campaign.as_mut() {
         c.metadata = metadata;
     }
     if !ok {
         tracing::error!("no transitions available");
     }
-    // Stores of the new current location (move to the next location).
-    let stores = crate::store::campaign::content_of(content);
-    let mut rng = session.unsynced.clone();
-    crate::store::campaign::ensure_current(&mut session.map, &stores, &mut rng);
-    // §8 step 9: world steps.
-    let texts = StoreTexts {
-        english: &content.texts.english,
-        current: &content.texts.current,
-    };
-    let input = WorldStepInput {
-        content: &content.map,
-        stores: &stores,
-        texts: &texts,
-    };
-    let report = match session.archive.session.campaign.as_mut() {
-        Some(c) => world_step::progress_world(&mut session.map, c, &input, steps, &mut rng),
-        None => Default::default(),
-    };
-    session.unsynced = rng;
-    for t in &report.type_changes {
-        tracing::info!(
-            "location {} ({}) changed its type ({})",
-            t.location,
-            t.previous_name,
-            t.message_tag
-        );
+    session.map_memory.moved(from, session.map.current_location);
+    if let Some(been) = been {
+        been.tell(&mut round.view(), content);
     }
-    session.next_round = next.clone().map(|data| NextRound { data, mirror });
+    super::round_state::drain_events(&mut round.view(), content, None);
+    progress_world(content, &mut round.view(), level.start, steps);
+    if let Some(session) = round.session.as_mut() {
+        session.next_round = next.clone().map(|data| NextRound { data, mirror });
+    }
     // §8 step 11c: regenerate and save.
     capture_round(content, round);
     let Some(session) = round.session.as_mut() else {
@@ -484,6 +722,7 @@ pub fn end_round(
             summary,
             save: None,
             next: false,
+            ending: false,
         };
     };
     session.prepare_for_save(content, unix_now());
@@ -493,5 +732,6 @@ pub fn end_round(
         summary,
         save: Some(save),
         next: next.is_some(),
+        ending: false,
     }
 }

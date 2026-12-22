@@ -58,6 +58,7 @@ struct Mock {
     calls: Vec<Call>,
     choice: Option<QuickUse>,
     takes: bool,
+    installs: bool,
 }
 
 impl InventoryBackend for Mock {
@@ -98,7 +99,7 @@ impl InventoryBackend for Mock {
         let action = self.choice.unwrap_or(QuickUse::Equip);
         QuickResult {
             action: Some(action),
-            moved: if action == QuickUse::Drop {
+            moved: if matches!(action, QuickUse::Drop | QuickUse::OpenProstheticInterface) {
                 Vec::new()
             } else {
                 items.to_vec()
@@ -111,6 +112,7 @@ impl InventoryBackend for Mock {
         DropResult {
             moved: items.to_vec(),
             redirected: false,
+            installed: self.installs,
         }
     }
     fn put_into(&mut self, items: &[ItemId], target: ItemId) -> usize {
@@ -155,6 +157,10 @@ fn item(id: ItemId, identifier: &str, slots: &[u32]) -> HudItem {
         equipment: Vec::new(),
         contents: Vec::new(),
         package: None,
+        recipes_known: None,
+        skill_hints: Vec::new(),
+        mark: None,
+        dimmed: false,
     }
 }
 
@@ -213,6 +219,8 @@ fn model() -> HudModel {
             slot_limits: limits,
             locked: false,
             handcuffed: false,
+            dead: false,
+            intact_limbs: slot::PROSTHETICS,
         }),
         hotkey_names: (1..=10).map(|k| (k % 10).to_string()).collect(),
         ..HudModel::default()
@@ -506,7 +514,7 @@ fn toolbelt_popup_opens_and_closes() {
 fn hotkey_indices_and_visibility() {
     let m = model();
     let own = m.own.as_ref().unwrap();
-    let hidden = hidden_slots(own);
+    let hidden = hidden_slots(own, None);
     // Empty hands and health-interface slots are hidden.
     assert!(hidden[5] && hidden[6] && hidden[18]);
     assert!(!hidden[0] && !hidden[8]);
@@ -516,11 +524,11 @@ fn hotkey_indices_and_visibility() {
     c.slots[6] = vec![WRENCH];
     c.slots[5] = vec![BELT];
     c.slots[6] = vec![BELT];
-    let hidden = hidden_slots(&c);
+    let hidden = hidden_slots(&c, None);
     assert!(hidden[6] && !hidden[5]);
     c.slots[5] = Vec::new();
     c.slots[6] = vec![WRENCH];
-    let hidden = hidden_slots(&c);
+    let hidden = hidden_slots(&c, None);
     assert!(hidden[6], "wrench is in slot 8 too");
     // Keys: the ten general slots in order.
     let mut h = hud();
@@ -610,4 +618,148 @@ fn tooltip_equipment_lines() {
     let tip = tooltip::item_tooltip(&suit, &[&suit], &m, &T, false, &|_| Color::WHITE);
     let expected = format!("Suit\u{2016}end\u{2016}\n  {} Cuts\n", green("-10%"));
     assert!(tip.contains(&expected), "{tip}");
+}
+
+/// §9.3 step 9: the skills an item asks for, coloured by the character's.
+#[test]
+fn tooltips_name_the_skills_an_item_asks_for() {
+    struct T;
+    impl HudTexts for T {
+        fn text(&self, tag: &str) -> Option<String> {
+            (tag == "requiredrepairskills").then(|| "Required skills:".into())
+        }
+    }
+    let m = model();
+    let mut gun = m.items[&WRENCH].clone();
+    gun.skill_hints = vec![
+        ("Weapons".into(), 50.0, 50),
+        ("Medical".into(), 50.0, 30),
+        ("Helm".into(), 50.0, 24),
+    ];
+    let tip = tooltip::item_tooltip(&gun, &[&gun], &m, &T, false, &|_| Color::WHITE);
+    let own =
+        |color: &str, n: i32| format!("(\u{2016}color:gui.{color}\u{2016}{n}\u{2016}end\u{2016})");
+    let expected = format!(
+        "\n\n\u{2016}color:gui.Orange\u{2016}Required skills:\u{2016}end\u{2016}\
+         \nWeapons 50 {}\nMedical 50 {}\nHelm 50 {}",
+        own("Green", 50),
+        own("Yellow", 30),
+        own("Red", 24)
+    );
+    assert!(tip.ends_with(&expected), "{tip}");
+}
+
+/// §5.6: a click on the icon of an order takes it back, and picks nothing
+/// up.
+#[test]
+fn a_mark_is_taken_back_by_a_click() {
+    let mut m = model();
+    m.items.get_mut(&WRENCH).unwrap().mark = Some(ItemMark::Ignored);
+    let mut h = hud();
+    let mut b = Mock::default();
+    h.update(&at(0.0, 0.0), &m, &mut b);
+    let slot = m.own.as_ref().unwrap().slots.iter();
+    let k = slot.clone().position(|s| s.contains(&WRENCH)).unwrap();
+    let r = h.slot_rect(SlotRef { inv: OWN, slot: k }).unwrap();
+    let ([x, y], size) = h.order_mark(r);
+    assert!(size > 20.0 && r.contains([x - 1.0, y]));
+    h.update(&at(x - 1.0, y), &m, &mut b);
+    h.update(&press(x - 1.0, y), &m, &mut b);
+    assert!(h.dragged().is_empty(), "not picked up");
+    let click = HudInput {
+        primary_clicked: true,
+        ..at(x - 1.0, y)
+    };
+    let out = h.update(&click, &m, &mut b);
+    assert_eq!(out.order, Some((WRENCH, "unignorethis")));
+    // Elsewhere in the slot the item is picked up as ever.
+    let c = r.center();
+    let at_centre = [c[0] as f32, c[1] as f32];
+    h.update(&at(at_centre[0], at_centre[1]), &m, &mut b);
+    h.update(&press(at_centre[0], at_centre[1]), &m, &mut b);
+    assert_eq!(h.dragged(), [WRENCH]);
+}
+
+struct Keys;
+
+impl HudTexts for Keys {
+    fn text(&self, tag: &str) -> Option<String> {
+        Some(format!("<{tag}>"))
+    }
+}
+
+/// The slots of the prosthesis panel (§2.8, §2.10): shown only while the
+/// panel is on, under their limbs, the head's from the top left; they take
+/// drops like other slots, and an install sound stands for the pick sound.
+#[test]
+fn the_prosthesis_panel_shows_slots_under_the_limbs() {
+    const HAND: usize = 19;
+    const HEAD: usize = 18;
+    let mut m = model();
+    let mut h = hud();
+    let mut b = Mock::default();
+    h.update(&at(0.0, 0.0), &m, &mut b);
+    m.health_window_open = true;
+    m.health_panel = Some(HealthPanel {
+        owner: ME,
+        area: Rect::new(1550, 280, 340, 365),
+        limbs: vec![(slot::RIGHT_HAND_PROSTHETIC, Rect::new(1700, 400, 40, 60))],
+        overlay: None,
+    });
+    let own = m.own.as_mut().unwrap();
+    own.intact_limbs = slot::LEFT_LEG_PROSTHETIC;
+    let hidden = hidden_slots(own, m.health_panel.as_ref());
+    assert!((HEAD..HEAD + 5).all(|k| !hidden[k]));
+    // Nothing is taken off a corpse that it does not wear.
+    let mut corpse = own.clone();
+    corpse.dead = true;
+    assert!(hidden_slots(&corpse, m.health_panel.as_ref())[HEAD]);
+    h.update(&at(0.0, 0.0), &m, &mut b);
+    let slot_at = |h: &InventoryHud, k: usize| h.slot_rect(SlotRef { inv: OWN, slot: k }).unwrap();
+    // 54 × 55: centred below the limb area, a slot and a half above its
+    // bottom.
+    assert_eq!(slot_at(&h, HAND), Rect::new(1693, 377, 54, 55));
+    assert_eq!(slot_at(&h, HEAD), Rect::new(1550, 280, 54, 55));
+    // Without a limb: below the head's.
+    assert_eq!(slot_at(&h, HAND + 1), Rect::new(1550, 340, 54, 55));
+    // The tooltips tell whether the limb is in the way.
+    let tip = |h: &InventoryHud, k| h.slot_tooltip(&m, &Keys, SlotRef { inv: OWN, slot: k });
+    assert!(tip(&h, HAND).ends_with("<slottype.prosthetic.tooltip>"));
+    assert!(tip(&h, 22).ends_with("<slottype.prosthetic.limbintact>"));
+    assert!(!tip(&h, HEAD).contains("prosthetic."));
+    // Dragging the wrench there.
+    let from = slot_at(&h, 8).center();
+    h.update(&press(from[0] as f32, from[1] as f32), &m, &mut b);
+    assert_eq!(h.dragged(), [WRENCH]);
+    let to = slot_at(&h, HAND).center();
+    let mut held = at(to[0] as f32, to[1] as f32);
+    held.primary_held = true;
+    h.update(&held, &m, &mut b);
+    b.installs = true;
+    let out = h.update(&at(to[0] as f32, to[1] as f32), &m, &mut b);
+    assert_eq!(b.calls, [Call::DropOnSlot(vec![WRENCH], OWN, HAND)]);
+    assert!(out.sounds.is_empty(), "{:?}", out.sounds);
+    // The panel goes: so do the slots.
+    m.health_panel = None;
+    h.update(&at(to[0] as f32, to[1] as f32), &m, &mut b);
+    assert!(!h.mouse_on_inventory());
+}
+
+/// The equip button of a prosthesis asks for the health window (§8.6).
+#[test]
+fn a_prosthesis_opens_the_panel() {
+    let m = model();
+    let mut h = hud();
+    let mut b = Mock {
+        choice: Some(QuickUse::OpenProstheticInterface),
+        ..Mock::default()
+    };
+    h.update(&at(0.0, 0.0), &m, &mut b);
+    let r = h.equip_rect(SlotRef { inv: OWN, slot: 8 }).unwrap();
+    let [x, y] = r.center();
+    let mut click = at(x as f32, y as f32);
+    click.primary_clicked = true;
+    let out = h.update(&click, &m, &mut b);
+    assert!(out.open_prosthetics);
+    assert_eq!(out.sounds, [UiSound::PickItemFail], "as in the original");
 }

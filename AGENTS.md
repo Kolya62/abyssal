@@ -33,7 +33,9 @@ behaviour. These rules keep it that way.
 
 - **Allowed**: read the public reference source (`FakeFishGames/Barotrauma`,
   checked out at the pinned tag in `$ABYSSAL_REFERENCE_SRC`, outside this repo)
-  to understand behaviour, formulas, data formats and UI layouts.
+  to understand behaviour, formulas, data formats and UI layouts. This holds for every
+  agent, also while writing or debugging the code (user decision 2026-12-22): look things
+  up as often as needed, but never copy (§2.2).
 - **Allowed**: read and parse the install's data files (XML, `.sub`, saves,
   textures, sounds) at runtime and while investigating.
 - **Allowed, with a reason**: decompile shipped binaries **only to obtain
@@ -41,7 +43,9 @@ behaviour. These rules keep it that way.
   e.g. the Home & Harbor DLC plugin assemblies or differences between the shipped
   build and the public source. Record it in the ledger entry with
   `source = "decompiled"` and the reason. Do not decompile `Barotrauma.dll`
-  for things the public source already shows.
+  for things the public source already shows. **Code for such behaviour is written from
+  the spec only**: whoever implements it does not look at the binary or its decompiled
+  output (§8.1 step 4).
 - **Runtime reads of installed binaries** are allowed only as ADR 0018 describes:
   read-only extraction of display strings from the player's own installed assembly,
   selected by stored hashes (never the text itself), with a harmless fallback. ADR 0019
@@ -52,9 +56,10 @@ behaviour. These rules keep it that way.
 ### 2.2 Writing our code
 
 - **Never copy** original code, in any amount, including "small" helpers.
-- **Never translate line by line** from C# to Rust. Understand the behaviour, close
-  the reference, and write an idiomatic Rust design (ECS components and systems,
-  not a mirror of the original class hierarchy).
+- **Never translate line by line** from C# to Rust. Understand the behaviour and write
+  an idiomatic Rust design in your own structure (ECS components and systems, not a
+  mirror of the original class hierarchy). Reading the reference while you work is fine;
+  typing it over in another language is not.
 - **Never copy comments, doc comments or identifiers** that exist only in the
   original code. Names that are part of the **data format** (XML element and
   attribute names, content type names, identifiers used in content files) are
@@ -219,6 +224,11 @@ behaviour. These rules keep it that way.
 - A Harmony patch on a method without a hook point is reported to the user,
   never silently ignored.
 - Prioritize API coverage by `cargo xtask mod-api-usage`, not by guesswork.
+- When a mod for the original game is rewritten in Rust/WASM (folder `mods/`), the
+  Steam Workshop page of the first, original mod (not of a copy or continuation) is linked
+  in `mods/WORKSHOP_SOURCES.md`, in the same change (user rule, 2026-12-22). The link does
+  not permit copying: the original mod's code and files follow §2.2 and §2.3 unless its
+  licence allows more.
 
 ---
 
@@ -287,14 +297,17 @@ No code that reproduces original behaviour is written before its spec.
      game (marked **UNVERIFIED** with the exact check), and decisions that belong
      to the user (listed under "Decisions for the user", raised with the user, not
      decided silently).
-2. **Code**: implement from the spec only. Module docs name the spec
+2. **Code**: implement from the spec. The public reference source may be consulted for
+   behaviour (§2.1); what it adds or corrects goes into the spec first. Behaviour
+   learned from binaries: from the spec only. Module docs name the spec
    (`//! Rules: docs/specs/<subsystem>.md §N`). Tests cover the spec's rules and
    edge cases.
 3. **Changes**: when behaviour turns out different (parity test, new finding),
    fix the spec first, then the code, in the same change.
-4. **Split work when possible**: one agent writes the spec from the reference,
-   another implements it without reading the reference. Mandatory for
-   behaviour learned from decompiled binaries.
+4. **Split work for binaries (mandatory)**: for behaviour learned from decompiled
+   binaries one agent writes the spec, and another, who has not seen the binary or its
+   decompiled output, implements it from the spec alone. For the public source the split
+   is optional.
 5. Behaviour that is purely Abyssal's own (launcher, renderer internals,
    threading) needs an ADR or a section in `docs/ARCHITECTURE.md` instead of a spec.
 

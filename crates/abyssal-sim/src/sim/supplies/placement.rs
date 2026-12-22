@@ -17,7 +17,7 @@ use crate::sim::inventory::{
     InvId, Inventories, InventoryDefs, PutOptions, with_world_inventories,
 };
 use crate::sim::weapons::{SpawnQueue, spawn};
-use crate::sim::{EntityOrder, ItemCondition, ItemRef, LocalRect, SubIndex};
+use crate::sim::{EntityOrder, GameId, ItemCondition, ItemRef, LocalRect, SubIndex};
 
 /// One container component in the pool: the container item and its
 /// inventory.
@@ -331,7 +331,7 @@ pub(super) fn item_world_position(world: &World, e: Entity) -> [f32; 2] {
 /// Creates an item without its "item loaded" step, drawing its wearable
 /// variants from the synced stream (`game-loop.md` §8.2: one
 /// `Range(1, variants + 1)` per wearable component).
-pub(super) fn create(
+pub(crate) fn create(
     world: &mut World,
     prefab: usize,
     sub: Option<usize>,
@@ -370,6 +370,24 @@ fn set_quality(world: &mut World, e: Entity, prefab: usize, quality: i32) {
     }
 }
 
+/// Where an item came from: its own record, or that of an outpost's own
+/// item (§7.5 step 4.4).
+fn origin_of(world: &World, item: Entity) -> Option<PlacedOrigin> {
+    let own = world.get::<PlacedOrigin>(item).copied();
+    own.or_else(|| {
+        let outposts = world.get_resource::<super::OutpostItems>()?;
+        let id = world.get::<GameId>(item)?.0;
+        let sub = world.get::<SubIndex>(item)?.0;
+        let outpost = outposts.0.iter().find(|o| o.sub == sub)?;
+        Some(PlacedOrigin {
+            spawned_in_non_player: true,
+            allow_stealing: outpost.allow_stealing,
+            module_index: outpost.modules.get(&id).map_or(-1, |m| *m as i32),
+            container_index: -1,
+        })
+    })
+}
+
 /// The flags a placed item copies from its container item (§7.5 step 4.4).
 fn origin_for(
     world: &World,
@@ -377,7 +395,7 @@ fn origin_for(
     sub: Option<usize>,
     info: Option<&super::SupplySub>,
 ) -> PlacedOrigin {
-    let parent = world.get::<PlacedOrigin>(container).copied();
+    let parent = origin_of(world, container);
     let module_index = parent.map_or(-1, |p| p.module_index);
     let non_player = info.is_some_and(|s| s.sub_type != SubType::Player);
     let prefab_flag = world
@@ -386,7 +404,7 @@ fn origin_for(
         .and_then(|p| world.resource::<SupplyLibrary>().prefabs.get(p))
         .is_some_and(|p| p.allow_stealing_contained_items);
     let container_index = {
-        let module_of = |e: Entity| world.get::<PlacedOrigin>(e).map_or(-1, |p| p.module_index);
+        let module_of = |e: Entity| origin_of(world, e).map_or(-1, |p| p.module_index);
         world
             .resource::<EntityOrder>()
             .items
@@ -412,7 +430,7 @@ pub(super) fn make_loose(world: &mut World, id: EntityId) {
 
 /// The "item loaded" step of a created item: its `spawnwithid` contents
 /// are queued on the entity spawner (IC §9; server spawn events: hook).
-pub(super) fn item_loaded(world: &mut World, id: EntityId) {
+pub(crate) fn item_loaded(world: &mut World, id: EntityId) {
     let requests = crate::sim::inventory::item_loaded_spawns(world, id);
     if requests.is_empty() || !world.contains_resource::<SpawnQueue>() {
         return;

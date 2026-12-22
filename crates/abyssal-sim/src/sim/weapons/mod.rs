@@ -25,8 +25,10 @@
 //! or in world space (`None`), like characters (`physics.md` §6.5).
 
 pub mod attack;
+pub mod auto_turret;
 pub mod contacts;
 pub mod explosion;
+pub(crate) mod gunner;
 pub mod hold;
 pub mod item_use;
 pub mod melee;
@@ -48,8 +50,9 @@ use abyssal_physics::{BodyHandle, Vec2};
 use bevy_ecs::prelude::{Component, Entity, IntoScheduleConfigs, Resource, World};
 use bevy_ecs::schedule::Schedule;
 
+use super::characters::health::LimbSound;
 use super::effects::{EffectHook, HookKind};
-use super::{EntityIndex, EntityOrder, GameId, ItemRef, Physics, Simulation, TickSet};
+use super::{EntityIndex, EntityOrder, GameId, ItemRef, Physics, Simulation, SubIndex, TickSet};
 use crate::EntityId;
 use crate::physics::{DISPLAY_TO_SIM, SIM_TO_DISPLAY};
 
@@ -112,6 +115,13 @@ pub struct PrefabFacts {
     /// The damage modifiers of its wearables per sprite
     /// (`character-health.md` §5.5.1).
     pub worn: Arc<Vec<super::characters::armour::WornModifiers>>,
+    /// What each quality level adds (`<QualityStat>`).
+    pub quality: Vec<abyssal_content::prefabs::repair_tool::QualityStat>,
+    /// The blow of an engine's propeller (`engine-steering.md` §4.5).
+    pub propeller: Option<Arc<CompiledAttack>>,
+    /// Status effects of its custom interface, per element
+    /// (`signal-components.md` §25.3).
+    pub interface: Arc<Vec<Vec<Arc<StatusEffectDef>>>>,
 }
 
 /// Prefab data of the weapons, by item prefab index.
@@ -140,6 +150,23 @@ impl WeaponLibrary {
             .copied()
             .unwrap_or(0.0)
     }
+}
+
+/// What an item's quality adds to a stat of its (0 without quality): the
+/// value of the prefab's `<QualityStat>` times the level.
+pub(crate) fn quality_modifier(world: &World, item: Entity, stat: &str) -> f32 {
+    let level = world
+        .get::<crate::sim::fabricators::run::ItemQuality>(item)
+        .map_or(0, |q| q.0.clamp(0, 3));
+    if level == 0 {
+        return 0.0;
+    }
+    let value = world
+        .get::<ItemRef>(item)
+        .and_then(|r| world.get_resource::<WeaponLibrary>()?.facts.get(r.prefab))
+        .and_then(|f| f.quality.iter().find(|q| q.stat.eq_ignore_ascii_case(stat)))
+        .map_or(0.0, |q| q.value);
+    value * level as f32
 }
 
 /// The spread pool: an `MtRandom` seeded 0, 256 × (float(NextDouble) −
@@ -280,9 +307,8 @@ pub enum WeaponEvent {
         target: attack::HitKind,
         /// Damage dealt.
         damage: f32,
-        /// Character hits: damage-type and bleeding vitality decrease (the
-        /// limb damage sound, `world-audio.md` §8.5).
-        limb_sound: Option<(f32, f32)>,
+        /// Character hits: the limb damage sound (`world-audio.md` §8.5).
+        limb_sound: Option<LimbSound>,
         /// The character credited for the hit (the melee user or the
         /// projectile's shooter): the item health bar is shown to it
         /// (`character-hud.md` §10.4).
@@ -290,6 +316,21 @@ pub enum WeaponEvent {
     },
     /// An explosion (client particles, flash, camera shake).
     Exploded(explosion::ExplosionEvent),
+    /// A limb was hurt by a monster's attack or an explosion that plays
+    /// damage sounds (`world-audio.md` §8.5).
+    LimbSound {
+        /// World position (px).
+        position: [f32; 2],
+        /// What is heard.
+        sound: LimbSound,
+    },
+    /// An explosion hurt a character's head: its ears ring.
+    Tinnitus {
+        /// The character.
+        character: EntityId,
+        /// How loud (0–1).
+        volume: f32,
+    },
     /// A melee swing started.
     Swing {
         /// The weapon item.
@@ -314,6 +355,16 @@ pub enum WeaponEvent {
         user: Option<EntityId>,
         /// Why.
         kind: LaunchRefusal,
+    },
+    /// The user's talents do not allow another item of this kind on the
+    /// submarine (`holdable.md` §8.2).
+    AttachRefused {
+        /// The character.
+        user: EntityId,
+        /// How many are attached.
+        attached: i32,
+        /// How many may be (0: it takes training).
+        limit: i32,
     },
 }
 
@@ -365,6 +416,7 @@ pub struct SpawnQueue {
 /// Builds the weapon library and gives every loaded item with weapon
 /// components its [`Weapon`]. Runs after the effects exist.
 pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
+    world.insert_resource(gunner::ItemTargets::new(prefabs));
     let mut lib = WeaponLibrary {
         prefabs: Vec::with_capacity(prefabs.items.len()),
         facts: Vec::with_capacity(prefabs.items.len()),
@@ -395,6 +447,9 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
             fireproof: p.fireproof,
             can_flip_x: p.can_flip[0],
             worn: Arc::new(worn_modifiers(p)),
+            quality: abyssal_content::prefabs::repair_tool::quality_stats(&p.components),
+            propeller: super::machines::propeller::attack_of(p, index),
+            interface: Arc::default(),
         });
     }
     let mut errors = 0usize;
@@ -461,6 +516,14 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
         }
     }
     lib.prefabs = compiled;
+    let interfaces: Vec<_> = prefabs
+        .items
+        .iter()
+        .map(|p| super::signals::interface_effects::parse(p, &LibraryContext(&lib)))
+        .collect();
+    for (facts, list) in lib.facts.iter_mut().zip(interfaces) {
+        facts.interface = Arc::new(list);
+    }
     if errors > 0 {
         tracing::warn!("{errors} weapon load errors in item prefabs (see debug log)");
     }
@@ -473,6 +536,7 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
         if let Some(Some(defs)) = lib.prefabs.get(prefab) {
             let w = Weapon::new(prefab, defs.clone(), &mut counter);
             world.entity_mut(e).insert(w);
+            projectile::created(world, e);
         }
     }
     turret::map_loaded(world, records, prefabs);
@@ -499,6 +563,7 @@ fn worn_modifiers(
         for s in &w.sprites {
             if let Some(limb) = s.limb {
                 out.push(super::characters::armour::WornModifiers {
+                    component: w.component,
                     limb,
                     depth: s.sprite.depth,
                     modifiers: Arc::clone(&mods),
@@ -517,7 +582,9 @@ pub fn add_systems(schedule: &mut Schedule) {
     schedule.add_systems((
         update_weapons.in_set(TickSet::Items),
         process_spawn_queue.in_set(TickSet::SpawnQueue),
-        hold::place_held_items.in_set(TickSet::PostPhysics),
+        (hold::place_held_items, super::item_bodies::follow_flights)
+            .chain()
+            .in_set(TickSet::PostPhysics),
         turret::anchor_shots
             .in_set(TickSet::Deferred)
             .after(super::signals::run_deferred),
@@ -577,6 +644,8 @@ fn process_spawn_queue(world: &mut World) {
     for s in spawns {
         spawn::spawn_requested(world, &s);
     }
+    // Characters come and go after the items.
+    super::spawner::process(world);
 }
 
 /// Queues an item for removal after `delay` seconds (0 = this tick's spawn
@@ -688,6 +757,37 @@ pub fn item_world_position(world: &World, e: Entity) -> [f32; 2] {
         return to_world(world, pose.space, pose.position);
     }
     super::effects::item_world_position(world, e)
+}
+
+/// The pose of an item that flies, or sticks in something, with a body of
+/// its own (not a swinging melee weapon, which its holder places): position
+/// in the frame of the item's submarine (px) and body angle.
+pub(crate) fn own_body_pose(world: &World, e: Entity) -> Option<([f32; 2], f32)> {
+    let w = world.get::<Weapon>(e)?;
+    let b = w.body.filter(|_| w.melee.is_none())?;
+    let physics = &world.get_resource::<Physics>()?.0;
+    let body = physics.solver().body(b.handle)?;
+    let p = body.position();
+    let sub = world.get::<SubIndex>(e).map(|s| s.0);
+    let origin = if sub == b.space {
+        match sub {
+            Some(s) => physics.hidden_position(s)?,
+            None => [0.0; 2],
+        }
+    } else {
+        let (to, from) = (
+            sub.map_or([0.0; 2], |s| sub_origin(world, s)),
+            space_offset(world, b.space),
+        );
+        [to[0] - from[0], to[1] - from[1]]
+    };
+    Some((
+        [
+            p.x * SIM_TO_DISPLAY - origin[0],
+            p.y * SIM_TO_DISPLAY - origin[1],
+        ],
+        body.angle(),
+    ))
 }
 
 /// World position of a submarine's local origin (px): its body, else its
@@ -946,6 +1046,7 @@ impl Simulation {
                 attacker,
                 ignored_cover: None,
                 ignored_subs: &[],
+                ignored_character: None,
             },
         );
         true

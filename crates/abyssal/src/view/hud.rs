@@ -7,7 +7,7 @@
 //! interaction update, messages and progress bars from simulation events.
 //! Rules: `docs/specs/character-hud.md`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -19,7 +19,8 @@ use abyssal_content::prefabs::{ItemPrefab, MapPrefabs};
 use abyssal_l10n::TextStore;
 use abyssal_platform::CaseInsensitiveResolver;
 use abyssal_sim::sim::hud::{ProgressColors, ProgressKey, ProgressRequest};
-use abyssal_sim::sim::interaction::InteractionEvent;
+use abyssal_sim::sim::interaction::{InteractionEvent, Tone};
+use abyssal_sim::sim::medical::TreatmentRefusal;
 use abyssal_sim::sim::weapons::WeaponEvent;
 use abyssal_sim::sim::weapons::attack::HitKind;
 use abyssal_sim::sim::{BodySnapshot, CharacterSnapshot, GameId};
@@ -28,8 +29,8 @@ use abyssal_ui::hud::character::window::WindowAction;
 use abyssal_ui::hud::character::{
     BarKey, BarRequest, CarriedItem, CharHudInput, CharHudModel, CharHudOutput, CharacterHud,
     CrosshairModel, FocusCharacter, FocusItem, FocusLine, HealthKey, HudAffliction, HudCamera,
-    HudHealth, HudLimb, HudLines, LabelItem, OtherCharacter, SheetIcon, TreatmentItem,
-    bar_slice_of,
+    HudHealth, HudLimb, HudLines, LabelItem, MoodIcon, OtherCharacter, SheetIcon, SprayModel,
+    TreatmentItem, bar_slice_of,
 };
 use abyssal_ui::hud::inventory::{HudTexts, Icon};
 use abyssal_ui::{
@@ -153,6 +154,9 @@ fn attr_f32(el: &Element, name: &str) -> Option<f32> {
 struct SpeciesUi {
     limbs: Vec<HudLimb>,
     silhouette: Option<SheetIcon>,
+    extra: Option<SheetIcon>,
+    /// The limb health of each prosthetic slot type.
+    prosthetic: Vec<(u32, usize)>,
     /// Limb health of each ragdoll limb (`healthindex`).
     limb_health: Vec<usize>,
 }
@@ -165,24 +169,26 @@ fn species_ui(
     let Some(health) = prefab_el.children_named("health").next() else {
         return SpeciesUi::default();
     };
+    let mut sheet = |el: &Element| {
+        let icon = sprite_icon(el, resolve, sizes)?;
+        let n = |a: &str| {
+            el.attr(a)
+                .and_then(|v| v.trim().parse::<u32>().ok())
+                .unwrap_or(1)
+                .max(1)
+        };
+        Some(SheetIcon {
+            icon,
+            columns: n("columns"),
+            rows: n("rows"),
+        })
+    };
     let silhouette = health
         .children_named("meduisilhouette")
         .next()
         .or_else(|| health.children_named("sprite").next())
-        .and_then(|el| {
-            let icon = sprite_icon(el, resolve, sizes)?;
-            let n = |a: &str| {
-                el.attr(a)
-                    .and_then(|v| v.trim().parse::<u32>().ok())
-                    .unwrap_or(1)
-                    .max(1)
-            };
-            Some(SheetIcon {
-                icon,
-                columns: n("columns"),
-                rows: n("rows"),
-            })
-        });
+        .and_then(&mut sheet);
+    let extra = health.children_named("meduiextra").next().and_then(sheet);
     let limbs = health
         .children_named("limb")
         .map(|l| {
@@ -214,6 +220,8 @@ fn species_ui(
     SpeciesUi {
         limbs,
         silhouette,
+        extra,
+        prosthetic: Vec::new(),
         limb_health: Vec::new(),
     }
 }
@@ -358,6 +366,8 @@ pub struct HudView {
     crew: Arc<CrewContent>,
     bindings: HashMap<String, String>,
     labels_mode: InteractionLabels,
+    /// Whose damaged characters show a health bar.
+    enemy_bars: abyssal_config::EnemyHealthBars,
     labels_key: String,
     contextual_key: String,
     aim_key: String,
@@ -375,7 +385,16 @@ pub struct HudView {
     treatment_cooldown: Option<std::time::Instant>,
     /// Status HUDs of equipped items (`character-hud.md` §13.6).
     status: super::status_hud::StatusHud,
+    /// The planter the goggles tell about, and what.
+    plant: Option<(EntityId, abyssal_ui::hud::character::plant_info::PlantInfo)>,
+    /// Species thermal goggles do not see, lower case.
+    no_heat: HashSet<String>,
 }
+
+/// Messages about required items and machines are in a red of their own, not
+/// in the style's (`character-hud.md` §10.5).
+// Matches original behaviour: pure red.
+const PURE_RED: Color = Color::rgba(255, 0, 0, 255);
 
 /// The client treatment cooldown (`medical-treatment.md` §8).
 // Matches original behaviour: 0.5 s of wall-clock time.
@@ -386,6 +405,38 @@ impl HudView {
     /// HUD (campaign notices); returns the sound to play.
     pub fn notice(&mut self, text: &str, color: Color) -> Option<UiSound> {
         self.hud.message(text, color)
+    }
+
+    /// Tells the player what a husk infection does (`afflictions.md` §7.2
+    /// "Messages"); returns the sounds to play.
+    pub fn husk_messages(
+        &mut self,
+        sim: &Simulation,
+        events: &[abyssal_sim::sim::characters::health::HealthEvent],
+        controlled: Option<EntityId>,
+    ) -> Vec<UiSound> {
+        use abyssal_sim::sim::characters::health::{HealthEvent, HuskStage};
+        let mut sounds = Vec::new();
+        for e in events {
+            let HealthEvent::HuskMessage { character, stage } = e else {
+                continue;
+            };
+            if Some(*character) != controlled {
+                continue;
+            }
+            let line = match stage {
+                HuskStage::Dormant => self.text_or_raw("HuskDormant"),
+                HuskStage::Transition => self.text_or_raw("HuskCantSpeak"),
+                HuskStage::Active if sim.has_appendage(*character) => {
+                    let key = self.bindings.get("attack").cloned().unwrap_or_default();
+                    self.text_or_raw("HuskActivate").replace("[Attack]", &key)
+                }
+                _ => continue,
+            };
+            let red = self.named("gui.Red", Color::rgba(255, 0, 0, 255));
+            sounds.extend(self.hud.message(&line, red));
+        }
+        sounds
     }
 
     /// Builds the HUD with the install's styles, fonts, texts and the
@@ -469,6 +520,7 @@ impl HudView {
                 .text("itemmsg.morreoptionsavailable")
                 .unwrap_or_default(),
             health_tooltip: key_text("hudbutton.healthinterface", "health"),
+            play_hint: key_text("PlayHint", "use"),
             grab_hint: key_text("GrabHint", "grab"),
             heal_hint: key_text("HealHint", "health"),
             primary_mouse: binding_name("PrimaryMouse", &texts),
@@ -491,6 +543,7 @@ impl HudView {
             crew: Arc::clone(&content.crew),
             bindings,
             labels_mode: settings.gameplay.interaction_labels,
+            enemy_bars: settings.gameplay.show_enemy_health_bars,
             labels_key: controls.binding("ShowInteractionLabels"),
             contextual_key: controls.binding("ContextualCommand"),
             aim_key: controls.binding("Aim"),
@@ -503,6 +556,14 @@ impl HudView {
             out: CharHudOutput::default(),
             treatment_cooldown: None,
             status: super::status_hud::StatusHud::default(),
+            plant: None,
+            no_heat: content
+                .characters
+                .species
+                .iter()
+                .filter(|p| p.params.hide_in_thermal)
+                .map(|p| p.identifier.to_lowercase())
+                .collect(),
         })
     }
 
@@ -687,14 +748,19 @@ impl HudView {
         // Messages from the interaction (§10.5): missing items, skills.
         for e in interaction_events {
             match e {
-                InteractionEvent::MissingItems { character, msg, .. }
-                    if sim.world().get::<GameId>(*character).map(|g| g.0) == controlled
-                        && !msg.is_empty() =>
-                {
-                    let text = self.text_or_raw(msg);
-                    if let Some(s) = self.hud.message(&text, red) {
-                        sounds.push(s);
-                    }
+                InteractionEvent::Refused {
+                    character, notice, ..
+                } if sim.world().get::<GameId>(*character).map(|g| g.0) == controlled => {
+                    let text = self.text_or_raw(&notice.text);
+                    let color = match notice.tone {
+                        Tone::Styled => red,
+                        Tone::Plain | Tone::PickFail => PURE_RED,
+                    };
+                    let sound = self.hud.message(&text, color);
+                    sounds.extend(match notice.tone {
+                        Tone::PickFail => Some(UiSound::PickItemFail),
+                        Tone::Plain | Tone::Styled => sound,
+                    });
                 }
                 InteractionEvent::InsufficientSkills {
                     character,
@@ -716,6 +782,29 @@ impl HudView {
                 }
                 _ => {}
             }
+        }
+        for e in weapon_events {
+            let WeaponEvent::AttachRefused {
+                user,
+                attached,
+                limit,
+            } = e
+            else {
+                continue;
+            };
+            if Some(*user) != controlled {
+                continue;
+            }
+            let key = if *limit > 0 {
+                "itemmsgtotalnumberlimited"
+            } else {
+                "itemmsgrequiretraining"
+            };
+            let mut line = self.text_or_raw(key);
+            if *limit > 0 {
+                line.push_str(&format!(" ({attached}/{limit})"));
+            }
+            sounds.extend(self.hud.message(&line, PURE_RED));
         }
         // Progress bars (§10.4).
         let lookup = |k: &str| self.texts.text(k);
@@ -797,6 +886,35 @@ impl HudView {
         self.ui.resources().styles.color(name).unwrap_or(fallback)
     }
 
+    /// Shows a text of the game as a red message without a sound.
+    pub fn complain(&mut self, key: &str) {
+        let red = self.named("gui.Red", Color::rgba(245, 105, 105, 255));
+        let line = self.text_or_raw(key);
+        let _ = self.hud.message(&line, red);
+    }
+
+    /// Tells why a treatment did not work (`medical-treatment.md` §2.2);
+    /// returns the sound to play.
+    pub fn treatment_refused(&mut self, why: TreatmentRefusal) -> Option<UiSound> {
+        let line = match why {
+            TreatmentRefusal::Hands { required: 0 | 1 } => {
+                self.text_or_raw("Warning.RequiresUserIntactHand")
+            }
+            TreatmentRefusal::Hands { required } => self
+                .text_or_raw("Warning.RequiresUserIntactHands")
+                .replace("[count]", &required.to_string()),
+            TreatmentRefusal::NothingToAmputate => self.text_or_raw("Warning.NothingToAmputate"),
+            TreatmentRefusal::RequiresLimbSelection => {
+                self.text_or_raw("Warning.RequiresLimbSelection")
+            }
+            TreatmentRefusal::Unknown | TreatmentRefusal::Dead | TreatmentRefusal::NotTreatment => {
+                return None;
+            }
+        };
+        let red = self.named("gui.Red", Color::rgba(245, 105, 105, 255));
+        self.hud.message(&line, red)
+    }
+
     fn text_or_raw(&self, key: &str) -> String {
         let name_of = |k: &str| self.bindings.get(&k.to_ascii_lowercase()).cloned();
         let t = self.texts.text(key).unwrap_or_else(|| key.to_owned());
@@ -873,7 +991,30 @@ impl HudView {
         self.input.secondary_clicked = false;
         self.input.escape = false;
         self.out = self.hud.update(&mut self.ui, &self.model, &input);
+        if let Some((_, info)) = self.plant.clone() {
+            self.out.mouse_on_hud |= self.on_plant_panel(&info);
+        }
         self.out.clone()
+    }
+
+    /// The planter information of the botanist's goggles (`growables.md`
+    /// §16), before [`Self::update`].
+    pub fn update_plant_info(
+        &mut self,
+        sim: &mut Simulation,
+        controlled: Option<EntityId>,
+        prefabs: &MapPrefabs,
+    ) {
+        let last = self.plant.take();
+        let on_panel = last.as_ref().is_some_and(|(_, i)| self.on_plant_panel(i));
+        let last = last.map(|(id, _)| id);
+        self.plant = super::plant_info::target(sim, controlled, prefabs, last, on_panel)
+            .and_then(|id| Some((id, super::plant_info::read(sim, id, prefabs, &self.texts)?)));
+    }
+
+    fn on_plant_panel(&mut self, info: &abyssal_ui::hud::character::plant_info::PlantInfo) -> bool {
+        abyssal_ui::hud::character::plant_info::frame(&mut self.ui, info, &self.texts)
+            .contains(self.input.mouse)
     }
 
     /// The status HUDs of equipped items (`character-hud.md` §13.6); a
@@ -899,7 +1040,7 @@ impl HudView {
         ];
         let language = self.ui.resources().language.clone();
         let mut status = std::mem::take(&mut self.status);
-        let name_color = |s: &CharacterSnapshot| self.name_color(s, my_team);
+        let name_color = |s: &CharacterSnapshot| self.name_color(sim, s, my_team);
         status.update(
             &super::status_hud::Inputs {
                 sim,
@@ -966,8 +1107,40 @@ impl HudView {
                 WindowAction::Cpr => {
                     sim.toggle_cpr(c);
                 }
+                // The window shows it by itself.
+                WindowAction::Panel => {}
             }
         }
+    }
+
+    /// The quick action of a prosthesis (`inventory-hud.md` §8.6): the
+    /// health window of the character in hand, else the own one, with the
+    /// prosthesis panel on.
+    pub fn open_prosthetics(&mut self, sim: &mut Simulation, controlled: Option<EntityId>) -> bool {
+        let Some(me) = controlled else { return false };
+        let of = sim
+            .interaction(me)
+            .and_then(|v| v.selected_character)
+            .unwrap_or(me);
+        let uses =
+            |h: &abyssal_sim::sim::characters::health::CharacterHealth| h.params.use_health_window;
+        if !sim.character_health(of).is_some_and(uses) || !sim.inventory_open_to(of, me) {
+            return false;
+        }
+        self.hud.open_panel(me.0, of.0);
+        sim.select_item(me, None);
+        true
+    }
+
+    /// The open prosthesis panel, for the inventory interface.
+    pub fn health_panel(&self) -> Option<abyssal_ui::hud::inventory::HealthPanel> {
+        self.hud.health_panel(&self.model)
+    }
+
+    /// The character HUD itself (tests).
+    #[cfg(test)]
+    pub fn hud(&self) -> &CharacterHud {
+        &self.hud
     }
 
     /// The client treatment cooldown has run out.
@@ -1006,10 +1179,15 @@ impl HudView {
     /// world-space draws that the LOS darkening covers, so a character
     /// behind a wall shows no name. `segments` are this frame's LOS
     /// segments (draw frame).
-    pub fn hide_occluded_tags(&mut self, eye: [f32; 2], segments: &[[f32; 4]]) {
+    pub fn hide_occluded_tags(
+        &mut self,
+        eye: [f32; 2],
+        segments: &[[f32; 4]],
+        below: &dyn Fn(EntityId) -> bool,
+    ) {
         self.model
             .others
-            .retain(|o| !los_blocked(eye, o.position, segments));
+            .retain(|o| !los_blocked(eye, o.position, segments) && !below(EntityId(o.character)));
         self.status
             .hide_occluded(&|p| los_blocked(eye, p, segments));
     }
@@ -1044,10 +1222,21 @@ impl HudView {
         let camera = HudCamera {
             position: camera.position,
             zoom: camera.zoom,
+            rotation: camera.rotation,
             screen: self.model.camera.screen,
         };
         place_world_parts(&mut self.model, camera, own, &at);
         self.status.place(&at);
+        if let Some(c) = controlled {
+            let hidden = &self.no_heat;
+            self.status.sense_heat(
+                sim,
+                c,
+                &snapshot,
+                &|species| !hidden.contains(&species.to_lowercase()),
+                &|b| frame_position(b, alpha, drift),
+            );
+        }
         // The crosshair's barrel (§13.3): the pose after this frame's
         // ticks, as the held item is drawn (held items are not
         // interpolated), so the crosshair and the pointer under this frame's
@@ -1098,6 +1287,25 @@ impl HudView {
         self.hud.draw_portrait(&mut self.ui, list, &self.model);
     }
 
+    /// The affliction the hint about them would show: the first displayed
+    /// one that is neither a buff nor the lack of oxygen (`hints.md` §3).
+    pub fn hint_affliction(&self) -> Option<(&str, Option<Icon>, Color)> {
+        use abyssal_ui::hud::character::health;
+        let me = self.model.own.as_ref()?;
+        let has_icon = |i: usize| self.icons.contains_key(&i);
+        let list = health::displayed_afflictions(&self.reg, &me.afflictions, &has_icon);
+        list.iter().find_map(|a| {
+            let p = self.reg.prefabs.get(a.prefab)?;
+            (!p.is_buff && !p.identifier.eq_ignore_ascii_case("oxygenlow")).then(|| {
+                (
+                    p.identifier.as_str(),
+                    self.icons.get(&a.prefab).cloned(),
+                    health::icon_color(&self.ui, p, a.strength),
+                )
+            })
+        })
+    }
+
     /// GUI pass: the health bar and icons or the health window.
     pub fn draw_health(&mut self, list: &mut UiDrawList) {
         self.hud
@@ -1108,6 +1316,9 @@ impl HudView {
     /// `menu_over` = the pause menu covers the HUD: no tooltips
     /// (`pause-menu.md` §10).
     pub fn draw_front(&mut self, list: &mut UiDrawList, menu_over: bool) {
+        if let Some((_, info)) = &self.plant {
+            abyssal_ui::hud::character::plant_info::draw(&mut self.ui, list, info, &self.texts);
+        }
         self.hud.draw_messages(&mut self.ui, list);
         if menu_over {
             return;
@@ -1188,6 +1399,7 @@ impl HudView {
             camera: HudCamera {
                 position: camera.position,
                 zoom: camera.zoom,
+                rotation: camera.rotation,
                 screen: [size.0 as f32, size.1 as f32],
             },
             treatment_items: self.treatment_items.clone(),
@@ -1227,18 +1439,29 @@ impl HudView {
             && let Some(p) = prefab_of(sim, item).and_then(|p| prefabs.items.get(p))
         {
             let name_of = |k: &str| self.bindings.get(&k.to_ascii_lowercase()).cloned();
-            let lines = sim
-                .interaction_prompts(c, item)
-                .into_iter()
-                .filter(|p| !p.msg.is_empty())
-                .map(|p| {
-                    let t = self.texts.text(&p.msg).unwrap_or_else(|| p.msg.clone());
-                    FocusLine {
-                        text: resolve_inputs(&t, &name_of),
-                        visible: p.visible,
-                    }
-                })
-                .collect();
+            let lines = if sim.item_examinable(item) {
+                // `npc-interactions.md` §6.6: instead of the components'.
+                self.texts
+                    .text("CampaignInteraction.Examine")
+                    .map(|t| FocusLine {
+                        text: t.replace("[key]", &name_of("Use").unwrap_or_default()),
+                        visible: true,
+                    })
+                    .into_iter()
+                    .collect()
+            } else {
+                sim.interaction_prompts(c, item)
+                    .into_iter()
+                    .filter(|p| !p.msg.is_empty())
+                    .map(|p| {
+                        let t = self.texts.text(&p.msg).unwrap_or_else(|| p.msg.clone());
+                        FocusLine {
+                            text: resolve_inputs(&t, &name_of),
+                            visible: p.visible,
+                        }
+                    })
+                    .collect()
+            };
             model.focus = Some(FocusItem {
                 item: item.0,
                 position: draw(rect_center(rect)),
@@ -1256,11 +1479,12 @@ impl HudView {
             model.focus_character = Some(FocusCharacter {
                 character: f.0,
                 position: draw(s.collider.position),
-                name: s
-                    .info
-                    .as_ref()
-                    .map_or_else(|| s.species.clone(), |i| i.name.clone()),
-                name_color: self.npc_name_color(npc.as_ref(), s, my_team),
+                name: s.info.as_ref().map_or_else(
+                    || self.creature_name(sim, characters, s),
+                    |i| i.shown_name.clone(),
+                ),
+                name_color: self.npc_name_color(sim, npc.as_ref(), s, my_team),
+                can_play: sim.can_play_with(f, c),
                 can_grab: sim.can_drag_character(c, f),
                 can_heal: sim.can_heal_character(c, f),
                 title: self.npc_title(npc.as_ref(), s),
@@ -1323,17 +1547,29 @@ impl HudView {
                 }
             });
             let damaged = ratio.is_some_and(|r| r < 0.98);
-            if s.info.is_none() && !damaged {
+            let mood = sim.pet_mood(s.id).map(|m| MoodIcon {
+                style: m.icon_style(),
+                head: head_of(s, p, &draw),
+            });
+            if (s.info.is_none() && !damaged && mood.is_none()) || sim.invisible(s.id) {
                 continue;
             }
             let friendly = s.info.as_ref().is_some_and(|i| i.team == my_team);
-            let show_bar = damaged && friendly;
+            // Everybody's by default, monsters included; the setting keeps
+            // it to friends (`character-hud.md` §12).
+            let wanted = friendly || self.enemy_bars == abyssal_config::EnemyHealthBars::ShowAll;
+            let show_bar = damaged
+                && s.alive
+                && wanted
+                && characters
+                    .get(&s.species)
+                    .is_none_or(|p| p.params.show_health_bar);
             let npc = sim.npc_view(s.id);
             model.others.push(OtherCharacter {
                 character: s.id.0,
                 position: p,
-                name: s.info.as_ref().map(|i| i.name.clone()),
-                name_color: self.npc_name_color(npc.as_ref(), s, my_team),
+                name: s.info.as_ref().map(|i| i.shown_name.clone()),
+                name_color: self.npc_name_color(sim, npc.as_ref(), s, my_team),
                 alive: s.alive,
                 health: if show_bar { ratio } else { None },
                 focused: view.focused_character == Some(s.id),
@@ -1341,6 +1577,7 @@ impl HudView {
                 interaction: npc
                     .as_ref()
                     .is_some_and(|n| n.kind != abyssal_sim::sim::npcs::InteractionType::None),
+                mood,
             });
         }
         // Crosshair (§13.3); an operated turret's crosshair along its
@@ -1361,13 +1598,25 @@ impl HudView {
             let aim_held = self.held(&self.aim_key);
             let active = aim_held && me.alive && !me.ragdolled && view.selected.is_none();
             model.crosshair = Some(crosshair_model(&look, aim, active, false));
+        } else if self.held(&self.aim_key)
+            && let Some(mark) = sim.spray_mark(c)
+            && let Some(pi) = sim.held_sprayer(c).and_then(|i| prefab_of(sim, i))
+            && let Some(look) = self.crosshair_look_of(prefabs, pi, "sprayer")
+        {
+            model.spray = Some(SprayModel {
+                crosshair: look.crosshair,
+                pointer: look.pointer,
+                center: draw(mark.center),
+                section: mark.section,
+                across: mark.across,
+            });
         }
         // Carried items (treatment suggestions).
         if let Some(store) = sim.inventories()
             && let Some(inv) = store.character_inventory(c)
         {
             let mut todo: Vec<EntityId> = store.get(inv).map(|i| i.all_items()).unwrap_or_default();
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = HashSet::new();
             while let Some(id) = todo.pop() {
                 if !seen.insert(id) {
                     continue;
@@ -1393,6 +1642,7 @@ impl HudView {
     /// (`npc-interactions.md` §6.2), else [`Self::name_color`].
     fn npc_name_color(
         &self,
+        sim: &Simulation,
         npc: Option<&abyssal_sim::sim::npcs::NpcView>,
         s: &CharacterSnapshot,
         my_team: Team,
@@ -1400,7 +1650,28 @@ impl HudView {
         npc.filter(|n| n.allowed)
             .and_then(|n| crate::view::npcs::bubble_style(n.kind))
             .and_then(|st| self.ui.resources().styles.style(&st).map(|x| x.color))
-            .unwrap_or_else(|| self.name_color(s, my_team))
+            .unwrap_or_else(|| self.name_color(sim, s, my_team))
+    }
+
+    /// The name of a character without an info: a pet's name tag, else the
+    /// species' own or translated name (`pets.md` §5).
+    fn creature_name(
+        &self,
+        sim: &Simulation,
+        characters: &CharacterPrefabs,
+        s: &CharacterSnapshot,
+    ) -> String {
+        if let Some(n) = sim.pet_name(s.id) {
+            return n;
+        }
+        let attr = |name: &str| {
+            let v = characters.get(&s.species)?.element.attr(name)?.trim();
+            (!v.is_empty()).then(|| v.to_owned())
+        };
+        let key = attr("speciestranslationoverride").unwrap_or_else(|| s.species.clone());
+        attr("displayname")
+            .or_else(|| self.texts.text(&format!("Character.{key}")))
+            .unwrap_or_else(|| s.species.clone())
     }
 
     /// An NPC's title for name tags and hover texts (not team 1,
@@ -1416,11 +1687,19 @@ impl HudView {
         crate::view::npcs::title(npc?, &self.texts)
     }
 
-    fn name_color(&self, s: &CharacterSnapshot, my_team: Team) -> Color {
+    /// The colour a mission gave the character, else its team's.
+    fn name_color(&self, sim: &Simulation, s: &CharacterSnapshot, my_team: Team) -> Color {
+        if let Some([r, g, b, a]) = sim.name_color(s.id) {
+            return Color::rgba(r, g, b, a);
+        }
         let normal = self.named("gui.TextColorNormal", Color::rgba(228, 217, 167, 255));
         let red = self.named("gui.Red", Color::rgba(255, 0, 0, 255));
         let sky = Color::rgba(135, 206, 235, 255);
-        let team = s.info.as_ref().map_or(Team::None, |i| i.team);
+        // Creatures have a team too (pets).
+        let team = match &s.info {
+            Some(i) => i.team,
+            None => sim.character_brief(s.id).map_or(Team::None, |b| b.team),
+        };
         if team == Team::FriendlyNpc {
             return sky;
         }
@@ -1483,6 +1762,15 @@ impl HudView {
                         .collect()
                 })
                 .unwrap_or_default();
+            use abyssal_content::prefabs::inventory::slot;
+            ui.prosthetic = slot::NAMES
+                .iter()
+                .filter_map(|(_, t)| {
+                    let kind = abyssal_sim::sim::characters::prosthetics::slot_limb(*t)?;
+                    let limb = s.limbs.iter().find(|l| l.limb_type == kind)?;
+                    Some((*t, *ui.limb_health.get(limb.index)?))
+                })
+                .collect();
             self.species.insert(s.species.clone(), ui);
         }
         let species = self.species.get(&s.species).cloned().unwrap_or_default();
@@ -1519,7 +1807,10 @@ impl HudView {
                 .map(|l| l.severed)
                 .collect();
             limb.all_severed = !of.is_empty() && of.iter().all(|x| *x);
-            limb.lost = of.iter().any(|x| *x);
+            limb.lost = of.iter().any(|x| *x)
+                || s.limbs.iter().any(|l| {
+                    species.limb_health.get(l.index) == Some(&k) && sim.limb_replaced(s.id, l.index)
+                });
         }
         let (name, job_name, job_icon) = match &s.info {
             Some(i) => {
@@ -1532,13 +1823,7 @@ impl HudView {
                 let icon = job.and_then(|j| self.job_icon(j));
                 (i.name.clone(), job_name, icon)
             }
-            None => (
-                self.texts
-                    .text(&format!("Character.{}", s.species))
-                    .unwrap_or_else(|| s.species.clone()),
-                None,
-                None,
-            ),
+            None => (self.creature_name(sim, characters, s), None, None),
         };
         Some(HudHealth {
             character: s.id.0,
@@ -1560,6 +1845,11 @@ impl HudView {
             limbs,
             main_limb_health: main,
             silhouette: species.silhouette.clone(),
+            extra: species.extra.clone(),
+            prosthetic_limbs: species.prosthetic.clone(),
+            panel_access: sim
+                .controlled()
+                .is_some_and(|me| sim.inventory_open_to(s.id, me)),
             uses_window: h.params.use_health_window,
             // §6.6 step 2: no hull, or the hull's lethal pressure > 0.
             in_pressure: s
@@ -1639,6 +1929,9 @@ fn picking_text(p: &ItemPrefab, sim: &Simulation, item: EntityId) -> String {
     {
         return msg;
     }
+    if let Some(text) = sim.planter_work_text(item) {
+        return text.to_owned();
+    }
     if p.door.is_some() {
         let open = sim
             .snapshot()
@@ -1713,6 +2006,10 @@ fn sprite_def_icon(
 }
 
 #[cfg(test)]
+#[path = "notices_tests.rs"]
+mod notices_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1746,6 +2043,21 @@ pub fn frame_position(b: &BodySnapshot, alpha: f32, drift: [f32; 2]) -> [f32; 2]
     ]
 }
 
+/// Where a character's head is drawn, at the last tick; 100 px above the
+/// character without one.
+fn head_of(
+    s: &CharacterSnapshot,
+    position: [f32; 2],
+    draw: &dyn Fn([f32; 2]) -> [f32; 2],
+) -> [f32; 2] {
+    s.limbs
+        .iter()
+        .find(|l| l.limb_type == LimbType::Head)
+        .map_or([position[0], position[1] + 100.0], |l| {
+            draw(l.body.position)
+        })
+}
+
 /// Puts the model's world-space parts under `camera`: the own position,
 /// the name tags and health bars, and the focused character's hover texts
 /// at the positions `at` gives (characters it does not know keep theirs).
@@ -1761,6 +2073,10 @@ fn place_world_parts(
     }
     for o in &mut model.others {
         if let Some(p) = at(o.character) {
+            if let Some(m) = &mut o.mood {
+                m.head[0] += p[0] - o.position[0];
+                m.head[1] += p[1] - o.position[1];
+            }
             o.position = p;
         }
     }
@@ -1796,6 +2112,7 @@ mod frame_placement_tests {
             focused: false,
             title: None,
             interaction: false,
+            mood: None,
         }
     }
 
@@ -1836,6 +2153,7 @@ mod frame_placement_tests {
                 position: frame_position(&me, alpha, drift),
                 zoom: 1.0,
                 screen,
+                ..HudCamera::default()
             };
             let at = |id: u16| (id == 2).then(|| frame_position(&bot, alpha, drift));
             place_world_parts(&mut model, camera, Some(camera.position), &at);
@@ -1870,6 +2188,7 @@ mod frame_placement_tests {
             position: [0.0; 2],
             name: "Bot".to_owned(),
             name_color: Color::WHITE,
+            can_play: false,
             can_grab: false,
             can_heal: false,
             title: None,
@@ -1975,6 +2294,7 @@ mod crosshair_install_tests {
             position: [0.0, 0.0],
             zoom: 1.3,
             screen: [1920.0, 1080.0],
+            ..HudCamera::default()
         };
         let mut problems = Vec::new();
         let mut handheld = Vec::new();

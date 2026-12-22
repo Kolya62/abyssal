@@ -169,7 +169,11 @@ impl GameCamera {
         let scale = global_zoom_scale(size);
         let zoom = scale.clamp(MIN_ZOOM, MAX_ZOOM);
         Self {
-            camera: Camera { position, zoom },
+            camera: Camera {
+                position,
+                zoom,
+                rotation: 0.0,
+            },
             position,
             zoom,
             prev_position: position,
@@ -209,7 +213,17 @@ impl GameCamera {
         self.camera = Camera {
             position,
             zoom: self.zoom,
+            rotation: self.rotation,
         };
+    }
+
+    /// A camera transition holds the view this tick (§10.1 step 3): the
+    /// shake comes on top, and the frames between are interpolated.
+    pub fn hold(&mut self, position: [f32; 2], zoom: f32) {
+        self.target = [0.0; 2];
+        self.position = [0, 1].map(|i| position[i] + self.shake_offset[i]);
+        self.set_zoom(zoom);
+        self.target_zoom = self.zoom;
     }
 
     /// `DefaultZoom` (§1).
@@ -261,6 +275,8 @@ impl GameCamera {
                 lerp(self.prev_position[1], self.position[1], a),
             ],
             zoom: lerp(self.prev_zoom, self.zoom, a),
+            // Not interpolated (§3.3).
+            rotation: self.rotation,
         };
         self.camera
     }
@@ -447,6 +463,30 @@ impl GameCamera {
         }
     }
 
+    /// The controlled character's body hits something (§11): `s ←
+    /// min(max(impact, s), 3)`, which also calms a stronger shake.
+    pub fn body_impact(&mut self, impact: f32) {
+        // Matches original behaviour: the limit of a body's own impacts.
+        const BODY_SHAKE: f32 = 3.0;
+        if impact.is_finite() {
+            self.shake = self.shake.max(impact).min(BODY_SHAKE);
+        }
+    }
+
+    /// An effect sets the shake (§11).
+    pub fn set_shake(&mut self, shake: f32) {
+        if shake.is_finite() {
+            self.shake = shake;
+        }
+    }
+
+    /// A blow that only the player feels (§11, psychosis): sets the shake
+    /// and the spin.
+    pub fn imagined_blow(&mut self, shake: f32, spin: f32) {
+        self.set_shake(shake);
+        self.angular_velocity = spin;
+    }
+
     /// A submarine impact on the controlled character's sub (§11):
     /// `s ← max(impact × 10, s)`, `ω ← spin` when given.
     pub fn submarine_impact(&mut self, impact: f32, spin: Option<f32>) {
@@ -585,6 +625,21 @@ mod tests {
 
     fn close(a: f32, b: f32, eps: f32) -> bool {
         (a - b).abs() <= eps
+    }
+
+    #[test]
+    fn a_body_shakes_the_view_a_little() {
+        let mut cam = GameCamera::new([0.0, 0.0], HD);
+        cam.body_impact(2.0);
+        assert_eq!(cam.shake, 2.0);
+        cam.shake_at_least(20.0);
+        cam.body_impact(0.0);
+        assert_eq!(cam.shake, 3.0, "it calms a stronger shake");
+        cam.set_shake(5.0);
+        cam.set_shake(f32::NAN);
+        assert_eq!(cam.shake, 5.0);
+        cam.imagined_blow(10.0, -0.5);
+        assert_eq!((cam.shake, cam.angular_velocity), (10.0, -0.5));
     }
 
     #[test]

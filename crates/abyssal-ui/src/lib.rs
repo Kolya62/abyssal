@@ -24,7 +24,7 @@ mod text;
 mod ui;
 
 pub use color::{Color, parse_color, xna_color};
-pub use draw::{DrawCmd, GuiWarm, TextureKey, UiDrawList, UiImage};
+pub use draw::{DrawCmd, GuiWarm, TextureKey, UiDrawList, UiImage, repeat};
 pub use gpu::UiRenderer;
 pub use input::{InputEvent, Key, Modifiers, MouseButton};
 pub use rect::{Anchor, Offsets, Rect, ScaleBasis};

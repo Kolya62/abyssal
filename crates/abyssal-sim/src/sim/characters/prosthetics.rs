@@ -14,9 +14,9 @@
 //!
 //! Fitting is reconciled once per tick before the characters update
 //! (`TickSet::Level`): items that entered a prosthetic slot are fitted,
-//! items that left one are removed. Not yet (hooks): swappable prostheses
-//! (§5.7), the health-window UI (§6), drawing (§7), the wearable's
-//! `OnSevered` effects on removal (no vanilla prosthesis has any), joint
+//! items that left one are removed. What a character wears when it first
+//! appears (a load, its own equipment) is fitted without effects. Not yet
+//! (hooks): the wearable's `OnSevered` effects on removal (no vanilla prosthesis has any), joint
 //! flipping to the ragdoll's facing on un-severing.
 
 use abyssal_content::characters::LimbType;
@@ -46,6 +46,17 @@ pub struct Fitted {
     pub limbs: Vec<usize>,
     /// The limbs it replaces (the further limbs of each `L`).
     pub replaced: Vec<usize>,
+}
+
+/// The limb whose natural presence closes a prosthetic slot type.
+pub fn slot_limb(t: u32) -> Option<LimbType> {
+    Some(match t {
+        slot::LEFT_LEG_PROSTHETIC => LimbType::LeftLeg,
+        slot::RIGHT_LEG_PROSTHETIC => LimbType::RightLeg,
+        slot::LEFT_HAND_PROSTHETIC => LimbType::LeftHand,
+        slot::RIGHT_HAND_PROSTHETIC => LimbType::RightHand,
+        _ => return None,
+    })
 }
 
 /// Every fitted prosthesis.
@@ -312,22 +323,33 @@ pub(crate) fn reconcile(world: &mut World) {
         let Some(id) = world.get::<Character>(e).map(|c| c.id) else {
             continue;
         };
-        let now = worn_prostheses(world, id);
-        let fitted: Vec<Fitted> = world
-            .get_resource::<Prostheses>()
-            .map(|p| p.0.iter().filter(|f| f.character == id).cloned().collect())
-            .unwrap_or_default();
-        for f in &fitted {
-            if !now.iter().any(|n| n.0 == f.item) {
-                remove(world, e, f);
-            }
+        let known = world
+            .get_resource_mut::<Known>()
+            .is_some_and(|mut k| !k.0.insert(id));
+        reconcile_character(world, e, id, known);
+    }
+}
+
+/// Characters whose prostheses were looked at before.
+#[derive(Resource, Debug, Default)]
+pub(crate) struct Known(std::collections::HashSet<EntityId>);
+
+fn reconcile_character(world: &mut World, e: Entity, id: EntityId, effects: bool) {
+    let now = worn_prostheses(world, id);
+    let fitted: Vec<Fitted> = world
+        .get_resource::<Prostheses>()
+        .map(|p| p.0.iter().filter(|f| f.character == id).cloned().collect())
+        .unwrap_or_default();
+    for f in &fitted {
+        if !now.iter().any(|n| n.0 == f.item) {
+            remove(world, e, f);
         }
-        for (item, component, types) in now {
-            if fitted.iter().any(|f| f.item == item) {
-                continue;
-            }
-            fit(world, e, id, item, component, &types, true);
+    }
+    for (item, component, types) in now {
+        if fitted.iter().any(|f| f.item == item) {
+            continue;
         }
+        fit(world, e, id, item, component, &types, effects);
     }
 }
 
@@ -485,6 +507,48 @@ pub(crate) fn drop_for_limbs(world: &mut World, e: Entity, limbs: &[usize]) {
     }
 }
 
+impl crate::sim::Simulation {
+    /// Fits what is in a character's prosthetic slots at once and without
+    /// effects (§9: while its inventory is loaded, so that the hands it
+    /// gives back can hold what comes next).
+    pub fn fit_loaded_prostheses(&mut self, character: EntityId) {
+        let world = self.world_mut();
+        if let Some(e) = world.resource::<EntityIndex>().get(character) {
+            reconcile_character(world, e, character, false);
+        }
+    }
+
+    /// Is a limb of the character replaced by a prosthesis?
+    pub fn limb_replaced(&self, character: EntityId, limb: usize) -> bool {
+        self.world()
+            .get_resource::<Prostheses>()
+            .is_some_and(|p| p.replaced(character, limb))
+    }
+
+    /// The prosthetic slot types whose natural limb the character still has
+    /// (§6).
+    pub fn intact_prosthetic_slots(&self, character: EntityId) -> u32 {
+        let world = self.world();
+        let Some(rd) = world
+            .resource::<EntityIndex>()
+            .get(character)
+            .and_then(|e| world.get::<Ragdoll>(e))
+        else {
+            return 0;
+        };
+        let p = world.get_resource::<Prostheses>();
+        let intact = |t: LimbType| {
+            rd.limbs.iter().enumerate().any(|(i, l)| {
+                l.limb_type == t && !l.severed && !p.is_some_and(|p| p.replaced(character, i))
+            })
+        };
+        slot::NAMES
+            .iter()
+            .filter(|(_, s)| slot_limb(*s).is_some_and(intact))
+            .fold(0, |all, (_, s)| all | s)
+    }
+}
+
 /// The saved `severedjoints` (§9): indices of joints that are severed or
 /// touch a limb replaced by a prosthesis, comma separated.
 pub fn severed_joints_attribute(world: &World, character: Entity) -> String {
@@ -509,8 +573,7 @@ pub fn severed_joints_attribute(world: &World, character: Entity) -> String {
 
 /// Loading `severedjoints` (§9): the joints are severed without effects and
 /// the severed limbs skip their fade-out. Prostheses loaded afterwards are
-/// fitted by the next reconciliation (without effects only when loaded
-/// through a put without a user: hook).
+/// fitted by [`crate::sim::Simulation::fit_loaded_prostheses`].
 pub fn load_severed_joints(world: &mut World, character: Entity, value: &str) {
     let joints: Vec<usize> = value
         .split(',')

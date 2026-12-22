@@ -4,6 +4,9 @@
 //! Slot tooltip texts (rich text).
 //! Rules: `docs/specs/inventory-hud.md` §9.2, §9.3, §9.4.4–§9.4.5.
 
+use abyssal_content::prefabs::inventory::slot;
+
+use super::equipment::EquipmentLine;
 use super::model::{HudItem, HudModel, HudTexts};
 use super::{InventoryHud, SlotRef};
 use crate::color::Color;
@@ -16,11 +19,10 @@ fn rgba(c: Color) -> String {
     format!("{},{},{},{}", c.r, c.g, c.b, c.a)
 }
 
-/// Block 6 of §9.3: the description, then the component hook lines (only
-/// `Wearable` produces any yet, §9.4), then the contents list.
-fn description_block(item: &HudItem) -> String {
-    let mut block = item.description.clone();
-    for line in &item.equipment {
+/// A description with what wearing the item changes below it (§9.4).
+pub fn with_equipment(description: &str, lines: &[EquipmentLine]) -> String {
+    let mut block = description.to_owned();
+    for line in lines {
         // §9.4.5: a line break only after a non-blank text.
         if !block.trim().is_empty() {
             block.push('\n');
@@ -30,6 +32,13 @@ fn description_block(item: &HudItem) -> String {
         block.push(' ');
         block.push_str(&line.label);
     }
+    block
+}
+
+/// Block 6 of §9.3: the description, then the component hook lines (only
+/// `Wearable` produces any yet, §9.4), then the contents list.
+fn description_block(item: &HudItem) -> String {
+    let mut block = with_equipment(&item.description, &item.equipment);
     for (name, count) in &item.contents {
         block.push_str("\n    ");
         block.push_str(name);
@@ -38,6 +47,30 @@ fn description_block(item: &HudItem) -> String {
         }
     }
     block
+}
+
+/// Block 9 of §9.3: the skills the item asks for beside the character's own.
+/// `hints`: name, level and the character's own level of each skill.
+pub fn skill_lines(hints: &[(String, f32, i32)], texts: &dyn HudTexts) -> String {
+    let title = texts.text("requiredrepairskills").unwrap_or_default();
+    let mut out = String::new();
+    for (i, (name, level, own)) in hints.iter().enumerate() {
+        if i == 0 {
+            out.push_str("\n\n");
+            out.push_str(&colored(&title, "gui.Orange"));
+        }
+        let have = *own as f32;
+        let color = if have >= *level {
+            "gui.Green"
+        } else if have < level / 2.0 {
+            "gui.Red"
+        } else {
+            "gui.Yellow"
+        };
+        let own = colored(&own.to_string(), color);
+        out.push_str(&format!("\n{name} {level} ({own})"));
+    }
+    out
 }
 
 /// The tooltip of an item slot (§9.3). `slot_items` are the slot's items;
@@ -88,6 +121,18 @@ pub fn item_tooltip(
         out.push('\n');
         out.push_str(&block);
     }
+    // `fabricators.md` §10: what a blueprint would teach.
+    if let Some(known) = item.recipes_known {
+        let (key, color) = if known {
+            ("unlockedrecipe.true", "gui.Green")
+        } else {
+            ("unlockedrecipe.false", "gui.Yellow")
+        };
+        if let Some(t) = texts.text(key) {
+            out.push('\n');
+            out.push_str(&colored(&t, color));
+        }
+    }
     if slot_items.len() > 1 {
         let one = texts
             .text("inputtype.takeonefrominventoryslot")
@@ -104,6 +149,7 @@ pub fn item_tooltip(
             "gui.Blue",
         ));
     }
+    out.push_str(&skill_lines(&item.skill_hints, texts));
     if contextual {
         if let Some(t) = texts.text("itemmsgcontextualorders") {
             out.push('\n');
@@ -145,10 +191,26 @@ impl InventoryHud {
             let Some(name) = super::draw::slot_type_name(t) else {
                 return String::new();
             };
-            return texts
+            let mut tip = texts
                 .text(&format!("slottype.{name}"))
                 .map(|t| colored(&t, "gui.TextColorBright"))
                 .unwrap_or_default();
+            if t & slot::PROSTHETICS != 0 {
+                let intact = [&model.own, &model.grabbed]
+                    .into_iter()
+                    .flatten()
+                    .any(|c| c.inv == s.inv && c.intact_limbs & t != 0);
+                let about = if intact {
+                    "slottype.prosthetic.limbintact"
+                } else {
+                    "slottype.prosthetic.tooltip"
+                };
+                if let Some(line) = texts.text(about) {
+                    tip.push('\n');
+                    tip.push_str(&line);
+                }
+            }
+            return tip;
         };
         let styles_gradient = |v: f32| self.gradient_color(v);
         item_tooltip(

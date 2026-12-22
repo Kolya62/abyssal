@@ -104,8 +104,10 @@ torque proportional to mass².
 Every limb has one single-body mouse joint (`physics.md` §3.7): anchor A = the limb's
 pull position on its body, anchor B = a target in physics-world space. Defaults:
 disabled, 5 Hz, damping ratio 0.7, max force 1000 × limb mass. Setting B more than
-50 m from A, or to an invalid value, is refused (logged). "Reset pull joints" means:
-B := A and disabled. Animation code sets B and enables the joint; the solver then
+50 m from A, or to an invalid value, is refused (logged). "Reset pull joints" only
+disables them: B stays where it was, so a joint enabled again in the same tick goes on from
+its last target (§16.3 step 6 smooths that target). Only a limb that is *placed* without lerp
+(§15 step 4) gets B := A. Animation code sets B and enables the joint; the solver then
 pulls the body like a damped spring.
 
 ### 1.6 Small math helpers
@@ -246,8 +248,46 @@ flagged "only when moving" skip when |movement|² < 0.01. Factor f = max(|collid
 velocity|·0.5, 1). If the limb ignores the constant angle: torque
 `mass · constanttorque · Dir · f`; else rotate to main-limb angle +
 rad(`constantangle`)·Dir with k = `mass · constanttorque · f`. Limbs with
-`blinkfrequency` > 0 (in water only, if so flagged) advance their blink (visual).
-Vanilla humans have neither.
+`blinkfrequency` > 0 blink (§3.8.1). Vanilla humans have neither.
+
+#### 3.8.1 Blinking
+
+Eyelids, eyeballs that look about, teeth, tentacles: 22 vanilla ragdolls have limbs that
+blink. A blink is physical: it turns the limb's body. It also decides the damage of the
+Endworm's teeth (status effects with the condition `blinktimer` "lt -1").
+
+Limb attributes: `blinkfrequency` (0; seconds between blinks, not a rate),
+`blinkdurationin` (0.2 s), `blinkholdtime` (0 s), `blinkdurationout` (0.5 s),
+`blinkrotationin` (0°), `blinkrotationout` (45°), `blinkforce` (50), `onlyblinkinwater`
+(false), `usetextureoffsetforblinking` (false), `blinktextureoffsetin` and
+`blinktextureoffsetout` (0.5, 0.5), `blinktransitionin` and `blinktransitionout`
+(`Linear`; also `Smooth`, `Smoother`, `EaseIn` = 1 − cos(t π/2), `EaseOut` = sin(t π/2),
+`Exponential` = t²).
+
+Two clocks per limb, both from 0. E = out duration + hold time.
+
+- **Timer** (limb loop, `ragdoll.md` §3.3 step 4; only while the limb is attached and the
+  character lives and does not play dead): while it is above −E it counts down by dt,
+  else it is set to `blinkfrequency`.
+- **Phase** (controller update, right after the constant torque, also while
+  incapacitated; attached limbs only, in water only if so flagged). With R = main limb
+  angle, and "turn to a with share s" = the angular helper toward R + rad(a) · Dir with
+  k = mass · `blinkforce` · s:
+  - timer ≤ −E: phase := in duration; turn to the out rotation with share 1;
+  - else phase −= dt, then
+    - phase > 0: s = in transition(1 − phase / in duration); turn to the in rotation with
+      s; texture origin = lerp(offset out, offset in, s);
+    - |phase| < hold time: turn to the in rotation with share 1;
+    - otherwise s = out transition((−phase − hold) / out duration), clamped to 0…1; turn
+      to the out rotation with s; texture origin = lerp(offset in, offset out, s).
+
+The texture origin (only with `usetextureoffsetforblinking`) replaces the relative origin
+of the sprite the limb shows and stays until the next change.
+
+An attack with `blink` sets the timer of the limbs it pushes (`applyforceonlimbs`, attached
+ones), else of its own limb, to −E in every tick it runs. **Frozen** (the sleeping boss,
+`missions.md` §7.14): the phase is not advanced and not reset; at −hold time the limb rests
+with the in offset.
 
 ### 3.9 Temporary animation swaps
 
@@ -304,8 +344,9 @@ before the limits. No AI path bypasses the limits.
 
 ### 4.3 Crouching
 
-The Crouch input sets the crouch flag for humanoids on the ground; item code may set
-it directly (§12.1). The controller clears it in some states (§5 step 3).
+The crouch flag of a humanoid follows the Crouch input every tick, also in the air and for
+bots (whose key is never held); a forced crouch type sets it too. Item code may set it
+directly later in the tick (§12.1). The collider changes only on the ground (§5 step 3). The controller clears it in some states (§5 step 3).
 
 ---
 
@@ -339,8 +380,10 @@ steps 14–15 are then skipped too).
    free); else lock rotation. Locked but off by more than 0.001 rad → set rotation to
    0 by transform (contacts ignored).
 9. Editor test pose → test pose (§12.4). Else, if nobody drags this character:
-   handcuffed hands are disabled and hand-IK'd to waist + rotate((−0.3·Dir, −0.2),
-   waist angle); then, unless using an item, reset all pull joints (only the lower
+   locked hands (`cpr-and-dragging.md` §2.6) are disabled and hand-IK'd (§7.2, with the
+   current animation's arm and hand IK strengths, no angular velocity limit) to waist
+   (else torso) position + rotate((−0.3·Dir, −0.2), its angle), i.e. behind the back;
+   not when dead, stunned or incapacitated (steps 4–6 return first); then, unless using an item, reset all pull joints (only the lower
    body's when using an item while climbing).
 10. **Simple physics** (`ragdoll.md` §10): climbing → climb (§10); else simple
     standing (§8). Stop rope states; flip if allowed (step 14 condition); teleport
@@ -437,6 +480,9 @@ enabled.
 
 ### 6.6 Torso and head angles
 
+"Aiming" in §6, §9 and §10 means: a pose-controlling item is aimed, a melee weapon is
+readied, or Aim is held while a flip lock (§3.5) runs.
+
 - Torso (angle set, not disabled): a = torso angle − (crouch extra torso angle when
   crouching, not moving and not aiming) − spaceherpes strength/150; rotate torso to
   a·Dir with k = `torsotorque`.
@@ -532,7 +578,7 @@ Inputs: hand, target p, arm torque (1), hand torque (1), max ω (∞).
   c)·Dir.
 - For each body whose |ω| < max ω: upper arm rotate to armAngle − upperBend
   (k = 100·arm torque·mass, no wrap); forearm to armAngle + lowerBend
-  (k = 100·hand torque·mass); hand to the forearm's angle (or armAngle without a
+  (k = 100·hand torque·mass); hand to the forearm's **target** angle (or armAngle without a
   forearm), k = 10·hand torque·mass. Torques only: the arm hangs from the shoulder.
 
 ### 7.3 Limb lengths
@@ -567,7 +613,10 @@ jointscale / 100, pull positions = XML px × limb `scale` × ragdoll limbscale /
 Ignore platforms. Return if no params, head or torso.
 
 1. **Surface limiter** (px): 1 by default; inside a hull = max(1, px(collider.y + 1 m) −
-   surface px) — how far a point 1 m above the collider centre sticks out of the water.
+   surface px) — how far a point 1 m above the collider centre sticks out of the water. The
+   surface is the one of `ragdoll.md` §7.1, looked up through open gaps above: in an almost
+   full room it is the surface of the room above, and a gap to the outside takes the limit
+   away.
 2. **Facing from roll**: collider angle in degrees wrapped to [0, 360). If
    |TargetMovement| > 0.1 and the character is not remote, not aiming, not using an
    item and has no pose-controlling controller: 20 < r < 170 → `TargetDir` left;
@@ -643,7 +692,8 @@ stop climbing, stop. Set onGround = false and ignore platforms.
 5. step = `climbstepheight`/100 m (**not** jointscale-scaled: walk 0.30, run 0.60);
    bottom = collider y − ColliderHeightFromFloor − radius − height/2 (feet level);
    bm = `climbbodymovedistance`·Dir.
-6. Torso (unless both feet are severed): MoveLimb to (ladderX − 0.35·bm, bottom + torso
+6. Torso (unless the character had feet and lost both; one that never had feet is still
+   pulled; the head and the collider always are): MoveLimb to (ladderX − 0.35·bm, bottom + torso
    height), head to (ladderX − 0.2·bm, bottom + head height), collider pulled to
    (ladderX − 0.1·bm, its own y), all with k = `climbbodymoveforce`.
 7. Hands: hy = bottom + torso height + 0.1·movement.y − ladder top, − step when fast,
@@ -657,7 +707,7 @@ stop climbing, stop. Set onGround = false and ignore platforms.
      to alternating rungs `step` apart.
 8. Feet: fp = (ladderX − 0.05·Dir, bottom + ColliderHeightFromFloor − 2.7·step −
    ladder top) (+ step when fast). Only if fp.y > −height − 0.2 and both feet and shins
-   exist; a leg whose angle differs from the waist/torso by more than π is skipped.
+   exist; a leg whose shin angle differs from the waist/torso by more than π is skipped.
    Sliding: left to (fp.x − 0.5·width, fp.y), right to fp. Else left y =
    roundToStep(fp.y + step, 2·step) − step, right y = roundToStep(fp.y, 2·step); add
    ladder top; MoveLimb from the centre with `climbfootmoveforce`. Step event (§18)
@@ -723,7 +773,8 @@ mismatch (10, legs only), CPR target (1, legs only).
 - Both hands disabled, pull joints enabled, anchor B = hand target.
 - Reaching low: the character's Y "as if standing" (a human on the crouch collider adds
   `movedownamountwhenstationary`); not in water and that Y − hand Y > arm length →
-  crouch flag set directly (not through input, so client and server agree).
+  crouch flag set directly (not through input, so client and server agree). "Hand Y" is the
+  hand position asked for, before any clamping.
 - Timed picking calls it every tick with an upward bob (0, 100 px)·((elapsed/10) mod
   0.1) (0–10 px saw-tooth, 1 s period); movement allowed if not climbing and (the item
   does not grab when selected, or movement input is held). Grab position = item
@@ -830,13 +881,14 @@ When §5 step 14 allows it:
 2. WalkPos = −WalkPos (the cycle continues after mirroring).
 3. Held items are mirrored.
 4. Every non-severed limb is re-placed (on land; in water nothing is negated, the body
-   rolls with the collider):
-   - arms, forearms, hands: angle negated, position kept;
-   - thighs, shins, feet: position mirrored about the torso axis only when crouching
+   rolls with the collider, except the arms, which are negated there too):
+   - arms, forearms, hands: angle negated and **not** wrapped, position kept;
+   - thighs, shins, feet: position mirrored left–right about the torso's x only when crouching
      with its pull joint off; angle negated when it flips or when crouching;
    - others: angle negated when it flips;
-   - angles wrapped to ±π. Mirroring = express the offset from the torso in torso
-     space, negate its y, transform back with the opposite rotation.
+   - angles of all but the arms wrapped to ±π on land. (The original multiplies three
+     matrices for the mirroring; the product is a plain mirror in x, whatever the torso's
+     angle.)
    - Placement checks a wall/level ray from the collider to the new position (when
      more than 1 cm away) and stops at 90 % of the hit; the body is teleported
      (contacts ignored); its pull joint is reset; attached projectiles move along.
@@ -968,11 +1020,11 @@ only when `canwalk`).
    and `torsomoveforce` > 0: target = bottom + (limp, torso height + lift), with x =
    torso x when the torso is not the main limb; MoveLimb with `torsomoveforce` **and**
    pull joint enabled with B = target.
-9. Head: angle set and head ≠ main → rotate (`headtorque`); "facing backwards" =
-   sign(head.x − main.x) ≠ Dir. Head height, `headmoveforce` > 0 and not facing
+9. Head: angle set and head ≠ main → rotateNoWrap (`headtorque`); only then "facing backwards"
+   = sign(head.x − main.x) ≠ Dir. Head height, `headmoveforce` > 0 and not facing
    backwards: target = bottom + (limp, head height + lift·`stepliftheadmultiplier`), x
    kept when head ≠ main; MoveLimb + pull joint as the torso.
-10. Tail (angle set): Tail limbs with `applytailangle`, else the first Tail; rotate to μ
+10. Tail (angle set): Tail limbs with `applytailangle`, else the first Tail; rotateNoWrap to μ
     + tail angle·Dir with `tailtorque`.
 11. Cycle: **WalkPos −= main limb v.x · `cyclespeed` / jointscale / 100** per tick (note:
     driven by the main limb's actual velocity, unlike humans).
@@ -984,7 +1036,7 @@ only when `canwalk`).
       `stepoffset`.y) (px/100 × jointscale). LeftFoot target = base + (s.x + 0.1·movement.x,
       max(s.y, 0)); RightFoot = base + (−s.x + 0.1·movement.x, max(−s.y, 0)); MoveLimb with
       `footmoveforce`. Step event (§18): left foot when sin(previous WalkPos) > 0 and
-      s.y < 0, right foot when sin(previous) < 0 and s.y > 0. `footangles` entry → rotate
+      s.y < 0, right foot when sin(previous) < 0 and s.y > 0. `footangles` entry → rotateNoWrap
       to μ + angle·Dir with `foottorque`;
     - LeftLeg/RightLeg with `legtorque` ≠ 0: torque mass·legtorque·Dir.
     Vanilla crawler: both claws are RightFoot (ids 11 and 15), so they move in phase.
@@ -1009,7 +1061,8 @@ steer force).
   horizontal) or moving backwards)) or the character is a remote player (at once). Then
   timer = 0 and cooldown = current params `flipcooldown`. Otherwise timer = 0.
 - **Flip** = the ragdoll flip (`ragdoll.md` §4), then for every non-severed limb that
-  flips (legs on land always; else its `flip` attribute): when the sprite sheet is
+  flips (legs on land always; else its `flip` attribute, so a leg with `flip` false mirrors
+  below but does not turn here): when the sprite sheet is
   horizontal (`spritesheetorientation` in (45°, 135°) or (255°, 315°) — 255, not 225)
   and the current params are swim params, rotate the body by π·Dir in place (contacts
   ignored).
@@ -1020,8 +1073,8 @@ steer force).
   placed through the ray-checked placement (§15 step 4: ray from C, 90 % of the hit,
   platforms ignored). With lerp the body gets a smoothed move target instead of a
   teleport; without, a teleport and pull joint reset. Then the position smoothing factor
-  = 0.8. A dragged character (when draggable by mass): diff = target.x − C.x; if
-  diff < 100 (signed) it is moved to (C.x − diff, target.y) the same way.
+  = 0.8. (The original also mirrors a dragged character of less than ten times the own mass,
+  but a monster that holds somebody never reaches the flip: §16.2 step 13.)
 
 ### 16.7 Death wiggle
 
@@ -1043,12 +1096,13 @@ The Perlin function is a deterministic library routine (UNVERIFIED algorithm, §
 
 ### 16.8 Dragging and eating (summary)
 
-- Can drag when own mass / target mass > 0.1. Mouth limb = first Head (none → stop).
+- There is no mass limit for the holder. Mouth limb = first Head (none → stop).
 - Authority: line of sight from the mouth (or the character position in simple physics)
   to the target, across sub/outside spaces; a blocking body (subs ignored) releases the
   target.
 - Eating (non-humanoid, `caneat`, input allowed, has a head): mouth position = head
-  position + rotated (`mouthpos`.x·w/2, `mouthpos`.y·h/2) (character position in simple
+  position + rotated (`mouthpos`.x·w/2, `mouthpos`.y·h/2), w and h of the whole body with its
+  round caps, x mirrored with the limb (character position in simple
   physics). extent = max(head's max extent, 1) m; too far (water: distance, land:
   horizontal) → release. eatSpeed = `eatingspeed` / (√max(target mass, 1)·10);
   eatTimer += dt·eatSpeed. drag = clamp(10·eatSpeed, 0, 40); if > 0.1 the target's main
@@ -1355,8 +1409,7 @@ Parity (needs the install and a probe in the original, `#[ignore]`):
 4. Whether any AI path writes TargetMovement without the movement limits (AI spec).
 5. Limb lengths (§7.3) are hand-computed; log the arm and leg lengths in the original.
 6. Perlin noise algorithm used by the death wiggle (shared library): port and compare.
-7. Limb blink details (visual only for vanilla; needed only for mods with blinking
-   limbs that also affect physics — they do not).
+7. ~~Limb blink details~~ — resolved from the source (§3.8.1): blinking is physical.
 8. Order of speed-multiplier stacking within a tick (health update stacks, control or
    AI computes and resets): confirm with a status-effect speed trace.
 9. Body masses ignore the XML `mass` attribute (density only): confirm with a body dump
@@ -1436,14 +1489,25 @@ no-movement branch with facing and walking toward the target, hands clamped to 0
 length from the right/left shoulder or main limb before and after the move amount, both
 hands disabled and pulled, low-target crouch with the crouch `movedownamountwhenstationary`
 when crouching); used by the repair fix animation (`repair.md` §3 step 7.1, test
-`fix_animation_targets_the_item`). Timed picking and grabbing still do not call it.
+`fix_animation_targets_the_item`). Timed picks and opened cabinets (`grabwhenselected`) call it from step 12
+of the controller since 2026-12-22 (`Reach`; test `hands_reach_for_the_item`).
 
-Not implemented (hooks): items (§12: use (except §12.1 above), hold, aim, the `PostPhysics` placement, grab
-positions, handcuffs, pose-controlling controllers), CPR (§14.1), dragging (§14.2,
-§16.8), eating, ropes, the editor test pose (§12.4), temporary animation swaps (§3.9),
-health penalties (limp, leg and hand penalties, space herpes: healthy values), status-
-effect speed multipliers (1), network movement override, aim wobble, AI flags (reverse,
-flip permission, aiming), the sub-velocity term (§10 step 9), blinking (visual), stuck
+§3.9, §4.1–§4.2, §6.3 (2026-12-22): `slowdown.rs`: temporary animations requested by
+`<TriggerAnimation>` (files loaded with the content), movement penalties of injuries, limping,
+the speed multiplier of afflictions, effects and worn stats, `DisableRunning`; install test
+`a_suit_and_injuries_slow_a_human_down`.
+
+§3.8.1 (2026-12-22): `characters/blink.rs`, parameters `BlinkParams` in `abyssal-content`; the
+texture origin reaches the client as `LimbSnapshot::blink_origin`.
+
+Parity audit S2 (2026-12-22, `docs/audits/2026-12-22-parity-submarine.md` §11): aiming in water,
+on ladders and with melee weapons, aim wobble (`weapons/hold/place.rs`), secondary limb types and the
+submarine's velocity on ladders, limping steps, gliding mirrors, secondary items that keep the pose
+(what the hands and seats hold is `InHand`, written before the controllers pass). The reverse
+flag and the flip permission come from the enemy AI.
+
+Not implemented (hooks): the editor test pose (§12.4), network movement override,
+fish aiming (§16.3 step 5), stuck
 limbs (none exist). Ladder stacking (§10 step 4) and the release of ladders without
 triggers (step 11) come from the selected ladder (`interaction.md` §8, implementation
 status there); `set_character_ladder` stays as a debug path.
@@ -1467,30 +1531,29 @@ Assumptions (verify with the probe):
 11. §11 head protection: hand IK with arm torque 0.1·strength, hand torque 1.
 12. §5 step 7 keeps the collider's angle (step 8 straightens it); §16.2 step 6 does not
     touch the velocity.
-13. §3.3 uses the ragdoll's in-water flag, so during the 0.5 s swim lock the humanoid's
-    stand/swim find no params of their kind and do nothing (as the text reads).
+13. Standing always uses the grounded type and swimming always the swimming type, whatever the
+    water flag says during the 0.5 s swim lock (audit M7).
 14. Unloaded animation files are used as zeros (original); types a species does not use
     are absent.
-15. §3.4 heights come from the current grounded type (Crouch / Run by the land threshold
-    / Walk) and are refreshed at the start of every controller update (replaces
-    `ragdoll.md` implementation assumption 4).
-16. §10: "unless both feet are severed" covers torso, head and collider pulls; the knee
-    torque goes to the shins; the leg-angle skip compares the thigh with the waist/torso;
+15. §3.4 heights come from the current grounded type: Crouch, or Run when "moving fast" (§3.3,
+    so by the climbing speed on a ladder and the swimming speed in water), else Walk; refreshed at
+    the start of every controller update (replaces `ragdoll.md` implementation assumption 4).
+16. §10: the knee torque goes to the shins; the leg-angle skip compares the shin with the
+    waist/torso;
     the head's "moving down" is TargetMovement.y < 0; "collider height" is the capsule's
     `height`; step 9's clamp needs a floor fixture whose category is neither Stairs nor
     Platform (§22 item 11); `ladder.rs` tests the floor fixture's categories (fixed
     2026-12-20).
-17. §4.3: crouching = Crouch held, updated only while on the ground.
+17. (Removed: the crouch flag follows the key every tick, §4.3.)
 18. The debug control without a cursor faces the horizontal input (not the original's
     rule, which needs a cursor).
-19. §16.6: `mirrorlerp` places like a teleport (no draw smoothing yet); the mirror runs
-    for grounded params or swim params with `mirror`.
+19. §16.6: with `mirrorlerp` the drawn limbs glide (`ragdoll.md` §11); the mirror runs for
+    grounded params or swim params with `mirror`.
 20. §16.3 tail multiplier: |main − tail| from body angles, |mainTarget − tailAngle| from
     the params; §16.4 torso/head move whenever the height is set (not NaN).
 21. §16.4 step events fire on every tick their condition holds (no interval).
 22. §12.3 without a cursor (AI) the head is not turned.
-23. §15 step 4 legs mirror about the torso's long axis (negate the local x); the text's
-    "negate its y" is read as that axis.
+23. (Removed: §15 step 4 is a plain mirror in x.)
 24. §4.2 on land the raw vector is not normalised but its length is clamped to the
     speed, so Right+Up walks at speed/√2 horizontally.
 
@@ -1501,6 +1564,6 @@ conscious swimmer hovers (§9 step 8 lerps the collider velocity to 0) and its c
 can fall asleep; the §6.9 elbow/wrist torques overshoot on very light hand bodies
 (< 0.1 kg), vanilla masses are stable.
 
-Spec questions: assumptions 2, 3, 4, 9, 10, 16, 21 and 23 are readings of ambiguous
+Spec questions: assumptions 2, 3, 4, 9, 10, 16 and 21 are readings of ambiguous
 sentences; the epsilon of assumption 1; whether §16.6 mirror means "on land" or "grounded
 params".

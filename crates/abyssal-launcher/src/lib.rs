@@ -12,7 +12,7 @@ mod ui;
 mod window;
 
 pub use app::Tab;
-pub use icon::window_icon;
+pub use icon::{named, window_icon};
 pub use scan::{stored_list, to_settings};
 pub use window::{LaunchOptions, run};
 

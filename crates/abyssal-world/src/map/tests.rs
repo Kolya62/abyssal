@@ -169,6 +169,7 @@ fn difficulty_formula_and_clamps() {
         allowed_zones: vec![2],
         min_difficulty: 15.0,
         max_difficulty: 35.0,
+        mission_experience: 0.0,
     };
     // 2000 / 8000 × 100 = 25; × (1 − ½ × (1 − m)).
     assert_eq!(difficulty_at(2000.0, 8000, Some(&biome), 1.0), 25.0);

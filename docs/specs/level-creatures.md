@@ -1067,3 +1067,28 @@ creature screenshots of U4.
 - `ledger/levels.toml`, `Barotrauma/BarotraumaShared/SharedSource/Map/Levels/Level.cs` — append:
   "Background creature manager creation/spawn/update call sites, client-only stream state.
   (spec: level-creatures.md §12.3)"
+
+## Implementation status (Abyssal, 2026-12-22)
+
+- Creature sources (§1), scaling (§2) and the standard sets (§3) are data; the event manager that
+  runs them is `events.md` §21. Every kind of level gets its events at the round start, areas and
+  child sets included (`sim/events/round_start.rs`).
+- §3.9, §4, §6.1, §7: `sim/events/monster.rs` (creatures made at the round start and held back,
+  placement, swarms, abyss reset). §5: `sim/music.rs`. §10: `sim/creatures.rs`.
+- Beacon stations: the layers of nests and ambushes (`LayerAction`, `event-actions.md` §10.10) are
+  switched on, so their eggs and spawn points match the monsters.
+- Destination requirements (`events.md` §9.1) are evaluated.
+- Mission creatures: `missions.md` status. Creatures leave alone whom a mission marks with
+  `ignorebyai`.
+- §11: `crates/abyssal-world/src/campaign/creatures.rs` (`save-format.md` §5.8).
+- §12 (2026-12-22): `abyssal-content/src/background_creatures.rs` (prefabs),
+  `crates/abyssal/src/view/background_creatures.rs` (spawning from the level seed, motion,
+  pictures), drawn between the back objects by `view/level_objects.rs`; install test
+  `creatures_swim_behind_the_level`. Deviation: they are put between the objects in every frame,
+  so the original's delay (§12.6: a creature that becomes visible is drawn only once the object
+  list is rebuilt) does not happen. Their lights go through the map of the limb lights.
+- Not implemented: appearance seeds are not the original's.
+
+Tests: `cargo test -p abyssal-sim --test level_events`; install: `cargo test --release -p
+abyssal-world --test level_events_install -- --ignored --nocapture --test-threads 1`
+(`every_biome_chooses_its_monsters`).
