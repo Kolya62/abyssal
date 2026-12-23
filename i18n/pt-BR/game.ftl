@@ -13,6 +13,10 @@ menu-not-implemented = Ainda não implementado
 settings-remote-content = Carregar notícias do site do jogo
 # review
 settings-remote-content-tooltip = Mostra a coluna de notícias no menu principal e usa a lista de servidores de spam do site do jogo. Desativado por padrão: o Abyssal não acessa nenhum servidor sem sua permissão.
+# review
+settings-recommended = { $name } (recomendado)
+# review
+settings-texture-compression-tooltip = As texturas passam a ocupar cerca de um quarto da memória de vídeo, sem diferença visível. As cópias comprimidas são criadas em segundo plano: a economia aparece a partir do próximo início.
 
 # review
 support-title = Apoie o autor (USDT)

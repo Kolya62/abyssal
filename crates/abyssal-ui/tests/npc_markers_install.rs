@@ -136,6 +136,7 @@ fn indicator_labels_stay_on_screen() {
                     style: "CampaignInteractionIcon.Crew".to_owned(),
                     label: Some(title.to_owned()),
                     same_hull: false,
+                    examine: false,
                     item: false,
                 };
                 // Where the icon lands: draw once with the mouse far away

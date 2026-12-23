@@ -132,6 +132,8 @@ impl Gen<'_, '_> {
 
     /// `Check(stage)`.
     pub fn check(&mut self, stage: CheckStage) {
+        // The times of the log lines tell how long each stage took.
+        tracing::debug!(target: "abyssal::level_times", "{stage:?} done");
         self.rng.check(&mut self.level.checks, stage);
     }
 

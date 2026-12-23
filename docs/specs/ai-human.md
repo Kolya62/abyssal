@@ -891,11 +891,11 @@ indoor path has outdoor nodes (and not immune) or passes any hull needing gear.
    - **Abyssal deviation** (user decision 2026-12-21, setting `return_diving_gear`, on by
      default; off = the rules above exactly): when a bot takes an item out of a container
      it remembers that container. Removing the suit or the mask: (1) suffocating in the
-     suit → drop as above; (2) current priority ≥ 50 → keep it on for now (no drop; it is
-     taken off at a later react cycle); (3) otherwise move it into the container it came
-     from when that still has a slot for it, is interactable and reachable by an indoor
-     path, else into the §7.5 container (the mask tries its container before a free
-     general slot); (4) no container → keep it on (no drop). Reason: with the original's
+     suit → drop as above; (2) otherwise, also at a priority ≥ 50 (a bot under orders or at
+     the helm; user decision 2026-12-23), move it into the container it came from when that
+     still has a slot for it, is interactable and reachable by an indoor path, else into the
+     §7.5 container (the mask goes into a free general slot first when the priority is
+     ≥ 50, else after its own container); (3) no container → drop it as above. Reason: with the original's
      rules suits end up lying on the floor. Not network-visible beyond ordinary item
      moves.
 3. **Other items** (not while carrying, and only if both the current objective and its
@@ -915,7 +915,7 @@ items, scoring each candidate:
 | Candidate | Score |
 |---|---|
 | no access, no container, cannot accept the item, or inside a fabricator/deconstructor | 0 |
-| the container has restrictions and the item belongs there | 10 |
+| the container has restrictions (its `containablerestrictions`, what bots are told to keep there; not the `Containable` lists of what fits, so a reactor is no storage for fuel rods) and the item belongs there | 10 |
 | no restrictions; the item prefers this container (primary) | 5 |
 | no restrictions; the item prefers it as secondary | 2 |
 | no restrictions; the item has no preferences | 1 |

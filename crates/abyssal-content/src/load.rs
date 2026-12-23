@@ -4,6 +4,7 @@
 //! Loading the files a package lists, in parallel, and hashing them.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use abyssal_platform::CaseInsensitiveResolver;
 use abyssal_xml::Document;
@@ -25,6 +26,8 @@ pub struct LoadedFile {
     /// XML parse error: the file exists and hashes, but its XML is broken.
     /// The original then fails the package when it loads the content.
     pub xml_error: Option<String>,
+    /// The bytes of a `.sub` file, compressed as they are on the disk.
+    pub packed: Option<Arc<[u8]>>,
     /// The file's contribution to the package hash.
     pub digest: Md5Hash,
 }
@@ -132,6 +135,7 @@ fn load_entry(
             case_mismatch: found.case_mismatch,
             document: None,
             xml_error: None,
+            packed: None,
             digest: Md5Hash::BLANK,
         });
     }
@@ -148,11 +152,13 @@ fn load_entry(
         Some(Err(e)) => (None, Some(e)),
         None => (None, None),
     };
+    let packed = (extension.as_deref() == Some("sub")).then(|| Arc::from(bytes));
     Ok(LoadedFile {
         path: found.path,
         case_mismatch: found.case_mismatch,
         document,
         xml_error,
+        packed,
         digest,
     })
 }

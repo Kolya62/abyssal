@@ -693,3 +693,137 @@ fn stairs_are_left_at_the_right_end() {
     assert_eq!(super::nav::leave_stairs(&world, high, low), Some(1.0));
     assert_eq!(super::nav::leave_stairs(&world, low, EntityId(9)), None);
 }
+
+/// Penalties, filters and narrow gaps drawn from the ids, for
+/// [`the_heap_finds_what_a_full_look_finds`].
+struct Rough;
+
+impl SearchEnv for Rough {
+    fn temp_pos(&self, n: &Node) -> Vec2 {
+        n.sim_pos()
+    }
+    fn node_filter(&self, n: &Node) -> bool {
+        n.id.0 % 13 != 5
+    }
+    fn gap_fits(&self, n: &Node) -> bool {
+        n.id.0 % 17 != 3
+    }
+    fn node_penalty(&self, n: &Node) -> Option<f32> {
+        match n.id.0 % 7 {
+            0 => None,
+            k => Some(f32::from(k % 3)),
+        }
+    }
+    fn other_sub(&self, _n: &Node) -> bool {
+        false
+    }
+}
+
+/// The search as the rule says it: every round looks through all nodes for
+/// the open one with the lowest F, of equal ones the last. Returns the nodes
+/// it expands and how it reached each node.
+fn full_look(
+    graph: &Graph,
+    env: &dyn SearchEnv,
+    outside: f32,
+    start: usize,
+    end: usize,
+) -> (Vec<Expansion>, Vec<Option<usize>>) {
+    let n = graph.nodes.len();
+    let at = |i: usize| env.temp_pos(&graph.nodes[i]);
+    let (mut open, mut closed) = (vec![false; n], vec![false; n]);
+    let (mut g, mut f) = (vec![f32::INFINITY; n], vec![0.0f32; n]);
+    let mut parent = vec![None; n];
+    let mut trace = Vec::new();
+    (open[start], g[start]) = (true, 0.0);
+    loop {
+        let usable = |i: &usize| {
+            let node = &graph.nodes[*i];
+            open[*i] && env.node_filter(node) && env.gap_fits(node)
+        };
+        let best = (0..n)
+            .filter(usable)
+            .reduce(|c, i| if f[i] <= f[c] { i } else { c });
+        let Some(c) = best else { break };
+        trace.push(Expansion {
+            node: c,
+            g: g[c],
+            f: f[c],
+        });
+        if c == end {
+            break;
+        }
+        (open[c], closed[c]) = (false, true);
+        let a = &graph.nodes[c];
+        for &next in &a.connections {
+            let Some(penalty) = env.step_penalty(a, &graph.nodes[next]) else {
+                continue;
+            };
+            let mut cost = g[c] + (at(c) - at(next)).length() + penalty;
+            if a.outdoor() {
+                cost += outside;
+            }
+            if !closed[next] && cost < g[next] {
+                g[next] = cost;
+                f[next] = cost + (at(next) - at(end)).length();
+                parent[next] = Some(c);
+                open[next] = true;
+            }
+        }
+    }
+    (trace, parent)
+}
+
+#[test]
+fn the_heap_finds_what_a_full_look_finds() {
+    let mut state = 11u32;
+    let mut random = |below: u32| {
+        state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (state >> 16) % below
+    };
+    let hull = World::new().spawn_empty().id();
+    let mut found = 0;
+    for _ in 0..300 {
+        let n = 2 + random(60) as u16;
+        // Few places, so that many costs are equal.
+        let nodes = (1..=n)
+            .map(|id| {
+                let pos = [random(6) as f32 * 100.0, random(6) as f32 * 100.0];
+                let links: Vec<u16> = (0..random(4))
+                    .map(|_| 1 + random(n.into()) as u16)
+                    .collect();
+                raw(node(id, pos, (random(4) > 0).then_some(hull), None), &links)
+            })
+            .collect();
+        let graph = Graph::build(nodes);
+        // Nodes nothing leads to are left out.
+        let n = graph.nodes.len().max(1) as u32;
+        let (start, end) = (random(n) as usize, random(n) as usize);
+        if start == end {
+            continue;
+        }
+        let req = Request {
+            start: Vec2::ZERO,
+            end: Vec2::ZERO,
+            inside_submarine: true,
+            penalize_outdoor: false,
+            check_end_visibility: false,
+            check_start_visibility: false,
+            outside_penalty: 1.0,
+            current: None,
+            start_hull: None,
+        };
+        let mut trace = Vec::new();
+        let path = search(&graph, &Rough, &req, start, end, Some(&mut trace));
+        let (expected, parent) = full_look(&graph, &Rough, 1.0, start, end);
+        assert_eq!(trace, expected);
+        assert_eq!(path.unreachable, parent[end].is_none());
+        if !path.unreachable {
+            found += 1;
+            for pair in path.nodes.windows(2) {
+                assert_eq!(parent[pair[1]], Some(pair[0]));
+            }
+        }
+    }
+    assert!(found > 50, "{found} paths");
+}

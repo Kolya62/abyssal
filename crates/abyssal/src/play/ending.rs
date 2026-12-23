@@ -11,7 +11,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use abyssal_config::Settings;
-use abyssal_l10n::TextStore;
 use abyssal_ui::screens::campaign_end::CampaignEndUi;
 use abyssal_ui::screens::pause_menu::SessionMode;
 use abyssal_ui::screens::xml_layout::XmlContext;
@@ -97,7 +96,7 @@ impl Ending {
         let language = abyssal_l10n::fluent::effective_language(settings.language.as_deref())
             .original
             .to_owned();
-        let texts = TextStore::build(&content.text_files, &language);
+        let texts = content.texts.store(&language);
         let close = texts
             .get_pinned("close")
             .map_or_else(|| "close".to_owned(), abyssal_l10n::unescape);

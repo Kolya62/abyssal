@@ -199,6 +199,25 @@ impl Drawn {
     }
 }
 
+/// Threads that read the items after a tick.
+const WORKERS: usize = 3;
+/// Parts the list of items is read in.
+const PARTS: usize = 6;
+
+fn workers() -> Option<Arc<rayon::ThreadPool>> {
+    // With few cores the simulation and the renderer need them all.
+    if std::thread::available_parallelism().is_ok_and(|n| n.get() < 2 + WORKERS) {
+        return None;
+    }
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(WORKERS)
+        .thread_name(|i| format!("view-{i}"))
+        .build()
+        .inspect_err(|e| tracing::warn!("no threads to read the items: {e}"))
+        .ok()
+        .map(Arc::new)
+}
+
 /// Item drawing state of the view.
 #[derive(Debug)]
 pub struct ItemViews {
@@ -209,6 +228,9 @@ pub struct ItemViews {
     scene_skip: HashSet<EntityId>,
     /// The default wire sprite (`map-entity-prefabs.md` §4.8).
     wire_sprite: Option<SpriteDef>,
+    /// The threads that read the world after a tick. Their own, so that no
+    /// picture or sound being loaded in the shared pool holds up a frame.
+    workers: Option<Arc<rayon::ThreadPool>>,
     /// Every loaded item's colour and depth override.
     loaded: HashMap<EntityId, Loaded>,
     /// Decorative sprite states per item.
@@ -306,6 +328,7 @@ impl ItemViews {
             dynamic,
             scene_skip,
             wire_sprite: None,
+            workers: workers(),
             loaded,
             states: HashMap::default(),
             blink: BlinkTimers::default(),
@@ -590,27 +613,46 @@ impl ItemViews {
 
     /// Reads the items' state after the last tick.
     fn refresh(&mut self, sim: &Simulation) {
-        self.draws = sim.item_draw_states();
+        // Four independent readings of the world after a tick, while the
+        // frame waits for them.
+        let parts = PARTS.min(sim.item_count().max(1));
+        let part = sim.item_count().div_ceil(parts);
+        let mut draws: Vec<Vec<ItemDrawState>> = vec![Vec::new(); parts];
+        let mut wires = Vec::new();
+        let charges = |sim: &Simulation| {
+            let devices = sim.power().snapshot().into_iter();
+            devices.filter_map(|p| Some((p.id, p.charge?))).collect()
+        };
+        if let Some(workers) = self.workers.clone() {
+            workers.in_place_scope(|s| {
+                for (k, out) in draws.iter_mut().enumerate() {
+                    s.spawn(move |_| *out = sim.item_draw_states_of(k * part..(k + 1) * part));
+                }
+                s.spawn(|_| wires = sim.wire_views());
+                self.refresh_lights(sim);
+                self.contents = sim.inventory_snapshot();
+                self.charges = charges(sim);
+            });
+        } else {
+            draws = vec![sim.item_draw_states()];
+            wires = sim.wire_views();
+            self.refresh_lights(sim);
+            self.contents = sim.inventory_snapshot();
+            self.charges = charges(sim);
+        }
+        self.draws = draws.concat();
         self.by_id = self
             .draws
             .iter()
             .enumerate()
             .map(|(i, s)| (s.id, i))
             .collect();
-        self.wires = sim.wire_views();
+        self.wires = wires;
         self.installed = self
             .wires
             .iter()
             .filter(|w| !w.nodes.is_empty() || w.ends.iter().any(Option::is_some))
             .map(|w| w.item)
-            .collect();
-        self.refresh_lights(sim);
-        self.contents = sim.inventory_snapshot();
-        self.charges = sim
-            .power()
-            .snapshot()
-            .into_iter()
-            .filter_map(|p| Some((p.id, p.charge?)))
             .collect();
     }
 

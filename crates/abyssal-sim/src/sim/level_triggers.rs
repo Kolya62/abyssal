@@ -27,7 +27,7 @@ use abyssal_physics::{
     BodyDef, BodyHandle, BodyType, Filter, FixtureDef, FixtureHandle, NoListener, Vec2,
 };
 use abyssal_xml::{Element, values};
-use bevy_ecs::prelude::{Resource, World};
+use bevy_ecs::prelude::{Mut, Resource, World};
 
 use super::characters::ragdoll::{apply_capped_force, apply_impulse};
 use super::characters::{Character, Ragdoll};
@@ -275,6 +275,12 @@ impl Trigger {
         !self.triggerers.is_empty() || self.stay > 0.0
     }
 
+    /// [`Self::timers`] has something to do.
+    fn has_timers(&self) -> bool {
+        let p = &self.params;
+        p.global_decrease > 0.0 || p.fluctuation_strength > 0.0 || p.random_probability > 0.0
+    }
+
     /// §5.3 step 2: fluctuation and random triggering.
     fn timers(&mut self, manager: f32, dt: f32, rng: &mut impl Draws) {
         let p = &self.params;
@@ -447,7 +453,7 @@ pub struct LevelObjectView {
     pub pushes: Vec<Push>,
 }
 
-fn trigger_mut(world: &mut World, o: usize, t: usize) -> Option<bevy_ecs::world::Mut<'_, Trigger>> {
+fn trigger_mut(world: &mut World, o: usize, t: usize) -> Option<Mut<'_, Trigger>> {
     world
         .get_resource_mut::<LevelObjects>()?
         .filter_map_unchanged(|l| l.objects.get_mut(o)?.triggers.get_mut(t))
@@ -682,13 +688,19 @@ fn update_trigger(world: &mut World, o: usize, t: usize, timer: f32) {
         }
     }
     // 2. The timers draw from the unsynced stream.
-    let Some(mut rng) = world.get_resource::<Unsynced>().map(|u| u.0.clone()) else {
+    if !world.contains_resource::<Unsynced>() || trigger(world, o, t).is_none() {
         return;
-    };
+    }
+    if trigger(world, o, t).is_some_and(Trigger::has_timers) {
+        world.resource_scope(|world, mut rng: Mut<Unsynced>| {
+            if let Some(mut tr) = trigger_mut(world, o, t) {
+                tr.timers(timer, DT, &mut rng.0);
+            }
+        });
+    }
     let Some(mut tr) = trigger_mut(world, o, t) else {
         return;
     };
-    tr.timers(timer, DT, &mut rng);
     // 4.
     if tr.params.stay_delay > 0.0 {
         tr.stay = if tr.triggerers.is_empty() {
@@ -699,7 +711,6 @@ fn update_trigger(world: &mut World, o: usize, t: usize, timer: f32) {
     }
     let (params, body, fired) = (Arc::clone(&tr.params), tr.body, tr.fired);
     let idle = tr.fluctuation <= 0.0 && params.effects.is_empty() && params.attacks.is_empty();
-    world.insert_resource(Unsynced(rng));
     // 5.
     if params.once && fired {
         return;

@@ -91,7 +91,7 @@ pub struct ToMainMenu {
     /// The window events.
     pub input: crate::play::input_queue::InputQueue,
     /// The frames to the render thread.
-    pub frames: triple_buffer::Input<Frame>,
+    pub frames: crate::play::frames::FrameIn,
 }
 
 /// Finds the submarine file: a path, or a name in the install's
@@ -356,17 +356,14 @@ fn start_event(sim: &mut Simulation, content: &Content, setup: &ViewSetup) {
     };
     let own = abyssal_l10n::fluent::Localizer::new(setup.settings.language.as_deref());
     let language = own.language().original.to_owned();
-    let store = Arc::new(abyssal_l10n::TextStore::build(
-        &content.text_files,
-        &language,
-    ));
+    let store = content.texts.store(&language);
     let texts: abyssal_sim::sim::events::TextLookup =
         Arc::new(move |tag: &str| store.get(tag).map(str::to_owned));
     sim.set_event_content(
         Arc::clone(&content.events),
         Some(texts),
         abyssal_sim::sim::events::EventSpawnContent {
-            characters: Some(Arc::new(content.characters.clone())),
+            characters: Some(Arc::clone(&content.characters)),
             outposts: Some(Arc::clone(&content.outposts)),
         },
     );
@@ -381,7 +378,7 @@ fn start_event(sim: &mut Simulation, content: &Content, setup: &ViewSetup) {
 fn label_views(content: &Content, world: &World, setup: &ViewSetup) -> super::labels::LabelViews {
     let own = abyssal_l10n::fluent::Localizer::new(setup.settings.language.as_deref());
     let language = own.language().original.to_owned();
-    let texts = abyssal_l10n::TextStore::build(&content.text_files, &language);
+    let texts = content.texts.store(&language);
     let font = content.fonts.get("UnscaledSmallFont").map(|def| {
         abyssal_font::ResolvedFont::resolve(
             def,
@@ -433,6 +430,9 @@ pub enum ViewOutcome {
     /// The window closed or the game quit; the main thread was told.
     Exit,
 }
+
+/// Ticks after which a round has read what it shows at first.
+const SETTLED: u64 = 300;
 
 /// The game screen of a built round (ADR 0021 §1, §5): the flow's screens
 /// go in, and come back with the round on a pause-menu exit.
@@ -511,7 +511,7 @@ pub fn run(
     round: BuiltRound,
     sound_in: Option<crate::play::sound::SoundSystem>,
     input: crate::play::input_queue::InputQueue,
-    mut frames: triple_buffer::Input<Frame>,
+    mut frames: crate::play::frames::FrameIn,
     proxy: EventLoopProxy<UserEvent>,
 ) -> Option<(ToMainMenu, BuiltRound, crate::play::flow::ViewAction)> {
     let BuiltRound {
@@ -621,6 +621,7 @@ pub fn run(
                 &sim,
                 &content.prefabs,
                 Box::new(resolve),
+                content.sounds.decoded.clone(),
             );
             // Status-effect sounds (weapons, explosions) use install paths.
             let root = content.install_root.clone();
@@ -699,7 +700,7 @@ pub fn run(
         machines.set_round(&round_level, session.as_ref(), &records, always_shown);
         sim.set_sonar_species(&content.characters);
         // The status monitor bakes its blueprint from the static scene.
-        machines.set_scene(Arc::clone(&scene), origin);
+        machines.set_scene(Arc::clone(&scene), sub_positions.clone());
         // The character HUD (`character-hud.md`): portrait, health bar and
         // icons, health window, prompts, labels, bars, messages, cursor.
         let mut char_hud = super::hud::HudView::new(&content, &setup.settings, size)?;
@@ -949,7 +950,7 @@ pub fn run(
                 &setup.settings,
                 &content.install_root,
             );
-            let texts = abyssal_l10n::TextStore::build(&content.text_files, &language);
+            let texts = content.texts.store(&language);
             super::console::ViewConsole::new(window, overlay, &content, &texts)
         };
         // Texts of the console's debug drawing (`debugdraw`).
@@ -2181,6 +2182,9 @@ pub fn run(
                     let _hitch = tracing::trace_span!(target: "abyssal::hitch", "sim").entered();
                     sim.tick();
                 }
+                if sim.ticks() == SETTLED {
+                    crate::memory::workers_hand_back();
+                }
                 if end_action.is_none() {
                     let mut rv = abyssal_world::round::RoundView {
                         session: session.as_mut(),
@@ -2563,7 +2567,9 @@ pub fn run(
             let light_time = (sim.ticks() as f64 * f64::from(step) % 100_000.0) as f32;
             let mut held_prefabs: Vec<usize> = Vec::new();
             // The characters as this frame draws them.
-            let drawn = shifted_characters(sim.drawn_characters(), drift);
+            let people = abyssal_sim::sim::characters::snapshot(sim.world());
+            let drawn = abyssal_sim::sim::characters::drawn_from(sim.world(), people.clone());
+            let drawn = shifted_characters(drawn, drift);
             let mut characters = {
                 if let Some(c) = controlled.and_then(|id| drawn.iter().find(|c| c.id == id)) {
                     held_prefabs = c
@@ -2960,7 +2966,7 @@ pub fn run(
                 };
                 (
                     glows.gap_glows(&sim, &damaged_walls, ambient_now, light_time, &sub_origin),
-                    glows.halos(&sim, controlled, ambient_now, &position),
+                    glows.halos(&people, controlled, ambient_now, &position),
                 )
             } else {
                 (Vec::new(), Vec::new())
@@ -2986,7 +2992,14 @@ pub fn run(
             // projectiles are drawn as items. Those the LOS pass hides get
             // no tag (they are world draws under the LOS in the original).
             // They follow this frame's camera and interpolated positions.
-            char_hud.place_for_frame(&sim, controlled, &camera.camera, clock.alpha(), drift);
+            char_hud.place_for_frame(
+                &sim,
+                &people,
+                controlled,
+                &camera.camera,
+                clock.alpha(),
+                drift,
+            );
             if let Some(view) = &los {
                 let segments = abyssal_render::world::placed_los_segments(
                     casters.as_ref().unwrap_or(&scene.casters),
@@ -3002,7 +3015,7 @@ pub fn run(
             let hud_hidden = console.hud_hidden || director.active();
             if !hud_hidden && !campaign_hud.map_open() {
                 char_hud.draw_world(&mut ui);
-                char_hud.draw_messages_above(&mut ui, &sim, clock.alpha(), drift);
+                char_hud.draw_messages_above(&mut ui, &people, clock.alpha(), drift);
                 if let Some(c) = controlled {
                     crew_view.draw_order_icons(&mut ui, &sim, c, &char_hud.hud_camera(), drift);
                 }
@@ -3033,6 +3046,7 @@ pub fn run(
                 events.draw_world(
                     &mut ui,
                     &sim,
+                    &people,
                     controlled,
                     &char_hud,
                     clock.alpha(),
@@ -3209,7 +3223,7 @@ pub fn run(
                 pace = (0, Instant::now());
             }
             if rate.is_unlimited() {
-                super::pacing::until_taken(&|| frames.consumed());
+                frames.wait_taken(super::pacing::LONGEST);
                 next = Instant::now();
                 continue;
             }

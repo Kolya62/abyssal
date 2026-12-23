@@ -13,6 +13,10 @@ menu-not-implemented = 尚未实现
 settings-remote-content = 从游戏网站加载新闻
 # review
 settings-remote-content-tooltip = 在主菜单显示新闻栏，并使用游戏网站上的垃圾服务器列表。默认关闭：未经您允许，Abyssal 不会连接任何服务器。
+# review
+settings-recommended = { $name }（推荐）
+# review
+settings-texture-compression-tooltip = 纹理占用的显存约为原来的四分之一，肉眼看不出差别。压缩副本在后台生成，因此从下次启动起才会见效。
 
 # review
 support-title = 支持作者（USDT）

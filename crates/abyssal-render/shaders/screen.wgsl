@@ -33,6 +33,15 @@ fn fs_copy(in: VertexOut) -> @location(0) vec4<f32> {
     return textureSample(source, source_sampler, in.uv);
 }
 
+// Only where the source is opaque (it writes depth, no colour).
+@fragment
+fn fs_opaque(in: VertexOut) -> @location(0) vec4<f32> {
+    if (textureSample(source, source_sampler, in.uv).a < 1.0) {
+        discard;
+    }
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+}
+
 // Black with the source's alpha (walls blacked out in the light map).
 @fragment
 fn fs_black(in: VertexOut) -> @location(0) vec4<f32> {

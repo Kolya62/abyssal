@@ -53,6 +53,10 @@ pub enum IdError {
 pub struct EntityIds {
     taken: BTreeSet<u16>,
     submarines: BTreeSet<u16>,
+    /// Every id from 1 up to here (exclusive) is taken: a level has
+    /// thousands, and everything created during a round asks for the first
+    /// free one.
+    full_below: u16,
 }
 
 impl EntityIds {
@@ -88,7 +92,8 @@ impl EntityIds {
     /// the submarine range), as an entity without a mapped id gets at
     /// creation (§4.4).
     pub fn take_first_free(&mut self, from: u16) -> Result<EntityId, IdError> {
-        let start = from.max(1);
+        let lowest = from.max(1);
+        let start = lowest.max(self.full_below);
         let mut candidate = start;
         for &used in self.taken.range(start..) {
             if used != candidate {
@@ -100,6 +105,9 @@ impl EntityIds {
             return Err(IdError::Exhausted);
         }
         self.taken.insert(candidate);
+        if lowest <= self.full_below.max(1) {
+            self.full_below = candidate + 1;
+        }
         Ok(EntityId(candidate))
     }
 
@@ -107,6 +115,7 @@ impl EntityIds {
     /// gap that frees its id at once).
     pub fn free(&mut self, id: EntityId) {
         self.taken.remove(&id.0);
+        self.full_below = self.full_below.min(id.0);
         self.submarines.remove(&id.0);
     }
 
@@ -225,6 +234,30 @@ mod tests {
         assert_eq!(remap.get(9), EntityId(3));
         assert_eq!(remap.get(6), EntityId::NULL);
         assert_eq!(remap.get(0), EntityId::NULL);
+    }
+
+    #[test]
+    fn the_first_free_id_is_found_whatever_was_taken_and_freed() {
+        let mut ids = EntityIds::new();
+        let mut state = 7u32;
+        let mut random = |below: u32| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            ((state >> 16) % below) as u16
+        };
+        for _ in 0..4000 {
+            let id = 1 + random(300);
+            match random(4) {
+                0 => ids.free(EntityId(id)),
+                1 => {
+                    let _ = ids.take(EntityId(id));
+                }
+                n => {
+                    let from = if n == 2 { 0 } else { id };
+                    let first = (from.max(1)..).find(|&i| !ids.contains(EntityId(i)));
+                    assert_eq!(ids.take_first_free(from).ok().map(|i| i.0), first);
+                }
+            }
+        }
     }
 
     #[test]

@@ -7,10 +7,11 @@
 //! Rules: `docs/specs/outpost-generation.md` §2.2–§2.3.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use abyssal_xml::{Element, values};
 
+use crate::LoadedFile;
 use crate::prefabs::recipes::string_hash;
 
 /// A set of module sides (§2.2): Right = 1, Left = 2, Top = 4, Bottom = 8.
@@ -247,6 +248,46 @@ pub struct LocationTypeRef<'a> {
     pub module_alias: Option<&'a str>,
 }
 
+/// The contents of a submarine file: its element tree, or the file as it is
+/// on the disk (compressed), or both.
+#[derive(Debug, Default)]
+struct Tree {
+    /// Used while content is loaded and rounds are built, never in a frame.
+    parsed: Mutex<Option<Arc<Element>>>,
+    packed: Option<Arc<[u8]>>,
+}
+
+impl Tree {
+    fn lock(&self) -> MutexGuard<'_, Option<Arc<Element>>> {
+        self.parsed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn get(&self, name: &str) -> Arc<Element> {
+        let mut parsed = self.lock();
+        let read = || {
+            let bytes = self.packed.as_deref().unwrap_or_default();
+            match abyssal_formats::parse_sub(bytes) {
+                Ok(doc) => Arc::new(doc.root),
+                // It was readable when the content was loaded.
+                Err(e) => {
+                    tracing::error!("submarine file {name}: {e}");
+                    Arc::default()
+                }
+            }
+        };
+        Arc::clone(parsed.get_or_insert_with(read))
+    }
+}
+
+impl Clone for Tree {
+    fn clone(&self) -> Self {
+        Self {
+            parsed: Mutex::new(self.lock().clone()),
+            packed: self.packed.clone(),
+        }
+    }
+}
+
 /// A submarine file of an `OutpostModule` or `Outpost` content entry.
 #[derive(Debug, Clone)]
 pub struct SubFile {
@@ -260,8 +301,7 @@ pub struct SubFile {
     pub numeric_id: u32,
     /// Package priority (report index).
     pub package: usize,
-    /// The root element.
-    pub root: Arc<Element>,
+    tree: Tree,
     /// Module data (for `Outpost` files only the tags matter).
     pub info: OutpostModuleInfo,
     /// `outposttags`.
@@ -271,6 +311,16 @@ pub struct SubFile {
 impl SubFile {
     /// Reads the file data from its root.
     pub fn new(path: PathBuf, package: usize, root: Arc<Element>) -> Self {
+        let mut file = Self::packed(path, package, &root, Arc::default());
+        file.tree = Tree {
+            parsed: Mutex::new(Some(root)),
+            packed: None,
+        };
+        file
+    }
+
+    /// [`Self::new`] that keeps the bytes of the file instead of the tree.
+    pub fn packed(path: PathBuf, package: usize, root: &Element, bytes: Arc<[u8]>) -> Self {
         let stem = path
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
@@ -282,13 +332,40 @@ impl SubFile {
             .unwrap_or_else(|| stem.clone());
         Self {
             numeric_id: string_hash(&stem),
-            info: OutpostModuleInfo::parse(&root),
-            outpost_tags: list(&root, "outposttags"),
+            info: OutpostModuleInfo::parse(root),
+            outpost_tags: list(root, "outposttags"),
             path,
             stem,
             name,
             package,
-            root,
+            tree: Tree {
+                parsed: Mutex::default(),
+                packed: Some(bytes),
+            },
+        }
+    }
+
+    /// A file of the load reports: packed when its bytes are there.
+    pub(crate) fn of_report(loaded: &LoadedFile, package: usize, root: &Element) -> Self {
+        let path = loaded.path.clone();
+        match &loaded.packed {
+            Some(bytes) => Self::packed(path, package, root, Arc::clone(bytes)),
+            None => Self::new(path, package, Arc::new(root.clone())),
+        }
+    }
+
+    /// The root element; read again from the packed file when it is not
+    /// there.
+    pub fn root(&self) -> Arc<Element> {
+        self.tree.get(&self.name)
+    }
+
+    /// Lets go of the element tree when the file can give it back. There are
+    /// some two hundred of these files, the trees of the outpost modules
+    /// alone take 170 MiB, and a round needs a dozen; packed they are a few.
+    pub fn pack(&self) {
+        if self.tree.packed.is_some() {
+            *self.tree.lock() = None;
         }
     }
 
@@ -320,6 +397,23 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| (*x).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_packed_file_gives_its_tree_back() {
+        let xml = r#"<Submarine name="A" flags="x"><Hull ID="1"/></Submarine>"#;
+        let root = Arc::new(Document::parse(xml).unwrap().root);
+        let file = SubFile::packed("a.sub".into(), 0, &root, xml.as_bytes().into());
+        assert_eq!(file.root(), root);
+        file.pack();
+        assert!(file.tree.lock().is_none(), "the tree is gone");
+        let again = file.root();
+        assert_eq!(again, root);
+        assert!(Arc::ptr_eq(&again, &file.root()), "read once");
+        // Without its bytes a file keeps the tree.
+        let only = SubFile::new("b.sub".into(), 0, root);
+        only.pack();
+        assert!(only.root().is("submarine"));
     }
 
     #[test]

@@ -11,7 +11,9 @@
 pub mod fluent;
 
 use abyssal_core::collections::HashMap;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use abyssal_xml::{Element, values};
 
@@ -150,8 +152,13 @@ struct Variant {
 /// Every entry is kept: several entries with the same key are random variants.
 /// If any of them is an override, only the overrides from the first pack
 /// (highest priority) that has one are used.
+///
+/// A copy shares the texts: a language has tens of thousands of them.
+#[derive(Debug, Default, Clone)]
+pub struct TextStore(Arc<Texts>);
+
 #[derive(Debug, Default)]
-pub struct TextStore {
+struct Texts {
     selected: HashMap<String, Vec<Variant>>,
     fallback: HashMap<String, Vec<Variant>>,
     /// For keys with several variants: the variant long-lived texts use
@@ -159,11 +166,46 @@ pub struct TextStore {
     pinned: HashMap<String, usize>,
 }
 
+/// `key` in small letters; most are asked for that way.
+fn lower(key: &str) -> Cow<'_, str> {
+    if key.bytes().all(|b| b.is_ascii() && !b.is_ascii_uppercase()) {
+        Cow::Borrowed(key)
+    } else {
+        Cow::Owned(key.to_lowercase())
+    }
+}
+
+impl Texts {
+    fn variants(&self, key: &str) -> Vec<&str> {
+        let key = lower(key);
+        let found = self
+            .selected
+            .get(&*key)
+            .or_else(|| self.fallback.get(&*key));
+        let Some(variants) = found else {
+            return Vec::new();
+        };
+        let first_override_pack = variants
+            .iter()
+            .filter(|v| v.is_override)
+            .map(|v| v.pack)
+            .min();
+        variants
+            .iter()
+            .filter(|v| match first_override_pack {
+                Some(pack) => v.is_override && v.pack == pack,
+                None => true,
+            })
+            .map(|v| v.text.as_str())
+            .collect()
+    }
+}
+
 impl TextStore {
     /// Builds the store for `language` from text files sorted by priority:
     /// core package first, then regular packages from the top of the mod list.
     pub fn build<'a>(files: impl IntoIterator<Item = &'a TextFile>, language: &str) -> Self {
-        let mut store = Self::default();
+        let mut store = Texts::default();
         for (pack, file) in files.into_iter().enumerate() {
             let target = if file.language.eq_ignore_ascii_case(language) {
                 &mut store.selected
@@ -198,30 +240,13 @@ impl TextStore {
             })
             .collect();
         store.pinned = pinned;
-        store
+        Self(Arc::new(store))
     }
 
     /// The candidate texts for `key` after override rules, in the selected
     /// language, else in English. Empty if neither has the key.
     pub fn variants(&self, key: &str) -> Vec<&str> {
-        let key = key.to_lowercase();
-        let found = self.selected.get(&key).or_else(|| self.fallback.get(&key));
-        let Some(variants) = found else {
-            return Vec::new();
-        };
-        let first_override_pack = variants
-            .iter()
-            .filter(|v| v.is_override)
-            .map(|v| v.pack)
-            .min();
-        variants
-            .iter()
-            .filter(|v| match first_override_pack {
-                Some(pack) => v.is_override && v.pack == pack,
-                None => true,
-            })
-            .map(|v| v.text.as_str())
-            .collect()
+        self.0.variants(key)
     }
 
     /// One text for `key`, picked at random among its variants (as the
@@ -241,23 +266,56 @@ impl TextStore {
     /// missing in both languages.
     pub fn get_pinned(&self, key: &str) -> Option<&str> {
         let variants = self.variants(key);
-        let n = self.pinned.get(&key.to_lowercase()).copied().unwrap_or(0);
+        let n = self.0.pinned.get(&*lower(key)).copied().unwrap_or(0);
         variants.get(n).or(variants.first()).copied()
     }
 
     /// True if the selected language itself has `key` (no English fallback).
     pub fn has_in_selected(&self, key: &str) -> bool {
-        self.selected.contains_key(&key.to_lowercase())
+        self.0.selected.contains_key(&*lower(key))
     }
 
     /// Number of distinct keys in the selected language.
     pub fn len(&self) -> usize {
-        self.selected.len()
+        self.0.selected.len()
     }
 
     /// True if the selected language has no keys.
     pub fn is_empty(&self) -> bool {
-        self.selected.is_empty()
+        self.0.selected.is_empty()
+    }
+}
+
+/// The text files of the enabled packages and the stores made from them.
+/// Every window asks for the texts of the same language, so each language is
+/// put together once.
+#[derive(Debug, Default)]
+pub struct TextLibrary {
+    /// The files, sorted by priority ([`TextStore::build`]).
+    pub files: Vec<TextFile>,
+    built: Mutex<BTreeMap<String, TextStore>>,
+}
+
+impl TextLibrary {
+    /// A library of `files`.
+    pub fn new(files: Vec<TextFile>) -> Self {
+        Self {
+            files,
+            built: Mutex::default(),
+        }
+    }
+
+    /// The texts of a language.
+    pub fn store(&self, language: &str) -> TextStore {
+        // Held while a store is built, so that nobody builds it twice.
+        let mut built = self.built.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = language.to_lowercase();
+        // One language is in use, and English beside it.
+        built.retain(|k, _| *k == key || k.eq_ignore_ascii_case(DEFAULT_LANGUAGE));
+        let store = built
+            .entry(key)
+            .or_insert_with(|| TextStore::build(&self.files, language));
+        store.clone()
     }
 }
 
@@ -283,6 +341,17 @@ mod tests {
         let defaults = file("<infotexts><k>v</k></infotexts>");
         assert_eq!(defaults.language, "English");
         assert_eq!(defaults.translated_name, "English");
+    }
+
+    #[test]
+    fn a_library_puts_each_language_together_once() {
+        let en = file(r#"<infotexts language="English"><yes>Yes</yes></infotexts>"#);
+        let ru = file(r#"<infotexts language="Russian"><yes>Да</yes></infotexts>"#);
+        let library = TextLibrary::new(vec![en, ru]);
+        let (a, b) = (library.store("Russian"), library.store("russian"));
+        assert!(Arc::ptr_eq(&a.0, &b.0));
+        assert_eq!(a.get("Yes"), Some("Да"));
+        assert_eq!(library.store("English").get("yes"), Some("Yes"));
     }
 
     #[test]

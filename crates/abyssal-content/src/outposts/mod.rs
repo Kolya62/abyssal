@@ -178,11 +178,7 @@ pub fn build_from_reports(reports: &[crate::PackageLoadReport]) -> OutpostConten
             let Some(doc) = &loaded.document else {
                 continue;
             };
-            let file = SubFile::new(
-                loaded.path.clone(),
-                report.package,
-                Arc::new(doc.root.clone()),
-            );
+            let file = SubFile::of_report(loaded, report.package, &doc.root);
             if module {
                 // Matches original behaviour: other root types are not
                 // modules (§2.2).
@@ -202,6 +198,16 @@ pub fn build_from_reports(reports: &[crate::PackageLoadReport]) -> OutpostConten
 }
 
 impl OutpostContent {
+    /// Packs the files of modules and level submarines again after a round
+    /// was built from some of them ([`SubFile::pack`]).
+    pub fn pack(&self) {
+        let subs = &self.level_subs;
+        let level = subs.wrecks.iter().chain(&subs.beacons).map(|s| &s.file);
+        let enemies = subs.enemies.iter().map(|s| &s.file);
+        let modules = self.modules.iter().chain(&self.outposts);
+        modules.chain(level).chain(enemies).for_each(SubFile::pack);
+    }
+
     /// A location type by identifier.
     pub fn location_type(&self, identifier: &str) -> Option<&Arc<LocationType>> {
         self.location_types

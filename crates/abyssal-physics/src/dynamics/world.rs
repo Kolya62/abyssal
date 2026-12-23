@@ -806,6 +806,24 @@ impl World {
         Ok(())
     }
 
+    /// What [`Self::reset_mass_data`] gives after `fh`, the newest fixture of
+    /// `b`, was added. The rock of a level is one static body per region
+    /// with thousands of fixtures; adding them all up again for each one took
+    /// most of the time of building a level.
+    fn add_mass(&mut self, b: BodyHandle, fh: FixtureHandle) -> PhysicsResult<()> {
+        let mass = self.fixtures[fh].mass_data().mass;
+        let body = &mut self.bodies[b];
+        if !(body.body_type == BodyType::Static && body.mass_is_sum) {
+            return self.reset_mass_data(b);
+        }
+        // The next term of the same sum, so the same float.
+        body.mass += mass;
+        body.sweep.c0 = body.xf.p;
+        body.sweep.c = body.xf.p;
+        body.sweep.a0 = body.sweep.a;
+        Ok(())
+    }
+
     /// Recomputes mass, centre and inertia from the fixtures, summed in
     /// fixture creation order (D12). Static bodies keep the summed mass as
     /// their reported mass (D13); kinematic bodies report 0.
@@ -816,6 +834,7 @@ impl World {
         body.inertia = 0.0;
         body.inv_i = 0.0;
         body.sweep.local_center = Vec2::ZERO;
+        body.mass_is_sum = body.body_type == BodyType::Static;
 
         if body.body_type != BodyType::Dynamic {
             body.sweep.c0 = body.xf.p;
@@ -950,6 +969,22 @@ impl World {
         Ok(())
     }
 
+    /// What [`Self::update_body_filter_cache`] gives after `fh`, the newest
+    /// fixture of `b`, was added.
+    fn add_to_filter_cache(&mut self, b: BodyHandle, fh: FixtureHandle) {
+        let filter = self.fixtures[fh].filter;
+        let body = &mut self.bodies[b];
+        if body.fixtures.len() == 1 {
+            body.cached_categories = filter.categories;
+            body.cached_mask = filter.mask;
+            (body.categories_uniform, body.mask_uniform) = (true, true);
+        } else {
+            // A cached value of fixtures that agree is their value.
+            body.categories_uniform &= body.cached_categories == filter.categories;
+            body.mask_uniform &= body.cached_mask == filter.mask;
+        }
+    }
+
     /// Recomputes the body-level "all fixtures agree" flags and caches (D8):
     /// a field shared by all fixtures becomes the cached value (with one
     /// fixture its value); when they disagree, or there are no fixtures, the
@@ -1014,9 +1049,9 @@ impl World {
         }
         self.bodies[b].fixtures.push(fh);
         if density > 0.0 {
-            self.reset_mass_data(b)?;
+            self.add_mass(b, fh)?;
         }
-        self.update_body_filter_cache(b, true, true);
+        self.add_to_filter_cache(b, fh);
         self.new_fixture = true;
         Ok(fh)
     }
@@ -1106,10 +1141,13 @@ impl World {
         if density < 0.0 {
             return Err(PhysicsError::Negative("density"));
         }
-        self.fixtures
+        let fixture = self
+            .fixtures
             .get_mut(fh)
-            .ok_or(PhysicsError::InvalidFixture)?
-            .density = density;
+            .ok_or(PhysicsError::InvalidFixture)?;
+        fixture.density = density;
+        let b = fixture.body;
+        self.bodies[b].mass_is_sum = false;
         Ok(())
     }
 
@@ -1767,5 +1805,60 @@ impl Iterator for ContactIter<'_> {
         let c = self.cursor?;
         self.cursor = self.world.contacts.get(c).and_then(|ct| ct.next);
         Some(c)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shapes::PolygonShape;
+
+    /// Mass and filter flags are kept up fixture by fixture; adding all of
+    /// them up again gives the same bits.
+    #[test]
+    fn what_is_added_up_equals_the_sum() {
+        for body_type in [BodyType::Static, BodyType::Kinematic, BodyType::Dynamic] {
+            let mut w = World::new(WorldDef::default());
+            let def = BodyDef {
+                body_type,
+                ..BodyDef::default()
+            };
+            let b = w.create_body(&def).unwrap();
+            let mut first = None;
+            for k in 0..60u32 {
+                let size = 0.1 + (k * 37 % 11) as f32 * 0.313;
+                let shape = PolygonShape::new_box(size, 1.0 / size).unwrap();
+                let filter = Filter {
+                    categories: 1 + u32::from(k > 40),
+                    mask: 7 + u32::from(k == 25),
+                    ..Filter::default()
+                };
+                let def = FixtureDef::new(shape)
+                    .density((k % 4) as f32 * 1.7)
+                    .filter(filter);
+                let fh = w.create_fixture(b, def).unwrap();
+                let fixture = *first.get_or_insert(fh);
+                if k == 30 {
+                    w.set_density(fixture, 5.5).unwrap();
+                }
+                if k == 50 {
+                    w.destroy_fixture(fixture, &mut crate::NoListener).unwrap();
+                }
+                let state = |w: &World| {
+                    let b = &w.bodies[b];
+                    let filters = (b.cached_categories, b.cached_mask);
+                    let flags = (b.categories_uniform, b.mask_uniform);
+                    let numbers = [b.mass, b.inertia, b.sweep.c.x, b.sweep.c.y, b.sweep.c0.x];
+                    (numbers.map(f32::to_bits), filters, flags)
+                };
+                let kept = state(&w);
+                w.update_body_filter_cache(b, true, true);
+                // A new density counts from the next fixture with mass on.
+                if k != 30 {
+                    w.reset_mass_data(b).unwrap();
+                }
+                assert_eq!(kept, state(&w), "{body_type:?} {k}");
+            }
+        }
     }
 }

@@ -914,6 +914,8 @@ pub fn start_campaign_round(
         });
     }
     let (crew, controlled) = (spawned.crew, spawned.controlled);
+    // The trees of the modules it was made of are not needed again.
+    content.outposts.pack();
     Ok(BuiltRound {
         mode: RoundMode::Campaign,
         campaign,

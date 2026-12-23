@@ -51,6 +51,17 @@ read and wrote the setting but ignored it.
 - Character textures and screen overlays were already loaded on first use;
   they now go through the same loader (BC7, §3).
 
+- **Between rounds** (added 2026-12-23): the textures drawn per frame (characters, items, labels) are kept by path, so
+  a new round finds those it shares with the last one. 1200 frames after a new scene arrived, those the new round has not
+  asked for are let go (`CharacterPass::new_round`); the level renderer drops the last level's textures as soon as another
+  level is uploaded.
+
+- **One copy on the card** (added 2026-12-23, `shared.rs`): the scene, the characters and the interface each keep their
+  own list of textures, and an item's sheet is often in all three. `GpuContext::textures` knows who holds which file (it
+  holds none itself), and whoever needs it next takes that texture instead of loading the file again: at an outpost with
+  RGBA8 textures 222 MiB less. Only exactly the same kind is shared (format, mipmaps), so the picture never depends on
+  who came first; compressed textures of the world are not used for the interface.
+
 ### 3. BC7 through Abyssal's cache (`texture_load.rs`)
 
 - Encoder: the `texture-compressor` crate (MIT OR Apache-2.0, pure Rust,

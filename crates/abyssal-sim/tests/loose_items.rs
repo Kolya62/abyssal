@@ -180,6 +180,24 @@ fn light_things_float_and_heavy_ones_sink() {
 
 /// §6.9.1: water that rises over a thing at rest lifts it.
 #[test]
+fn items_read_in_parts_are_all_items() {
+    let prefabs = map_prefabs_with(THINGS);
+    let mut sim = sea(&prefabs, &[(&room(0.0), AT)]);
+    for k in 0..7u8 {
+        let at = [AT[0] + 40.0 * f32::from(k), AT[1]];
+        sim.spawn_item_at("cork", at, Some(0)).expect("cork");
+    }
+    let all = sim.item_draw_states();
+    assert_eq!(all.len(), sim.item_count());
+    // The last part reaches beyond the end; there may be too many parts.
+    for parts in 1..=9 {
+        let part = sim.item_count().div_ceil(parts);
+        let read = (0..parts).flat_map(|k| sim.item_draw_states_of(k * part..(k + 1) * part));
+        assert_eq!(read.collect::<Vec<_>>(), all, "{parts} parts");
+    }
+}
+
+#[test]
 fn rising_water_lifts_what_lies_on_the_floor() {
     let prefabs = map_prefabs_with(THINGS);
     let mut sim = sea(&prefabs, &[(&room(0.0), AT)]);

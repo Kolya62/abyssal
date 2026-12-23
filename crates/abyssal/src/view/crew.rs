@@ -49,8 +49,33 @@ impl Texts {
     }
 }
 
-/// An icon from a content `<sprite>` element: `sourcerect`, or
-/// `sheetindex` × `sheetelementsize`, else the whole texture.
+/// The part of its texture a sprite element names: the cell `sheetindex` of
+/// a sheet of `sheetelementsize` cells, else `sourcerect`, else the whole
+/// texture of `size` texels.
+pub(crate) fn icon_source(el: &Element, size: Option<[f32; 2]>) -> Option<[f32; 4]> {
+    let nums = |name: &str| -> Vec<f32> {
+        el.attr(name)
+            .unwrap_or("")
+            .split(',')
+            .filter_map(|x| x.trim().parse().ok())
+            .collect()
+    };
+    if let (&[i, j], &[w, h]) = (&nums("sheetindex")[..], &nums("sheetelementsize")[..])
+        && w > 0.0
+        && h > 0.0
+    {
+        return Some([i * w, j * h, w, h]);
+    }
+    if let &[x, y, w, h] = &nums("sourcerect")[..]
+        && w > 0.0
+        && h > 0.0
+    {
+        return Some([x, y, w, h]);
+    }
+    size.map(|[w, h]| [0.0, 0.0, w, h])
+}
+
+/// An icon from a content `<sprite>` element ([`icon_source`]).
 pub(crate) fn sprite_icon(
     el: &Element,
     resolve: &dyn Fn(&str) -> Option<PathBuf>,
@@ -62,28 +87,7 @@ pub(crate) fn sprite_icon(
             .ok()
             .map(|(w, h)| [w as f32, h as f32])
     });
-    let nums = |name: &str| -> Option<Vec<f32>> {
-        let v: Vec<f32> = el
-            .attr(name)?
-            .split(',')
-            .filter_map(|x| x.trim().parse().ok())
-            .collect();
-        Some(v)
-    };
-    let source = match (
-        nums("sourcerect"),
-        nums("sheetindex"),
-        nums("sheetelementsize"),
-    ) {
-        (Some(r), _, _) if r.len() == 4 && r[2] > 0.0 && r[3] > 0.0 => [r[0], r[1], r[2], r[3]],
-        (_, Some(i), Some(s)) if i.len() == 2 && s.len() == 2 => {
-            [i[0] * s[0], i[1] * s[1], s[0], s[1]]
-        }
-        _ => {
-            let [w, h] = size?;
-            [0.0, 0.0, w, h]
-        }
-    };
+    let source = icon_source(el, size)?;
     Some(Icon {
         texture: Arc::from(path.as_path()),
         source,
@@ -367,7 +371,7 @@ impl CrewView {
     ) -> anyhow::Result<Self> {
         let own = abyssal_l10n::fluent::Localizer::new(settings.language.as_deref());
         let language = own.language().original.to_owned();
-        let texts = Texts(TextStore::build(&content.text_files, &language));
+        let texts = Texts(content.texts.store(&language));
         let resources_language = language.clone();
         let g = &settings.graphics;
         let resources = UiResources {

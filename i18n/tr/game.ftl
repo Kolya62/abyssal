@@ -13,6 +13,10 @@ menu-not-implemented = Henüz uygulanmadı
 settings-remote-content = Oyunun web sitesinden haberleri yükle
 # review
 settings-remote-content-tooltip = Ana menüde haber sütununu gösterir ve oyunun web sitesindeki istenmeyen sunucu listesini kullanır. Varsayılan olarak kapalıdır: Abyssal izniniz olmadan hiçbir sunucuya bağlanmaz.
+# review
+settings-recommended = { $name } (önerilir)
+# review
+settings-texture-compression-tooltip = Dokular ekran kartı belleğinin yaklaşık dörtte birini kaplar; gözle görülür bir fark olmaz. Sıkıştırılmış kopyalar arka planda hazırlanır, bu yüzden kazanç bir sonraki açılışta görülür.
 
 # review
 support-title = Yazarı destekle (USDT)

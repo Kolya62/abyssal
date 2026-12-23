@@ -718,7 +718,7 @@ impl LabelViews {
                 });
             if p.dirty || entry.rgba.is_empty() {
                 p.dirty = false;
-                entry.rgba = Arc::new(p.rgba.clone());
+                entry.rgba = Arc::new(p.rgba());
                 entry.version += 1;
             }
             let side = ((entry.rgba.len() / 4) as f64).sqrt() as u32;

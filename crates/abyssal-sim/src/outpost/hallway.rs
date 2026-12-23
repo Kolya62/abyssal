@@ -282,7 +282,7 @@ impl Builder<'_> {
             return false;
         };
         // Step 10.
-        let root = std::sync::Arc::clone(&self.modules[hm].root);
+        let root = self.modules[hm].root();
         let version = root
             .attr("gameversion")
             .and_then(parse_version)

@@ -25,7 +25,7 @@ use abyssal_physics::{
 
 use crate::EntityId;
 
-use super::env::{CharacterStatics, Env, StructureKind};
+use super::env::{CharacterStatics, Outside, StructureKind};
 use super::ragdoll::{Part, QueuedImpact};
 use super::sub_contact::{Check, CheckInput, character_check};
 
@@ -78,9 +78,7 @@ pub(crate) struct CharacterContacts<'a> {
     pub skip: HashSet<BodyHandle>,
     /// Hulls and gaps for the submarine handler; `None` when every
     /// character is inside a submarine (the check then always vetoes).
-    pub env: Option<&'a Env>,
-    /// Structures whose wall sections are all holes.
-    pub all_holes: HashSet<EntityId>,
+    pub outside: Option<&'a Outside<'a>>,
     /// Deferred entries found during the step: character slot, hull index.
     pub entries: Vec<(usize, usize)>,
     /// Limb impacts the submarines queued: sub, slot, limb id, velocity,
@@ -118,7 +116,7 @@ impl CharacterContacts<'_> {
         let check = if c.sub.is_some() {
             Check::Pass
         } else {
-            let Some(env) = self.env else {
+            let Some(outside) = self.outside else {
                 return true;
             };
             let Some(ct) = world.contact(contact) else {
@@ -132,7 +130,7 @@ impl CharacterContacts<'_> {
                 .map(|&(_, p)| p);
             let a_all_holes = world.fixture(fa).is_some_and(|f| {
                 self.sub_bodies.contains_key(&f.body())
-                    && self.all_holes.contains(&EntityId(f.user_data as u16))
+                    && outside.all_holes(EntityId(f.user_data as u16))
             });
             let input = CheckInput {
                 inside: false,
@@ -145,7 +143,7 @@ impl CharacterContacts<'_> {
                 point: wm.points[0],
                 collider_velocity: c.collider_velocity,
             };
-            character_check(env, sub, &input)
+            character_check(outside.env(), sub, &input)
         };
         let collide = match check {
             Check::Collide => true,

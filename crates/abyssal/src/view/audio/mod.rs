@@ -263,6 +263,10 @@ pub struct WorldAudio {
     rng: fastrand::Rng,
     listener: Listener,
     items: Vec<ItemState>,
+    /// The component sounds of each item prefab met so far.
+    item_defs: HashMap<usize, Vec<Arc<abyssal_content::round_sound::ComponentSounds>>>,
+    /// When the list of items last changed, as far as `items` knows.
+    order_changed: Option<abyssal_sim::sim::audio::ItemsVersion>,
     doors: Vec<EntityId>,
     characters: HashMap<EntityId, CharacterState>,
     species: HashMap<String, Arc<CharacterSounds>>,
@@ -290,88 +294,30 @@ pub struct WorldAudio {
 impl WorldAudio {
     /// Registers the items with sounds and starts decoding the sounds they
     /// and the sounds files use. `resolve` turns a character file's sound
-    /// paths into files through its package (`%ModDir%`).
+    /// paths into files through its package (`%ModDir%`); `kept` holds the sounds of
+    /// the round before.
     pub fn new(
         world_sounds: Vec<WorldEntry>,
         sim: &Simulation,
         prefabs: &MapPrefabs,
         resolve: Box<PackageResolve>,
+        kept: bank::KeptSounds,
     ) -> Self {
-        let mut decoder = Decoder::default();
+        let mut decoder = Decoder::with(kept);
         let sounds = WorldSounds::new(world_sounds);
         for e in sounds.entries() {
             decoder.request(&e.path);
         }
-        let mut items = Vec::new();
-        let mut doors = Vec::new();
-        let mut reported = abyssal_core::collections::HashSet::default();
-        let world = sim.world();
-        let order = world.resource::<abyssal_sim::sim::EntityOrder>();
-        for &e in &order.items {
-            let (Some(id), Some(item)) = (
-                world.get::<abyssal_sim::sim::GameId>(e),
-                world.get::<abyssal_sim::sim::ItemRef>(e),
-            ) else {
-                continue;
-            };
-            let id = id.0;
-            if let Some(d) = sim.door_audio(id) {
-                doors.push(id);
-                let _ = d;
-            }
-            let Some(prefab) = prefabs.items.get(item.prefab) else {
-                continue;
-            };
-            if reported.insert(item.prefab) {
-                for error in &prefab.sounds.errors {
-                    tracing::warn!("item {}: {error}", prefab.identifier);
-                }
-            }
-            if prefab.sounds.is_empty() {
-                continue;
-            }
-            for c in &prefab.sounds.components {
-                for g in &c.groups {
-                    for s in &g.sounds {
-                        decoder.request(&s.sound.path);
-                    }
-                }
-                if let Some(p) = &c.power_on {
-                    decoder.request(&p.path);
-                }
-            }
-            let audio = sim.item_audio(id);
-            let door = prefab
-                .door
-                .as_ref()
-                .and_then(|d| sim.door_audio(id).map(|state| (d.component, state.open)));
-            items.push(ItemState {
-                id,
-                prefab: item.prefab,
-                components: prefab
-                    .sounds
-                    .components
-                    .iter()
-                    .map(|c| ComponentState::new(Arc::new(c.clone())))
-                    .collect(),
-                intact: audio.is_none_or(|a| a.condition.0 > 0.0),
-                door,
-                hull: None,
-            });
-        }
-        tracing::info!(
-            "world sounds: {} sounds-file entries, {} items with sounds",
-            sounds.entries().len(),
-            items.len()
-        );
-        Self {
+        let mut audio = Self {
             decoder,
             sounds,
             voices: Voices::default(),
             rng: fastrand::Rng::new(),
             listener: Listener::default(),
-            items,
-            doors,
+            items: Vec::new(),
+            item_defs: HashMap::default(),
+            order_changed: None,
+            doors: Vec::new(),
             characters: HashMap::default(),
             species: HashMap::default(),
             resolve,
@@ -388,6 +334,89 @@ impl WorldAudio {
             repair: repair::RepairLoops::default(),
             level: level_objects::LevelObjectVoices::default(),
             impacts: characters::ImpactTimes::default(),
+        };
+        audio.refresh_items(sim, prefabs, None);
+        tracing::info!(
+            "world sounds: {} sounds-file entries, {} items with sounds",
+            audio.sounds.entries().len(),
+            audio.items.len()
+        );
+        audio
+    }
+
+    /// Follows the items of the world: those bought, made or spawned since
+    /// the last call get their sounds, those that are gone fall silent.
+    fn refresh_items(
+        &mut self,
+        sim: &Simulation,
+        prefabs: &MapPrefabs,
+        engine: Option<&AudioEngine>,
+    ) {
+        let version = sim.items_version();
+        if self.order_changed == Some(version) {
+            return;
+        }
+        self.order_changed = Some(version);
+        let now = sim.item_kinds();
+        // Ids are used again: the prefab tells a new item from the old one.
+        let there: abyssal_core::collections::HashSet<_> = now.iter().copied().collect();
+        let mut out = EngineOut {
+            engine,
+            voices: &mut self.voices,
+        };
+        self.items.retain_mut(|i| {
+            let stays = there.contains(&(i.id, i.prefab));
+            if !stays {
+                for c in &mut i.components {
+                    c.stop_loop(&mut out);
+                }
+            }
+            stays
+        });
+        let known: abyssal_core::collections::HashSet<_> =
+            self.items.iter().map(|i| i.id).collect();
+        self.doors.clear();
+        for (id, kind) in now {
+            if sim.door_audio(id).is_some() {
+                self.doors.push(id);
+            }
+            if known.contains(&id) {
+                continue;
+            }
+            let Some(prefab) = prefabs.items.get(kind) else {
+                continue;
+            };
+            let decoder = &mut self.decoder;
+            let defs = self.item_defs.entry(kind).or_insert_with(|| {
+                for error in &prefab.sounds.errors {
+                    tracing::warn!("item {}: {error}", prefab.identifier);
+                }
+                for c in &prefab.sounds.components {
+                    for s in c.groups.iter().flat_map(|g| &g.sounds) {
+                        decoder.request(&s.sound.path);
+                    }
+                    if let Some(p) = &c.power_on {
+                        decoder.request(&p.path);
+                    }
+                }
+                let components = prefab.sounds.components.iter();
+                components.map(|c| Arc::new(c.clone())).collect()
+            });
+            if defs.is_empty() {
+                continue;
+            }
+            let door = prefab
+                .door
+                .as_ref()
+                .and_then(|d| sim.door_audio(id).map(|state| (d.component, state.open)));
+            self.items.push(ItemState {
+                id,
+                prefab: kind,
+                components: defs.iter().cloned().map(ComponentState::new).collect(),
+                intact: sim.item_audio(id).is_none_or(|a| a.condition.0 > 0.0),
+                door,
+                hull: None,
+            });
         }
     }
 
@@ -481,6 +510,7 @@ impl WorldAudio {
 
         let level_sounds = sim.drain_level_sounds();
         let sim: &Simulation = sim;
+        self.refresh_items(sim, inputs.prefabs, engine);
         let flow = abyssal_sim::sim::water::flow_view(sim.world());
         let (graph, hull_index) = self.graph(sim, &flow);
         let snapshots = abyssal_sim::sim::characters::snapshot(sim.world());
@@ -1991,6 +2021,52 @@ mod install_tests {
             .collect();
         assert!(failed.is_empty(), "{failed:#?}");
         println!("{} sound files decoded", round.len());
+    }
+}
+
+#[cfg(test)]
+mod new_item_tests {
+    use super::*;
+
+    /// A tool that comes into the game during the round is heard like those
+    /// that were there at the start, and falls silent when it is gone.
+    #[test]
+    #[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+    fn items_of_the_round_get_their_sounds() {
+        let install = abyssal_platform::GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+        let settings = abyssal_config::Settings::default();
+        let content = crate::play::load_content(&install, &settings).expect("content");
+        let sub = abyssal_xml::Document::parse(
+            r#"<Submarine name="T" gameversion="1.15.40.0"><Hull ID="1" rect="-100,100,200,200"/></Submarine>"#,
+        )
+        .expect("sub");
+        let mut world = abyssal_sim::World::new();
+        world
+            .load_submarine(&sub.root, &content.prefabs, [0.0; 2])
+            .expect("loads");
+        let options = abyssal_sim::SimOptions::default();
+        let mut sim = Simulation::new(&world, &content.prefabs, options);
+        let mut audio = WorldAudio::new(
+            Vec::new(),
+            &sim,
+            &content.prefabs,
+            Box::new(|_, _| None),
+            bank::KeptSounds::default(),
+        );
+        let heard = |a: &WorldAudio, id| a.items.iter().filter(|i| i.id == id).count();
+        let before = audio.items.len();
+        let tool = sim
+            .spawn_item_at("weldingtool", [0.0, 0.0], Some(0))
+            .expect("a welder");
+        audio.refresh_items(&sim, &content.prefabs, None);
+        assert_eq!((audio.items.len(), heard(&audio, tool)), (before + 1, 1));
+        sim.tick();
+        audio.refresh_items(&sim, &content.prefabs, None);
+        assert_eq!(heard(&audio, tool), 1, "once");
+        assert!(sim.remove_item(tool));
+        sim.tick();
+        audio.refresh_items(&sim, &content.prefabs, None);
+        assert_eq!((audio.items.len(), heard(&audio, tool)), (before, 0));
     }
 }
 

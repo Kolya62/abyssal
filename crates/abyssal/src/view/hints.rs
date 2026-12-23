@@ -287,7 +287,7 @@ impl HintView {
     ) -> anyhow::Result<Self> {
         let own = abyssal_l10n::fluent::Localizer::new(settings.language.as_deref());
         let language = own.language().original.to_owned();
-        let texts = TextStore::build(&content.text_files, &language);
+        let texts = content.texts.store(&language);
         let g = &settings.graphics;
         let resources = UiResources {
             styles: std::sync::Arc::new(content.styles.clone()),

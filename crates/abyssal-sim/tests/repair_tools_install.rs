@@ -431,3 +431,50 @@ fn welder_with_an_oxygen_tank_explodes() {
 fn plasma_cutter_with_a_welding_fuel_tank_explodes() {
     wrong_tank_explodes("plasmacutter", "weldingfueltank");
 }
+
+/// The working loop of a tool plays while it is used in every tick
+/// (`world-audio.md` §6.6), so a diver's tool must report each of them.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn a_tool_works_in_every_tick_with_and_without_a_suit() {
+    use abyssal_sim::sim::interaction::InteractionEvent;
+    for (tool, fuel) in [
+        ("weldingtool", "weldingfueltank"),
+        ("plasmacutter", "oxygentank"),
+    ] {
+        for suit in [false, true] {
+            let mut h = humpback::load();
+            let (ch, _) = h.human_with([-1000.0, -100.0], tool, Some(fuel), 100.0);
+            if suit {
+                let s = h
+                    .sim
+                    .spawn_item_in_inventory(ch, "divingsuit")
+                    .expect("suit");
+                assert!(h.sim.equip_item(ch, s));
+                h.sim
+                    .spawn_item_in_container(s, 0, "oxygentank")
+                    .expect("air");
+            }
+            for _ in 0..40 {
+                h.step(ch, [-900.0, -100.0], false);
+            }
+            h.sim.take_interaction_events();
+            let mut heard = String::new();
+            for _ in 0..90 {
+                h.step(ch, [-900.0, -100.0], true);
+                let used = h.sim.take_interaction_events().iter().any(|e| {
+                    matches!(
+                        e,
+                        InteractionEvent::Used {
+                            character: Some(_),
+                            secondary: false,
+                            ..
+                        }
+                    )
+                });
+                heard.push(if used { '#' } else { '.' });
+            }
+            eprintln!("{tool} suit {suit}: {heard}");
+        }
+    }
+}

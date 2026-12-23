@@ -120,13 +120,7 @@ fn sprite_icon(
             .ok()
             .map(|(w, h)| [w as f32, h as f32])
     });
-    let source = match el.attr("sourcerect").and_then(parse_rect) {
-        Some([x, y, w, h]) if w > 0.0 && h > 0.0 => [x, y, w, h],
-        _ => {
-            let [w, h] = size?;
-            [0.0, 0.0, w, h]
-        }
-    };
+    let source = super::crew::icon_source(el, size)?;
     let origin = el
         .attr("origin")
         .and_then(|v| {
@@ -445,7 +439,7 @@ impl HudView {
     ) -> anyhow::Result<Self> {
         let own = abyssal_l10n::fluent::Localizer::new(settings.language.as_deref());
         let language = own.language().original.to_owned();
-        let texts = Texts(TextStore::build(&content.text_files, &language));
+        let texts = Texts(content.texts.store(&language));
         let g = &settings.graphics;
         let resources = UiResources {
             styles: Arc::new(content.styles.clone()),
@@ -746,6 +740,11 @@ impl HudView {
         // Messages from the interaction (§10.5): missing items, skills.
         for e in interaction_events {
             match e {
+                InteractionEvent::Taken { character, .. }
+                    if sim.world().get::<GameId>(*character).map(|g| g.0) == controlled =>
+                {
+                    sounds.push(UiSound::PickItem);
+                }
                 InteractionEvent::Refused {
                     character, notice, ..
                 } if sim.world().get::<GameId>(*character).map(|g| g.0) == controlled => {
@@ -967,10 +966,11 @@ impl HudView {
         heads: &dyn Fn(EntityId) -> Option<(Arc<Path>, [f32; 4])>,
         dt: f32,
     ) -> CharHudOutput {
+        let people = abyssal_sim::sim::characters::snapshot(sim.world());
         self.model = self.build_model(
-            sim, controlled, prefabs, characters, camera, size, drift, heads,
+            sim, &people, controlled, prefabs, characters, camera, size, drift, heads,
         );
-        self.update_status(sim, controlled, prefabs, drift, dt);
+        self.update_status(sim, &people, controlled, prefabs, drift, dt);
         let (on_inventory, dragging, slot_selected) = inventory;
         self.model.mouse_on_inventory = on_inventory;
         self.model.dragging = dragging;
@@ -1023,12 +1023,12 @@ impl HudView {
     fn update_status(
         &mut self,
         sim: &Simulation,
+        snapshot: &[CharacterSnapshot],
         controlled: Option<EntityId>,
         prefabs: &MapPrefabs,
         drift: [f32; 2],
         dt: f32,
     ) {
-        let snapshot = abyssal_sim::sim::characters::snapshot(sim.world());
         let my_team = controlled
             .and_then(|c| snapshot.iter().find(|s| s.id == c))
             .and_then(|s| s.info.as_ref())
@@ -1050,7 +1050,7 @@ impl HudView {
                 afflictions: &self.reg,
                 texts: &self.texts,
                 language: &language,
-                characters: &snapshot,
+                characters: snapshot,
                 drift,
                 colors,
                 name_color: &name_color,
@@ -1207,14 +1207,14 @@ impl HudView {
     pub fn place_for_frame(
         &mut self,
         sim: &Simulation,
+        people: &[CharacterSnapshot],
         controlled: Option<EntityId>,
         camera: &abyssal_render::world::Camera,
         alpha: f32,
         drift: [f32; 2],
     ) {
-        let snapshot = abyssal_sim::sim::characters::snapshot(sim.world());
         let at = |id: u16| {
-            snapshot
+            people
                 .iter()
                 .find(|s| s.id.0 == id)
                 .map(|s| frame_position(&s.collider, alpha, drift))
@@ -1233,7 +1233,7 @@ impl HudView {
             self.status.sense_heat(
                 sim,
                 c,
-                &snapshot,
+                people,
                 &|species| !hidden.contains(&species.to_lowercase()),
                 &|b| frame_position(b, alpha, drift),
             );
@@ -1275,13 +1275,12 @@ impl HudView {
     pub fn draw_messages_above(
         &mut self,
         list: &mut UiDrawList,
-        sim: &Simulation,
+        people: &[CharacterSnapshot],
         alpha: f32,
         drift: [f32; 2],
     ) {
-        let snapshot = abyssal_sim::sim::characters::snapshot(sim.world());
         let at = |id: u16| {
-            snapshot
+            people
                 .iter()
                 .find(|s| s.id.0 == id)
                 .map(|s| frame_position(&s.collider, alpha, drift))
@@ -1419,6 +1418,7 @@ impl HudView {
     fn build_model(
         &mut self,
         sim: &Simulation,
+        snapshot: &[CharacterSnapshot],
         controlled: Option<EntityId>,
         prefabs: &MapPrefabs,
         characters: &CharacterPrefabs,
@@ -1445,7 +1445,6 @@ impl HudView {
         let Some(c) = controlled else {
             return model;
         };
-        let snapshot = abyssal_sim::sim::characters::snapshot(sim.world());
         let Some(me) = snapshot.iter().find(|s| s.id == c) else {
             return model;
         };
@@ -1563,7 +1562,7 @@ impl HudView {
             size.0 as f32 / 2.0 / camera.zoom.max(0.01),
             size.1 as f32 / 2.0 / camera.zoom.max(0.01),
         ];
-        for s in &snapshot {
+        for s in snapshot {
             if s.id == c {
                 continue;
             }
@@ -2062,6 +2061,53 @@ mod tests {
         assert_eq!(resolve_inputs("[InputType.Use]", &names), "E");
         assert_eq!(resolve_inputs("[Shift] More…", &names), "[Shift] More…");
         assert_eq!(resolve_inputs("a [b", &names), "a [b");
+    }
+
+    /// The icons of what talents do are cells of a sheet (reported from play
+    /// 2026-12-23: the health window showed the whole sheet for one buff).
+    #[test]
+    fn an_icon_is_one_cell_of_its_sheet() {
+        let source = |attributes: &str| {
+            let xml = format!(r#"<Icon texture="a.png" {attributes}/>"#);
+            let doc = abyssal_xml::Document::parse(&xml).expect("xml");
+            crate::view::crew::icon_source(&doc.root, Some([1024.0, 512.0]))
+        };
+        let sheet = r#"sheetindex="7,2" sheetelementsize="128,64""#;
+        assert_eq!(source(sheet), Some([896.0, 128.0, 128.0, 64.0]));
+        let both = format!(r#"{sheet} sourcerect="1,2,3,4""#);
+        assert_eq!(source(&both), Some([896.0, 128.0, 128.0, 64.0]));
+        let rect = r#"sourcerect="1,2,3,4""#;
+        assert_eq!(source(rect), Some([1.0, 2.0, 3.0, 4.0]));
+        assert_eq!(source(""), Some([0.0, 0.0, 1024.0, 512.0]));
+    }
+
+    /// Every affliction whose icon is a cell of a sheet shows that cell.
+    #[test]
+    #[ignore = "needs ABYSSAL_GAME_DIR"]
+    fn affliction_icons_are_cells() {
+        let install = abyssal_platform::GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+        let settings = Settings::default();
+        let content = crate::play::load_content(&install, &settings).expect("content");
+        let resolver = CaseInsensitiveResolver::new();
+        let resolve = |raw: &str| {
+            resolver
+                .resolve(&content.install_root.join(raw))
+                .map(|r| r.path)
+        };
+        let (mut sizes, mut cells) = (HashMap::default(), 0);
+        for p in &content.characters.afflictions.prefabs {
+            let Some(el) = p.icon.as_ref().filter(|e| e.attr("sheetindex").is_some()) else {
+                continue;
+            };
+            let Some(icon) = sprite_icon(el, &resolve, &mut sizes) else {
+                continue;
+            };
+            let [x, y, w, h] = icon.source;
+            let whole = sizes.values().flatten().any(|s| [w, h] == *s);
+            assert!(!whole && x >= 0.0 && y >= 0.0, "{}", p.identifier);
+            cells += 1;
+        }
+        assert!(cells > 50, "{cells}");
     }
 }
 

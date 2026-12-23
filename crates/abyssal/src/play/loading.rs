@@ -195,7 +195,7 @@ pub fn startup(
     mut size: (u32, u32),
     rate_hz: super::GuiRate,
     input: &super::input_queue::InputQueue,
-    frames: &mut triple_buffer::Input<Frame>,
+    frames: &mut super::frames::FrameIn,
     options: StartupOptions,
     closing: &AtomicBool,
 ) -> anyhow::Result<Option<Started>> {
@@ -329,7 +329,7 @@ pub fn startup(
                             && (abyssal_l10n::fluent::detected_system_language().is_none()
                                 || std::env::var_os("ABYSSAL_LANGUAGE_PICKER").is_some())
                         {
-                            let entries = abyssal_l10n::languages(&c.text_files)
+                            let entries = abyssal_l10n::languages(&c.texts.files)
                                 .into_iter()
                                 .map(|(id, info)| (id, info.translated_name))
                                 .collect();
@@ -587,7 +587,7 @@ pub fn round(
         apply_ui(
             screen,
             &content.fonts,
-            &content.text_files,
+            &content.texts.files,
             &language,
             screens.size,
             &screens.settings,
@@ -596,7 +596,7 @@ pub fn round(
         // Open first: opening clears the previous tip (loading-screen §2.3),
         // then the round's new tip is picked.
         screen.open_for_round(wait, None);
-        screen.repick_tip(&tips(&TextStore::build(&content.text_files, &language)));
+        screen.repick_tip(&tips(&content.texts.store(&language)));
     }
     let rate = screens.rate_hz.clone();
     let mut held: HashSet<String> = HashSet::default();
@@ -764,7 +764,7 @@ mod tests {
             source: abyssal_platform::InstallSource::Explicit,
         };
         let (_tx, rx) = crossbeam_channel::unbounded();
-        let (mut frames, _out) = triple_buffer::triple_buffer(&Frame::default());
+        let (mut frames, _out) = crate::play::frames::frames();
         startup(
             install,
             Settings::default(),

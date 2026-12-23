@@ -12,7 +12,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use abyssal_l10n::TextStore;
 use abyssal_ui::hud::events::video_panel::{PanelEnd, PanelText, VideoPanel, panel_layout};
 use abyssal_ui::screens::dlc_ending::{DLC_ENDING_VIDEO, DlcEndingPhase, DlcEndingVideo};
 use abyssal_ui::{InputEvent, Key, MouseButton, Ui, UiDrawList, UiResources};
@@ -56,7 +55,7 @@ fn run_inner(
     let content = &screens.content;
     let own = abyssal_l10n::fluent::Localizer::new(screens.settings.language.as_deref());
     let language = own.language().original.to_owned();
-    let texts = TextStore::build(&content.text_files, &language);
+    let texts = content.texts.store(&language);
     let text = |tag: &str| {
         texts
             .get(tag)

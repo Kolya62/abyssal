@@ -1301,6 +1301,12 @@ the weapon with count = main capacity × max stack size, inventory not checked, 
 moved, spawning for non-player bots that spawn the ammo infinitely (completed → forgotten;
 abandoned → reset steering, ignore this weapon component, no weapon). Fail.
 
+**Abyssal deviation** (user decision 2026-12-23, setting `recharge_unnamed_batteries`, on by
+default): a ranged weapon that has no `Contained` requirement of its own but whose container
+takes a `mobilebattery` (the arc emitter, whose requirement sits on its discharger) needs a
+battery as its ammo when no charged one is inside. The original finds no needed ammo there
+and drops the weapon from the choice.
+
 ### 10.13 Using the weapon and reload time
 
 Use: crouch if allowed, not moving, not in water, not melee, humanoid; shoot held; call the
@@ -1475,7 +1481,8 @@ whole objective. Completed when its children were created and none remains.
      condition level 10 %, remove existing only when needed and only items in the target
      slot, spawning for friendly NPCs, stealing as above. Abandoned → count tanks
      (`DialogOutOfOxygenTanks` at 0, `DialogLowOnOxygenTanks` below 10 in the main sub) and
-     retry once with any condition and "remove existing"; that failing → abandon
+     retry once with the default condition level of 1 % (an empty tank is never taken) and
+     "remove existing"; that failing → abandon
      (`dialogcantfindtoxygen` if tanks exist but the bot has none above 0.01 %). Completed
      → count tanks as above.
 - Minimum oxygen used for the lines: 10 % in the own-team sub unless the bot already

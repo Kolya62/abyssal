@@ -8,13 +8,13 @@
 //! Rules: `docs/specs/world-audio.md` §5.4 (volume properties), §6.2
 //! (active components), §6.7 (component specifics).
 
-use bevy_ecs::prelude::{Entity, World};
+use bevy_ecs::prelude::{DetectChanges, Entity, World};
 
 use super::components::NO_SUB;
 use super::doors::DoorState;
 use super::machines::{EngineState, OxygenGeneratorState, PumpState, ReactorState, VentState};
 use super::power::{PowerNet, Role};
-use super::{EntityIndex, GameId, ItemCondition, Simulation, SubIndex};
+use super::{EntityIndex, EntityOrder, GameId, ItemCondition, ItemRef, Simulation, SubIndex};
 use crate::EntityId;
 
 /// Where an item is and how damaged it is.
@@ -65,6 +65,14 @@ pub struct DoorAudio {
     pub gap: Option<EntityId>,
 }
 
+/// Which items there are ([`Simulation::items_version`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ItemsVersion {
+    changed: u32,
+    count: usize,
+    newest: Option<Entity>,
+}
+
 impl Simulation {
     /// A door item's state; `None` for items without a door.
     pub fn door_audio(&self, id: EntityId) -> Option<DoorAudio> {
@@ -76,6 +84,33 @@ impl Simulation {
             broken: d.broken,
             gap: d.gap.and_then(|g| self.world.get::<GameId>(g)).map(|g| g.0),
         })
+    }
+
+    /// Changes when an item came into the game or left it (and may change
+    /// without either).
+    pub fn items_version(&self) -> ItemsVersion {
+        let order = self.world.get_resource_ref::<EntityOrder>();
+        // Between two ticks the tick of a change stands still: the length
+        // and the newest item tell the rest.
+        order.map_or(ItemsVersion::default(), |o| ItemsVersion {
+            changed: o.last_changed().get(),
+            count: o.items.len(),
+            newest: o.items.last().copied(),
+        })
+    }
+
+    /// Every item with the index of its prefab, in creation order.
+    pub fn item_kinds(&self) -> Vec<(EntityId, usize)> {
+        let Some(order) = self.world.get_resource::<EntityOrder>() else {
+            return Vec::new();
+        };
+        let kind = |&e: &Entity| {
+            Some((
+                self.world.get::<GameId>(e)?.0,
+                self.world.get::<ItemRef>(e)?.prefab,
+            ))
+        };
+        order.items.iter().filter_map(kind).collect()
     }
 
     fn entity_of(&self, id: EntityId) -> Option<Entity> {

@@ -13,7 +13,6 @@ use abyssal_config::Settings;
 use abyssal_content::characters::LimbType;
 use abyssal_content::prefabs::inventory::slot;
 use abyssal_font::TextRenderer;
-use abyssal_l10n::TextStore;
 use abyssal_platform::{CaseInsensitiveResolver, GameInstall};
 use abyssal_sim::sim::characters::prosthetics::ProstheticEvent;
 use abyssal_sim::sim::inventory::PutOptions;
@@ -241,7 +240,7 @@ fn an_arm_is_put_on_and_taken_off_with_the_mouse() {
     let hand = slot::RIGHT_HAND_PROSTHETIC;
     let (target, _) = slot_of(sim, me, hand);
     for language in ["English", "Russian", "German"] {
-        let texts = TextStore::build(&content.text_files, language);
+        let texts = content.texts.store(language);
         let line = |k: &str| abyssal_l10n::unescape(texts.get(k).expect(k));
         for size in [(1920u32, 1080u32), (1280, 720)] {
             let about = format!("{language}-{}", size.1);

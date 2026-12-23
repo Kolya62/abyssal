@@ -354,6 +354,8 @@ pub struct MonitorDevice {
 pub struct MonitorView {
     /// Has power.
     pub powered: bool,
+    /// The submarine it is in (load index).
+    pub sub: Option<usize>,
     /// In a sub and the portable rule passes.
     pub in_sub: bool,
     /// The modes' `Enable…` properties.
@@ -712,6 +714,7 @@ impl Simulation {
         }
         Some(MonitorView {
             powered,
+            sub,
             in_sub: sub.is_some(),
             enable,
             show_hull_integrity: show,

@@ -105,6 +105,8 @@ impl MonsterRun {
             .world()
             .get_resource::<EventLevel>()
             .map_or_else(String::new, |l| l.seed.clone());
+        // Creatures that appear do not change the rooms.
+        let before = crate::sim::characters::keep_env(sim.world_mut());
         for i in 0..n.max(0) {
             match sim.spawn_creature(
                 characters,
@@ -126,6 +128,7 @@ impl MonsterRun {
                 }
             }
         }
+        crate::sim::characters::release_env(sim.world_mut(), before);
     }
 
     fn flags(&self, any: u32) -> bool {

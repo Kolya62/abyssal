@@ -209,6 +209,8 @@ impl FixLeak {
                 o.try_add(&mut self.refuel, || {
                     let mut g = GetItem::tags(&["weldingfuel"], false);
                     g.contain_into = Some(tool);
+                    // Whatever else is in the welder comes out (§2.2 step 3).
+                    g.remove_existing = true;
                     Some(Objective::new(
                         uid,
                         "containitem",

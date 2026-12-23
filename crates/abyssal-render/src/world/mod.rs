@@ -11,6 +11,7 @@
 mod character_pass;
 pub mod characters;
 mod check;
+pub(crate) mod cover;
 mod light_volume;
 mod overlay;
 mod placement;

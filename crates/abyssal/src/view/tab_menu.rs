@@ -38,7 +38,7 @@ pub(super) struct Texts(TextStore);
 impl Texts {
     /// The texts of a language (tests).
     pub(super) fn of(content: &crate::play::Content, language: &str) -> Self {
-        Self(TextStore::build(&content.text_files, language))
+        Self(content.texts.store(language))
     }
 }
 
@@ -110,7 +110,7 @@ impl TabMenuView {
     ) -> anyhow::Result<Self> {
         let own = abyssal_l10n::fluent::Localizer::new(settings.language.as_deref());
         let language = own.language().original.to_owned();
-        let texts = Texts(TextStore::build(&content.text_files, &language));
+        let texts = Texts(content.texts.store(&language));
         let g = &settings.graphics;
         let resources = UiResources {
             styles: Arc::new(content.styles.clone()),

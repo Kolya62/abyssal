@@ -327,6 +327,15 @@ pub(crate) fn full_noise(world: &mut World, e: Entity) {
     }
 }
 
+/// Which item prefabs have an AI target: the others need no
+/// [`item_fade`].
+pub(crate) fn prefabs_with_target(world: &World) -> Vec<bool> {
+    world
+        .get_resource::<AiTargetDefs>()
+        .map(|d| d.items.iter().map(Option::is_some).collect())
+        .unwrap_or_default()
+}
+
 /// Step 3 of the item update (§4.4): the fade while the flag is set.
 pub fn item_fade(world: &mut World, e: Entity) {
     ensure_item(world, e);

@@ -366,6 +366,32 @@ fn the_simulation_closes_dialogs_and_sizes() {
     assert_eq!(conversation::box_size((1280, 720), 2, 1.0), [512, 128]);
 }
 
+/// `npc-interactions.md` §6.3: the yellow mark of somebody an event wants
+/// examined is seen by those who stand near, in the same room too (reported
+/// from play 2026-12-23: it was never seen).
+#[test]
+fn the_examine_mark_is_seen_near_by() {
+    let target = |examine, same_hull| markers::IconTarget {
+        position: [0.0; 2],
+        style: String::new(),
+        label: None,
+        same_hull,
+        examine,
+        item: false,
+    };
+    let seen = |t: &markers::IconTarget, d: f32| {
+        let [from, to] = markers::visible_range(t);
+        d >= from && d <= to
+    };
+    for same_hull in [false, true] {
+        assert!(seen(&target(true, same_hull), 0.0));
+        assert!(seen(&target(true, same_hull), 400.0));
+        assert!(!seen(&target(true, same_hull), 600.0));
+        assert!(!seen(&target(false, same_hull), 50.0));
+        assert!(seen(&target(false, same_hull), 600.0));
+    }
+}
+
 #[test]
 fn icon_distance_factor() {
     assert_eq!(markers::distance_factor([0.0; 2], [500.0, 0.0]), 1.0);

@@ -6,7 +6,7 @@
 //! Mission tab, the message boxes and the round summary all use these.
 //!
 //! Rules: `docs/specs/missions.md` §2.5, §7.2 (`[monster]`), §7.3 (cargo
-//! rewards), §9.1.
+//! rewards), §7.6 (the resources of mineral missions), §9.1.
 
 use abyssal_content::missions::{MissionClass, MissionPrefab};
 use abyssal_sim::Simulation;
@@ -192,6 +192,53 @@ pub fn reward_line(texts: &RoundTexts, r: &Reward, extra: i32) -> String {
     }
 }
 
+/// Looks a text tag up in the current language.
+type Lookup<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+/// Fills in what a mineral mission wants (§7.6), each value as `shown`
+/// writes it. Texts of other missions stay as they are.
+fn resources(
+    t: Lookup<'_>,
+    prefab: &MissionPrefab,
+    source: String,
+    shown: fn(&str) -> String,
+) -> String {
+    if prefab.class != Some(MissionClass::Mineral) || !source.contains('[') {
+        return source;
+    }
+    let mut out = source;
+    for (i, (item, amount)) in super::mineral::wanted(prefab).iter().enumerate() {
+        let name = t(&format!("entityname.{item}")).unwrap_or_default();
+        out = out
+            .replace(&format!("[resourcename{}]", i + 1), &shown(&name))
+            .replace(
+                &format!("[resourcequantity{}]", i + 1),
+                &shown(&amount.to_string()),
+            );
+    }
+    // Matches original behaviour: ties go to the even number.
+    let share = (super::mineral::handover(prefab) * 100.0).round_ties_even() as i32;
+    let percent = t("percentageformat")
+        .unwrap_or_else(|| "[value]%".to_owned())
+        .replace("[value]", &share.to_string());
+    out.replace("[handoverpercentage]", &shown(&percent))
+}
+
+/// A short text of a mission without colours: a name or a sonar label.
+pub fn plain(t: Lookup<'_>, prefab: &MissionPrefab, source: String) -> String {
+    resources(t, prefab, source, str::to_owned)
+}
+
+/// The name of a mission with its variables.
+pub fn name(t: Lookup<'_>, prefab: &MissionPrefab) -> String {
+    plain(t, prefab, prefab.display_name(t))
+}
+
+/// The name of a mission with the line of its package.
+pub fn header(t: Lookup<'_>, prefab: &MissionPrefab) -> String {
+    plain(t, prefab, prefab.name_with_package(t))
+}
+
 /// Fills the variables of a mission text (§2.5). An unknown reward shows as
 /// "?".
 pub fn fill(
@@ -215,7 +262,7 @@ pub fn fill(
             .unwrap_or_else(|| species.to_owned());
         out = out.replace("[monster]", &shown);
     }
-    out
+    resources(&|t| texts.lookup(t), &mission.prefab, out, orange)
 }
 
 /// The description with its variables.
@@ -345,6 +392,50 @@ pub fn reputation_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// §7.6: every resource by its number, in the order it is first named,
+    /// and the share to hand over. Names and sonar labels have no colours
+    /// (reported from play 2026-12-23: the map showed the variables).
+    #[test]
+    fn mineral_missions_name_what_they_want() {
+        let xml = r#"<Missions><MineralMission identifier="m" resourcehandoveramount="0.75"
+            name="Mine [resourcename1]" sonarlabel="[resourcename2]">
+            <Items><Item identifier="ore"/><Item identifier="salt"/><Item identifier="ORE"/></Items>
+            </MineralMission></Missions>"#;
+        let prefab = |xml: &str| {
+            let doc = abyssal_xml::Document::parse(xml).expect("xml");
+            let c = abyssal_content::missions::MissionContent::build(&[
+                abyssal_content::missions::MissionSource {
+                    root: &doc.root,
+                    priority: 0,
+                    package: Default::default(),
+                    folder: String::new(),
+                    resolve: &|_| None,
+                },
+            ]);
+            (*c.prefabs[0]).clone()
+        };
+        let p = prefab(xml);
+        let t = |k: &str| match k {
+            "entityname.ore" => Some("Iron ore".to_owned()),
+            "percentageformat" => Some("[value] %".to_owned()),
+            _ => None,
+        };
+        assert_eq!(name(&t, &p), "Mine Iron ore");
+        let text = "[resourcequantity1] [resourcename1], [resourcequantity2] \
+                    [resourcename2], [handoverpercentage]";
+        assert_eq!(
+            plain(&t, &p, text.to_owned()),
+            "2 Iron ore, 1 , 75 %",
+            "an unknown item has no name"
+        );
+        assert_eq!(
+            resources(&t, &p, "[resourcename1]".to_owned(), orange),
+            "‖color:gui.orange‖Iron ore‖end‖"
+        );
+        let other = prefab(&xml.replace("MineralMission", "BeaconMission"));
+        assert_eq!(name(&t, &other), "Mine [resourcename1]");
+    }
 
     #[test]
     fn numbers_and_ties() {

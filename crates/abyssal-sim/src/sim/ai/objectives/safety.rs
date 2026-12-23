@@ -66,10 +66,9 @@ pub struct AiTweaks {
     /// original's quirk leaves bots drowning in flooded ballast tanks.
     pub crew_seeks_safe_hull: bool,
     /// Bots put diving gear they take off back into the container they
-    /// took it from (else the best container, §7.5), and keep wearing it
-    /// instead of dropping it when busy or when no container is reachable;
-    /// only a bot suffocating in its suit still drops it (§7.4). On by
-    /// default: the original leaves suits lying on the floor.
+    /// took it from (else the best container, §7.5), also when they are
+    /// busy; without a reachable container, or suffocating in the suit,
+    /// they drop it (§7.4). On by default: the original leaves suits lying on the floor.
     pub return_diving_gear: bool,
     /// An idle bot standing in a room idle avoids (a wet room such as a
     /// ballast tank, `ai-human.md` §13.2) with no path picks a new room
@@ -82,6 +81,11 @@ pub struct AiTweaks {
     /// default: the original lets those washed aboard put on the crew's
     /// suits.
     pub dwellers_leave_players_items: bool,
+    /// Bots change the empty battery of a gun whose weapon component does
+    /// not name it, the arc emitter's (`ai-objectives.md` §10.12). On by
+    /// default (user decision 2026-12-23): the original's bots put such a
+    /// gun aside.
+    pub recharge_unnamed_batteries: bool,
 }
 
 impl Default for AiTweaks {
@@ -91,6 +95,7 @@ impl Default for AiTweaks {
             return_diving_gear: true,
             leave_forbidden_rooms: true,
             dwellers_leave_players_items: true,
+            recharge_unnamed_batteries: true,
         }
     }
 }

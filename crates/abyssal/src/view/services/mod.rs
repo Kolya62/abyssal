@@ -20,7 +20,6 @@ use std::sync::Arc;
 
 use abyssal_config::Settings;
 use abyssal_content::prefabs::sprite::SpriteDef;
-use abyssal_l10n::TextStore;
 use abyssal_platform::CaseInsensitiveResolver;
 use abyssal_sim::sim::npcs::InteractionType;
 use abyssal_ui::hud::inventory::Icon;
@@ -141,7 +140,7 @@ impl Services {
             ),
             sounds: Vec::new(),
             shared: Shared {
-                texts: Texts(TextStore::build(&content.text_files, &language)),
+                texts: Texts(content.texts.store(&language)),
                 art,
                 resolve: Box::new(move |raw: &str| {
                     resolver.resolve(&root.join(raw)).map(|r| r.path)

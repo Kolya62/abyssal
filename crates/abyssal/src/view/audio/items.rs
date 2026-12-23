@@ -461,7 +461,7 @@ mod tests {
                 SoundData {
                     channels: 1,
                     rate: 44100,
-                    samples: vec![0.0; 10],
+                    samples: vec![0; 10],
                 },
             );
         }

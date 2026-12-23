@@ -126,7 +126,7 @@ impl CampaignHud {
         };
         let source = MapSource::new(content, &language);
         let keys = ["Left", "Right", "Up", "Down"].map(|k| settings.controls.binding(k));
-        let texts = TextStore::build(&content.text_files, &language);
+        let texts = content.texts.store(&language);
         Ok(Self {
             map: CampaignMapScreen::new(res.clone(), size, source.content(), keys)?,
             source,

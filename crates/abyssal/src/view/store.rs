@@ -147,7 +147,7 @@ impl StoreView {
             .collect();
         Ok(Self {
             screen: StoreScreen::new(resources, size)?,
-            texts: Texts(TextStore::build(&content.text_files, &language)),
+            texts: Texts(content.texts.store(&language)),
             content: StoreContent::build(&content.prefabs, &content.outposts, &content.map),
             resolver: CaseInsensitiveResolver::new(),
             install_root: Arc::from(content.install_root.as_path()),

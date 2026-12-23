@@ -24,6 +24,7 @@ use abyssal_core::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::world::cover::Cover;
 use crate::{GpuContext, Texture, TextureLoader};
 
 pub use scene::{
@@ -191,6 +192,8 @@ const BARRIER_VERTICES: usize = 24;
 #[derive(Debug)]
 pub struct LevelPass {
     pipeline: wgpu::RenderPipeline,
+    /// The same, left out where the submarine covers it.
+    behind: wgpu::RenderPipeline,
     texture_layout: wgpu::BindGroupLayout,
     params_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -291,8 +294,9 @@ impl LevelPass {
             label: Some("level walls"),
             bind_group_layouts: &[
                 Some(&camera_layout),
-                Some(&texture_layout),
                 Some(&params_layout),
+                // Changes most often: last.
+                Some(&texture_layout),
             ],
             immediate_size: 0,
         });
@@ -313,38 +317,41 @@ impl LevelPass {
                 shader_location: 2,
             },
         ];
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("level walls"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<LevelVertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &attributes,
-                })],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: TARGET,
-                    // Non-premultiplied alpha, like the sprite batches.
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let make = |cover: Cover| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("level walls"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: size_of::<LevelVertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &attributes,
+                    })],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: cover.state(),
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: TARGET,
+                        // Non-premultiplied alpha, like the sprite batches.
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         Self {
-            pipeline,
+            pipeline: make(Cover::None),
+            behind: make(Cover::Behind),
             texture_layout,
             params_layout,
             sampler,
@@ -489,6 +496,12 @@ impl LevelPass {
                 .is_none_or(|u| u.generation != scene.generation || !Arc::ptr_eq(&u.scene, scene))
         };
         if old(&self.uploaded, &frame.scene) {
+            // Another biome looks different: those of the last level can go.
+            let pieces = frame.pieces.as_ref().map(|p| &p.0);
+            self.textures.retain(|path, _| {
+                let mut used = [Some(&frame.scene), pieces].into_iter().flatten();
+                used.any(|s| s.textures.contains(path))
+            });
             self.uploaded = Some(self.upload(gpu, &frame.scene, loader));
         }
         match &frame.pieces {
@@ -571,6 +584,7 @@ impl LevelPass {
             up.visible
                 .partition_point(|&i| (i as usize) < up.scene.destructible),
         );
+        pass.set_pipeline(&self.behind);
         self.draw_list(pass, up, first);
         if let Some(p) = self.pieces.as_ref().filter(|_| up.vertices.is_some()) {
             self.draw_list(pass, p, &p.visible);
@@ -582,9 +596,8 @@ impl LevelPass {
         let Some(vertices) = up.vertices.as_ref().filter(|_| !list.is_empty()) else {
             return;
         };
-        pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.camera_group, &[]);
-        pass.set_bind_group(2, &up.params_group, &[]);
+        pass.set_bind_group(1, &up.params_group, &[]);
         pass.set_vertex_buffer(0, vertices.slice(..));
         for &i in list {
             let draw = &up.scene.draws[i as usize];
@@ -592,7 +605,7 @@ impl LevelPass {
             let Some(group) = self.group(&up.scene, draw.texture) else {
                 continue;
             };
-            pass.set_bind_group(1, group, &[]);
+            pass.set_bind_group(2, group, &[]);
             pass.draw(draw.range.clone(), i..i + 1);
         }
     }
@@ -611,7 +624,7 @@ impl LevelPass {
         }
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.camera_group, &[]);
-        pass.set_bind_group(2, &up.params_group, &[]);
+        pass.set_bind_group(1, &up.params_group, &[]);
         pass.set_vertex_buffer(0, buffer.slice(..));
         let instance = up.scene.draws.len() as u32;
         for (i, &textured) in up.barrier_quads.iter().enumerate() {
@@ -619,7 +632,7 @@ impl LevelPass {
                 continue;
             };
             let first = i as u32 * 6;
-            pass.set_bind_group(1, group, &[]);
+            pass.set_bind_group(2, group, &[]);
             pass.draw(first..first + 6, instance..instance + 1);
         }
     }

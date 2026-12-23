@@ -617,7 +617,7 @@ impl Simulation {
         let world = self.world();
         let order = world.resource::<super::EntityOrder>();
         let mut out = Vec::new();
-        for &e in &order.items {
+        for e in crate::sim::having::having::<MiscParts>(world, &order.items) {
             let Some(parts) = world.get::<MiscParts>(e) else {
                 continue;
             };

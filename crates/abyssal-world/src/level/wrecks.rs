@@ -183,7 +183,7 @@ impl Late<'_, '_, '_, '_> {
         let hidden = [0.0, self.g.level.height as f32 + 100_000.0];
         let s = match self
             .world
-            .load_submarine(&file.file.root, self.content.prefabs, hidden)
+            .load_submarine(&file.file.root(), self.content.prefabs, hidden)
         {
             Ok(s) => s,
             Err(e) => {

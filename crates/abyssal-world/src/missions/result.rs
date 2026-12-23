@@ -248,7 +248,7 @@ pub fn summary(content: &RoundContent, round: &RoundView<'_>) -> Vec<SummaryMiss
     let t = |tag: &str| content.texts.lookup(tag);
     let entry = |m: &Mission, reputation: bool| SummaryMission {
         identifier: m.prefab.identifier.clone(),
-        header: m.prefab.name_with_package(&t),
+        header: texts::header(&t, &m.prefab),
         difficulty: m.prefab.difficulty.map_or(0, |d| d.max(0) as u32),
         reputation: reputation
             .then(|| texts::reputation_line(content, session, round.sim, m))

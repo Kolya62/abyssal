@@ -186,7 +186,7 @@ pub fn show(
     let language = abyssal_l10n::fluent::effective_language(settings.language.as_deref())
         .original
         .to_owned();
-    let texts = Texts(TextStore::build(&content.text_files, &language));
+    let texts = Texts(content.texts.store(&language));
     let g = &settings.graphics;
     let res = UiResources {
         styles: Arc::new(content.styles.clone()),

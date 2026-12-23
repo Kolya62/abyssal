@@ -18,8 +18,8 @@ struct Camera {
 };
 
 @group(0) @binding(0) var<uniform> camera: Camera;
-@group(1) @binding(0) var sprite_texture: texture_2d<f32>;
-@group(1) @binding(1) var sprite_sampler: sampler;
+@group(3) @binding(0) var sprite_texture: texture_2d<f32>;
+@group(3) @binding(1) var sprite_sampler: sampler;
 // One light this frame (light-component.md §8): animation factor a, power
 // brightness b, and the colour C.
 struct LightNow {
@@ -27,7 +27,7 @@ struct LightNow {
     pad: vec2<f32>,
     color: vec4<f32>,
 };
-@group(2) @binding(0) var<storage, read> lights: array<LightNow>;
+@group(1) @binding(0) var<storage, read> lights: array<LightNow>;
 
 // Colour bytes C x b, truncated (light-component.md §8.1).
 fn powered(l: LightNow) -> vec4<f32> {
@@ -49,11 +49,11 @@ struct Body {
     // How much darker its sprites are, 0 to 1.
     shade: f32,
 };
-@group(2) @binding(1) var<storage, read> bodies: array<Body>;
+@group(1) @binding(1) var<storage, read> bodies: array<Body>;
 // Submarine offsets (xy): where each sub is drawn this frame relative to
 // where the scene placed it (world-rendering.md §1.1, placement.rs), and how
 // much darker its sprites are (z, 0 to 1).
-@group(2) @binding(2) var<storage, read> subs: array<vec4<f32>>;
+@group(1) @binding(2) var<storage, read> subs: array<vec4<f32>>;
 
 // The offset of a sprite's submarine (tag = load index + 1, 0 = none).
 fn sub_offset(tag: f32) -> vec2<f32> {
@@ -188,13 +188,13 @@ struct Wall {
     pad0: u32,
     pad1: u32,
 };
-@group(3) @binding(0) var<storage, read> walls: array<Wall>;
+@group(2) @binding(0) var<storage, read> walls: array<Wall>;
 // Section extent along the wall axis (world, unrotated): start, end.
-@group(3) @binding(1) var<storage, read> sections: array<vec2<f32>>;
+@group(2) @binding(1) var<storage, read> sections: array<vec2<f32>>;
 // Damage ÷ max health per section.
-@group(3) @binding(2) var<storage, read> damage: array<f32>;
-@group(3) @binding(3) var stencil: texture_2d<f32>;
-@group(3) @binding(4) var stencil_sampler: sampler;
+@group(2) @binding(2) var<storage, read> damage: array<f32>;
+@group(2) @binding(3) var stencil: texture_2d<f32>;
+@group(2) @binding(4) var stencil_sampler: sampler;
 
 struct WallInstance {
     @location(0) pivot: vec2<f32>,

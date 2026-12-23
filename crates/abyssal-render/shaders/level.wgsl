@@ -23,9 +23,9 @@ struct Draw {
 };
 
 @group(0) @binding(0) var<uniform> camera: Camera;
-@group(1) @binding(0) var wall_texture: texture_2d<f32>;
-@group(1) @binding(1) var wall_sampler: sampler;
-@group(2) @binding(0) var<storage, read> draws: array<Draw>;
+@group(2) @binding(0) var wall_texture: texture_2d<f32>;
+@group(2) @binding(1) var wall_sampler: sampler;
+@group(1) @binding(0) var<storage, read> draws: array<Draw>;
 
 struct Vertex {
     @location(0) position: vec2<f32>,

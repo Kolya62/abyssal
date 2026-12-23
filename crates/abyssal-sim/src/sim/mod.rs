@@ -30,6 +30,7 @@ pub mod fire;
 mod gap_barriers;
 pub mod gardening;
 pub mod genetics;
+pub mod having;
 pub mod hint_facts;
 pub mod hud;
 pub mod hull_paint;
@@ -714,11 +715,8 @@ impl Simulation {
 
     /// The doors in item list order, as [`SimSnapshot::doors`].
     pub fn doors(&self) -> Vec<DoorSnapshot> {
-        self.world
-            .resource::<EntityOrder>()
-            .items
-            .iter()
-            .filter_map(|&e| doors::snapshot(self.world.get_entity(e).ok()?))
+        having::having::<DoorState>(&self.world, &self.world.resource::<EntityOrder>().items)
+            .filter_map(|e| doors::snapshot(self.world.get_entity(e).ok()?))
             .collect()
     }
 

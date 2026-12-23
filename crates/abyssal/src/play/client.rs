@@ -13,8 +13,8 @@ use std::time::Instant;
 
 use abyssal_config::Settings;
 use abyssal_font::FontDef;
+use abyssal_l10n::TextStore;
 use abyssal_l10n::fluent::Localizer;
-use abyssal_l10n::{TextFile, TextStore};
 use abyssal_ui::screens::host_server::{HostAction, HostConfirm, HostServerPanel};
 use abyssal_ui::screens::load_game::{LoadAction, LoadData, LoadGamePanel};
 use abyssal_ui::screens::main_menu::{MainMenu, MenuAction, MenuData, MenuTexts, Panel};
@@ -205,12 +205,12 @@ struct Client {
 }
 
 impl Client {
-    fn texts_for(settings: &Settings, files: &[TextFile]) -> (Texts, String) {
+    fn texts_for(settings: &Settings, texts: &abyssal_l10n::TextLibrary) -> (Texts, String) {
         let own = Localizer::new(settings.language.as_deref());
         let language = own.language().original.to_owned();
         (
             Texts {
-                game: TextStore::build(files, &language),
+                game: texts.store(&language),
                 own,
             },
             language,
@@ -268,7 +268,7 @@ impl Client {
     /// Rebuilds every screen, keeping the open panel and settings tab
     /// (resolution, language or scale changes).
     fn rebuild(&mut self, size: (u32, u32), tab: Option<Tab>) -> anyhow::Result<()> {
-        let (texts, language) = Self::texts_for(&self.settings, &self.content.text_files);
+        let (texts, language) = Self::texts_for(&self.settings, &self.content.texts);
         self.texts = texts;
         let pointer = self.ui.pointer();
         self.ui = Ui::new(self.resources(language), size)?;
@@ -506,7 +506,7 @@ impl Client {
 
     fn open_settings(&mut self, tab: Tab) {
         self.close_settings();
-        let languages = abyssal_l10n::languages(&self.content.text_files)
+        let languages = abyssal_l10n::languages(&self.content.texts.files)
             .into_iter()
             .map(|(id, info)| (id, info.translated_name))
             .collect();
@@ -1034,7 +1034,7 @@ pub fn run(
             sound: start_sound,
         };
         let rate = setup.rate_hz.clone();
-        let (texts, language) = Client::texts_for(&setup.settings, &content.text_files);
+        let (texts, language) = Client::texts_for(&setup.settings, &content.texts);
         // The debug console (`debug-console.md`): F3 on every screen.
         let items = super::console::item_list(&content, &texts.game);
         let mut console = super::console::build(

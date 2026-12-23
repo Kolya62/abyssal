@@ -627,7 +627,16 @@ fn update_characters(world: &mut World) {
 
 fn capture_previous(world: &mut World) {
     let entities = control::order(world);
-    for_characters(world, &entities, |cx, _, rd| rd.capture_previous(cx.solver));
+    // Only the bodies are read: no need for the rooms and openings that
+    // [`for_characters`] gathers.
+    world.resource_scope(|world, physics: Mut<Physics>| {
+        let mut q = world.query::<&mut Ragdoll>();
+        for &e in &entities {
+            if let Ok(mut rd) = q.get_mut(world, e) {
+                rd.capture_previous(physics.0.solver());
+            }
+        }
+    });
 }
 
 /// The animation controllers (first pass of `TickSet::Animation`): each
@@ -833,25 +842,10 @@ fn step_physics(world: &mut World) {
             .collect();
         // The submarine handler (physics.md §6.7) needs hulls, gaps and
         // broken walls only while someone is outside.
-        let env = chars
+        let outside = chars
             .iter()
             .any(|c| c.sub.is_none())
-            .then(|| Env::capture(world, &physics));
-        let all_holes = if env.is_some() {
-            world
-                .get_resource::<EntityOrder>()
-                .map(|o| {
-                    o.structures
-                        .iter()
-                        .filter_map(|&e| world.get::<crate::sim::walls::WallState>(e))
-                        .filter(|w| w.all_holes())
-                        .map(|w| w.id)
-                        .collect()
-                })
-                .unwrap_or_default()
-        } else {
-            HashSet::default()
-        };
+            .then(|| env::Outside::new(world, &physics));
         let pushers = world
             .get_resource::<crate::sim::weapons::hold::pusher::Pushers>()
             .map(|p| {
@@ -866,8 +860,7 @@ fn step_physics(world: &mut World) {
             sub_velocities,
             statics,
             skip,
-            env: env.as_ref(),
-            all_holes,
+            outside: outside.as_ref(),
             entries: Vec::new(),
             limb_hits: Vec::new(),
             pushers,
@@ -887,7 +880,7 @@ fn step_physics(world: &mut World) {
             .iter()
             .filter_map(|&(slot, hull)| {
                 let e = *slots.get(slot)?;
-                Some((e, env.as_ref()?.hulls.get(hull)?.entity))
+                Some((e, outside.as_ref()?.env().hulls.get(hull)?.entity))
             })
             .collect();
         let limb_hits: Vec<sub_contact::LimbHit> = listener
@@ -1069,7 +1062,11 @@ fn body_snapshot(
 /// Characters as they are drawn: [`snapshot`] with the gliding offsets of
 /// the limbs (`ragdoll.md` §11).
 pub fn drawn(world: &World) -> Vec<CharacterSnapshot> {
-    let mut out = snapshot(world);
+    drawn_from(world, snapshot(world))
+}
+
+/// [`drawn`] from a [`snapshot`] of the same moment.
+pub fn drawn_from(world: &World, mut out: Vec<CharacterSnapshot>) -> Vec<CharacterSnapshot> {
     let rds = control::order(world)
         .into_iter()
         .filter_map(|e| Some((world.get::<Character>(e)?.id, world.get::<Ragdoll>(e)?)));
@@ -1099,6 +1096,27 @@ pub fn snapshot(world: &World) -> Vec<CharacterSnapshot> {
 pub fn snapshot_one(world: &World, id: EntityId) -> Option<CharacterSnapshot> {
     let e = world.get_resource::<EntityIndex>()?.get(id)?;
     snapshot_of(world, vec![e]).pop()
+}
+
+/// Where the parts of a character are, for those who ask nothing else.
+pub(crate) struct Parts {
+    /// The collider (world px).
+    pub collider: [f32; 2],
+    /// The limbs in order.
+    pub limbs: Vec<[f32; 2]>,
+}
+
+/// [`Parts`] of a character, where [`snapshot`] shows them.
+pub(crate) fn parts(world: &World, e: Entity) -> Option<Parts> {
+    let physics = world.get_resource::<Physics>()?;
+    let rd = world.get::<Ragdoll>(e)?;
+    let offset = Env::submarines(world, physics).sub_position(rd.sub);
+    let at = |body, prev| body_snapshot(physics.0.solver(), body, prev, offset).position;
+    let c = rd.collider()?;
+    Some(Parts {
+        collider: at(c.body, c.prev),
+        limbs: rd.limbs.iter().map(|l| at(l.body, l.prev)).collect(),
+    })
 }
 
 fn snapshot_of(world: &World, characters: Vec<Entity>) -> Vec<CharacterSnapshot> {

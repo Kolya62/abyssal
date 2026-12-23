@@ -13,6 +13,10 @@ menu-not-implemented = Jeszcze niezaimplementowane
 settings-remote-content = Wczytuj wiadomości ze strony gry
 # review
 settings-remote-content-tooltip = Pokazuje kolumnę wiadomości w menu głównym i używa listy serwerów spamu ze strony gry. Domyślnie wyłączone: Abyssal nie łączy się z serwerami bez Twojej zgody.
+# review
+settings-recommended = { $name } (zalecane)
+# review
+settings-texture-compression-tooltip = Tekstury zajmują wtedy około jednej czwartej pamięci karty graficznej, a różnicy nie widać. Skompresowane kopie powstają w tle, więc oszczędność widać od następnego uruchomienia.
 
 # review
 support-title = Wesprzyj autora (USDT)

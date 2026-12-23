@@ -602,11 +602,8 @@ pub fn neutralize_ballast(world: &mut EcsWorld, sub: usize) -> bool {
 /// Pumps in item-list order.
 pub fn pump_snapshots(world: &EcsWorld) -> Vec<PumpSnapshot> {
     let net = world.resource::<PowerNet>();
-    world
-        .resource::<EntityOrder>()
-        .items
-        .iter()
-        .filter_map(|&e| {
+    crate::sim::having::having::<PumpState>(world, &world.resource::<EntityOrder>().items)
+        .filter_map(|e| {
             let r = world.get_entity(e).ok()?;
             let p = r.get::<PumpState>()?;
             let id = r.get::<GameId>()?.0;
@@ -624,19 +621,19 @@ pub fn pump_snapshots(world: &EcsWorld) -> Vec<PumpSnapshot> {
 
 /// Oxygen generators in item-list order.
 pub fn generator_snapshots(world: &EcsWorld) -> Vec<OxygenGeneratorSnapshot> {
-    world
-        .resource::<EntityOrder>()
-        .items
-        .iter()
-        .filter_map(|&e| {
-            let r = world.get_entity(e).ok()?;
-            let g = r.get::<OxygenGeneratorState>()?;
-            Some(OxygenGeneratorSnapshot {
-                id: r.get::<GameId>()?.0,
-                current_flow: g.current_flow,
-            })
+    crate::sim::having::having::<OxygenGeneratorState>(
+        world,
+        &world.resource::<EntityOrder>().items,
+    )
+    .filter_map(|e| {
+        let r = world.get_entity(e).ok()?;
+        let g = r.get::<OxygenGeneratorState>()?;
+        Some(OxygenGeneratorSnapshot {
+            id: r.get::<GameId>()?.0,
+            current_flow: g.current_flow,
         })
-        .collect()
+    })
+    .collect()
 }
 
 /// Numbers of pumps, vents and oxygen generators (diagnostics).

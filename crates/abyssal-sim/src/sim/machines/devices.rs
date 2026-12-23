@@ -1316,11 +1316,8 @@ pub fn signal(world: &mut EcsWorld, e: Entity, part: DevicePart, name: &str, sig
 /// Reactors in item-list order.
 pub fn reactor_snapshots(world: &EcsWorld) -> Vec<ReactorSnapshot> {
     let net = world.resource::<PowerNet>();
-    world
-        .resource::<EntityOrder>()
-        .items
-        .iter()
-        .filter_map(|&e| {
+    crate::sim::having::having::<ReactorState>(world, &world.resource::<EntityOrder>().items)
+        .filter_map(|e| {
             let r = world.get_entity(e).ok()?;
             let s = r.get::<ReactorState>()?;
             let id = r.get::<GameId>()?.0;
@@ -1347,11 +1344,8 @@ pub fn reactor_snapshots(world: &EcsWorld) -> Vec<ReactorSnapshot> {
 
 /// Engines in item-list order.
 pub fn engine_snapshots(world: &EcsWorld) -> Vec<EngineSnapshot> {
-    world
-        .resource::<EntityOrder>()
-        .items
-        .iter()
-        .filter_map(|&e| {
+    crate::sim::having::having::<EngineState>(world, &world.resource::<EntityOrder>().items)
+        .filter_map(|e| {
             let r = world.get_entity(e).ok()?;
             let s = r.get::<EngineState>()?;
             Some(EngineSnapshot {
@@ -1365,11 +1359,8 @@ pub fn engine_snapshots(world: &EcsWorld) -> Vec<EngineSnapshot> {
 
 /// Steering components in item-list order.
 pub fn steering_snapshots(world: &EcsWorld) -> Vec<SteeringSnapshot> {
-    world
-        .resource::<EntityOrder>()
-        .items
-        .iter()
-        .filter_map(|&e| {
+    crate::sim::having::having::<SteeringState>(world, &world.resource::<EntityOrder>().items)
+        .filter_map(|e| {
             let r = world.get_entity(e).ok()?;
             let s = r.get::<SteeringState>()?;
             Some(SteeringSnapshot {

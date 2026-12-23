@@ -450,7 +450,7 @@ fn add_extension(
     };
     let heights: Vec<(usize, f32)> = pool
         .iter()
-        .map(|&m| (m, module_height(&content.modules[m].root)))
+        .map(|&m| (m, module_height(&content.modules[m].root())))
         .collect();
     let chosen = heights
         .iter()
@@ -462,7 +462,7 @@ fn add_extension(
         })?
         .0;
     let index = world
-        .load_submarine(&content.modules[chosen].root, prefabs, [0.0; 2])
+        .load_submarine(&content.modules[chosen].root(), prefabs, [0.0; 2])
         .ok()?;
     let ports: Vec<(EntityId, [f32; 2], bool, f32)> = world.submarines[index]
         .entities

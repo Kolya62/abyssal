@@ -19,7 +19,11 @@ thin LTO and one codegen unit, a `dist` profile with fat LTO, no CPU-specific fl
   the original. `cargo xtask pgo` passes flags through `CARGO_ENCODED_RUSTFLAGS` (which
   replaces the config's rustflags), so it adds the same CPU flag itself.
 - **Allocator:** `mimalloc` (MIT) stays the global allocator of the binary only (libraries
-  and tests use the system allocator). It changes no results.
+  and tests use the system allocator). It changes no results. **Freed memory goes back at once**
+  (2026-12-23, `abyssal/src/memory.rs`): built without transparent huge pages (feature `no_thp`), purge
+  delay 0, and `mi_collect` on the workers after the content was loaded and 300 ticks into a round. By
+  default mimalloc kept what sleeping workers had freed: the game held 2.1 GiB of it. Purge delay and
+  collecting exist only as C functions, so this module has the program's one `unsafe` exception.
 - **Profiles:** `release` (thin LTO, 1 CGU) for day-to-day work; `dist` (fat LTO) for builds
   given to players.
 - **PGO:** `cargo xtask pgo` builds an instrumented `release` binary into

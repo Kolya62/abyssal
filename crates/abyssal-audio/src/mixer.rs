@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crossbeam_channel::Receiver;
 
-use crate::decode::SoundData;
+use crate::decode::{SoundData, level};
 use crate::spatial::{Listener, LowPass, distance_gain};
 
 /// Sound categories with their own volume (`audio.md` §3.1).
@@ -554,7 +554,7 @@ fn next_frame(v: &mut Voice, rate: f64) -> Option<([f32; 2], usize)> {
                 i
             };
             let at = |frame: usize, c: usize| {
-                sound.samples[frame * src_channels + c.min(src_channels - 1)]
+                level(sound.samples[frame * src_channels + c.min(src_channels - 1)])
             };
             let s = [0, 1].map(|c| at(i, c) + (at(next, c) - at(i, c)) * t);
             v.pos += f64::from(sound.rate) / rate * f64::from(v.pitch);
@@ -603,7 +603,7 @@ mod tests {
         Arc::new(SoundData {
             channels,
             rate,
-            samples: vec![value; frames * usize::from(channels)],
+            samples: vec![(value * 32768.0) as i16; frames * usize::from(channels)],
         })
     }
 
@@ -722,7 +722,8 @@ mod tests {
         m.set_gain(Category::Music, 0.25);
         m.mix(&mut out);
         m.mix(&mut out);
-        assert!((out[0] - 0.375).abs() < 1e-6, "{}", out[0]);
+        // 16 bits do not quite reach full scale.
+        assert!((out[0] - 0.375).abs() < 1e-4, "{}", out[0]);
     }
 
     #[test]
@@ -885,8 +886,8 @@ mod tests {
     #[test]
     fn muffling_removes_high_frequencies_only() {
         let rate = 8000;
-        let samples: Vec<f32> = (0..rate)
-            .map(|n| if n % 2 == 0 { 0.5 } else { -0.5 })
+        let samples: Vec<i16> = (0..rate)
+            .map(|n| if n % 2 == 0 { 16_384 } else { -16_384 })
             .collect();
         let sound = Arc::new(SoundData {
             channels: 1,
@@ -912,5 +913,47 @@ mod tests {
         m.mix(&mut out);
         let peak = out.iter().fold(0.0_f32, |a, s| a.max(s.abs()));
         assert!((peak - 0.5).abs() < 1e-6);
+    }
+
+    /// What a diver hears of the tools in their hands: duller, not silent
+    /// (`world-audio.md` §4.5).
+    #[test]
+    #[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+    fn a_muffled_tool_is_still_heard() {
+        let root = std::path::PathBuf::from(
+            std::env::var_os("ABYSSAL_GAME_DIR").expect("set ABYSSAL_GAME_DIR"),
+        );
+        for file in ["WeldingLoop.ogg", "PlasmaCutterLoop.ogg"] {
+            let bytes = std::fs::read(root.join("Content/Items/Tools").join(file)).expect(file);
+            let sound = Arc::new(crate::decode_ogg(&bytes).expect(file));
+            let loudness = |muffled: bool| {
+                let mut m = Mixer::new(44_100, 2, 8);
+                m.play(PlayRequest {
+                    muffled,
+                    spatial: Some(Spatial {
+                        position: [40.0, 10.0],
+                        near: 200.0,
+                        far: 500.0,
+                    }),
+                    ..PlayRequest::plain(
+                        VoiceId(1),
+                        Source::Buffered(Arc::clone(&sound)),
+                        Category::Default,
+                        1.0,
+                        true,
+                    )
+                });
+                let mut out = vec![0.0; 2 * 44_100 * 3];
+                m.mix(&mut out);
+                let power = out.iter().map(|v| v * v).sum::<f32>() / out.len() as f32;
+                10.0 * power.log10()
+            };
+            let (clear, dull) = (loudness(false), loudness(true));
+            println!("{file}: {clear:.1} dB, muffled {dull:.1} dB");
+            assert!(
+                (4.0..14.0).contains(&(clear - dull)),
+                "{file}: {clear} {dull}"
+            );
+        }
     }
 }

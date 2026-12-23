@@ -10,6 +10,7 @@ use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
 use super::characters::LevelLayer;
+use super::cover::{self, Cover};
 use super::light_volume::{self, VolumeVertex};
 use super::placement;
 use super::scene_list::{SceneList, View, runs_between, texture_runs};
@@ -74,6 +75,9 @@ struct LightNow {
     color: [f32; 4],
 }
 
+/// The texture and the light (index into the light buffer) of each instance.
+type LightInstances = Vec<(u32, usize)>;
+
 /// A light drawn as a plain additive sprite (no shadows).
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
@@ -96,8 +100,9 @@ struct VolumeBuffer {
     buffer: Option<wgpu::Buffer>,
     /// Vertices that fit.
     capacity: usize,
-    /// Light texture and vertex range per light.
-    draws: Vec<(u32, Range<u32>)>,
+    /// Light texture, light (index into the light buffer) and vertex range
+    /// per light.
+    draws: Vec<(u32, usize, Range<u32>)>,
 }
 
 impl VolumeBuffer {
@@ -115,7 +120,7 @@ impl VolumeBuffer {
             light_volume::push_mesh(&mut vertices, light, index, polygon);
             let end = vertices.len() as u32;
             if end > first {
-                self.draws.push((light.texture, first..end));
+                self.draws.push((light.texture, index, first..end));
             }
         }
         if vertices.is_empty() {
@@ -227,8 +232,8 @@ struct Uploaded {
     lights: Option<wgpu::Buffer>,
     behind: Range<u32>,
     normal: Range<u32>,
-    /// Light texture per instance (for bind groups).
-    light_textures: Vec<u32>,
+    /// Texture (for bind groups) and light per instance.
+    light_textures: LightInstances,
     /// Shadow-casting scene lights and their visibility polygons (§4.4),
     /// kept to rebuild the meshes when doors move.
     shadow_lights: Vec<(usize, Option<Vec<[f32; 2]>>)>,
@@ -247,11 +252,17 @@ struct Uploaded {
     /// This frame's per-frame lights without shadows (instances) and their
     /// textures.
     dynamic: Option<wgpu::Buffer>,
-    dynamic_textures: Vec<u32>,
+    dynamic_textures: LightInstances,
     /// How many of them (first) are background lights.
     dynamic_behind: u32,
     /// This frame's light volumes of per-frame lights.
     dynamic_volumes: VolumeBuffer,
+    /// The lights of this frame: scene, then per-frame.
+    now: Vec<LightNow>,
+    /// Which of them add anything to this frame.
+    lit: Vec<bool>,
+    /// The occluders where they are now, for per-frame lights.
+    occluders: PlacedOccluders,
     /// The casters the light volumes and LOS segments were built with.
     casters: Arc<Casters>,
     /// Moving body transforms (storage) and how many fit.
@@ -271,6 +282,55 @@ struct Uploaded {
     /// The damage shader's bind group and its per-section damage buffer.
     wall_group: wgpu::BindGroup,
     wall_damage: wgpu::Buffer,
+}
+
+/// Occluders at the places of their submarines and doors, with what they
+/// were placed by: lamps in hands need them in every frame, and doors and
+/// submarines seldom move.
+#[derive(Debug, Default)]
+struct PlacedOccluders {
+    placed: Vec<super::Occluder>,
+    casters: Option<Arc<Casters>>,
+    doors: Vec<f32>,
+    subs: Vec<[f32; 2]>,
+}
+
+impl PlacedOccluders {
+    fn new(casters: &Arc<Casters>, doors: &[f32], subs: &[[f32; 2]]) -> Self {
+        Self {
+            placed: placement::placed_occluders(casters, doors, subs),
+            casters: Some(Arc::clone(casters)),
+            doors: doors.to_vec(),
+            subs: subs.to_vec(),
+        }
+    }
+
+    fn fits(&self, casters: &Arc<Casters>, doors: &[f32], subs: &[[f32; 2]]) -> bool {
+        self.casters
+            .as_ref()
+            .is_some_and(|c| Arc::ptr_eq(c, casters))
+            && self.doors == doors
+            && self.subs == subs
+    }
+}
+
+impl Uploaded {
+    fn is_lit(&self, light: usize) -> bool {
+        self.lit.get(light).copied().unwrap_or(true)
+    }
+}
+
+/// Does a light add anything to what `view` shows? Not when it is off or
+/// black, nor when its texture cannot reach the picture.
+fn lights_up(now: &LightNow, light: &super::WorldLight, view: &View) -> bool {
+    let [animation, power] = now.factor;
+    let [r, g, b, a] = now.color;
+    if power <= 0.0 || animation == 0.0 || a <= 0.0 || (r <= 0.0 && g <= 0.0 && b <= 0.0) {
+        return false;
+    }
+    // The texture spans twice the range from its origin, turned.
+    let reach = 2.0 * light.range * std::f32::consts::SQRT_2 + 1.5 * light_volume::RIM_MITRE_MAX;
+    !reach.is_finite() || view.touches(light.position, reach)
 }
 
 /// A scene texture.
@@ -340,6 +400,8 @@ struct Targets {
     map_size: (u32, u32),
     map: Texture,
     background: Texture,
+    /// What the submarine covers of the background.
+    cover: Texture,
     water_copy: Texture,
     final_: Texture,
     damageable: Texture,
@@ -357,7 +419,9 @@ struct Targets {
     final_group: wgpu::BindGroup,
     damageable_group: wgpu::BindGroup,
     lightmap_group: wgpu::BindGroup,
-    water_group: Option<wgpu::BindGroup>,
+    /// The water shader's textures: with a copy of the scene that got water
+    /// particles, and with the scene itself.
+    water_group: Option<[wgpu::BindGroup; 2]>,
 }
 
 /// Draws world frames.
@@ -390,6 +454,12 @@ pub struct WorldRenderer {
     sprite_wall: wgpu::RenderPipeline,
     sprite_additive: wgpu::RenderPipeline,
     sprite_replace: wgpu::RenderPipeline,
+    /// Sprites left out where the submarine covers them, the marks of what
+    /// it covers, and the submarine's image over them (`cover.rs`).
+    alpha_behind: wgpu::RenderPipeline,
+    additive_behind: wgpu::RenderPipeline,
+    mark_cover: wgpu::RenderPipeline,
+    cover_over: wgpu::RenderPipeline,
     copy_replace: wgpu::RenderPipeline,
     copy_alpha: wgpu::RenderPipeline,
     black_out: wgpu::RenderPipeline,
@@ -460,6 +530,7 @@ struct PipelineSpec<'a> {
     format: wgpu::TextureFormat,
     blend: Option<wgpu::BlendState>,
     strip: bool,
+    cover: Cover,
 }
 
 fn pipeline(device: &wgpu::Device, spec: PipelineSpec<'_>) -> wgpu::RenderPipeline {
@@ -485,7 +556,7 @@ fn pipeline(device: &wgpu::Device, spec: PipelineSpec<'_>) -> wgpu::RenderPipeli
             },
             ..wgpu::PrimitiveState::default()
         },
-        depth_stencil: None,
+        depth_stencil: spec.cover.state(),
         multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState {
             module: spec.module,
@@ -494,7 +565,7 @@ fn pipeline(device: &wgpu::Device, spec: PipelineSpec<'_>) -> wgpu::RenderPipeli
             targets: &[Some(wgpu::ColorTargetState {
                 format: spec.format,
                 blend: spec.blend,
-                write_mask: wgpu::ColorWrites::ALL,
+                write_mask: spec.cover.colors(),
             })],
         }),
         multiview_mask: None,
@@ -601,6 +672,7 @@ fn target_texture(
         view,
         width: size.0.max(1),
         height: size.1.max(1),
+        shared: None,
     }
 }
 
@@ -620,6 +692,18 @@ fn begin<'e>(
     view: &'e wgpu::TextureView,
     clear: Option<[f32; 4]>,
 ) -> wgpu::RenderPass<'e> {
+    begin_covered(times, encoder, label, view, clear, None)
+}
+
+/// [`begin`] with the marks of `cover`, none at first.
+fn begin_covered<'e>(
+    times: &'e GpuTimes,
+    encoder: &'e mut wgpu::CommandEncoder,
+    label: &str,
+    view: &'e wgpu::TextureView,
+    clear: Option<[f32; 4]>,
+    cover: Option<&'e Texture>,
+) -> wgpu::RenderPass<'e> {
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -631,7 +715,7 @@ fn begin<'e>(
                 store: wgpu::StoreOp::Store,
             },
         })],
-        depth_stencil_attachment: None,
+        depth_stencil_attachment: cover.map(cover::attachment),
         timestamp_writes: times.pass(label),
         occlusion_query_set: None,
         multiview_mask: None,
@@ -781,10 +865,13 @@ impl WorldRenderer {
                 },
             ],
         };
+        // The texture changes most often: a group that changes takes all the
+        // later ones with it, so it comes last.
         let sprite_layouts = [
             Some(&one_uniform),
-            Some(&texture_layout),
             Some(&storage_layout),
+            None,
+            Some(&texture_layout),
         ];
         // Damageable walls: the sprite attributes plus the wall index.
         let mut wall_attributes = sprite_buffer.attributes.to_vec();
@@ -826,17 +913,18 @@ impl WorldRenderer {
                 fs: "fs_wall",
                 layouts: &[
                     Some(&one_uniform),
-                    Some(&texture_layout),
                     Some(&storage_layout),
                     Some(&wall_layout),
+                    Some(&texture_layout),
                 ],
                 buffers: &[Some(wall_buffer)],
                 format: TARGET,
                 blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                 strip: true,
+                cover: Cover::None,
             },
         );
-        let sprite = |label, fs, blend| {
+        let sprite = |label, fs, blend, cover| {
             pipeline(
                 device,
                 PipelineSpec {
@@ -849,6 +937,7 @@ impl WorldRenderer {
                     format: TARGET,
                     blend,
                     strip: true,
+                    cover,
                 },
             )
         };
@@ -856,15 +945,31 @@ impl WorldRenderer {
             "world sprites",
             "fs_main",
             Some(wgpu::BlendState::ALPHA_BLENDING),
+            Cover::None,
         );
+        let additive = Some(blend(wgpu::BlendFactor::One, wgpu::BlendFactor::One));
         let sprite_additive = sprite(
             "world additive sprites",
             "fs_additive",
-            Some(blend(wgpu::BlendFactor::One, wgpu::BlendFactor::One)),
+            additive,
+            Cover::None,
         );
-        let sprite_replace = sprite("world solid sprites", "fs_main", None);
+        let sprite_replace = sprite("world solid sprites", "fs_main", None, Cover::None);
+        // What a submarine covers (`cover.rs`).
+        let alpha_behind = sprite(
+            "world sprites behind",
+            "fs_main",
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+            Cover::Behind,
+        );
+        let additive_behind = sprite(
+            "world additive sprites behind",
+            "fs_additive",
+            additive,
+            Cover::Behind,
+        );
         let screen_layouts = [Some(&texture_layout), Some(&one_uniform)];
-        let full = |label, fs, format, blend| {
+        let full_with = |label, fs, format, blend, cover| {
             pipeline(
                 device,
                 PipelineSpec {
@@ -877,9 +982,19 @@ impl WorldRenderer {
                     format,
                     blend,
                     strip: false,
+                    cover,
                 },
             )
         };
+        let full = |label, fs, format, blend| full_with(label, fs, format, blend, Cover::None);
+        let mark_cover = full_with("cover marks", "fs_opaque", TARGET, None, Cover::Mark);
+        let cover_over = full_with(
+            "cover",
+            "fs_copy",
+            TARGET,
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+            Cover::Over,
+        );
         let copy_replace = full("copy", "fs_copy", TARGET, None);
         let smoothing_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("fxaa"),
@@ -897,6 +1012,7 @@ impl WorldRenderer {
                 format: TARGET,
                 blend: None,
                 strip: false,
+                cover: Cover::None,
             },
         );
         let copy_alpha = full(
@@ -944,6 +1060,7 @@ impl WorldRenderer {
                 format: TARGET,
                 blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                 strip: false,
+                cover: Cover::None,
             },
         );
         let hull_buffer = wgpu::VertexBufferLayout {
@@ -984,6 +1101,7 @@ impl WorldRenderer {
                 format: TARGET,
                 blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                 strip: true,
+                cover: Cover::None,
             },
         );
         let attr = |format, offset, shader_location| wgpu::VertexAttribute {
@@ -1003,11 +1121,7 @@ impl WorldRenderer {
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &light_attributes,
         };
-        let light_layouts = [
-            Some(&one_uniform),
-            Some(&texture_layout),
-            Some(&storage_layout),
-        ];
+        let light_layouts = sprite_layouts;
         let light_pipeline = pipeline(
             device,
             PipelineSpec {
@@ -1020,6 +1134,7 @@ impl WorldRenderer {
                 format: TARGET,
                 blend: Some(blend(wgpu::BlendFactor::One, wgpu::BlendFactor::One)),
                 strip: true,
+                cover: Cover::None,
             },
         );
         let volume_attributes = [
@@ -1048,6 +1163,7 @@ impl WorldRenderer {
                 format: TARGET,
                 blend: Some(blend(wgpu::BlendFactor::One, wgpu::BlendFactor::One)),
                 strip: false,
+                cover: Cover::None,
             },
         );
         let los_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1075,6 +1191,7 @@ impl WorldRenderer {
                 format: TARGET,
                 blend: None,
                 strip: true,
+                cover: Cover::None,
             },
         );
         let wedge_buffer = wgpu::VertexBufferLayout {
@@ -1098,6 +1215,7 @@ impl WorldRenderer {
                 format: TARGET,
                 blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                 strip: false,
+                cover: Cover::None,
             },
         );
         let los_overlay = pipeline(
@@ -1112,6 +1230,7 @@ impl WorldRenderer {
                 format: TARGET,
                 blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                 strip: false,
+                cover: Cover::None,
             },
         );
         let white_texture = Texture::from_rgba(gpu, 1, 1, &[255; 4], "white");
@@ -1165,6 +1284,10 @@ impl WorldRenderer {
             sprite_wall,
             sprite_additive,
             sprite_replace,
+            alpha_behind,
+            additive_behind,
+            mark_cover,
+            cover_over,
             copy_replace,
             copy_alpha,
             black_out,
@@ -1231,6 +1354,7 @@ impl WorldRenderer {
             .take(scene.textures.len())
             .collect();
         self.prefetch = super::texture_slots::Prefetch::default();
+        self.characters.new_round();
         let wanted: Vec<u32> = if self.options.lazy {
             super::texture_slots::static_textures(scene)
         } else {
@@ -1293,7 +1417,7 @@ impl WorldRenderer {
             .collect();
         let mut volumes = VolumeBuffer::default();
         volumes.write(gpu, static_volumes(&scene.lights, &shadow_lights));
-        let vertices: usize = volumes.draws.iter().map(|d| d.1.len()).sum();
+        let vertices: usize = volumes.draws.iter().map(|d| d.2.len()).sum();
         let (los_segments, los_ends) = los_buffers(gpu, &casters, &door_applied, &[]);
         tracing::info!(
             "world scene: {} textures, {} sprites, {} lights ({} light \
@@ -1341,6 +1465,9 @@ impl WorldRenderer {
             wall_damage,
             light_count: scene.lights.len(),
             dynamic_volumes: VolumeBuffer::default(),
+            occluders: PlacedOccluders::default(),
+            now: Vec::new(),
+            lit: Vec::new(),
             dynamic: None,
             dynamic_textures: Vec::new(),
             dynamic_behind: 0,
@@ -1661,6 +1788,7 @@ impl WorldRenderer {
             limb_lights,
             map,
             background,
+            cover: cover::buffer(gpu, size),
             water_copy,
             final_,
             damageable,
@@ -1670,7 +1798,7 @@ impl WorldRenderer {
         self.targets = Some(targets);
     }
 
-    fn water_group(&self, gpu: &GpuContext, targets: &Targets) -> wgpu::BindGroup {
+    fn water_group(&self, gpu: &GpuContext, targets: &Targets, seen: &Texture) -> wgpu::BindGroup {
         let bump = self
             .uploaded
             .as_ref()
@@ -1683,7 +1811,7 @@ impl WorldRenderer {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&targets.water_copy.view),
+                    resource: wgpu::BindingResource::TextureView(&seen.view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -1746,6 +1874,10 @@ impl WorldRenderer {
             return;
         }
         let _hitch = tracing::trace_span!(target: "abyssal::hitch", "texture_load").entered();
+        let todo: Vec<u32> = todo
+            .into_iter()
+            .filter(|&i| !self.take_shared(gpu, scene, i))
+            .collect();
         let chunk = self.options.chunk.max(1);
         for indices in todo.chunks(chunk) {
             let decoded: Vec<_> = indices
@@ -1762,6 +1894,20 @@ impl WorldRenderer {
                 super::texture_slots::flush_uploads(gpu);
             }
         }
+    }
+
+    /// Fills a slot with the texture somebody else has on the card; false
+    /// when nobody has.
+    fn take_shared(&mut self, gpu: &GpuContext, scene: &WorldScene, index: u32) -> bool {
+        let path = scene.textures.get(index as usize);
+        let Some(texture) = path.and_then(|p| self.options.loader.find(gpu, p)) else {
+            return false;
+        };
+        let group = self.group(gpu, &texture.view, &self.linear);
+        if let Some(slot) = self.textures.get_mut(index as usize) {
+            *slot = Slot::Loaded(texture, group);
+        }
+        true
     }
 
     /// Uploads one decoded scene texture into its slot.
@@ -1783,7 +1929,7 @@ impl WorldRenderer {
                     texels.size(),
                     if texels.is_bc7() { " BC7" } else { "" }
                 );
-                let texture = Texture::from_texels(gpu, &texels, &path.display().to_string());
+                let texture = crate::TextureLoader::upload(gpu, path, &texels);
                 drop(texels);
                 let group = self.group(gpu, &texture.view, &self.linear);
                 Slot::Loaded(texture, group)
@@ -1821,7 +1967,9 @@ impl WorldRenderer {
                 .prefetch
                 .take_ready(super::texture_slots::PREFETCH_PER_FRAME)
             {
-                if matches!(self.textures.get(i as usize), Some(Slot::Unloaded)) {
+                if matches!(self.textures.get(i as usize), Some(Slot::Unloaded))
+                    && !self.take_shared(gpu, &scene, i)
+                {
                     let _hitch =
                         tracing::trace_span!(target: "abyssal::hitch", "texture_upload").entered();
                     self.store(gpu, &scene, i, texels);
@@ -1981,14 +2129,14 @@ impl WorldRenderer {
         let Some(up) = &self.uploaded else { return };
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, camera, &[]);
-        pass.set_bind_group(2, &up.brightness_group, &[]);
+        pass.set_bind_group(1, &up.brightness_group, &[]);
         pass.set_vertex_buffer(0, buffer.slice(..));
         for (texture, range) in list.runs {
             // Sprites whose texture failed to load are skipped.
             if *texture != WHITE_TEXTURE && self.loaded(*texture).is_none() {
                 continue;
             }
-            pass.set_bind_group(1, self.texture_bind(*texture), &[]);
+            pass.set_bind_group(3, self.texture_bind(*texture), &[]);
             pass.draw(0..4, range.clone());
         }
     }
@@ -2031,7 +2179,7 @@ impl WorldRenderer {
                 rotation: l.rotation,
                 pad: 0.0,
             });
-            up.dynamic_textures.push(l.texture);
+            up.dynamic_textures.push((l.texture, index));
         }
         if !instances.is_empty() {
             up.dynamic = Some(
@@ -2050,9 +2198,15 @@ impl WorldRenderer {
         if shadowed.is_empty() {
             return;
         }
-        let occluders = placement::placed_occluders(&up.casters, &up.door_applied, &up.sub_applied);
+        if !up
+            .occluders
+            .fits(&up.casters, &up.door_applied, &up.sub_applied)
+        {
+            up.occluders = PlacedOccluders::new(&up.casters, &up.door_applied, &up.sub_applied);
+        }
+        let occluders = &up.occluders.placed;
         let refs: Vec<&super::WorldLight> = shadowed.iter().map(|(_, l)| *l).collect();
-        let polygons = light_polygons(&refs, &occluders);
+        let polygons = light_polygons(&refs, occluders);
         up.dynamic_volumes.write(
             gpu,
             shadowed
@@ -2068,14 +2222,14 @@ impl WorldRenderer {
         if let Some(buffer) = &up.dynamic {
             pass.set_pipeline(&self.light);
             pass.set_bind_group(0, &self.light_camera_group, &[]);
-            pass.set_bind_group(2, &up.brightness_group, &[]);
+            pass.set_bind_group(1, &up.brightness_group, &[]);
             pass.set_vertex_buffer(0, buffer.slice(..));
-            for (i, &texture) in up.dynamic_textures.iter().enumerate() {
+            for (i, &(texture, light)) in up.dynamic_textures.iter().enumerate() {
                 let i = i as u32;
-                if (i < up.dynamic_behind) != behind {
+                if (i < up.dynamic_behind) != behind || !up.is_lit(light) {
                     continue;
                 }
-                pass.set_bind_group(1, self.texture_bind(texture), &[]);
+                pass.set_bind_group(3, self.texture_bind(texture), &[]);
                 pass.draw(0..4, i..i + 1);
             }
         }
@@ -2091,15 +2245,16 @@ impl WorldRenderer {
         }
         pass.set_pipeline(&self.light);
         pass.set_bind_group(0, &self.light_camera_group, &[]);
-        pass.set_bind_group(2, &up.brightness_group, &[]);
+        pass.set_bind_group(1, &up.brightness_group, &[]);
         pass.set_vertex_buffer(0, buffer.slice(..));
         for i in range {
-            let texture = up
-                .light_textures
-                .get(i as usize)
-                .copied()
-                .unwrap_or(WHITE_TEXTURE);
-            pass.set_bind_group(1, self.texture_bind(texture), &[]);
+            let Some(&(texture, light)) = up.light_textures.get(i as usize) else {
+                continue;
+            };
+            if !up.is_lit(light) {
+                continue;
+            }
+            pass.set_bind_group(3, self.texture_bind(texture), &[]);
             pass.draw(0..4, i..i + 1);
         }
     }
@@ -2114,10 +2269,13 @@ impl WorldRenderer {
         }
         pass.set_pipeline(&self.volume);
         pass.set_bind_group(0, &self.light_camera_group, &[]);
-        pass.set_bind_group(2, &up.brightness_group, &[]);
+        pass.set_bind_group(1, &up.brightness_group, &[]);
         pass.set_vertex_buffer(0, buffer.slice(..));
-        for (texture, range) in &volumes.draws {
-            pass.set_bind_group(1, self.texture_bind(*texture), &[]);
+        for (texture, light, range) in &volumes.draws {
+            if !up.is_lit(*light) {
+                continue;
+            }
+            pass.set_bind_group(3, self.texture_bind(*texture), &[]);
             pass.draw(range.clone(), 0..1);
         }
     }
@@ -2298,7 +2456,10 @@ impl WorldRenderer {
             .as_ref()
             .is_some_and(|t| t.water_group.is_none())
         {
-            let group = self.targets.as_ref().map(|t| self.water_group(gpu, t));
+            let group = self
+                .targets
+                .as_ref()
+                .map(|t| [&t.water_copy, &t.map].map(|seen| self.water_group(gpu, t, seen)));
             if let Some(t) = &mut self.targets {
                 t.water_group = group;
             }
@@ -2409,6 +2570,34 @@ impl WorldRenderer {
             size,
             &self.options.loader,
         );
+        if let Some(up) = &mut self.uploaded {
+            up.now.clear();
+            // The scene's lights, then the per-frame lights with factors
+            // of 1 (theirs are in their colour).
+            let scene = up.scene.lights.iter().enumerate();
+            up.now.extend(scene.map(|(i, l)| LightNow {
+                factor: [
+                    frame.brightness.get(i).copied().unwrap_or(1.0),
+                    frame.light_power.get(i).copied().unwrap_or(1.0),
+                ],
+                pad: [0.0; 2],
+                color: frame.light.colors.get(i).copied().unwrap_or(l.color),
+            }));
+            let dynamic = frame.dynamic_lights.iter().take(super::DYNAMIC_LIGHTS);
+            up.now.extend(dynamic.clone().map(|l| LightNow {
+                factor: [1.0; 2],
+                pad: [0.0; 2],
+                color: l.color,
+            }));
+            let view = View::of(&frame.camera, size);
+            up.lit.clear();
+            up.lit.extend(
+                up.now
+                    .iter()
+                    .zip(up.placed_lights.iter().chain(dynamic))
+                    .map(|(now, l)| lights_up(now, l, &view)),
+            );
+        }
         let (Some(up), Some(t)) = (&self.uploaded, &self.targets) else {
             return;
         };
@@ -2437,35 +2626,8 @@ impl WorldRenderer {
             );
         }
         {
-            // The scene's lights, then the per-frame lights with factors
-            // of 1 (theirs are in their colour).
-            let mut values: Vec<LightNow> = up
-                .scene
-                .lights
-                .iter()
-                .enumerate()
-                .map(|(i, l)| LightNow {
-                    factor: [
-                        frame.brightness.get(i).copied().unwrap_or(1.0),
-                        frame.light_power.get(i).copied().unwrap_or(1.0),
-                    ],
-                    pad: [0.0; 2],
-                    color: frame.light.colors.get(i).copied().unwrap_or(l.color),
-                })
-                .collect();
-            values.extend(
-                frame
-                    .dynamic_lights
-                    .iter()
-                    .take(super::DYNAMIC_LIGHTS)
-                    .map(|l| LightNow {
-                        factor: [1.0; 2],
-                        pad: [0.0; 2],
-                        color: l.color,
-                    }),
-            );
             gpu.queue
-                .write_buffer(&up.brightness, 0, bytemuck::cast_slice(&values));
+                .write_buffer(&up.brightness, 0, bytemuck::cast_slice(&up.now));
         }
         let scene = &up.scene;
         // 2. Back structures → map.
@@ -2493,7 +2655,7 @@ impl WorldRenderer {
                 &t.damageable.view,
                 Some([0.0; 4]),
             );
-            pass.set_bind_group(3, &up.wall_group, &[]);
+            pass.set_bind_group(2, &up.wall_group, &[]);
             self.draw_list(
                 &mut pass,
                 &up.lists[2],
@@ -2627,29 +2789,34 @@ impl WorldRenderer {
         }
         // 5. Background, with the back structures on top.
         {
-            let mut pass = begin(
+            let mut pass = begin_covered(
                 &self.times,
                 encoder,
                 "background",
                 &t.background.view,
                 Some(scene.background),
+                Some(&t.cover),
             );
+            // Nothing behind the opaque parts of the submarine is needed.
+            if up.lists[0].len() > 0 {
+                self.screen_pass(&mut pass, &self.mark_cover, &t.map_group);
+            }
             // The biome's background sprites (§3.5), the back level
             // objects, the water particle layers and the background
             // particles, then the level walls and the mid level objects
             // (`level-rendering.md` §4.2).
-            self.draw_particles(&mut pass, 8, &self.sprite_alpha, &self.camera_group);
+            self.draw_particles(&mut pass, 8, &self.alpha_behind, &self.camera_group);
             self.characters
                 .draw_level_objects(&mut pass, &self.camera_group, LevelLayer::Back);
-            self.draw_particles(&mut pass, 10, &self.sprite_alpha, &self.camera_group);
-            self.draw_particles(&mut pass, 11, &self.sprite_alpha, &self.camera_group);
+            self.draw_particles(&mut pass, 10, &self.alpha_behind, &self.camera_group);
+            self.draw_particles(&mut pass, 11, &self.alpha_behind, &self.camera_group);
             self.level.draw(&mut pass);
             self.characters
                 .draw_level_objects(&mut pass, &self.camera_group, LevelLayer::Mid);
             // Water particles behind subs (`particles.md` §8.4).
-            self.draw_particles(&mut pass, 0, &self.sprite_alpha, &self.camera_group);
-            self.draw_particles(&mut pass, 1, &self.sprite_additive, &self.camera_group);
-            self.screen_pass(&mut pass, &self.copy_alpha, &t.map_group);
+            self.draw_particles(&mut pass, 0, &self.alpha_behind, &self.camera_group);
+            self.draw_particles(&mut pass, 1, &self.additive_behind, &self.camera_group);
+            self.screen_pass(&mut pass, &self.cover_over, &t.map_group);
         }
         // 6. Main scene below water.
         {
@@ -2666,16 +2833,20 @@ impl WorldRenderer {
             self.characters
                 .draw_level_objects(&mut pass, &self.camera_group, LevelLayer::Front);
         }
-        // 7. Copy for the water shader.
-        encoder.copy_texture_to_texture(
-            t.map.texture.as_image_copy(),
-            t.water_copy.texture.as_image_copy(),
-            wgpu::Extent3d {
-                width: t.map.width,
-                height: t.map.height,
-                depth_or_array_layers: 1,
-            },
-        );
+        // 7. Copy for the water shader; without particles it sees the scene
+        // itself.
+        let copied = self.particles.runs[2..5].iter().any(|r| !r.is_empty());
+        if copied {
+            encoder.copy_texture_to_texture(
+                t.map.texture.as_image_copy(),
+                t.water_copy.texture.as_image_copy(),
+                wgpu::Extent3d {
+                    width: t.map.width,
+                    height: t.map.height,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
         // 7 (cont.). Alpha water particles in hulls into the water copy.
         if !self.particles.runs[2].is_empty() {
             let mut pass = begin(
@@ -2702,7 +2873,8 @@ impl WorldRenderer {
                 &t.final_.view,
                 Some([0.0, 0.0, 0.0, 1.0]),
             );
-            if let Some(water) = &t.water_group {
+            if let Some([with_copy, plain]) = &t.water_group {
+                let water = if copied { with_copy } else { plain };
                 pass.set_pipeline(&self.water_full);
                 pass.set_bind_group(0, &self.water_uniform_group, &[]);
                 pass.set_bind_group(1, water, &[]);
@@ -2858,12 +3030,12 @@ fn hull_fill(h: &HullView, sub: u32) -> SceneSprite {
 
 /// The plain scene lights in one instance buffer: background lights first,
 /// then the others; shadow-casting ones (never background lights) become
-/// light volumes (§4.4) instead. Returns the buffer, the texture of each
-/// instance and the two instance ranges.
+/// light volumes (§4.4) instead. Returns the buffer, the texture and light
+/// of each instance and the two instance ranges.
 fn light_buffer(
     gpu: &GpuContext,
     lights: &[super::WorldLight],
-) -> (Option<wgpu::Buffer>, Vec<u32>, Range<u32>, Range<u32>) {
+) -> (Option<wgpu::Buffer>, LightInstances, Range<u32>, Range<u32>) {
     let shadowed = |l: &super::WorldLight| l.cast_shadows && !l.behind_subs;
     // Lights without a range only carry a glow sprite.
     let shines = |i: &usize| lights[*i].range >= 1.0;
@@ -2890,7 +3062,7 @@ fn light_buffer(
             rotation: l.rotation,
             pad: 0.0,
         });
-        textures.push(l.texture);
+        textures.push((l.texture, i));
     }
     let buffer = (!instances.is_empty()).then(|| {
         gpu.device

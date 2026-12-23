@@ -921,8 +921,13 @@ impl SettingsMenu {
         self.tick(
             ui,
             left,
-            &texts.game("EnableTextureCompression"),
-            Some(texts.game("EnableTextureCompressionTooltip")),
+            // The original warns of artifacts; its format shows them, ours
+            // does not (ADR 0023).
+            &texts.own(
+                "settings-recommended",
+                &[("name", &texts.game("EnableTextureCompression"))],
+            ),
+            Some(texts.own("settings-texture-compression-tooltip", &[])),
             Field::CompressTextures,
         );
         self.image_quality(ui, left, texts);

@@ -101,6 +101,8 @@ pub struct GpuContext {
     pub device: wgpu::Device,
     /// The queue.
     pub queue: wgpu::Queue,
+    /// The textures of files that are on the card.
+    pub textures: crate::SharedTextures,
 }
 
 impl std::fmt::Debug for GpuContext {
@@ -157,6 +159,7 @@ impl GpuContext {
                 adapter,
                 device,
                 queue,
+                textures: crate::SharedTextures::default(),
             },
             surface,
         ))
@@ -178,6 +181,7 @@ impl GpuContext {
             adapter,
             device,
             queue,
+            textures: crate::SharedTextures::default(),
         })
     }
 

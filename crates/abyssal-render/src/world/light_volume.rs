@@ -143,11 +143,9 @@ fn collect_edges(light: P, area: &Area, occluders: &[Occluder]) -> Vec<Edge> {
         })
         .collect();
     for o in occluders {
-        let c: Vec<P> = o
+        let c = o
             .corners
-            .iter()
-            .map(|c| [f64::from(c[0]) - light[0], f64::from(c[1]) - light[1]])
-            .collect();
+            .map(|c| [f64::from(c[0]) - light[0], f64::from(c[1]) - light[1]]);
         // Invalid hulls are ignored (§11).
         if c.iter().any(|p| !p[0].is_finite() || !p[1].is_finite()) {
             continue;

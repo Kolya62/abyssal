@@ -1150,15 +1150,17 @@ fn send_signals(world: &mut World, inv: InvId, power: usize) {
 /// Runs the items' own `OnContained` / `OnNotContained` hooks (§6.3) for
 /// items whose prefab has such effects.
 pub(crate) fn own_effect_hooks(world: &mut World) {
-    let items = world.resource::<EntityOrder>().items.clone();
+    let kinds = world.query::<&ItemRef>();
     let mut events = Vec::new();
     {
+        let world = &*world;
         let Some(defs) = world.get_resource::<InventoryDefs>() else {
             return;
         };
         let store = world.resource::<Inventories>();
-        for e in items {
-            let Some(r) = world.get::<ItemRef>(e) else {
+        for &e in &world.resource::<EntityOrder>().items {
+            // Asked of every item in every tick; hardly any has such effects.
+            let Ok(r) = kinds.get_manual(world, e) else {
                 continue;
             };
             let Some(def) = defs.0.get(r.prefab) else {

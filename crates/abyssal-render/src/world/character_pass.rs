@@ -8,7 +8,7 @@
 //! (`docs/specs/item-sprites.md` §8, §17.3), which use the same frame
 //! textures.
 
-use abyssal_core::collections::HashMap;
+use abyssal_core::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
@@ -19,11 +19,15 @@ use super::characters::{
     CharacterFrame, CharacterSprite, DeformMesh, FRAME_TEXTURE_BASE, HighlightFrame, LevelLayer,
     MeshInstance,
 };
+use super::cover::Cover;
 use super::{WHITE_TEXTURE, WorldSprite};
 use crate::{GpuContext, Texture};
 
 pub(crate) const CHARACTER_SHADER: &str = include_str!("../../shaders/character.wgsl");
 pub(crate) const HIGHLIGHT_SHADER: &str = include_str!("../../shaders/highlight.wgsl");
+
+/// Frames a new round has to show what it needs of the last one's textures.
+const FORGET_AFTER: u32 = 1200;
 
 /// A loaded frame texture: clamp sampler group (base) and wrap sampler
 /// group (masks, §5.4 sampling).
@@ -77,6 +81,9 @@ pub(crate) struct CharacterPass {
     mesh_pipeline: wgpu::RenderPipeline,
     sprite_additive: wgpu::RenderPipeline,
     mesh_additive: wgpu::RenderPipeline,
+    /// For what a submarine covers (`cover.rs`).
+    sprite_behind: wgpu::RenderPipeline,
+    mesh_behind: wgpu::RenderPipeline,
     /// Highlight map passes (`item-sprites.md` §17.3): silhouettes
     /// (Additive), blurred black (NonPremultiplied), scanlines.
     highlight_solid: wgpu::RenderPipeline,
@@ -92,6 +99,8 @@ pub(crate) struct CharacterPass {
     generated: HashMap<Arc<Path>, u64>,
     /// This frame's texture list (ids `FRAME_TEXTURE_BASE + i`).
     current: Vec<Arc<Path>>,
+    /// Frames until the textures only the last round used are let go.
+    forget_in: Option<u32>,
     frame: FrameBuffers,
 }
 
@@ -185,17 +194,18 @@ impl CharacterPass {
         let make = |label: &str,
                     vs: &str,
                     fs: &str,
-                    groups: &[&wgpu::BindGroupLayout],
+                    mask: Option<&wgpu::BindGroupLayout>,
                     stride: u64,
                     attributes: &[wgpu::VertexAttribute],
                     topology: wgpu::PrimitiveTopology,
-                    blend: wgpu::BlendState| {
-            let bind_group_layouts: Vec<Option<&wgpu::BindGroupLayout>> =
-                [camera_layout, &texture_layout]
-                    .into_iter()
-                    .chain(groups.iter().copied())
-                    .map(Some)
-                    .collect();
+                    (blend, cover): (wgpu::BlendState, Cover)| {
+            // The texture changes most often and comes last.
+            let bind_group_layouts = [
+                Some(camera_layout),
+                Some(&grid_layout),
+                mask,
+                Some(&texture_layout),
+            ];
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
                 bind_group_layouts: &bind_group_layouts,
@@ -218,7 +228,7 @@ impl CharacterPass {
                     topology,
                     ..wgpu::PrimitiveState::default()
                 },
-                depth_stencil: None,
+                depth_stencil: cover.state(),
                 multisample: wgpu::MultisampleState::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
@@ -244,32 +254,36 @@ impl CharacterPass {
             color: add(wgpu::BlendFactor::SrcAlpha),
             alpha: add(wgpu::BlendFactor::Zero),
         };
-        let [sprite_pipeline, sprite_additive] =
-            [wgpu::BlendState::ALPHA_BLENDING, additive].map(|blend| {
-                make(
-                    "character sprites",
-                    "vs_sprite",
-                    "fs_sprite",
-                    &[&texture_layout, &grid_layout],
-                    size_of::<WorldSprite>() as u64,
-                    &sprite_attrs,
-                    wgpu::PrimitiveTopology::TriangleStrip,
-                    blend,
-                )
-            });
-        let [mesh_pipeline, mesh_additive] =
-            [wgpu::BlendState::ALPHA_BLENDING, additive].map(|blend| {
-                make(
-                    "character meshes",
-                    "vs_mesh",
-                    "fs_mesh",
-                    &[&grid_layout],
-                    size_of::<MeshInstance>() as u64,
-                    &mesh_attrs,
-                    wgpu::PrimitiveTopology::TriangleList,
-                    blend,
-                )
-            });
+        let alpha = wgpu::BlendState::ALPHA_BLENDING;
+        let kinds = [
+            (alpha, Cover::None),
+            (additive, Cover::None),
+            (alpha, Cover::Behind),
+        ];
+        let [sprite_pipeline, sprite_additive, sprite_behind] = kinds.map(|blend| {
+            make(
+                "character sprites",
+                "vs_sprite",
+                "fs_sprite",
+                Some(&texture_layout),
+                size_of::<WorldSprite>() as u64,
+                &sprite_attrs,
+                wgpu::PrimitiveTopology::TriangleStrip,
+                blend,
+            )
+        });
+        let [mesh_pipeline, mesh_additive, mesh_behind] = kinds.map(|blend| {
+            make(
+                "character meshes",
+                "vs_mesh",
+                "fs_mesh",
+                None,
+                size_of::<MeshInstance>() as u64,
+                &mesh_attrs,
+                wgpu::PrimitiveTopology::TriangleList,
+                blend,
+            )
+        });
         let (highlight_solid, highlight_blur, highlight_raster) =
             highlight_pipelines(gpu, camera_layout, &texture_layout, format);
         let sampler = |mode: wgpu::AddressMode| {
@@ -299,6 +313,8 @@ impl CharacterPass {
             mesh_pipeline,
             sprite_additive,
             mesh_additive,
+            sprite_behind,
+            mesh_behind,
             highlight_solid,
             highlight_blur,
             highlight_raster,
@@ -309,6 +325,7 @@ impl CharacterPass {
             loaded: HashMap::default(),
             generated: HashMap::default(),
             current: Vec::new(),
+            forget_in: None,
             frame: FrameBuffers::default(),
         }
     }
@@ -348,6 +365,30 @@ impl CharacterPass {
         self.loader = loader;
     }
 
+    /// A new round began: soon what only the last one used is not needed any
+    /// more. Not at once, because both mostly share their characters and
+    /// tools, and the list of a round grows as they are drawn.
+    pub(crate) fn new_round(&mut self) {
+        self.forget_in = Some(FORGET_AFTER);
+    }
+
+    fn forget_unused(&mut self) {
+        match &mut self.forget_in {
+            None => return,
+            Some(0) => self.forget_in = None,
+            Some(n) => {
+                *n -= 1;
+                return;
+            }
+        }
+        let used: HashSet<&Arc<Path>> = self.current.iter().collect();
+        let before = self.loaded.len();
+        self.loaded.retain(|path, _| used.contains(path));
+        self.generated.retain(|path, _| used.contains(path));
+        let gone = before - self.loaded.len();
+        tracing::debug!("{gone} textures of the last round are let go");
+    }
+
     /// The loaded textures' GPU memory.
     pub(crate) fn texture_memory(&self) -> crate::TextureMemory {
         let mut memory = crate::TextureMemory::default();
@@ -385,6 +426,18 @@ impl CharacterPass {
             .filter(|p| !self.loaded.contains_key(*p))
             .cloned()
             .collect();
+        let missing: Vec<Arc<Path>> = missing
+            .into_iter()
+            .filter(|path| {
+                let Some(texture) = self.loader.find(gpu, path) else {
+                    return true;
+                };
+                let (layout, wrap) = (&self.texture_layout, &self.wrap);
+                let texture = Self::frame_texture(gpu, layout, &self.linear, wrap, texture);
+                self.loaded.insert(Arc::clone(path), Some(texture));
+                false
+            })
+            .collect();
         if !missing.is_empty() {
             use rayon::prelude::*;
             let decoded: Vec<Option<crate::Texels>> = missing
@@ -398,7 +451,7 @@ impl CharacterPass {
                 .collect();
             for (path, texels) in missing.into_iter().zip(decoded) {
                 let texture = texels.map(|texels| {
-                    let texture = Texture::from_texels(gpu, &texels, &path.display().to_string());
+                    let texture = crate::TextureLoader::upload(gpu, &path, &texels);
                     Self::frame_texture(
                         gpu,
                         &self.texture_layout,
@@ -411,6 +464,7 @@ impl CharacterPass {
             }
         }
         self.current.clone_from(&frame.textures);
+        self.forget_unused();
 
         let mut sprites: Vec<WorldSprite> = Vec::new();
         let mut sprite_keys = Vec::new();
@@ -562,8 +616,9 @@ impl CharacterPass {
         }
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, camera, &[]);
-        pass.set_bind_group(3, grid, &[]);
+        pass.set_bind_group(1, grid, &[]);
         pass.set_vertex_buffer(0, buffer.slice(..));
+        let mut masked = None;
         let mut i = range.start;
         while i < range.end {
             let key = self.frame.sprite_keys[i as usize];
@@ -577,8 +632,11 @@ impl CharacterPass {
                 None => Some(&self.white),
             };
             if let (Some(base), Some(mask)) = (base, mask) {
-                pass.set_bind_group(1, &base.clamp, &[]);
-                pass.set_bind_group(2, &mask.wrap, &[]);
+                if masked != Some(key.1) {
+                    masked = Some(key.1);
+                    pass.set_bind_group(2, &mask.wrap, &[]);
+                }
+                pass.set_bind_group(3, &base.clamp, &[]);
                 pass.draw(0..4, i..end);
             }
             i = end;
@@ -609,12 +667,12 @@ impl CharacterPass {
         }
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, camera, &[]);
-        pass.set_bind_group(2, grid, &[]);
+        pass.set_bind_group(1, grid, &[]);
         pass.set_vertex_buffer(0, buffer.slice(..));
         for i in range {
             let (texture, cells) = self.frame.mesh_keys[i as usize];
             if let Some(t) = self.texture(texture) {
-                pass.set_bind_group(1, &t.clamp, &[]);
+                pass.set_bind_group(3, &t.clamp, &[]);
                 pass.draw(0..cells * 6, i..i + 1);
             }
         }
@@ -707,9 +765,14 @@ impl CharacterPass {
         camera: &wgpu::BindGroup,
         layer: LevelLayer,
     ) {
+        // The front layer is drawn over the submarines, the others behind.
+        let (mesh, sprite) = match layer {
+            LevelLayer::Front => (&self.mesh_pipeline, &self.sprite_pipeline),
+            LevelLayer::Back | LevelLayer::Mid => (&self.mesh_behind, &self.sprite_behind),
+        };
         for (meshes, sprites) in &self.frame.level_objects[layer as usize] {
-            self.draw_meshes(pass, camera, meshes.clone());
-            self.draw_sprites(pass, camera, sprites.clone());
+            self.draw_meshes_with(mesh, pass, camera, meshes.clone());
+            self.draw_sprites_with(sprite, pass, camera, sprites.clone());
         }
     }
 

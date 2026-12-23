@@ -115,7 +115,7 @@ fn the_summary_fits_in_every_language() {
     let content = crate::play::load_content(&install, &Settings::default()).expect("content");
     let mut painter = crate::view::cpu_paint::Painter::from_env();
     for language in ["English", "Russian", "German"] {
-        let store = TextStore::build(&content.text_files, language);
+        let store = content.texts.store(language);
         let summary = summary(&content, &store);
         let texts = Texts(store);
         assert!(summary.missions.len() > 50);

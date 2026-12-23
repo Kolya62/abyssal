@@ -196,6 +196,8 @@ pub fn build_test_round(
     }
     issues.extend(round_level.warnings.iter().cloned());
     let sub_name = world.submarines[index].name.clone();
+    // The trees of the modules it was made of are not needed again.
+    content.outposts.pack();
     Ok(BuiltRound {
         mode: RoundMode::Test,
         session: None,

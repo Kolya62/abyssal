@@ -735,6 +735,14 @@ fn picking_from_containers_and_the_floor() {
     hover(&mut sim, ch, at);
     press(&mut sim, ch, at, |i| i.select = hit());
     assert!(held(&sim, loose), "picked up from the floor");
+    // Its picker hears it (reported from play 2026-12-23: silence).
+    let taken = |sim: &mut Simulation| {
+        sim.take_interaction_events()
+            .iter()
+            .filter(|e| matches!(e, InteractionEvent::Taken { .. }))
+            .count()
+    };
+    assert!(taken(&mut sim) > 0, "taking the wrench is reported");
     // A timed pick: not at once, done after 0.5 s.
     let at = [-12.0, -158.0];
     hover(&mut sim, ch, at);
@@ -743,6 +751,7 @@ fn picking_from_containers_and_the_floor() {
     assert!(sim.interaction(ch).expect("view").picking.is_some());
     run(&mut sim, 40);
     assert!(held(&sim, valve), "timed pick finished");
+    assert_eq!(taken(&mut sim), 1);
 }
 
 /// §6.1: holding Aim blocks interaction with everything but ladders.

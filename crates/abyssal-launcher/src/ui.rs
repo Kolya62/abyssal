@@ -725,7 +725,7 @@ fn graphics(ui: &mut egui::Ui, state: &mut LauncherState) {
         l.text("settingstab.gameplay"),
         state.l10n.tr("gfx-abyssal-extras"),
     );
-    let labels = [
+    let mut labels = [
         "TargetDisplay",
         "Resolution",
         "DisplayMode",
@@ -742,7 +742,7 @@ fn graphics(ui: &mut egui::Ui, state: &mut LauncherState) {
         "TextScale",
     ]
     .map(|k| l.text(k));
-    let tips = [
+    let mut tips = [
         "TargetDisplay.Tooltip",
         "",
         "",
@@ -759,6 +759,11 @@ fn graphics(ui: &mut egui::Ui, state: &mut LauncherState) {
         "",
     ]
     .map(|k| if k.is_empty() { None } else { l.tip(k) });
+    // As in the game's own settings: our format loses nothing to be seen.
+    labels[4] = state
+        .l10n
+        .tr_args("settings-recommended", &[("name", &labels[4])]);
+    tips[4] = Some(state.l10n.tr("settings-texture-compression-tooltip"));
     let mode_labels =
         abyssal_config::DisplayMode::ALL.map(|m| (m, l.text(&m.name().to_ascii_lowercase())));
     let los_labels = abyssal_config::LosMode::ALL.map(|m| {

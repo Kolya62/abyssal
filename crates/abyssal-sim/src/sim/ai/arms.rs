@@ -274,9 +274,9 @@ impl Arm {
         .unwrap_or(0.0)
     }
 
-    /// A melee stunner that takes a battery needs a charged one.
-    fn can_stun(&self, world: &World) -> bool {
-        let takes = world.get::<ItemRef>(self.item).is_some_and(|r| {
+    /// A battery fits into it.
+    fn takes_battery(&self, world: &World) -> bool {
+        world.get::<ItemRef>(self.item).is_some_and(|r| {
             world
                 .get_resource::<crate::sim::inventory::InventoryDefs>()
                 .and_then(|d| d.0.get(r.prefab))
@@ -287,11 +287,31 @@ impl Arm {
                             .any(|x| x.identifiers.iter().any(|t| t == BATTERY))
                     })
                 })
-        });
-        !takes
-            || items::contained(world, self.item)
-                .into_iter()
-                .any(|i| items::has_tag(world, i, BATTERY) && items::condition_pct(world, i) > 0.0)
+        })
+    }
+
+    /// A charged battery is inside.
+    fn charged(&self, world: &World) -> bool {
+        items::contained(world, self.item)
+            .into_iter()
+            .any(|i| items::has_tag(world, i, BATTERY) && items::condition_pct(world, i) > 0.0)
+    }
+
+    /// A melee stunner that takes a battery needs a charged one.
+    fn can_stun(&self, world: &World) -> bool {
+        !self.takes_battery(world) || self.charged(world)
+    }
+
+    /// Abyssal (`AiTweaks::recharge_unnamed_batteries`): a gun that names no
+    /// rounds of its own but runs on a battery, which is empty.
+    fn wants_battery(&self, world: &World) -> bool {
+        self.def.kind == ArmKind::Ranged
+            && self.def.needs.is_empty()
+            && world
+                .get_resource::<super::objectives::safety::AiTweaks>()
+                .is_some_and(|t| t.recharge_unnamed_batteries)
+            && self.takes_battery(world)
+            && !self.charged(world)
     }
 }
 
@@ -469,7 +489,9 @@ pub fn reload(world: &mut World, me: Entity, arm: &Arm) -> Load {
         }
     }
     let inside = items::contained(world, arm.item);
-    let wanted: Option<Vec<String>> = if arm.def.needs.is_empty() {
+    let wanted: Option<Vec<String>> = if arm.wants_battery(world) {
+        Some(vec![BATTERY.to_owned()])
+    } else if arm.def.needs.is_empty() {
         (arm.def.kind == ArmKind::Melee && !arm.def.preferred.is_empty())
             .then(|| arm.def.preferred.clone())
     } else {

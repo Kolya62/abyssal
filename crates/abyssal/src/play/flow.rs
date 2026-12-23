@@ -17,7 +17,6 @@ use std::sync::atomic::AtomicBool;
 use abyssal_config::Settings;
 use abyssal_content::characters::CharacterPrefabs;
 use abyssal_content::prefabs::MapPrefabs;
-use abyssal_l10n::TextStore;
 use abyssal_ui::screens::loading::LoadingScreen;
 use abyssal_ui::screens::new_game::StartRequest;
 use abyssal_ui::screens::pause_menu::SessionMode;
@@ -28,7 +27,6 @@ use winit::event_loop::EventLoopProxy;
 pub use abyssal_world::flow::{FlowCommand, FlowEvent, FlowState, JobMode, RoundMode};
 
 use super::client::{MenuExit, System};
-use super::render::Frame;
 use super::sound::SoundSystem;
 use super::{Content, UserEvent};
 
@@ -85,7 +83,7 @@ pub struct Screens {
     /// Window events.
     pub input: super::input_queue::InputQueue,
     /// Frames to the render thread.
-    pub frames: triple_buffer::Input<Frame>,
+    pub frames: super::frames::FrameIn,
     /// Events to the main thread.
     pub proxy: EventLoopProxy<UserEvent>,
     /// Game screen options.
@@ -121,8 +119,8 @@ pub fn round_content(content: &Content, settings: &Settings) -> Arc<RoundContent
         item_sets: Arc::new(content.new_game.item_sets.clone()),
         presets: Arc::clone(&content.new_game.presets),
         texts: Arc::new(RoundTexts {
-            english: TextStore::build(&content.text_files, "English"),
-            current: TextStore::build(&content.text_files, &language),
+            english: content.texts.store("English"),
+            current: content.texts.store(&language),
         }),
         content_packages: content
             .packages

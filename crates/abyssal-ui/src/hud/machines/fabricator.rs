@@ -1018,6 +1018,8 @@ impl FabricatorUi {
             self.filter(ui, m);
         }
         let running = m.state != FabState::Stopped;
+        // Finished things ask to be taken while the machine stands still.
+        self.flash_output = !running && m.output_has_items;
         if running != self.was_running {
             self.was_running = running;
             if let Some(s) = self.slider {
@@ -1035,9 +1037,6 @@ impl FabricatorUi {
         // §8.8: start button, warning, rows.
         ui.set_enabled(self.start, false);
         ui.set_visible(self.no_power, m.state == FabState::Paused);
-        if !running {
-            self.flash_output = m.output_has_items;
-        }
         let list_rect = ui.rect(ui.list_content(self.list));
         let normal = named(ui, "TextColorNormal", Color::rgba(228, 217, 167, 255));
         let orange = named(ui, "Orange", xna("Orange"));

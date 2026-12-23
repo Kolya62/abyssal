@@ -276,6 +276,15 @@ fn wall_section_at(sim: &Simulation, p: [f32; 2]) -> Option<(EntityId, usize)> {
     None
 }
 
+/// `ai-objectives.md` §2.2 step 3: the tanks in the welders are empty; the
+/// mechanic changes the one in its welder and welds the breach.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn a_welder_without_fuel_gets_a_new_tank() {
+    let (fixed, d, _) = weld_bilge_breach_with(0, true);
+    assert!(fixed.is_some(), "not welded, damage {d}");
+}
+
 /// `ai-objectives.md` §20.1 as an order: the mechanic fetches a welder and
 /// welds a bilge breach shut.
 #[test]
@@ -319,7 +328,26 @@ fn mechanic_fixes_a_leak_when_ordered() {
 /// One ordered bilge-breach weld: the tick the gap went away, the section
 /// damage 2 s later and the AI lines.
 fn weld_bilge_breach(seed: u32) -> (Option<u32>, f32, Vec<abyssal_sim::sim::ai::AiLine>) {
+    weld_bilge_breach_with(seed, false)
+}
+
+/// The same; `dry` empties the tanks that are in welders first.
+fn weld_bilge_breach_with(
+    seed: u32,
+    dry: bool,
+) -> (Option<u32>, f32, Vec<abyssal_sim::sim::ai::AiLine>) {
     let (mut sim, crew) = humpback_seeded(true, seed);
+    if dry {
+        let mut tanks = 0;
+        for (_, welder) in items_tagged(&sim, "weldingequipment") {
+            for t in abyssal_sim::sim::ai::items::contained(sim.world(), welder) {
+                let id = sim.world().get::<GameId>(t).expect("id").0;
+                assert!(sim.set_item_condition(id, 0.0));
+                tanks += 1;
+            }
+        }
+        assert!(tanks > 0, "no welder with a tank aboard");
+    }
     let captain = crew[0];
     let mechanic = member(&sim, &crew, "mechanic");
     let o = offset(&sim);
@@ -1795,7 +1823,13 @@ fn small_wounds_are_mentioned_once_and_never_ones_own() {
 #[test]
 #[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
 fn gear_comes_off_after_the_player_switches_away() {
-    for tag in ["deepdiving", "lightdiving"] {
+    // Also a bot at the helm, whose work is urgent (user, 2026-12-23).
+    for (tag, helm) in [
+        ("deepdiving", false),
+        ("lightdiving", false),
+        ("deepdiving", true),
+        ("lightdiving", true),
+    ] {
         let (mut sim, crew) = humpback(true);
         let (first, second) = (crew[0], crew[1]);
         let idle = Some(MovementInput::default());
@@ -1830,6 +1864,17 @@ fn gear_comes_off_after_the_player_switches_away() {
         assert!(sim.set_character_input(first, None));
         sim.set_controlled(Some(second));
         assert!(sim.set_character_input(second, idle));
+        if helm {
+            let terminal = items_tagged(&sim, "navterminal")[0].0;
+            give(
+                &mut sim,
+                first,
+                second,
+                "steer",
+                "maintainposition",
+                Some(terminal),
+            );
+        }
         let worn = |sim: &Simulation| {
             let (suit, mask) = worn_gear(sim, first);
             suit || mask
@@ -2473,4 +2518,138 @@ fn a_doctor_brings_a_crew_member_back() {
     assert!(at_start < 0.0, "it was unconscious: {at_start}");
     assert!(near, "the doctor was with it");
     assert!(back.is_some(), "{}", sim.ai_debug(doctor));
+}
+
+/// `ai-human.md` §7.5: a spent fuel rod that was dropped is tidied into a
+/// cabinet, never back into the reactor it came from, which takes it too
+/// (reported from play 2026-12-23: the crew kept carrying spent rods).
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn a_spent_rod_is_not_put_back_into_the_reactor() {
+    let (mut sim, crew) = humpback(true);
+    sim.set_controlled(Some(crew[0]));
+    let holder = |sim: &Simulation, id: EntityId| {
+        sim.world()
+            .resource::<abyssal_sim::sim::inventory::Inventories>()
+            .container_of(id)
+    };
+    let is_reactor =
+        |sim: &Simulation, id: EntityId| sim.world().get::<ReactorState>(entity(sim, id)).is_some();
+    let (rod, _) = items_tagged(&sim, "reactorfuel")
+        .into_iter()
+        .find(|&(id, _)| holder(&sim, id).is_some_and(|c| is_reactor(&sim, c)))
+        .expect("a rod in the reactor");
+    let engineer = member(&sim, &crew, "engineer");
+    assert!(sim.set_item_condition(rod, 0.0));
+    let (me, re) = (entity(&sim, engineer), entity(&sim, rod));
+    abyssal_sim::sim::ai::items::drop_item(sim.world_mut(), me, re);
+    assert_eq!(holder(&sim, rod), None);
+    give(&mut sim, engineer, crew[0], "cleanupitems", "", None);
+    let mut stored = None;
+    for t in 0..90 * 60 {
+        sim.tick();
+        if let Some(c) = holder(&sim, rod).filter(|c| !crew.contains(c)) {
+            stored = Some((t / 60, c));
+            break;
+        }
+    }
+    let (after, place) = stored.expect("the rod is put away");
+    eprintln!("stored after {after} s in {place:?}");
+    assert!(!is_reactor(&sim, place), "back in the reactor");
+}
+
+/// `ai-objectives.md` §12 step 3: a bot in a suit where nobody can breathe
+/// changes the empty tank for a full one; when every tank is empty it does
+/// not carry empty ones about.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn a_suited_bot_changes_its_empty_tank() {
+    use abyssal_sim::sim::ai::items::{condition_pct, contained, has_tag, take_and_equip};
+    for spare in [true, false] {
+        let (mut sim, crew) = humpback(true);
+        sim.set_controlled(Some(crew[0]));
+        let bot = crew[1];
+        for _ in 0..60 {
+            sim.tick();
+        }
+        let tank_of = |sim: &Simulation, suit| {
+            contained(sim.world(), suit)
+                .into_iter()
+                .find(|&i| has_tag(sim.world(), i, "oxygensource"))
+        };
+        let suit = items_tagged(&sim, "deepdiving")
+            .into_iter()
+            .map(|(_, e)| e)
+            .find(|&e| tank_of(&sim, e).is_some())
+            .expect("a suit with a tank");
+        let me = entity(&sim, bot);
+        assert!(take_and_equip(sim.world_mut(), me, suit, true));
+        let first = tank_of(&sim, suit).expect("its tank");
+        for (id, e) in items_tagged(&sim, "oxygensource") {
+            if !spare || e == first {
+                assert!(sim.set_item_condition(id, 0.0));
+            }
+        }
+        let mut changed = None;
+        for t in 0..60 * 60 {
+            set_all_oxygen(&mut sim, 0.0);
+            sim.tick();
+            if let Some(tank) = tank_of(&sim, suit).filter(|&x| x != first) {
+                changed = Some((t / 60, condition_pct(sim.world(), tank)));
+                break;
+            }
+        }
+        eprintln!("spare tanks {spare}: changed {changed:?}");
+        if spare {
+            let (_, air) = changed.expect("the tank is changed");
+            assert!(air > 9.0, "{air} % in the new tank");
+        } else {
+            assert_eq!(changed, None, "an empty tank for an empty one");
+        }
+    }
+}
+
+/// Abyssal deviation (`AiTweaks::recharge_unnamed_batteries`,
+/// `ai-objectives.md` §10.12): a bot changes the empty battery of an arc
+/// emitter; without the setting it puts the gun aside, as the original's.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn a_bot_changes_the_battery_of_an_arc_emitter() {
+    use abyssal_sim::sim::ai::arms::{Arm, ArmKind, Load, reload};
+    use abyssal_sim::sim::ai::items::{condition_pct, contained};
+    for on in [true, false] {
+        let (mut sim, crew) = humpback(true);
+        let bot = crew[1];
+        sim.world_mut()
+            .resource_mut::<abyssal_sim::sim::ai::objectives::safety::AiTweaks>()
+            .recharge_unnamed_batteries = on;
+        let gun = sim
+            .spawn_item_in_inventory(bot, "arcemitter")
+            .expect("an arc emitter");
+        let ge = entity(&sim, gun);
+        let me = entity(&sim, bot);
+        let arm = Arm::of(sim.world(), ge)
+            .into_iter()
+            .find(|a| a.def.kind == ArmKind::Ranged)
+            .expect("its weapon component");
+        for i in contained(sim.world(), ge) {
+            let id = sim.world().get::<GameId>(i).expect("id").0;
+            assert!(sim.set_item_condition(id, 0.0));
+        }
+        assert!(!arm.ready(sim.world()));
+        let first = reload(sim.world_mut(), me, &arm);
+        if !on {
+            assert_eq!(first, Load::Failed);
+            continue;
+        }
+        // Nothing in the pockets: it goes and looks for a battery.
+        assert_eq!(first, Load::Needs(vec!["mobilebattery".to_owned()]));
+        assert!(sim.spawn_item_in_inventory(bot, "batterycell").is_some());
+        assert_eq!(reload(sim.world_mut(), me, &arm), Load::Ready(true));
+        assert!(
+            contained(sim.world(), ge)
+                .into_iter()
+                .any(|i| condition_pct(sim.world(), i) > 0.0)
+        );
+    }
 }

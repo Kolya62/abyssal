@@ -123,6 +123,7 @@ impl App {
             Arc::clone(&window),
             surface,
             true,
+            2,
             self.screenshot.is_some(),
         );
         let egui = egui::Context::default();

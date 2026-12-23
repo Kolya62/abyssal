@@ -257,7 +257,7 @@ pub fn generate(
     let file = choose_prebuilt(rng, req.content, &params).ok_or(OutpostError::NoPrebuilt)?;
     let file = &req.content.outposts[file];
     let index = world
-        .load_submarine(&file.root, req.prefabs, [0.0; 2])
+        .load_submarine(&file.root(), req.prefabs, [0.0; 2])
         .map_err(|e| OutpostError::Load(e.to_string()))?;
     world.submarines[index].sub_type = "Outpost".to_owned();
     apply_faction_layers(&mut world.submarines[index], req);

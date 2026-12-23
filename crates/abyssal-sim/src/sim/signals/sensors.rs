@@ -20,7 +20,7 @@ use crate::sim::effects::triggers::item_in_water;
 use crate::sim::fire::HullFires;
 use crate::sim::power::math::{nclamp, parse_serialized_f32};
 use crate::sim::water::{GapState, HullState};
-use crate::sim::{EntityIndex, EntityOrder, LocalRect};
+use crate::sim::{EntityOrder, LocalRect};
 
 // Matches original behaviour: sensor constants of §21–§24.
 const WATER_SWITCH_DELAY: f32 = 1.0;
@@ -793,32 +793,32 @@ fn characters_hit(world: &World, m: &MotionSensor, centre: [f32; 2], rect: &Dete
     if !somebody {
         return false;
     }
-    let index = world.resource::<EntityIndex>();
     let now = characters::game_time(world);
     let physics = &world.resource::<crate::sim::Physics>().0;
     let min_v2 = m.min_velocity * m.min_velocity;
-    for c in characters::snapshot(world) {
-        let entity = index.get(c.id);
-        if !entity.is_some_and(|e| triggers_on(world, m, e, &c.species, c.alive)) {
+    for &e in &world.resource::<EntityOrder>().characters {
+        let (Some(c), Some(ragdoll)) = (
+            world.get::<characters::Character>(e),
+            world.get::<Ragdoll>(e),
+        ) else {
             continue;
-        }
+        };
         // Somebody who has just appeared does not count yet.
-        let fresh = entity
-            .and_then(|e| world.get::<Ragdoll>(e))
-            .is_some_and(|rd| rd.anim.created_at > now - 1.0);
-        if fresh {
+        if !triggers_on(world, m, e, &c.species, c.alive) || ragdoll.anim.created_at > now - 1.0 {
             continue;
         }
-        let p = c.collider.position;
+        let Some(at) = characters::parts(world, e) else {
+            continue;
+        };
+        let p = at.collider;
         if (p[0] - centre[0]).abs() > window[0] || (p[1] - centre[1]).abs() > window[1] {
             continue;
         }
-        let ragdoll = entity.and_then(|e| world.get::<Ragdoll>(e));
-        for limb in &c.limbs {
+        for (limb, at) in ragdoll.limbs.iter().zip(at.limbs) {
             if limb.severed {
                 continue;
             }
-            let body = ragdoll.and_then(|r| r.limbs.get(limb.index));
+            let body = ragdoll.limbs.get(limb.id);
             let speed2 = body
                 .and_then(|l| physics.solver().body(l.body))
                 .map_or(0.0, |b| {
@@ -830,7 +830,7 @@ fn characters_hit(world: &World, m: &MotionSensor, centre: [f32; 2], rect: &Dete
             }
             let extent =
                 body.map_or(0.0, |l| max_extent(l.width, l.height, l.radius)) * SIM_TO_DISPLAY;
-            if rect.touches_circle(limb.body.position, extent) {
+            if rect.touches_circle(at, extent) {
                 return true;
             }
         }

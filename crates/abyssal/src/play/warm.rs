@@ -176,7 +176,8 @@ pub fn fonts(content: &Content, language: &str, ui: &mut Ui) -> Arc<FontWarmup> 
     let resolved: Vec<_> = FONT_SLOTS.iter().filter_map(|s| ui.font(s)).collect();
     let faces = FontWarmup::faces_of(resolved.iter().map(AsRef::as_ref));
     let texts = content
-        .text_files
+        .texts
+        .files
         .iter()
         .filter(|f| f.language.eq_ignore_ascii_case(language))
         .flat_map(|f| f.entries.iter().map(|e| e.text.as_str()));

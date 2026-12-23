@@ -13,6 +13,10 @@ menu-not-implemented = 未実装
 settings-remote-content = ゲームのウェブサイトからニュースを読み込む
 # review
 settings-remote-content-tooltip = メインメニューにニュース欄を表示し、ゲームのウェブサイトのスパムサーバーリストを使用します。既定ではオフです。許可なしに Abyssal がサーバーへ接続することはありません。
+# review
+settings-recommended = { $name }（推奨）
+# review
+settings-texture-compression-tooltip = テクスチャのビデオメモリ使用量が約4分の1になり、見た目の違いは分かりません。圧縮データは裏で作成されるため、効果は次回の起動から表れます。
 
 # review
 support-title = 作者を支援する（USDT）

@@ -21,7 +21,7 @@
 use abyssal_content::prefabs::{ItemPrefab, MapPrefabs};
 use abyssal_content::status_effects::conditional;
 use abyssal_xml::values::parse_serialized_bool;
-use bevy_ecs::prelude::{Component, Entity, IntoScheduleConfigs, World};
+use bevy_ecs::prelude::{Component, Entity, Has, IntoScheduleConfigs, QueryState, ResMut, World};
 use bevy_ecs::schedule::Schedule;
 use bevy_ecs::system::SystemState;
 
@@ -334,10 +334,30 @@ pub fn add_systems(schedule: &mut Schedule) {
     );
 }
 
+/// The power net and the random numbers its devices draw.
+type PowerParams<'w> = (ResMut<'w, PowerNet>, ResMut<'w, Unsynced>);
+
+/// What an item is made of, in one look: whether it is disabled, has an AI
+/// target, effects, active-state conditionals and lights; its parts and prefab.
+type Make = (
+    Has<Disabled>,
+    Has<crate::sim::ai::targets::AiTarget>,
+    Has<effects::ItemFx>,
+    Has<ActiveConditionals>,
+    Has<super::lights::ItemLights>,
+    Option<&'static ItemParts>,
+    Option<&'static super::ItemRef>,
+);
+
 /// The item stage (`game-loop.md` §3.3 step 5): every item that is not
 /// disabled, in list order; per item its components in component order,
 /// with signals delivered synchronously.
-fn update_items(world: &mut World, machines: &mut SystemState<MachineParams<'static, 'static>>) {
+fn update_items(
+    world: &mut World,
+    machines: &mut SystemState<MachineParams<'static, 'static>>,
+    power_state: &mut SystemState<PowerParams<'static>>,
+    makes: &mut QueryState<Make>,
+) {
     let tick = world.resource::<TickCount>().0;
     // The round timer has already advanced in this tick's session stage.
     let round_time = (tick + 1) as f64 * super::clock::STEP;
@@ -359,8 +379,9 @@ fn update_items(world: &mut World, machines: &mut SystemState<MachineParams<'sta
         items.retain(|e| only.0.contains(e));
     }
     let mut impacts = super::item_impacts::take(world);
+    let targets = crate::sim::ai::targets::prefabs_with_target(world);
     for e in items {
-        if world.get::<Disabled>(e).is_some() {
+        if makes.get(world, e).is_ok_and(|(disabled, ..)| disabled) {
             continue;
         }
         // The blows of the last step (`physics.md` §6.9.4).
@@ -368,32 +389,53 @@ fn update_items(world: &mut World, machines: &mut SystemState<MachineParams<'sta
             super::item_impacts::receive_queued(world, &mut impacts, e);
         }
         // Step 3: the AI target fade (`ai-core.md` §4.4).
-        crate::sim::ai::targets::item_fade(world, e);
-        let power = world.get::<ItemParts>(e).map(|p| p.power);
-        let has_fx = world.get::<effects::ItemFx>(e).is_some();
+        let Ok((_, has_target, has_fx, conditioned, lit, parts, item)) = makes.get(world, e) else {
+            continue;
+        };
+        let power = parts.map(|p| p.power);
+        let targeted = has_target || item.is_some_and(|r| targets.get(r.prefab) == Some(&true));
+        if targeted {
+            crate::sim::ai::targets::item_fade(world, e);
+        }
         if power.is_none() && !has_fx {
             continue;
         }
         let power = power.flatten();
         // Step 4: Always, OnContained / OnNotContained.
-        effects::item_pre_components(world, e);
+        if has_fx {
+            effects::item_pre_components(world, e);
+        }
         // Component active states from their conditionals, before the
         // components update (`conditionals.md` §8.1).
-        apply_active_conditionals(world, e);
+        if conditioned {
+            apply_active_conditionals(world, e);
+        }
         // Step 5: components in component order; each component's
         // OnActive effects run right after its update.
-        let components = effects::component_count(world, e);
+        let components = if has_fx {
+            effects::component_count(world, e)
+        } else {
+            0
+        };
         let mut next = 0usize;
         let mut k = 0usize;
         while let Some(slot) = world
             .get::<ItemParts>(e)
             .and_then(|p| p.slots.get(k).copied())
         {
-            while next < slot.component {
+            while has_fx && next < slot.component {
                 effects::run_component_on_active(world, e, next);
                 next += 1;
             }
-            update_slot(world, machines, e, power, slot, round_time);
+            update_slot(
+                world,
+                machines,
+                power_state,
+                (e, lit),
+                power,
+                slot,
+                round_time,
+            );
             k += 1;
         }
         while next < components {
@@ -401,10 +443,14 @@ fn update_items(world: &mut World, machines: &mut SystemState<MachineParams<'sta
             next += 1;
         }
         // Step 8: InWater / NotInWater.
-        effects::item_post_components(world, e);
+        if has_fx {
+            effects::item_post_components(world, e);
+        }
         // Light components raise the AI target's sight (`ai-core.md`
         // §4.7.3).
-        crate::sim::ai::targets::light_tick(world, e);
+        if targeted {
+            crate::sim::ai::targets::light_tick(world, e);
+        }
     }
 }
 
@@ -461,17 +507,20 @@ fn apply_active_conditionals(world: &mut World, e: Entity) {
 fn update_slot(
     world: &mut World,
     machines: &mut SystemState<MachineParams<'static, 'static>>,
-    e: Entity,
+    power_state: &mut SystemState<PowerParams<'static>>,
+    (e, lit): (Entity, bool),
     power: Option<usize>,
     slot: Slot,
     round_time: f64,
 ) {
     match slot.part {
         Part::Device(d) => {
-            update_device(world, power, d, round_time);
+            update_device(world, power_state, power, d, round_time);
             // A light's brightness and visibility (`light-component.md`
             // §5.1); nothing for other powered components.
-            super::lights::update(world, e, slot.component);
+            if lit {
+                super::lights::update(world, e, slot.component);
+            }
         }
         Part::Door => {
             if let Some(open) = doors::update_door(world, e)
@@ -523,21 +572,28 @@ fn update_machine(
 }
 
 /// A powered component's update; its signals are sent right after it.
-fn update_device(world: &mut World, power: Option<usize>, d: usize, round_time: f64) {
+fn update_device(
+    world: &mut World,
+    state: &mut SystemState<PowerParams<'static>>,
+    power: Option<usize>,
+    d: usize,
+    round_time: f64,
+) {
     let Some(item) = power else {
         return;
     };
-    let (sends, writes) = world.resource_scope(|world, mut net: bevy_ecs::world::Mut<PowerNet>| {
+    let mut writes = Vec::new();
+    let sends: Vec<(String, String)> = {
+        let Ok((mut net, mut rng)) = state.get_mut(world) else {
+            return;
+        };
         let start = net.signals.len();
-        let mut writes = Vec::new();
-        let mut rng = world.resource_mut::<Unsynced>();
         net.update_device(item, d, STEP, round_time, &mut rng.0, &mut writes);
-        let sends: Vec<(String, String)> = net.signals[start..]
+        net.signals[start..]
             .iter()
             .map(|s| (s.connection.clone(), s.value.clone()))
-            .collect();
-        (sends, writes)
-    });
+            .collect()
+    };
     // Through the item's condition setter: durability flags, door welds
     // and OnBroken right away (`repair.md` §1.2, `power.md` §7.3).
     for (entity, value) in writes {

@@ -20,7 +20,7 @@ use std::sync::{Arc, OnceLock, mpsc};
 
 use md5::{Digest, Md5};
 
-use crate::{GpuContext, Texture};
+use crate::{GpuContext, Texture, TextureKind};
 
 /// Identifies the encoder, its version and settings. Part of every cache
 /// key: changing any of them must change this text, so old entries are
@@ -215,15 +215,30 @@ impl TextureLoader {
         })
     }
 
+    /// The texture of `path`, when it is on the card already as this loader
+    /// would load it.
+    pub fn find(&self, gpu: &GpuContext, path: &Path) -> Option<Texture> {
+        let kind = TextureKind {
+            bc7: self.compress,
+            mipmaps: self.mipmaps,
+        };
+        gpu.textures.find(path, kind)
+    }
+
+    /// Uploads what [`Self::read`] read from `path`, for others to find.
+    pub fn upload(gpu: &GpuContext, path: &Path, texels: &Texels) -> Texture {
+        let texture = Texture::from_texels(gpu, texels, &path.display().to_string());
+        gpu.textures.share(path, texture)
+    }
+
     /// Reads, decodes and uploads `path`.
     pub fn load(&self, gpu: &GpuContext, path: &Path) -> Result<Texture, TextureLoadError> {
+        if let Some(texture) = self.find(gpu, path) {
+            return Ok(texture);
+        }
         let _hitch = tracing::trace_span!(target: "abyssal::hitch", "texture_load").entered();
         let texels = self.read(path)?;
-        Ok(Texture::from_texels(
-            gpu,
-            &texels,
-            &path.display().to_string(),
-        ))
+        Ok(Self::upload(gpu, path, &texels))
     }
 
     /// The shared cache, if compression is on.

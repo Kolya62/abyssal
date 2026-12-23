@@ -423,13 +423,13 @@ pub(crate) fn update(world: &mut World, e: Entity, k: usize) {
     let Some(id) = world.get::<GameId>(e).map(|g| g.0) else {
         return;
     };
-    if let Some(mut l) = world.get_mut::<ItemLights>(e)
-        && let Some(s) = l.0.get_mut(index)
-    {
-        s.zapped = false;
-    }
     let on_body = follow_wearable(world, e, index);
-    let Some(d) = world.get::<ItemLights>(e).and_then(|l| l.0[index].device) else {
+    let Some(mut l) = world.get_mut::<ItemLights>(e) else {
+        return;
+    };
+    l.0[index].zapped = false;
+    let (device, is_static) = (l.0[index].device, l.0[index].is_static);
+    let Some(d) = device else {
         return;
     };
     let (active, voltage, min_voltage, consumption) = {
@@ -446,7 +446,7 @@ pub(crate) fn update(world: &mut World, e: Entity, k: usize) {
     };
     // Step 3 / §4.1: an inactive light is off and not updated.
     if !active {
-        if let Some(mut l) = world.get_mut::<ItemLights>(e) {
+        if is_static && let Some(mut l) = world.get_mut::<ItemLights>(e) {
             l.0[index].is_static = false;
         }
         return;
@@ -465,9 +465,6 @@ pub(crate) fn update(world: &mut World, e: Entity, k: usize) {
     let hidden = in_container && !v && owner.is_none();
     // Step 7.
     let body = on_body.unwrap_or(false) || body_enabled(world, e, id);
-    let is_static = world
-        .get::<ItemLights>(e)
-        .is_some_and(|l| l.0[index].is_static);
     if hidden || (!body && !v) {
         if let Some(mut l) = world.get_mut::<ItemLights>(e) {
             let s = &mut l.0[index];
@@ -595,7 +592,7 @@ impl super::Simulation {
         let world = self.world();
         let net = world.resource::<PowerNet>();
         let mut out = Vec::new();
-        for &e in items {
+        for e in crate::sim::having::having::<ItemLights>(world, items) {
             let (Some(id), Some(lights)) = (world.get::<GameId>(e), world.get::<ItemLights>(e))
             else {
                 continue;
@@ -637,7 +634,10 @@ impl super::Simulation {
     pub fn light_zaps(&self) -> Vec<(EntityId, usize)> {
         let world = self.world();
         let mut out = Vec::new();
-        for &e in &world.resource::<super::EntityOrder>().items {
+        for e in crate::sim::having::having::<ItemLights>(
+            world,
+            &world.resource::<super::EntityOrder>().items,
+        ) {
             let (Some(id), Some(lights)) = (world.get::<GameId>(e), world.get::<ItemLights>(e))
             else {
                 continue;

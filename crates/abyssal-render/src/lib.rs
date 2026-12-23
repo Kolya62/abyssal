@@ -9,6 +9,7 @@ mod gpu;
 mod gpu_times;
 pub mod level;
 mod mips;
+mod shared;
 mod sprite;
 mod surface;
 mod texture;
@@ -18,6 +19,7 @@ pub mod world;
 
 pub use capture::{CaptureError, read_rgba};
 pub use gpu::{GpuContext, GpuInfo, GpuOptions, RenderError, list_gpus};
+pub use shared::{SharedTextures, TextureKind};
 pub use sprite::{BlendMode, ClipRect, Sprite, SpriteBatch, SpriteRenderer, TextureId};
 pub use surface::WindowSurface;
 pub use texture::{Texture, TextureMemory};

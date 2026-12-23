@@ -684,7 +684,7 @@ impl InventoryView {
     ) -> anyhow::Result<Self> {
         let own = abyssal_l10n::fluent::Localizer::new(settings.language.as_deref());
         let language = own.language().original.to_owned();
-        let texts = Texts(TextStore::build(&content.text_files, &language));
+        let texts = Texts(content.texts.store(&language));
         let g = &settings.graphics;
         let resources = UiResources {
             styles: Arc::new(content.styles.clone()),

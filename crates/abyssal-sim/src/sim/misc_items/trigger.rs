@@ -639,6 +639,10 @@ pub(crate) fn touching_fixtures(world: &World, body: BodyHandle) -> Option<Vec<F
     let physics = world.get_resource::<Physics>()?;
     let solver = physics.0.solver();
     let b = solver.body(body)?;
+    // Nothing near it: nearly every trigger of a level.
+    if b.contacts().next().is_none() {
+        return Some(Vec::new());
+    }
     let own: Vec<FixtureHandle> = b.fixtures().to_vec();
     // A contact another handler vetoed stays "not touching" in the solver,
     // but the trigger's own handler saw it begin in the original: overlap

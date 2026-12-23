@@ -12,6 +12,7 @@ use super::rules::{self, connected_ends};
 use super::{PanelState, WireState, WiringEvent, WiringEvents, entity, limits, nodes};
 use crate::EntityId;
 use crate::sim::characters::{Character, Ragdoll, SIM_TO_DISPLAY};
+use crate::sim::having::having;
 use crate::sim::inventory::Inventories;
 use crate::sim::{EntityOrder, GameId, Physics, SubFrames};
 
@@ -51,8 +52,11 @@ pub(crate) fn update(world: &mut World) {
 }
 
 fn update_panels(world: &mut World) {
-    let items = world.resource::<EntityOrder>().items.clone();
-    for e in items {
+    let panels: Vec<Entity> = {
+        let order = world.resource::<EntityOrder>();
+        having::<PanelState>(world, &order.items).collect()
+    };
+    for e in panels {
         let Some((user, component)) = world
             .get::<PanelState>(e)
             .and_then(|p| p.user.map(|u| (u, p.component)))
@@ -69,8 +73,11 @@ fn update_panels(world: &mut World) {
 }
 
 fn update_wires(world: &mut World) {
-    let items = world.resource::<EntityOrder>().items.clone();
-    for e in items {
+    let wires: Vec<Entity> = {
+        let order = world.resource::<EntityOrder>();
+        having::<WireState>(world, &order.items).collect()
+    };
+    for e in wires {
         let Some(id) = world.get::<GameId>(e).map(|g| g.0) else {
             continue;
         };
@@ -81,28 +88,26 @@ fn update_wires(world: &mut World) {
             continue;
         }
         let user = rules::in_character_inventory(world, id).and_then(|c| entity(world, c));
-        let has_selection = user.is_some_and(|u| {
-            world
-                .get::<crate::sim::interaction::Interactor>(u)
-                .is_some_and(|s| s.selected.is_some())
-        });
+        // Nearly every wire: laid, in nobody's hands.
+        let Some(user) = user else {
+            if let Some(mut w) = world.get_mut::<WireState>(e) {
+                w.edit_delay -= DT;
+                w.next_node = None;
+            }
+            continue;
+        };
+        let has_selection = world
+            .get::<crate::sim::interaction::Interactor>(user)
+            .is_some_and(|s| s.selected.is_some());
         if let Some(mut w) = world.get_mut::<WireState>(e) {
             if has_selection {
                 w.edit_delay = limits::SELECTED_EDIT_DELAY;
             } else {
                 w.edit_delay -= DT;
             }
-            if user.is_some() {
-                w.no_auto_lock = true;
-            }
+            w.no_auto_lock = true;
         }
-        let Some(u) = user else {
-            if let Some(mut w) = world.get_mut::<WireState>(e) {
-                w.next_node = None;
-            }
-            continue;
-        };
-        held_update(world, e, id, u);
+        held_update(world, e, id, user);
     }
 }
 

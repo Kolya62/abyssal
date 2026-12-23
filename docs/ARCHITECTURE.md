@@ -132,7 +132,11 @@ Rules:
 - Rendering never reads the `World`. At the end of each tick an **extract**
   step copies what is visible into a `RenderSnapshot`. Snapshots are exchanged
   through a triple buffer, so the sim and the renderer never wait for each
-  other. The renderer interpolates between the last two snapshots.
+  other. Without a frame limit there are two signals beside it (`play/frames.rs`):
+  the client begins a frame when the last one was taken, the renderer draws when
+  a new one is there. After a tick the view reads the items on three threads of
+  its own (`view/items`), not on the worker pool, where a picture being decoded
+  could hold up a frame. The renderer interpolates between the last two snapshots.
 - Cross-thread communication uses channels (`crossbeam-channel`) or the triple
   buffer. No shared `Mutex` on hot paths.
 - The worker pool (`rayon`) uses **every logical core** by default (minimum 2);

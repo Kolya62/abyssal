@@ -74,7 +74,7 @@ mod tests {
             std::sync::Arc::new(abyssal_audio::SoundData {
                 channels: 1,
                 rate: 44_100,
-                samples: vec![0.0; 16],
+                samples: vec![0; 16],
             }),
             p,
             500.0,

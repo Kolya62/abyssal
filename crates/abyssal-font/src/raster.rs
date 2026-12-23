@@ -42,11 +42,14 @@ pub struct GlyphInfo {
     pub advance: f32,
 }
 
-/// One atlas page: white RGB, coverage in alpha.
+/// One atlas page: how much each pixel is covered; the colour is white.
 #[derive(Debug, Clone)]
 pub struct AtlasPage {
-    /// RGBA8 pixels, `ATLAS_SIZE`² × 4 bytes.
-    pub rgba: Vec<u8>,
+    /// Coverage, `ATLAS_SIZE`² bytes.
+    pub coverage: Vec<u8>,
+    /// Where glyphs are (x, y, width, height): white, also where nothing is
+    /// covered; between them the page is empty.
+    glyphs: Vec<[u32; 4]>,
     /// Changed since the last upload.
     pub dirty: bool,
     cursor: (u32, u32),
@@ -54,9 +57,27 @@ pub struct AtlasPage {
 }
 
 impl AtlasPage {
+    /// The page as RGBA8 pixels: the glyphs white, with the coverage in
+    /// alpha.
+    pub fn rgba(&self) -> Vec<u8> {
+        let mut out = vec![0; self.coverage.len() * 4];
+        for &[x, y, w, h] in &self.glyphs {
+            for row in y..y + h {
+                let from = (row * ATLAS_SIZE + x) as usize;
+                let to = from + w as usize;
+                let (pixels, _) = out[from * 4..to * 4].as_chunks_mut::<4>();
+                for (pixel, &c) in pixels.iter_mut().zip(&self.coverage[from..to]) {
+                    *pixel = [255, 255, 255, c];
+                }
+            }
+        }
+        out
+    }
+
     fn new() -> Self {
         Self {
-            rgba: vec![0; (ATLAS_SIZE * ATLAS_SIZE * 4) as usize],
+            coverage: vec![0; (ATLAS_SIZE * ATLAS_SIZE) as usize],
+            glyphs: Vec::new(),
             dirty: true,
             cursor: (GAP, GAP),
             row_height: 0,
@@ -150,11 +171,11 @@ impl RasterFont {
     }
 
     /// The rasterised state without the FreeType handle.
-    pub fn prepared(&self) -> PreparedFont {
+    pub fn prepared(self) -> PreparedFont {
         PreparedFont {
-            spec: self.spec.clone(),
-            glyphs: self.glyphs.clone(),
-            pages: self.pages.clone(),
+            spec: self.spec,
+            glyphs: self.glyphs,
+            pages: self.pages,
             base_height: self.base_height,
             line_height: self.line_height,
             baseline: self.baseline,
@@ -166,18 +187,18 @@ impl RasterFont {
     /// marked for upload).
     pub fn from_prepared(
         library: &freetype::Library,
-        prepared: &PreparedFont,
+        prepared: PreparedFont,
     ) -> Result<Self, FontError> {
         let face = library.new_face(&prepared.spec.file, 0)?;
         face.set_pixel_sizes(0, prepared.spec.px)?;
-        let mut pages = prepared.pages.clone();
+        let mut pages = prepared.pages;
         for page in &mut pages {
             page.dirty = true;
         }
         Ok(Self {
             face,
-            spec: prepared.spec.clone(),
-            glyphs: prepared.glyphs.clone(),
+            spec: prepared.spec,
+            glyphs: prepared.glyphs,
             pages,
             base_height: prepared.base_height,
             line_height: prepared.line_height,
@@ -316,10 +337,11 @@ impl RasterFont {
         for row in 0..h as usize {
             for col in 0..w as usize {
                 let coverage = buffer.get(row * pitch + col).copied().unwrap_or(0);
-                let i = (((y as usize + row) * ATLAS_SIZE as usize) + x as usize + col) * 4;
-                target.rgba[i..i + 4].copy_from_slice(&[255, 255, 255, coverage]);
+                let i = ((y as usize + row) * ATLAS_SIZE as usize) + x as usize + col;
+                target.coverage[i] = coverage;
             }
         }
+        target.glyphs.push([x, y, w, h]);
         target.dirty |= w > 0 && h > 0;
         Ok(Some(GlyphInfo {
             page,
@@ -351,6 +373,21 @@ impl GlyphSource for RasterFont {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_is_white_where_glyphs_are() {
+        let mut page = AtlasPage::new();
+        let at = (ATLAS_SIZE + 3) as usize;
+        page.glyphs.push([3, 1, 2, 1]);
+        page.coverage[at] = 9;
+        let rgba = page.rgba();
+        assert_eq!(rgba.len(), page.coverage.len() * 4);
+        assert_eq!(rgba[at * 4 - 4..at * 4], [0; 4]);
+        assert_eq!(rgba[at * 4..at * 4 + 4], [255, 255, 255, 9]);
+        // Nothing covered, but part of a glyph: sampling blends with it.
+        assert_eq!(rgba[at * 4 + 4..at * 4 + 8], [255, 255, 255, 0]);
+        assert_eq!(rgba[at * 4 + 8..at * 4 + 12], [0; 4]);
+    }
 
     #[test]
     fn atlas_rows_and_pages() {

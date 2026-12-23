@@ -11,6 +11,7 @@ pub(crate) mod client;
 pub(crate) mod console;
 pub(crate) mod ending;
 pub(crate) mod flow;
+pub(crate) mod frames;
 pub mod input_queue;
 pub(crate) mod loading;
 mod mods;
@@ -56,9 +57,8 @@ pub struct Content {
     pub fonts: HashMap<&'static str, FontDef>,
     /// Component styles, colours and sprite slots.
     pub styles: StyleRegistry,
-    /// Text files of all enabled packages (rebuilt into a store per
-    /// language).
-    pub text_files: Vec<TextFile>,
+    /// The texts of all enabled packages.
+    pub texts: abyssal_l10n::TextLibrary,
     /// Container tag prefabs (`inventory-hud.md` §4.5).
     pub container_tags: Vec<abyssal_content::container_tags::ContainerTag>,
     /// Tutorials in list order.
@@ -87,7 +87,7 @@ pub struct Content {
     /// Particle prefabs (`particles.md` §2).
     pub particles: abyssal_content::prefabs::particles::ParticlePrefabs,
     /// Character prefabs (`character-params.md`).
-    pub characters: abyssal_content::characters::CharacterPrefabs,
+    pub characters: Arc<abyssal_content::characters::CharacterPrefabs>,
     /// Jobs, skill settings, personality traits and names
     /// (`character-info.md`).
     pub crew: Arc<abyssal_content::jobs::CrewContent>,
@@ -223,7 +223,12 @@ fn load_sounds(
         music.len(),
         world.len()
     );
-    sound::SoundContent { gui, music, world }
+    sound::SoundContent {
+        gui,
+        music,
+        world,
+        decoded: Default::default(),
+    }
 }
 
 /// Discovers the installed packages and resolves the enabled set
@@ -609,7 +614,7 @@ pub(crate) fn load_content_with(
     }
 
     let mut style_docs: Vec<(usize, &ContentPackage, &Document)> = Vec::new();
-    let mut text_files = Vec::new();
+    let mut text_docs = Vec::new();
     let mut container_tags = Vec::new();
     let mut tutorial_docs: Vec<(&ContentPackage, &Document)> = Vec::new();
     let mut jobs = Vec::new();
@@ -625,7 +630,7 @@ pub(crate) fn load_content_with(
             if entry.kind.eq_ignore_ascii_case("uistyle") {
                 style_docs.push((report.package, owner, doc));
             } else if entry.kind.eq_ignore_ascii_case("text") {
-                text_files.push(TextFile::from_element(&doc.root));
+                text_docs.push(&doc.root);
             } else if entry.kind.eq_ignore_ascii_case("containertag") {
                 abyssal_content::container_tags::parse_container_tags(
                     &doc.root,
@@ -659,6 +664,14 @@ pub(crate) fn load_content_with(
         }
     }
 
+    // Thirteen languages of long texts.
+    let text_files: Vec<TextFile> = {
+        use rayon::prelude::*;
+        text_docs
+            .into_par_iter()
+            .map(TextFile::from_element)
+            .collect()
+    };
     let item_sets = abyssal_content::crew::merge_start_item_files(&item_files);
 
     let root = install.root.clone();
@@ -939,13 +952,13 @@ pub(crate) fn load_content_with(
     }
     tracing::info!("{} particle prefabs", particles.prefabs.len());
     milestone(80.0);
-    let characters = abyssal_content::characters::build_from_reports(
+    let characters = Arc::new(abyssal_content::characters::build_from_reports(
         &selected,
         &loaded,
         packages,
         &install.root,
         &resolver,
-    );
+    ));
     for (package, error) in &characters.errors {
         tracing::warn!("{}: {error}", selected[*package].name);
     }
@@ -1085,11 +1098,17 @@ pub(crate) fn load_content_with(
     );
 
     milestone(95.0);
+    // The parsed files have served. Letting go of them takes a third of a
+    // second, which nobody has to wait for.
+    rayon::spawn(move || {
+        drop(loaded);
+        crate::memory::hand_back();
+    });
     Ok(Content {
         install_root: install.root.clone(),
         fonts,
         styles,
-        text_files,
+        texts: abyssal_l10n::TextLibrary::new(text_files),
         container_tags,
         tutorials,
         credits,
@@ -1103,7 +1122,7 @@ pub(crate) fn load_content_with(
         sounds,
         shared: flow::SharedPrefabs {
             prefabs: Arc::clone(&prefabs),
-            characters: Arc::new(characters.clone()),
+            characters: Arc::clone(&characters),
         },
         prefabs,
         particles,
@@ -1313,7 +1332,7 @@ impl App {
             .take()
             .ok_or_else(|| anyhow::anyhow!("window created twice"))?;
         let console_log = self.console_log.take();
-        let (frames_in, frames_out) = triple_buffer::triple_buffer(&render::Frame::default());
+        let (frames_in, frames_out) = frames::frames();
         let (input_tx, input_rx) = crossbeam_channel::unbounded();
         let input_rx = input_queue::InputQueue::new(input_rx);
         let (render_tx, render_rx) = crossbeam_channel::unbounded();
@@ -1325,6 +1344,7 @@ impl App {
             },
             vsync: g.vsync,
             frame_limit,
+            frames_in_flight: g.frames_in_flight,
             screenshot: self.screenshot.clone(),
             screenshot_frame: self.script.screenshot_frame.max(1),
             compress_textures: g.compress_textures,

@@ -258,7 +258,7 @@ impl<'a> Builder<'a> {
     ) -> Result<u16, BuildError> {
         let rec = &layout.recs[layout.placed[k]];
         let file = &self.modules[rec.module];
-        let root: &Element = &file.root;
+        let root: &Element = &file.root();
         let fail = |m: String| BuildError::Module(file.name.clone(), m);
         let version: Version = match root.attr("gameversion") {
             Some(v) => parse_version(v).ok_or_else(|| fail(format!("invalid version {v}")))?,

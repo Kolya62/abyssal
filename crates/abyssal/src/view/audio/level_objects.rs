@@ -116,7 +116,7 @@ mod tests {
             abyssal_audio::SoundData {
                 channels: 1,
                 rate: 44_100,
-                samples: vec![0.0; 16],
+                samples: vec![0; 16],
             },
         );
         let mut rng = fastrand::Rng::with_seed(1);
@@ -167,7 +167,7 @@ mod tests {
         let data = abyssal_audio::SoundData {
             channels: 1,
             rate: 44_100,
-            samples: vec![0.0; 16],
+            samples: vec![0; 16],
         };
         decoder.insert(path, data);
         voices.update_flash(&mut out, &mut decoder);

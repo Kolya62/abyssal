@@ -270,7 +270,14 @@ fn monsters_come_on_the_way() {
     let scratch = Scratch::new("level-journey");
     let picks = samples(&content, &scratch, "abyssal");
     let mut met = 0;
-    for (connection, biome, difficulty) in [&picks[1], &picks[4], &picks[picks.len() - 3]] {
+    // `ABYSSAL_JOURNEY` (0 to 2) takes one of them, to run them side by side.
+    let only: Option<usize> = std::env::var("ABYSSAL_JOURNEY")
+        .ok()
+        .and_then(|v| v.parse().ok());
+    let journeys = [&picks[1], &picks[4], &picks[picks.len() - 3]];
+    let wanted = |i: &usize| only.is_none_or(|k| k == *i);
+    let journeys = (0..journeys.len()).filter(wanted).map(|i| journeys[i]);
+    for (connection, biome, difficulty) in journeys {
         let mut round = travel(&content, &scratch, "abyssal", *connection);
         let path = way(&round);
         eprintln!("== {biome} {difficulty:.0}");
@@ -345,5 +352,91 @@ fn monsters_come_on_the_way() {
         assert!(seen_travel > 0.8, "travelled {seen_travel}");
         met += here.len();
     }
-    assert!(met > 5, "{met} creatures on three journeys");
+    if only.is_none() {
+        assert!(met > 5, "{met} creatures on three journeys");
+    }
+}
+
+/// A number for the whole state: characters, item conditions, water and air
+/// to the last bit. Two builds that differ only in speed print the same one.
+fn state_digest(sim: &abyssal_sim::Simulation) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    let mut put = |v: f32| v.to_bits().hash(&mut h);
+    for c in sim.drawn_characters() {
+        for b in std::iter::once(&c.collider).chain(c.limbs.iter().map(|l| &l.body)) {
+            for v in [b.position[0], b.position[1], b.rotation] {
+                put(v);
+            }
+        }
+    }
+    for hull in sim.hull_snapshots() {
+        for v in [hull.water, hull.oxygen] {
+            put(v);
+        }
+    }
+    let world = sim.world();
+    for &e in &world.resource::<abyssal_sim::sim::EntityOrder>().items {
+        if let Some(c) = world.get::<abyssal_sim::sim::ItemCondition>(e) {
+            put(c.value);
+        }
+    }
+    h.finish()
+}
+
+/// The first half of a journey with monsters, hurried: the time of a tick,
+/// the longest ones, and the state after it (for changes that must only make
+/// it faster).
+#[test]
+#[ignore = "needs ABYSSAL_GAME_DIR; run with --release"]
+fn a_hurried_journey_keeps_the_pace() {
+    const TICKS: usize = 5000;
+    let content = content();
+    let scratch = Scratch::new("level-hurry");
+    let picks = samples(&content, &scratch, "abyssal");
+    let mut round = travel(&content, &scratch, "abyssal", picks[4].0);
+    let path = way(&round);
+    let me = round.info.controlled.unwrap();
+    {
+        use abyssal_sim::sim::items::ItemParts;
+        let world = round.sim.world();
+        let items = &world.resource::<abyssal_sim::sim::EntityOrder>().items;
+        let mut parts: BTreeMap<String, usize> = BTreeMap::new();
+        for p in items.iter().filter_map(|&e| world.get::<ItemParts>(e)) {
+            for s in &p.slots {
+                let name = format!("{:?}", s.part);
+                *parts
+                    .entry(name.split('(').next().unwrap_or("").to_owned())
+                    .or_default() += 1;
+            }
+        }
+        eprintln!("{} items, parts {parts:?}", items.len());
+    }
+    let mut times: Vec<(f64, usize)> = Vec::with_capacity(TICKS);
+    for t in 0..TICKS {
+        if t % 30 == 0 {
+            go(&mut round, &path, t as f32 / (2 * TICKS) as f32);
+        }
+        if t % 60 == 0 {
+            round.sim.revive_character(me, true);
+        }
+        let start = Instant::now();
+        tick(&mut round, &content);
+        times.push((start.elapsed().as_secs_f64() * 1000.0, t));
+    }
+    times.remove(0);
+    let mean = times.iter().map(|t| t.0).sum::<f64>() / times.len() as f64;
+    times.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let at = |q: f64| times[(times.len() as f64 * (1.0 - q)) as usize].0;
+    eprintln!(
+        "tick: mean {mean:.2} ms, median {:.2}, 99 % {:.2}, longest {:.1?}",
+        at(0.5),
+        at(0.99),
+        &times[..8]
+    );
+    eprintln!("state after it: {:016x}", state_digest(&round.sim));
+    assert!(
+        cfg!(debug_assertions) || mean < 16.7,
+        "{mean:.2} ms per tick"
+    );
 }

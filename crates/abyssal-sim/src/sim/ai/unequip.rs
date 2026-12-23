@@ -9,8 +9,8 @@
 //! §3.9 (re-equipping what wearing the gear pushed out of its slots).
 //!
 //! Abyssal deviation (`AiTweaks::return_diving_gear`, on by default):
-//! gear goes back to the container it was taken from and is kept on
-//! instead of dropped while the bot is busy or no container is reachable.
+//! gear goes back to the container it was taken from, also when the bot is
+//! busy; it is dropped only when no container is reachable.
 //!
 //! Step 3 (what else is in the hands) is [`tidy`].
 //!
@@ -351,12 +351,11 @@ fn gear_off(m: &mut Manager, cx: &mut Cx<'_>) {
         && !items::has_tag(cx.world, suit, gear::INDOORS_TAG)
         && super::nav::interactable(cx.world, me, suit)
     {
+        // Abyssal: a busy bot takes it back too.
         if suffocating || (priority >= DROP_PRIORITY && !give_back) {
             items::drop_item(cx.world, me, suit);
             crate::sim::relocation::mark(cx.world, me, suit, true);
             reequip(cx);
-        } else if priority >= DROP_PRIORITY {
-            // Abyssal: busy → keep it on and take it back later.
         } else if stow(m, cx, suit, give_back) {
             return;
         }
@@ -380,7 +379,7 @@ fn gear_off(m: &mut Manager, cx: &mut Cx<'_>) {
             items::drop_item(cx.world, me, mask);
             crate::sim::relocation::mark(cx.world, me, mask, true);
             reequip(cx);
-        } else if priority < DROP_PRIORITY {
+        } else {
             stow(m, cx, mask, give_back);
         }
     }
@@ -432,8 +431,7 @@ fn to_free_slot(cx: &mut Cx<'_>, item: Entity) -> bool {
 
 /// Stows an item: a reachable container → a move-item subobjective at the
 /// front of the current objective (returns true); none → drop it and
-/// re-equip, or with `give_back` (Abyssal) keep wearing it. With
-/// `give_back` the container it was taken from comes first.
+/// re-equip. With `give_back` (Abyssal) the container it was taken from comes first.
 fn stow(m: &mut Manager, cx: &mut Cx<'_>, item: Entity, give_back: bool) -> bool {
     let container = if give_back {
         origin_container(cx, item).or_else(|| find_container(cx, item))
@@ -446,7 +444,6 @@ fn stow(m: &mut Manager, cx: &mut Cx<'_>, item: Entity, give_back: bool) -> bool
             crate::sim::relocation::mark(cx.world, cx.me(), item, true);
             add_stow(m, cx, item, container)
         }
-        None if give_back => false,
         None => {
             items::drop_item(cx.world, cx.me(), item);
             crate::sim::relocation::mark(cx.world, cx.me(), item, true);
@@ -568,12 +565,22 @@ pub(crate) fn find_container(cx: &mut Cx<'_>, item: Entity) -> Option<Entity> {
             if !store.is_container(inv) || store.parent(cid).is_some() {
                 continue;
             }
+            // Machines that work on their contents are no storage.
+            if w.get::<crate::sim::fabricators::FabricatorState>(c)
+                .is_some()
+                || w.get::<crate::sim::fabricators::DeconstructorState>(c)
+                    .is_some()
+            {
+                continue;
+            }
             let accepts = super::nav::interactable(w, me, c)
                 && store.container_find_slot(&f, iid, inv).is_some();
+            // What the container is told to hold, not what fits into it: a
+            // reactor takes fuel rods but nobody stores spent ones there.
             let restricted = store
                 .get(inv)
                 .and_then(|i| i.container())
-                .is_some_and(|k| !k.main.is_empty() || k.subs.iter().any(|l| !l.is_empty()));
+                .is_some_and(|k| !k.containable_restrictions.is_empty());
             let belongs = accepts && store.should_be_contained(&f, iid, inv);
             let ident = items::identifier(w, c).unwrap_or_default();
             let tags = items::item_tags(w, c);

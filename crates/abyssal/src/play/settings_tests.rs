@@ -31,7 +31,7 @@ fn the_graphics_page_fits_in_every_language() {
     };
     for language in ["English", "Russian", "German"] {
         let texts = Texts {
-            game: abyssal_l10n::TextStore::build(&content.text_files, language),
+            game: content.texts.store(language),
             own: abyssal_l10n::fluent::Localizer::new(Some(language)),
         };
         for size in [(1920, 1080), (1280, 720)] {

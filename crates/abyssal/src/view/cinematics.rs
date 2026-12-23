@@ -719,7 +719,7 @@ pub fn slide_texts(
 ) -> SlideTexts {
     let own = abyssal_l10n::fluent::Localizer::new(settings.language.as_deref());
     let language = own.language().original.to_owned();
-    let texts = abyssal_l10n::TextStore::build(&content.text_files, &language);
+    let texts = content.texts.store(&language);
     let get = |key: &str| {
         texts
             .get(key)

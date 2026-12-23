@@ -1498,6 +1498,9 @@ Assumptions (Abyssal choices, not spec facts):
 - Joint-break sounds play at the severing midpoint (not limb A's draw position).
 - Sounds are decoded in the background on first request (everything the loaded items and
   sounds files use is requested at start); until then a request plays nothing (§4.7).
+  They stay in memory as 16-bit samples, as the decoder gives them. Unlike the original
+  (§5.2) a round takes over what the last one decoded; what it did not need itself is let
+  go when it ends. Nothing is heard of either.
 - Character and item sound files resolve through their owning package (`%ModDir%`;
   the Home & Harbor cyborgs need it).
 - The output stream uses ≈ 20 ms periods (ADR 0009); the original's OpenAL latency is

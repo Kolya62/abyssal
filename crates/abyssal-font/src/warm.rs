@@ -25,7 +25,7 @@ use crate::select::{FaceSpec, ResolvedFont};
 pub struct FontWarmup {
     /// Finished faces. Locked once per face when it is finished and when a
     /// renderer opens a face (rare); never per glyph or per frame.
-    ready: Mutex<HashMap<FaceSpec, Arc<PreparedFont>>>,
+    ready: Mutex<HashMap<FaceSpec, PreparedFont>>,
     /// The faces, in warm-up order.
     order: Vec<FaceSpec>,
     /// Faces finished (ready or failed).
@@ -105,7 +105,7 @@ impl FontWarmup {
                     match prepare(&library, spec, &chars) {
                         Ok(p) => {
                             if let Ok(mut ready) = shared.ready.lock() {
-                                ready.insert(spec.clone(), Arc::new(p));
+                                ready.insert(spec.clone(), p);
                                 done += 1;
                             }
                         }
@@ -129,9 +129,15 @@ impl FontWarmup {
         &self.order
     }
 
-    /// The prepared face for `spec`, once it is ready.
-    pub fn get(&self, spec: &FaceSpec) -> Option<Arc<PreparedFont>> {
-        self.ready.lock().ok()?.get(spec).cloned()
+    /// Takes the prepared face for `spec`, once it is ready. Whoever draws
+    /// with it keeps it, so there is only one copy of its pages.
+    pub fn take(&self, spec: &FaceSpec) -> Option<PreparedFont> {
+        self.ready.lock().ok()?.remove(spec)
+    }
+
+    /// No prepared face waits to be taken.
+    pub fn all_taken(&self) -> bool {
+        self.ready.lock().is_ok_and(|ready| ready.is_empty())
     }
 
     /// True once every face is ready (or failed).
@@ -247,14 +253,15 @@ mod tests {
         let first_use = RasterFont::open(&library, &spec).expect("open");
         let warmup = FontWarmup::start(vec![spec.clone()], FontWarmup::charset(["Привет"]));
         warmup.wait();
-        let prepared = warmup.get(&spec).expect("warmed");
-        let warmed = RasterFont::from_prepared(&library, &prepared).expect("adopt");
-        assert_eq!(warmed.pages.len(), first_use.pages.len());
-        for (a, b) in warmed.pages.iter().zip(&first_use.pages) {
-            assert!(a.rgba == b.rgba, "identical atlas pages");
-        }
+        let prepared = warmup.take(&spec).expect("warmed");
+        assert!(warmup.take(&spec).is_none(), "one copy");
         for c in "Реактор: ВКЛ 0123 abc".chars() {
             assert!(prepared.knows(c), "{c:?}");
+        }
+        let warmed = RasterFont::from_prepared(&library, prepared).expect("adopt");
+        assert_eq!(warmed.pages.len(), first_use.pages.len());
+        for (a, b) in warmed.pages.iter().zip(&first_use.pages) {
+            assert!(a.rgba() == b.rgba(), "identical atlas pages");
         }
         let dynamic = FaceSpec {
             file: root.join("Content/Fonts/NotoSans/NotoSansCJKsc-Medium.otf"),

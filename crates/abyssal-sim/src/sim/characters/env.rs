@@ -24,6 +24,7 @@ use bevy_ecs::prelude::{Entity, Resource};
 use crate::entities::{EntityKind, Rect};
 use crate::sim::components::{EntityOrder, Physics};
 use crate::sim::doors::DoorState;
+use crate::sim::having::having;
 use crate::sim::walls::{BreachGap, WallState};
 use crate::sim::water::{GapState, HullState, SubFrames};
 use crate::{EntityId, World as Records};
@@ -199,6 +200,49 @@ pub struct Env {
     hull_index: EntityHashMap<usize>,
 }
 
+/// The surroundings of the characters outside during a physics step. Rooms
+/// and walls are only looked at when somebody touches a submarine, which is
+/// rare: most steps never need them.
+pub(crate) struct Outside<'a> {
+    world: &'a bevy_ecs::world::World,
+    places: std::cell::RefCell<Env>,
+    env: std::cell::OnceCell<Env>,
+    all_holes: std::cell::OnceCell<HashSet<EntityId>>,
+}
+
+impl<'a> Outside<'a> {
+    /// Before the step: where the submarines are now.
+    pub fn new(world: &'a bevy_ecs::world::World, physics: &Physics) -> Self {
+        Self {
+            world,
+            places: std::cell::RefCell::new(Env::submarines(world, physics)),
+            env: std::cell::OnceCell::new(),
+            all_holes: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// Everything, as it was before the step.
+    pub fn env(&self) -> &Env {
+        self.env
+            .get_or_init(|| self.places.take().with_rooms(self.world))
+    }
+
+    /// The structure's wall sections are all holes.
+    pub fn all_holes(&self, structure: EntityId) -> bool {
+        let holes = self.all_holes.get_or_init(|| {
+            let order = self.world.get_resource::<EntityOrder>();
+            order
+                .into_iter()
+                .flat_map(|o| &o.structures)
+                .filter_map(|&e| self.world.get::<WallState>(e))
+                .filter(|w| w.all_holes())
+                .map(|w| w.id)
+                .collect()
+        });
+        holes.contains(&structure)
+    }
+}
+
 impl Env {
     /// Only where the submarines are ([`Self::sub_position`]): what a
     /// snapshot needs, without the rooms and gaps.
@@ -233,9 +277,13 @@ impl Env {
 
     /// Copies what the pass needs from the ECS world.
     pub fn capture(world: &bevy_ecs::world::World, physics: &Physics) -> Self {
-        let places = Self::submarines(world, physics);
+        Self::submarines(world, physics).with_rooms(world)
+    }
+
+    /// Adds the rooms and gaps to [`Self::submarines`].
+    fn with_rooms(self, world: &bevy_ecs::world::World) -> Self {
         let Some(order) = world.get_resource::<EntityOrder>() else {
-            return places;
+            return self;
         };
         let mut hull_index = EntityHashMap::default();
         let mut hull_entities = Vec::new();
@@ -245,10 +293,8 @@ impl Env {
                 hull_entities.push(e);
             }
         }
-        let doors: EntityHashSet = order
-            .items
-            .iter()
-            .filter_map(|&e| world.get::<DoorState>(e)?.gap)
+        let doors: EntityHashSet = having::<DoorState>(world, &order.items)
+            .filter_map(|e| world.get::<DoorState>(e)?.gap)
             .collect();
         let mut gap_index = EntityHashMap::default();
         let mut gaps = Vec::new();
@@ -301,7 +347,7 @@ impl Env {
             hulls,
             gaps,
             hull_index,
-            ..places
+            ..self
         }
     }
 

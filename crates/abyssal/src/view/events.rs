@@ -121,7 +121,7 @@ impl EventView {
     ) -> anyhow::Result<Self> {
         let own = abyssal_l10n::fluent::Localizer::new(settings.language.as_deref());
         let language = own.language().original.to_owned();
-        let texts = Texts(TextStore::build(&content.text_files, &language));
+        let texts = Texts(content.texts.store(&language));
         let g = &settings.graphics;
         let resources = UiResources {
             styles: Arc::new(content.styles.clone()),
@@ -577,6 +577,7 @@ impl EventView {
         &mut self,
         list: &mut UiDrawList,
         sim: &Simulation,
+        people: &[abyssal_sim::sim::characters::CharacterSnapshot],
         controlled: Option<EntityId>,
         hud: &super::hud::HudView,
         alpha: f32,
@@ -586,8 +587,7 @@ impl EventView {
         let Some(c) = controlled else {
             return;
         };
-        let snapshot = abyssal_sim::sim::characters::snapshot(sim.world());
-        let me = snapshot.iter().find(|s| s.id == c);
+        let me = people.iter().find(|s| s.id == c);
         let Some(me) = me.filter(|s| s.alive && s.stun <= 0.0) else {
             return;
         };
@@ -608,7 +608,7 @@ impl EventView {
                 let Some(style) = super::npcs::bubble_style(n.kind).filter(|_| n.allowed) else {
                     continue;
                 };
-                let Some(s) = snapshot.iter().find(|s| s.id.0 == o.character) else {
+                let Some(s) = people.iter().find(|s| s.id.0 == o.character) else {
                     continue;
                 };
                 let head = s
@@ -628,7 +628,7 @@ impl EventView {
         // §6.3), then the tutorial icons.
         let mut targets = Vec::new();
         let mut push = |id: EntityId, style: &str, examine: bool, label: Option<String>| {
-            let Some(s) = snapshot.iter().find(|s| s.id == id) else {
+            let Some(s) = people.iter().find(|s| s.id == id) else {
                 return;
             };
             if !s.alive || s.stun > 0.0 {
@@ -646,6 +646,7 @@ impl EventView {
                 style: style.to_owned(),
                 label,
                 same_hull: s.hull.is_some() && s.hull == me.hull,
+                examine,
                 item: false,
             });
         };
@@ -689,6 +690,7 @@ impl EventView {
                 style: style.to_owned(),
                 label: None,
                 same_hull: false,
+                examine: true,
                 item: true,
             });
         }

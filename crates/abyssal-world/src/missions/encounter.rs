@@ -295,7 +295,7 @@ pub fn load(
             tracing::error!("mission \"{}\": no submarine", m.prefab.identifier);
             continue;
         };
-        let sub = match world.load_submarine(&file.file.root, &content.prefabs, WAITING) {
+        let sub = match world.load_submarine(&file.file.root(), &content.prefabs, WAITING) {
             Ok(s) => s,
             Err(e) => {
                 tracing::error!("loading {}: {e}", file.file.stem);

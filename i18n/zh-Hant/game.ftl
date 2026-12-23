@@ -13,6 +13,10 @@ menu-not-implemented = 尚未實作
 settings-remote-content = 從遊戲網站載入新聞
 # review
 settings-remote-content-tooltip = 在主選單顯示新聞欄，並使用遊戲網站上的垃圾伺服器清單。預設關閉：未經您允許，Abyssal 不會連線任何伺服器。
+# review
+settings-recommended = { $name }（建議）
+# review
+settings-texture-compression-tooltip = 紋理占用的顯示記憶體約為原來的四分之一，肉眼看不出差別。壓縮副本在背景產生，因此從下次啟動起才會見效。
 
 # review
 support-title = 支持作者（USDT）

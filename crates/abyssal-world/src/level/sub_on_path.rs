@@ -199,7 +199,7 @@ impl Late<'_, '_, '_, '_> {
             self.warn(format!("no valid waypoints to place {name}"));
             return None;
         }
-        let borders = file_borders(&file.file.root, self.content.prefabs);
+        let borders = file_borders(&file.file.root(), self.content.prefabs);
         let padded = borders.grown(PADDING);
         let mut left = ATTEMPTS;
         let mut reshuffled = false;

@@ -84,13 +84,23 @@ pub struct ItemDrawState {
 impl Simulation {
     /// Every item in item list order, as drawn after the last tick.
     pub fn item_draw_states(&self) -> Vec<ItemDrawState> {
+        self.item_draw_states_of(0..self.item_count())
+    }
+
+    /// How many items there are.
+    pub fn item_count(&self) -> usize {
+        self.world().resource::<EntityOrder>().items.len()
+    }
+
+    /// [`Self::item_draw_states`] of a range of the item list, which may
+    /// reach beyond its end. It only reads, so several threads can share the
+    /// work.
+    pub fn item_draw_states_of(&self, range: std::ops::Range<usize>) -> Vec<ItemDrawState> {
         let world = self.world();
         let order = world.resource::<EntityOrder>();
-        order
-            .items
-            .iter()
-            .filter_map(|&e| draw_state(world, e))
-            .collect()
+        let end = range.end.min(order.items.len());
+        let items = &order.items[range.start.min(end)..end];
+        items.iter().filter_map(|&e| draw_state(world, e)).collect()
     }
 
     /// One item's draw state.

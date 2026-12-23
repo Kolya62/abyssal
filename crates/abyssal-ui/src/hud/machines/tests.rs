@@ -1579,6 +1579,108 @@ fn planter_and_station_texts_fit_in_every_language() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
+/// `fabricators.md` §8.8: the output slot flashes while the machine stands
+/// still with something in it, and stops when it works again (reported from
+/// play 2026-12-23: it went on flashing).
+#[test]
+fn the_output_flashes_only_while_the_fabricator_stands_still() {
+    let mut h = hud();
+    let mut flashes = |state: FabState| {
+        let m = model(
+            PanelKind::Fabricator(Box::new(FabricatorModel {
+                state,
+                running: (state != FabState::Stopped).then_some(1),
+                output: Some(InvKey(5)),
+                output_has_items: true,
+                ..fabricator_model()
+            })),
+            r#"<GuiFrame relativesize="0.4,0.6" style="ItemUI" anchor="Center" />"#,
+            HudProps::default(),
+        );
+        let mut n = 0;
+        for _ in 0..40 {
+            let input = MachineInput {
+                dt: 0.1,
+                ..MachineInput::default()
+            };
+            h.update(&input, Some(&m), &NoTexts);
+            n += h.take_highlights().len();
+        }
+        n
+    };
+    assert!(flashes(FabState::Stopped) >= 3);
+    assert_eq!(flashes(FabState::Active), 0);
+    assert_eq!(flashes(FabState::Paused), 0);
+    assert!(flashes(FabState::Stopped) >= 3);
+}
+
+/// The numbers on a deconstructor's expected results are shown whole
+/// (reported from play 2026-12-23: only the icons were seen).
+#[test]
+#[ignore = "needs ABYSSAL_GAME_DIR"]
+fn deconstruction_counts_are_shown_whole() {
+    let install = Install::load();
+    for language in ["English", "Russian", "German"] {
+        let texts = install.texts(language);
+        for size in [(1920, 1080), (1280, 720)] {
+            let mut h = MachineHud::new(install.resources(language), size).expect("hud");
+            let kind = PanelKind::Deconstructor(Box::new(DeconstructorModel {
+                button_text: "OK".into(),
+                info_text: String::new(),
+                info_area_width: 0.0,
+                simultaneous: false,
+                active: false,
+                progress: 0.0,
+                powered: true,
+                input: None,
+                output: None,
+                input_empty: false,
+                non_deconstructable_slot: None,
+                occupied: Vec::new(),
+                button_enabled: true,
+                show_output: true,
+                preview: [1, 2, 12, 96]
+                    .map(|amount| PreviewEntry {
+                        identifier: format!("m{amount}"),
+                        amount,
+                        icon: None,
+                        color: Color::WHITE,
+                        tooltip: String::new(),
+                    })
+                    .to_vec(),
+            }));
+            let frame = r#"<GuiFrame relativesize="0.25,0.37" style="ItemUI" anchor="Center"/>"#;
+            let mut m = model(kind, frame, HudProps::default());
+            m.hud_area = Rect::new(0, 61, size.0 as i32, size.1 as i32 - 172);
+            m.language = language.into();
+            for _ in 0..3 {
+                h.update(&MachineInput::default(), Some(&m), &texts);
+            }
+            let counts: Vec<_> = h
+                .debug_texts()
+                .into_iter()
+                .filter(|(name, _, _)| name.contains("count"))
+                .collect();
+            assert_eq!(counts.len(), 8, "{language} {size:?}: number and shadow");
+            for (name, r, t) in counts {
+                assert!(
+                    t[0] > 4.0 && t[0] <= r.w as f32 + 1.0 && t[1] <= r.h as f32 + 3.0,
+                    "{language} {size:?} {name}: {t:?} in {r:?}"
+                );
+            }
+            // The number is drawn after its icon, and nothing over it.
+            let mut list = UiDrawList::default();
+            h.draw(&mut list, Some(&m));
+            let words = list
+                .cmds
+                .iter()
+                .filter(|c| matches!(c, crate::draw::DrawCmd::Text { .. }))
+                .count();
+            assert!(words >= 8, "{language} {size:?}: {words} texts drawn");
+        }
+    }
+}
+
 /// So do those of the plant information of the goggles, and the panel
 /// stays on the screen.
 #[test]

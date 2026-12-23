@@ -8,7 +8,10 @@
 //! Rules: `docs/specs/level-ruins-wrecks.md` §4.1, §5.1, §6, §7.1;
 //! `docs/specs/submarine-format.md` §1.
 
+use std::path::Path;
 use std::sync::Arc;
+
+use abyssal_core::collections::HashMap;
 
 use abyssal_xml::{Element, values};
 
@@ -54,7 +57,11 @@ pub struct LevelSubFile {
 impl LevelSubFile {
     /// Reads the info attributes of the file's root.
     pub fn new(file: SubFile) -> Self {
-        let root = &file.root;
+        let root = file.root();
+        Self::read(file, &root)
+    }
+
+    fn read(file: SubFile, root: &Element) -> Self {
         let thalamus = match str_or(root, "wreckcontainsthalamus")
             .trim()
             .to_ascii_lowercase()
@@ -113,7 +120,11 @@ pub struct EnemySubFile {
 impl EnemySubFile {
     /// Reads the info attributes of the file's root.
     pub fn new(file: SubFile) -> Self {
-        let root = &file.root;
+        let root = file.root();
+        Self::read(file, &root)
+    }
+
+    fn read(file: SubFile, root: &Element) -> Self {
         Self {
             reward: f32_or(root, "reward", 4000.0),
             preferred_difficulty: f32_or(root, "preferreddifficulty", 50.0),
@@ -292,30 +303,41 @@ pub fn build_from_reports(reports: &[crate::PackageLoadReport]) -> LevelSubs {
                 }
                 let Ok(loaded) = result else { continue };
                 if let Some(doc) = &loaded.document {
-                    list.push(SubFile::new(
-                        loaded.path.clone(),
-                        report.package,
-                        Arc::new(doc.root.clone()),
-                    ));
+                    list.push(SubFile::of_report(loaded, report.package, &doc.root));
                 }
             }
         }
         list
     };
+    // The trees are here now; the files would have to read theirs again.
+    let documents = reports.iter().flat_map(|r| &r.files);
+    let roots: HashMap<&Path, &Element> = documents
+        .filter_map(|(_, result)| {
+            let loaded = result.as_ref().ok()?;
+            Some((loaded.path.as_path(), &loaded.document.as_ref()?.root))
+        })
+        .collect();
+    let root_of = |file: &SubFile| roots.get(file.path.as_path()).copied();
     let files = |kind: &str, errors: &mut Vec<(usize, String)>| {
         let mut list = read(kind);
         if let Some(e) = sort_by_numeric_id(&mut list) {
             errors.push((0, e));
         }
         list.into_iter()
-            .map(LevelSubFile::new)
+            .map(|f| match root_of(&f) {
+                Some(root) => LevelSubFile::read(f, root),
+                None => LevelSubFile::new(f),
+            })
             .collect::<Vec<LevelSubFile>>()
     };
     out.wrecks = files("wreck", &mut out.errors);
     out.beacons = files("beaconstation", &mut out.errors);
     out.enemies = read("enemysubmarine")
         .into_iter()
-        .map(EnemySubFile::new)
+        .map(|f| match root_of(&f) {
+            Some(root) => EnemySubFile::read(f, root),
+            None => EnemySubFile::new(f),
+        })
         .collect();
     let configs = sources(reports, "wreckaiconfig");
     out.wreck_ai = active(

@@ -59,7 +59,7 @@ impl View {
         a[0] <= b[0] && a[1] <= b[1] && a[2] >= b[2] && a[3] >= b[3]
     }
 
-    fn touches(&self, p: [f32; 2], reach: f32) -> bool {
+    pub fn touches(&self, p: [f32; 2], reach: f32) -> bool {
         let [l, b, r, t] = self.0;
         p[0] + reach >= l && p[0] - reach <= r && p[1] + reach >= b && p[1] - reach <= t
     }

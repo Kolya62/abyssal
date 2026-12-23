@@ -8,6 +8,7 @@
 
 mod check_install;
 mod event_run;
+mod memory;
 mod outposts;
 mod play;
 mod video_frame;
@@ -252,6 +253,7 @@ fn original_spellings(
 }
 
 fn main() -> ExitCode {
+    memory::return_at_once();
     let cli = Cli::parse_from(original_spellings(std::env::args_os()));
     // The game feeds its debug console from `tracing` too
     // (`debug-console.md` §13); other commands only log to stderr.

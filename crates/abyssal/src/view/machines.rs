@@ -139,13 +139,13 @@ pub struct MachineView {
     finder_entries: Option<Vec<String>>,
     /// Wall clock of the status monitor's stale reset.
     started: std::time::Instant,
-    /// The static scene and the sub's world position it was built at
-    /// (blueprint bake).
-    scene: Option<(Arc<abyssal_render::world::WorldScene>, [f32; 2])>,
+    /// The static scene and the world positions of the submarines it was
+    /// built at (blueprint bake).
+    scene: Option<(Arc<abyssal_render::world::WorldScene>, Vec<[f32; 2]>)>,
     /// Baked blueprints by monitor item and container size.
     blueprints: HashMap<(EntityId, u32, u32), Blueprint>,
-    /// Decoded textures for the bake.
-    bake_textures: super::blueprint::TextureCache,
+    /// Blueprints being baked in the background.
+    baking: HashMap<(EntityId, u32, u32), crossbeam_channel::Receiver<super::blueprint::Baked>>,
     /// Next run-time image id.
     next_image: u64,
     /// Sonar sprites by prefab.
@@ -243,7 +243,7 @@ impl MachineView {
     ) -> anyhow::Result<Self> {
         let own = abyssal_l10n::fluent::Localizer::new(settings.language.as_deref());
         let language = own.language().original.to_owned();
-        let texts = Texts(TextStore::build(&content.text_files, &language));
+        let texts = Texts(content.texts.store(&language));
         let g = &settings.graphics;
         let resources = UiResources {
             styles: Arc::new(content.styles.clone()),
@@ -292,7 +292,7 @@ impl MachineView {
             started: std::time::Instant::now(),
             scene: None,
             blueprints: HashMap::default(),
-            bake_textures: super::blueprint::TextureCache::default(),
+            baking: HashMap::default(),
             next_image: 1,
             sonar_sprites: HashMap::default(),
             steering_sprites: HashMap::default(),
@@ -845,16 +845,7 @@ impl MachineView {
                 .ok()
                 .map(|(w, h)| [w as f32, h as f32])
         });
-        let source = s
-            .attr("sourcerect")
-            .map(|v| {
-                v.split(',')
-                    .filter_map(|x| abyssal_xml::values::parse_f32(x.trim()).ok())
-                    .collect::<Vec<f32>>()
-            })
-            .filter(|v| v.len() >= 4)
-            .map(|v| [v[0], v[1], v[2], v[3]])
-            .or_else(|| size.map(|[w, h]| [0.0, 0.0, w, h]))?;
+        let source = super::crew::icon_source(s, size)?;
         let origin = s
             .attr("origin")
             .and_then(|o| abyssal_xml::values::parse_vec2(o).ok())
@@ -1807,19 +1798,23 @@ impl MachineView {
         })))
     }
 
-    /// The static scene the status monitor's blueprint is baked from.
-    pub fn set_scene(&mut self, scene: Arc<abyssal_render::world::WorldScene>, origin: [f32; 2]) {
-        if crate::play::warm::enabled() {
-            self.bake_textures.prefill(&scene);
-        }
-        self.scene = Some((scene, origin));
+    /// The static scene the status monitors' blueprints are baked from and
+    /// the world position of each submarine in it.
+    pub fn set_scene(
+        &mut self,
+        scene: Arc<abyssal_render::world::WorldScene>,
+        origins: Vec<[f32; 2]>,
+    ) {
+        self.scene = Some((scene, origins));
         self.blueprints.clear();
+        self.baking.clear();
     }
 
     /// The blueprint of monitor `item` for its current container size
-    /// (`status-monitor.md` §7.1), baked on first need. The size comes from
-    /// the interface's last layout, so the first frame has none.
-    fn blueprint(&mut self, item: EntityId, borders: [f32; 4]) -> Option<Blueprint> {
+    /// (`status-monitor.md` §7.1), baked on first need in the background: the
+    /// monitor shows itself without it for a fraction of a second. The size
+    /// comes from the interface's last layout.
+    fn blueprint(&mut self, item: EntityId, sub: usize, borders: [f32; 4]) -> Option<Blueprint> {
         let size = self
             .model
             .as_ref()
@@ -1828,23 +1823,35 @@ impl MachineView {
         if let Some(b) = self.blueprints.get(&key) {
             return Some(b.clone());
         }
-        let (scene, origin) = self.scene.as_ref()?;
-        let started = std::time::Instant::now();
-        let (dims, rgba) = super::blueprint::bake(
-            &super::blueprint::BakeInput {
-                scene,
-                origin: *origin,
-                borders,
-                container: size,
-            },
-            &mut self.bake_textures,
-        )?;
-        tracing::debug!(
-            "status monitor blueprint {}×{} baked in {:.0} ms",
-            dims[0],
-            dims[1],
-            started.elapsed().as_secs_f64() * 1000.0
-        );
+        let Some(baking) = self.baking.get(&key) else {
+            let (scene, origins) = self.scene.as_ref()?;
+            let (scene, origin) = (Arc::clone(scene), *origins.get(sub)?);
+            let (send, receive) = crossbeam_channel::bounded(1);
+            rayon::spawn(move || {
+                let started = std::time::Instant::now();
+                let baked = super::blueprint::bake(&super::blueprint::BakeInput {
+                    scene: &scene,
+                    sub,
+                    origin,
+                    borders,
+                    container: size,
+                });
+                tracing::debug!(
+                    "status monitor blueprint baked in {:.0} ms",
+                    started.elapsed().as_secs_f64() * 1000.0
+                );
+                // Nobody waits any more when the round is over.
+                if let Some(baked) = baked {
+                    let _ = send.send(baked);
+                }
+                crate::memory::workers_hand_back();
+            });
+            self.baking.insert(key, receive);
+            return None;
+        };
+        // Without an answer it is not ready, or there is nothing to show.
+        let (dims, rgba) = baking.try_recv().ok()?;
+        self.baking.remove(&key);
         let id = self.next_image;
         self.next_image += 1;
         let b = Blueprint {
@@ -2604,7 +2611,7 @@ impl MachineView {
             you_are_here: v.you_are_here,
             suggestions: Arc::new(suggestions),
             finder_items,
-            blueprint: self.blueprint(item, v.borders),
+            blueprint: v.sub.and_then(|s| self.blueprint(item, s, v.borders)),
             ping: self.ping_icon(),
         })))
     }

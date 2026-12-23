@@ -74,16 +74,13 @@ fn run_inner(
     }
     let own = abyssal_l10n::fluent::Localizer::new(settings.language.as_deref());
     let language = own.language().original.to_owned();
-    let store = Arc::new(abyssal_l10n::TextStore::build(
-        &content.text_files,
-        &language,
-    ));
+    let store = content.texts.store(&language);
     let texts: TextLookup = Arc::new(move |tag: &str| store.get(tag).map(str::to_owned));
     sim.set_event_content(
         Arc::clone(&content.events),
         Some(texts),
         EventSpawnContent {
-            characters: Some(Arc::new(content.characters.clone())),
+            characters: Some(Arc::clone(&content.characters)),
             outposts: Some(Arc::clone(&content.outposts)),
         },
     );

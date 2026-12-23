@@ -10,32 +10,7 @@
 //! ready, made input a little fresher but lost 15 % of the frames: the
 //! renderer often had to wait.)
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The renderer may stand still (a hidden window): the game goes on.
-const LONGEST: Duration = Duration::from_millis(50);
-/// How often it looks whether the frame was taken.
-const LOOK: Duration = Duration::from_micros(100);
-
-/// Waits until the renderer has taken the last frame.
-pub fn until_taken(consumed: &dyn Fn() -> bool) {
-    let made = Instant::now();
-    while !consumed() && made.elapsed() < LONGEST {
-        std::thread::sleep(LOOK);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_renderer_that_takes_nothing_does_not_stop_the_game() {
-        let t = Instant::now();
-        until_taken(&|| false);
-        assert!(t.elapsed() >= LONGEST && t.elapsed() < 10 * LONGEST);
-        let t = Instant::now();
-        until_taken(&|| true);
-        assert!(t.elapsed() < LONGEST);
-    }
-}
+pub const LONGEST: Duration = Duration::from_millis(50);

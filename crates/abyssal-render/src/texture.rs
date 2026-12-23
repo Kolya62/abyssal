@@ -3,6 +3,8 @@
 
 //! GPU textures.
 
+use std::sync::Arc;
+
 use crate::{GpuContext, RenderError};
 
 /// How many textures a renderer holds and their GPU bytes (measurements,
@@ -16,7 +18,7 @@ pub struct TextureMemory {
 }
 
 impl TextureMemory {
-    /// Counts `texture`.
+    /// Counts `texture`; one that others hold too counts in each list.
     pub fn add(&mut self, texture: &Texture) {
         self.count += 1;
         self.bytes += texture.gpu_bytes();
@@ -44,9 +46,24 @@ pub struct Texture {
     pub width: u32,
     /// Height in pixels.
     pub height: u32,
+    /// The texture this is a copy of ([`crate::SharedTextures`]): on the
+    /// card there is one, for as long as anybody holds a copy.
+    #[expect(dead_code, reason = "held, not read")]
+    pub(crate) shared: Option<Arc<Texture>>,
 }
 
 impl Texture {
+    /// Another handle to a shared texture.
+    pub(crate) fn copy_of(shared: Arc<Self>) -> Self {
+        Self {
+            texture: shared.texture.clone(),
+            view: shared.view.clone(),
+            width: shared.width,
+            height: shared.height,
+            shared: Some(shared),
+        }
+    }
+
     /// Uploads RGBA8 pixels (straight alpha).
     pub fn from_rgba(gpu: &GpuContext, width: u32, height: u32, rgba: &[u8], label: &str) -> Self {
         Self::upload(
@@ -129,6 +146,7 @@ impl Texture {
             view,
             width,
             height,
+            shared: None,
         }
     }
 

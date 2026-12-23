@@ -22,7 +22,7 @@ use abyssal_content::status_effects::ActionType;
 use abyssal_content::talents::stats::StatType;
 use abyssal_core::random::range_f32;
 use abyssal_physics::Vec2;
-use bevy_ecs::prelude::{Entity, World};
+use bevy_ecs::prelude::{Entity, Resource, World};
 
 use super::projectile::Launch;
 use super::{DT, Weapon, gid, to_space};
@@ -1211,6 +1211,10 @@ pub fn barrel_pivot(world: &World, e: Entity) -> Option<[f32; 2]> {
     Some([tl[0] + tb[0], tl[1] - tb[1]])
 }
 
+/// Some turret has a shot for [`anchor_shots`].
+#[derive(Resource)]
+struct ShotsToAnchor;
+
 /// The end of the tick (`TickSet::Deferred`, after deferred signals):
 /// every turret's `Fired` events of this tick move to the barrel pose the
 /// client draws (§13, Abyssal timing note). A shot keeps its geometry
@@ -1219,6 +1223,10 @@ pub fn barrel_pivot(world: &World, e: Entity) -> Option<[f32; 2]> {
 /// rotation since the shot (a periscope shot runs before the item stage
 /// turns the barrel). The projectile itself is not moved.
 pub(crate) fn anchor_shots(world: &mut World) {
+    // Nearly no tick has a shot, and there are hundreds of weapons.
+    if world.remove_resource::<ShotsToAnchor>().is_none() {
+        return;
+    }
     let mut turrets = world.query::<(Entity, &Weapon)>();
     let pending: Vec<Entity> = turrets
         .iter(world)
@@ -1406,12 +1414,12 @@ impl crate::sim::Simulation {
     /// Every weapon that is charging after the last tick.
     pub fn charging_weapons(&self) -> Vec<ChargeView> {
         let world = self.world();
-        world
-            .resource::<crate::sim::EntityOrder>()
-            .items
-            .iter()
-            .filter_map(|&e| charge_view(world, e))
-            .collect()
+        crate::sim::having::having::<Weapon>(
+            world,
+            &world.resource::<crate::sim::EntityOrder>().items,
+        )
+        .filter_map(|e| charge_view(world, e))
+        .collect()
     }
 
     /// A turret's charge ÷ the charge its next shot needs, 0–1.
@@ -1567,6 +1575,7 @@ fn launch_one(
             rotation: p.fixed_firing_pos.is_none().then_some(rotation),
         };
         with_turret(world, e, |st| st.shots.push(anchor));
+        world.insert_resource(ShotsToAnchor);
         super::event(
             world,
             super::WeaponEvent::Fired {

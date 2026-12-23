@@ -17,8 +17,8 @@ struct Camera {
 };
 
 @group(0) @binding(0) var<uniform> camera: Camera;
-@group(1) @binding(0) var sprite_texture: texture_2d<f32>;
-@group(1) @binding(1) var sprite_sampler: sampler;
+@group(3) @binding(0) var sprite_texture: texture_2d<f32>;
+@group(3) @binding(1) var sprite_sampler: sampler;
 
 // The camera rotation applied to an offset from the view centre (Y down).
 fn rotate_view(d: vec2<f32>) -> vec2<f32> {
@@ -78,7 +78,7 @@ struct Instance {
 };
 
 // Shapes that clip worn sprites (ClipShape::store).
-@group(3) @binding(2) var<storage, read> shapes: array<vec2<f32>>;
+@group(1) @binding(2) var<storage, read> shapes: array<vec2<f32>>;
 
 @vertex
 fn vs_sprite(@builtin(vertex_index) index: u32, instance: Instance) -> VertexOut {
@@ -148,7 +148,7 @@ fn fs_sprite(in: VertexOut) -> @location(0) vec4<f32> {
 
 // ---- deformable meshes ----
 
-@group(2) @binding(2) var<storage, read> grids: array<vec2<f32>>;
+@group(1) @binding(2) var<storage, read> grids: array<vec2<f32>>;
 
 struct Mesh {
     @location(0) position: vec2<f32>,

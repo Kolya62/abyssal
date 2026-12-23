@@ -396,7 +396,9 @@ impl Simulation {
     pub fn wire_views(&self) -> Vec<WireView> {
         let world = self.world();
         let mut out = Vec::new();
-        for &e in &world.resource::<EntityOrder>().items {
+        for e in
+            crate::sim::having::having::<WireState>(world, &world.resource::<EntityOrder>().items)
+        {
             let Some(w) = world.get::<WireState>(e) else {
                 continue;
             };

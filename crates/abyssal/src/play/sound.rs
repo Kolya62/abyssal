@@ -10,7 +10,7 @@
 
 use abyssal_core::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use abyssal_audio::{AudioEngine, Category, SoundData, VoiceId};
 use abyssal_config::AudioSettings;
@@ -47,6 +47,8 @@ pub struct SoundContent {
     /// Every other sounds-file entry with its file, in package then
     /// document order (decoded when the world needs them).
     pub world: Vec<crate::view::audio::bank::WorldEntry>,
+    /// What the last round decoded.
+    pub decoded: crate::view::audio::bank::KeptSounds,
 }
 
 /// The game screen's music state (`world-audio.md` §14.1).
@@ -121,7 +123,9 @@ const LAYERS: std::ops::Range<usize> = 3..6;
 #[derive(Debug, Default)]
 struct MusicPlayer {
     clips: Vec<MusicEntry>,
-    bytes: HashMap<PathBuf, Arc<[u8]>>,
+    /// The files of the clips that play: all of
+    /// them together are hundreds of megabytes.
+    bytes: HashMap<PathBuf, Weak<[u8]>>,
     slots: [Slot; 6],
     timer: f32,
     /// Remembered decode positions for `continuefromprevioustime` (§5.7).
@@ -285,13 +289,14 @@ impl MusicPlayer {
     }
 
     fn bytes_of(&mut self, path: &PathBuf) -> Option<Arc<[u8]>> {
-        if let Some(b) = self.bytes.get(path) {
-            return Some(Arc::clone(b));
+        if let Some(b) = self.bytes.get(path).and_then(Weak::upgrade) {
+            return Some(b);
         }
+        self.bytes.retain(|_, b| b.strong_count() > 0);
         match std::fs::read(path) {
             Ok(b) => {
                 let b: Arc<[u8]> = Arc::from(b);
-                self.bytes.insert(path.clone(), Arc::clone(&b));
+                self.bytes.insert(path.clone(), Arc::downgrade(&b));
                 Some(b)
             }
             Err(e) => {

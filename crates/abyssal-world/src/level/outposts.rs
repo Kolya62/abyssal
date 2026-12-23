@@ -276,7 +276,7 @@ impl Late<'_, '_, '_, '_> {
         let hidden = [0.0, self.g.level.height as f32 + 100_000.0];
         match self
             .world
-            .load_submarine(&f.root, self.content.prefabs, hidden)
+            .load_submarine(&f.root(), self.content.prefabs, hidden)
         {
             Ok(i) => {
                 self.world.submarines[i].sub_type = "Outpost".to_owned();

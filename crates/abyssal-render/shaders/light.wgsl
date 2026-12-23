@@ -18,8 +18,8 @@ struct Camera {
 };
 
 @group(0) @binding(0) var<uniform> camera: Camera;
-@group(1) @binding(0) var light_texture: texture_2d<f32>;
-@group(1) @binding(1) var light_sampler: sampler;
+@group(3) @binding(0) var light_texture: texture_2d<f32>;
+@group(3) @binding(1) var light_sampler: sampler;
 // One light this frame (light-component.md §8): animation factor a, power
 // brightness b, and the colour C.
 struct LightNow {
@@ -27,7 +27,7 @@ struct LightNow {
     pad: vec2<f32>,
     color: vec4<f32>,
 };
-@group(2) @binding(0) var<storage, read> lights: array<LightNow>;
+@group(1) @binding(0) var<storage, read> lights: array<LightNow>;
 
 // Colour bytes C x b, truncated (light-component.md §8.1).
 fn powered(l: LightNow) -> vec4<f32> {

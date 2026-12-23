@@ -8,6 +8,8 @@ menu-disclaimer = Abyssal is an unofficial reimplementation of the game engine. 
 menu-not-implemented = Not implemented yet
 settings-remote-content = Load news from the game's website
 settings-remote-content-tooltip = Shows the news column in the main menu and uses the server spam list from the game's website. Off by default: Abyssal contacts no server unless you allow it.
+settings-recommended = { $name } (recommended)
+settings-texture-compression-tooltip = Textures then take about a quarter of the graphics memory; no difference can be seen. The compressed copies are made in the background, so the saving shows from the next start.
 
 support-title = Support the author (USDT)
 support-copy = Click to copy the address

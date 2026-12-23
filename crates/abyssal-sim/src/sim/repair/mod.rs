@@ -727,10 +727,8 @@ pub fn snapshot(world: &World) -> Vec<RepairSnapshot> {
     let Some(order) = world.get_resource::<EntityOrder>() else {
         return Vec::new();
     };
-    order
-        .items
-        .iter()
-        .filter_map(|&e| {
+    crate::sim::having::having::<ItemRepair>(world, &order.items)
+        .filter_map(|e| {
             let r = world.get::<ItemRepair>(e)?;
             let first = r.units.first()?;
             let c = world.get::<ItemCondition>(e)?;
@@ -1072,10 +1070,8 @@ impl super::Simulation {
         let Some(order) = world.get_resource::<EntityOrder>() else {
             return Vec::new();
         };
-        order
-            .items
-            .iter()
-            .filter_map(|&e| {
+        crate::sim::having::having::<ItemRepair>(world, &order.items)
+            .filter_map(|e| {
                 let r = world.get::<ItemRepair>(e)?;
                 let percent = percent_of_default_max(world, e)?;
                 if !r.units.iter().any(|u| u.def.below_icon_threshold(percent)) {

@@ -114,7 +114,7 @@ fn lose_shuttle(g: &mut Game) -> usize {
 }
 
 fn texts(content: &crate::play::Content, language: &str) -> TextStore {
-    TextStore::build(&content.text_files, language)
+    content.texts.store(language)
 }
 
 fn say(t: &TextStore, key: &str) -> String {

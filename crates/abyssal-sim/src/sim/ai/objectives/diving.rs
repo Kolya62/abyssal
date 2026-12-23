@@ -24,6 +24,8 @@ use abyssal_content::prefabs::inventory::slot;
 const GEAR_LINE_INTERVAL: f32 = 30.0;
 const TANK_LINE_INTERVAL: f32 = 30.0;
 const LOW_TANK_COUNT: usize = 10;
+/// The condition a tank must have on the second try (§13 default).
+const LEAST_AIR: f32 = 1.0;
 
 /// Find diving gear state.
 #[derive(Debug, Clone, PartialEq)]
@@ -115,6 +117,13 @@ impl FindDivingGear {
         gear::tanks(cx.world, item).iter().any(|&t| t > 0.0)
     }
 
+    /// The bot cannot breathe or stay where it is: it takes what belongs to
+    /// others too (§12).
+    fn urgent(cx: &Cx<'_>) -> bool {
+        let need = gear::bot_need(cx, cx.body.hull);
+        need.gear || need.suit
+    }
+
     fn player_crew(cx: &Cx<'_>) -> bool {
         crate::sim::info::team_of(cx.world, cx.me()) == abyssal_content::jobs::Team::Team1
     }
@@ -179,6 +188,7 @@ impl FindDivingGear {
         let mut g = GetItem::tags(&[self.kind.tag()], true);
         g.wear = true;
         g.allow_gear = false;
+        g.allow_stealing = Self::urgent(cx);
         g.dangerous_pressure = true;
         if self.kind == GearKind::Suit {
             g.item_priority = ItemPriority::Suit {
@@ -217,12 +227,13 @@ impl FindDivingGear {
         let mut g = GetItem::tags(&[gear::OXYGEN_TAG], false);
         g.contain_into = Some(target);
         g.allow_gear = false;
+        g.allow_stealing = Self::urgent(cx);
         g.dangerous_pressure = true;
         g.remove_existing = true;
         // Condition level 10 % (absolute for get item, quirk §13); the
-        // retry takes any condition.
+        // retry takes whatever has some air left, never an empty tank.
         let level = if self.oxygen_retry {
-            0.0
+            LEAST_AIR
         } else {
             gear::MIN_OXYGEN
         };

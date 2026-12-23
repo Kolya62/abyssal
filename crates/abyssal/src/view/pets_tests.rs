@@ -99,7 +99,7 @@ fn a_grown_appendage_is_drawn() {
     let before = sprites(&content, &mut views, &round.sim);
     round
         .sim
-        .set_character_content(std::sync::Arc::new(content.characters.clone()));
+        .set_character_content(std::sync::Arc::clone(&content.characters));
     infect(&mut round.sim, round.info.crew[0], 80.0);
     for _ in 0..30 {
         round.sim.tick();

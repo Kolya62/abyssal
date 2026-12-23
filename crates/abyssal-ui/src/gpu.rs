@@ -9,7 +9,8 @@ use std::sync::{Arc, mpsc};
 
 use abyssal_font::{FontError, TextItem, TextRenderer};
 use abyssal_render::{
-    BlendMode, ClipRect, GpuContext, Sprite, SpriteBatch, SpriteRenderer, Texture, TextureId, wgpu,
+    BlendMode, ClipRect, GpuContext, Sprite, SpriteBatch, SpriteRenderer, Texture, TextureId,
+    TextureKind, wgpu,
 };
 
 use rayon::prelude::*;
@@ -163,12 +164,10 @@ impl UiRenderer {
     /// file, and every warmed-up face was taken over (tests, measurements).
     pub fn warm_up_done(&self) -> bool {
         let textures = self.preload.as_ref().is_none_or(|p| p.receiver.is_none());
-        let fonts = self.text.warmup().is_none_or(|w| {
-            w.is_done()
-                && w.faces()
-                    .iter()
-                    .all(|f| self.text.has_face(f) || w.get(f).is_none())
-        });
+        let fonts = self
+            .text
+            .warmup()
+            .is_none_or(|w| w.is_done() && w.all_taken());
         textures && fonts
     }
 
@@ -181,8 +180,15 @@ impl UiRenderer {
         let loaded = match decoded {
             Ok(image) => {
                 let (w, h) = image.dimensions();
-                let texture =
-                    Texture::from_rgba(gpu, w, h, image.as_raw(), &path.display().to_string());
+                // The world may have it: an item's icon is often its sheet.
+                let texture = gpu
+                    .textures
+                    .find(path, TextureKind::PLAIN)
+                    .unwrap_or_else(|| {
+                        let label = path.display().to_string();
+                        let texture = Texture::from_rgba(gpu, w, h, image.as_raw(), &label);
+                        gpu.textures.share(path, texture)
+                    });
                 Some((self.sprites.add_texture(gpu, texture), [w as f32, h as f32]))
             }
             Err(e) => {
@@ -254,7 +260,18 @@ impl UiRenderer {
                 path.display()
             );
         }
-        let decoded: Vec<_> = wanted
+        let mut missing = Vec::new();
+        for path in wanted {
+            let Some(texture) = gpu.textures.find(path, TextureKind::PLAIN) else {
+                missing.push(path);
+                continue;
+            };
+            let size = [texture.width as f32, texture.height as f32];
+            let slot = self.sprites.add_texture(gpu, texture);
+            let key = TextureKey::File(Arc::clone(path));
+            self.textures.insert(key, Some((slot, size)));
+        }
+        let decoded: Vec<_> = missing
             .par_iter()
             .map(|path| (Arc::clone(path), decode(path)))
             .collect();

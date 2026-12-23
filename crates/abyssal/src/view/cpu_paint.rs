@@ -95,12 +95,11 @@ impl Painter {
                             gw * scale,
                             gh * scale,
                         ];
-                        let page = &face.pages[info.page].rgba;
-                        let side = (page.len() as f32 / 4.0).sqrt() as usize;
+                        let page = &face.pages[info.page].coverage;
+                        let side = (page.len() as f32).sqrt() as usize;
                         let pixel = |u: f32, v: f32| {
-                            let k = ((y + v * gh) as usize * side + (x + u * gw) as usize) * 4;
-                            page.get(k..k + 4)
-                                .map_or([0; 4], |p| [p[0], p[1], p[2], p[3]])
+                            let k = (y + v * gh) as usize * side + (x + u * gw) as usize;
+                            page.get(k).map_or([0; 4], |&c| [255, 255, 255, c])
                         };
                         fill(&mut out, clip, dst, *c, 0.0, [0.0; 2], &pixel);
                     }

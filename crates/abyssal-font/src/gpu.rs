@@ -81,11 +81,6 @@ impl TextRenderer {
         self.warmup = warmup;
     }
 
-    /// Is the face open?
-    pub fn has_face(&self, spec: &FaceSpec) -> bool {
-        self.faces.contains_key(spec)
-    }
-
     /// The warm-up in use.
     pub fn warmup(&self) -> Option<&Arc<FontWarmup>> {
         self.warmup.as_ref()
@@ -111,11 +106,11 @@ impl TextRenderer {
             if self.faces.contains_key(spec) {
                 continue;
             }
-            let Some(prepared) = warmup.get(spec) else {
+            let Some(prepared) = warmup.take(spec) else {
                 continue;
             };
             let _hitch = tracing::trace_span!(target: "abyssal::hitch", "font_adopt").entered();
-            match RasterFont::from_prepared(&self.library, &prepared) {
+            match RasterFont::from_prepared(&self.library, prepared) {
                 Ok(font) => {
                     self.faces.insert(spec.clone(), font);
                     self.upload_pages(gpu, sprites, spec);
@@ -133,10 +128,10 @@ impl TextRenderer {
             Entry::Occupied(entry) => Ok(entry.into_mut()),
             Entry::Vacant(entry) => {
                 let _hitch = tracing::trace_span!(target: "abyssal::hitch", "glyphs").entered();
-                let prepared = self.warmup.as_ref().and_then(|w| w.get(spec));
-                let font = match prepared {
+                let warmup = self.warmup.as_ref().filter(|_| !self.measuring);
+                let font = match warmup.and_then(|w| w.take(spec)) {
                     _ if self.measuring => RasterFont::open_metrics(&self.library, spec)?,
-                    Some(p) => RasterFont::from_prepared(&self.library, &p)?,
+                    Some(p) => RasterFont::from_prepared(&self.library, p)?,
                     None => RasterFont::open(&self.library, spec)?,
                 };
                 Ok(entry.insert(font))
@@ -266,12 +261,17 @@ impl TextRenderer {
             match self.pages.get(&(spec.clone(), index)) {
                 Some(id) => {
                     if let Some(texture) = sprites.texture(*id) {
-                        texture.write_rgba(gpu, &page.rgba);
+                        texture.write_rgba(gpu, &page.rgba());
                     }
                 }
                 None => {
-                    let texture =
-                        Texture::from_rgba(gpu, ATLAS_SIZE, ATLAS_SIZE, &page.rgba, "glyph atlas");
+                    let texture = Texture::from_rgba(
+                        gpu,
+                        ATLAS_SIZE,
+                        ATLAS_SIZE,
+                        &page.rgba(),
+                        "glyph atlas",
+                    );
                     let id = sprites.add_texture(gpu, texture);
                     self.pages.insert((spec.clone(), index), id);
                 }

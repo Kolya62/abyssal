@@ -18,9 +18,13 @@ use winit::event_loop::EventLoopProxy;
 use winit::window::Window;
 
 use super::UserEvent;
+use super::frames::FrameOut;
 
 /// Without a frame limit an unchanged frame is drawn again only after this.
 const IDLE_REDRAW: Duration = Duration::from_millis(50);
+/// While it waits for a frame the renderer looks this often for messages of
+/// the main thread.
+const MESSAGES: Duration = Duration::from_millis(5);
 
 /// One frame for the render thread: the world (if any) and the GUI on top.
 #[derive(Debug, Clone, Default)]
@@ -83,6 +87,8 @@ pub struct RenderSetup {
     pub vsync: bool,
     /// Frames per second when vsync is off (0 = unlimited).
     pub frame_limit: u32,
+    /// Frames that may wait for the screen.
+    pub frames_in_flight: u32,
     /// Save the first complete frames to this PNG and quit.
     pub screenshot: Option<PathBuf>,
     /// Frames drawn before the screenshot.
@@ -105,7 +111,7 @@ fn texture_cache_dir() -> Option<PathBuf> {
 /// screenshot exit through `proxy`.
 pub fn run(
     setup: RenderSetup,
-    frames: triple_buffer::Output<Frame>,
+    frames: FrameOut,
     messages: Receiver<RenderMsg>,
     proxy: EventLoopProxy<UserEvent>,
 ) {
@@ -120,7 +126,7 @@ pub fn run(
 
 fn render_loop(
     mut setup: RenderSetup,
-    mut frames: triple_buffer::Output<Frame>,
+    mut frames: FrameOut,
     messages: Receiver<RenderMsg>,
     proxy: &EventLoopProxy<UserEvent>,
 ) -> anyhow::Result<()> {
@@ -132,6 +138,7 @@ fn render_loop(
         Arc::clone(&setup.window),
         surface,
         setup.vsync,
+        setup.frames_in_flight,
         setup.screenshot.is_some(),
     );
     let mut ui = UiRenderer::new(&gpu, surface.format())?;
@@ -146,6 +153,7 @@ fn render_loop(
     let mut last_frame = Instant::now();
     let mut counted = (0_u32, Instant::now());
     let mut stats = FrameStats::default();
+    let mut waits = Waits::default();
     let check = std::env::var_os("ABYSSAL_RENDER_CHECK").is_some();
     let mut previous_ui: Option<UiDrawList> = None;
     let mut videos = super::video::RenderVideos::default();
@@ -200,11 +208,17 @@ fn render_loop(
         // Without a limit nobody waits: only frames that show something new
         // are drawn, except now and then for a window that wants one.
         let unlimited = !setup.vsync && setup.frame_limit == 0;
-        if unlimited && !fresh && last_frame.elapsed() < IDLE_REDRAW {
-            std::thread::sleep(Duration::from_micros(50));
+        if unlimited
+            && !fresh
+            && let Some(rest) = IDLE_REDRAW.checked_sub(last_frame.elapsed())
+        {
+            drop(hitch_frame);
+            let started = Instant::now();
+            frames.wait_made(rest.min(MESSAGES));
+            waits.frame += started.elapsed();
             continue;
         }
-        let frame_data = frames.output_buffer();
+        let frame_data = frames.frame();
         let list = &frame_data.ui;
         let (width, height) = surface.size();
         if list.screen != (width, height) {
@@ -220,7 +234,10 @@ fn render_loop(
         let clear = list.clear;
         let acquired = {
             let _hitch = tracing::trace_span!(target: "abyssal::hitch", "acquire").entered();
-            surface.acquire(&gpu)
+            let started = Instant::now();
+            let acquired = surface.acquire(&gpu);
+            waits.image += started.elapsed();
+            acquired
         };
         let Some(frame) = acquired else {
             std::thread::sleep(Duration::from_millis(2));
@@ -320,7 +337,9 @@ fn render_loop(
         setup.window.pre_present_notify();
         {
             let _hitch = tracing::trace_span!(target: "abyssal::hitch", "present").entered();
+            let started = Instant::now();
             gpu.queue.present(frame);
+            waits.present += started.elapsed();
         }
         drop(hitch_frame);
         if !setup.vsync && setup.frame_limit > 0 {
@@ -333,8 +352,17 @@ fn render_loop(
         counted.0 += 1;
         let elapsed = counted.1.elapsed().as_secs_f64();
         if elapsed >= 5.0 {
-            tracing::debug!("render: {:.0} frames/s", f64::from(counted.0) / elapsed);
+            let each = |d: Duration| d.as_secs_f64() * 1000.0 / f64::from(counted.0);
+            tracing::debug!(
+                "render: {:.0} frames/s (ms each: {:.2} for a frame, {:.2} for an image, \
+                 {:.2} to show it)",
+                f64::from(counted.0) / elapsed,
+                each(waits.frame),
+                each(waits.image),
+                each(waits.present)
+            );
             counted = (0, Instant::now());
+            waits = Waits::default();
         }
     }
 }
@@ -486,6 +514,15 @@ fn gui_check(previous: &UiDrawList, now: &UiDrawList) {
 
 /// Render-thread measurements for `--screenshot` runs (`AGENTS.md` §4):
 /// when the first world frame was drawn and how long world frames took.
+/// How long the renderer waited since the last count: for a new frame of the
+/// client, for a free image of the window and in showing it.
+#[derive(Debug, Default)]
+struct Waits {
+    frame: Duration,
+    image: Duration,
+    present: Duration,
+}
+
 #[derive(Debug, Default)]
 struct FrameStats {
     /// The first counted frame was logged.

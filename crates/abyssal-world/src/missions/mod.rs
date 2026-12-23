@@ -960,7 +960,7 @@ fn start_message(round: &mut RoundView<'_>, content: &RoundContent, m: &mut Roun
         Some(s) => texts::fill(&content.texts, &s.map, &m.mission, reward, &text),
         None => text,
     };
-    let header = m.mission.prefab.name_with_package(&t);
+    let header = texts::header(&t, &m.mission.prefab);
     notice(round, &m.mission, header, text);
     m.mission.start_message_shown = true;
 }
@@ -1328,10 +1328,16 @@ fn variables(
     mission: &Mission,
     label: &str,
 ) -> String {
+    // The sonar draws no colours.
+    let label = texts::plain(
+        &|t| content.texts.lookup(t),
+        &mission.prefab,
+        label.to_owned(),
+    );
     if label.contains('[') {
-        filled(round, content, mission, label)
+        filled(round, content, mission, &label)
     } else {
-        label.to_owned()
+        label
     }
 }
 

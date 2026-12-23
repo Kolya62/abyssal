@@ -239,6 +239,14 @@ pub enum InteractionEvent {
         /// Component index.
         component: usize,
     },
+    /// An item went from the world into a character's inventory by hand
+    /// (`inventory.md` §7.3): its picker hears `PickItem`.
+    Taken {
+        /// Who took it.
+        character: Entity,
+        /// The item.
+        item: Entity,
+    },
     /// The item's on-interact hook (mods, events; §6.1 step 6).
     Interacted {
         /// The user.

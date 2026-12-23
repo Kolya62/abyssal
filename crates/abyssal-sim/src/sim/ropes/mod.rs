@@ -1102,12 +1102,8 @@ impl super::Simulation {
     /// Every rope that is drawn (§11.1), in item-list order.
     pub fn ropes(&self) -> Vec<RopeView> {
         let world = self.world();
-        world
-            .resource::<EntityOrder>()
-            .items
-            .iter()
-            .filter(|&&e| world.get::<Rope>(e).is_some())
-            .filter_map(|&e| view(world, e))
+        crate::sim::having::having::<Rope>(world, &world.resource::<EntityOrder>().items)
+            .filter_map(|e| view(world, e))
             .collect()
     }
 

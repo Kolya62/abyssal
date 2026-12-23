@@ -3,7 +3,7 @@
 Read `AGENTS.md` first, then this file, then `docs/ARCHITECTURE.md`.
 Update this file at the end of every session (rules in `AGENTS.md` §8).
 
-_Last updated: 2026-12-22 (phases 0–5 done in code; next: the optimization pass 0-v, then the Home & Harbor DLC 0-t, then phase 6)._
+_Last updated: 2026-12-23 (phases 0–5 and the optimization pass 0-v done in code; next: the Home & Harbor DLC 0-t, small fixes, then phase 6)._
 
 ---
 
@@ -869,11 +869,13 @@ Phase 2 so far:
    21. Bots did not react to a plasma cutter or a welding tool: damage of status effects was never reported to the AI
       (`effects/apply.rs` `report_hurt`), and the attacker's memory did not count and fade as in the original
       (`reactions.rs`, `ai-human.md` §6.4–§6.5). Test `cutter_damage_is_reported_as_an_attack`.
+   Points 22 and 26 to 39: built and tested 2026-12-23, in the same commit as the rest of 0-v; not seen in the game yet.
    22. A suit or mask put on by the player stays on after switching to another character (user, 2026-12-22). Measured on
       Humpback (`gear_comes_off_after_the_player_switches_away`): a free bot takes a suit back in about 30 s, a mask within
       5 s. **With an order or a priority of 50 and more (steering) the suit stays for good**: the original drops it there,
       ours keeps it by the user's earlier decision `return_diving_gear`. A wait order keeps the suit in both. The mask goes
-      into the pocket always, unless the inventory is full. **Question to the user**: drop the suit as the original when busy?
+      into the pocket always, unless the inventory is full. **Decision of the user
+      (2026-12-23)**: a busy bot too puts it into a free locker; without one it drops it. Fixed.
    23. In a diving suit not all sounds are heard (user, 2026-12-22). By the code the rule equals the original's: a worn suit
       sets `LowPassMultiplier` 0.2 and every world sound is muffled at 600 Hz (`world-audio.md` §4.5), same filter. **Open**:
       find out which sounds, with `RUST_LOG=abyssal::view::audio=debug`.
@@ -886,6 +888,64 @@ Phase 2 so far:
    25. A bot said of itself that it is hardly wounded and repeated the line all the time (user, 2026-12-22 23:59). The
       original never says it of itself and once per wounded; fixed (`rescue.rs` `first_word`), test
       `small_wounds_are_mentioned_once_and_never_ones_own`.
+   26. Characters an event wants examined had no yellow mark with an exclamation mark (user, 2026-12-23 01:5x). The mark is for
+      near by (range -100 to 500), ours used the range of the other icons, which are seen from afar, so it never showed
+      (`markers.rs` `visible_range`). Fixed, test `the_examine_mark_is_seen_near_by`.
+   27. The deconstructor shows which materials will come out but not how many (user, 2026-12-23 02:0x, with a picture). The
+      number's box was too narrow with the style's padding. Fixed, install test `deconstruction_counts_are_shown_whole`.
+   28. The output slot of a fabricator blinks while it works, once at least one finished item lies in it (user, 2026-12-23
+      02:1x, with a picture: steel). In the original it flashes only while the machine stands still; ours kept the flag when it
+      started (`fabricator.rs` `flash_output`). Fixed, test `the_output_flashes_only_while_the_fabricator_stands_still`.
+   29. A mineral mission shows `[resourcename1]`, `[resourcequantity1]` and `[handoverpercentage]` in its name and description
+      (user, 2026-12-23 02:3x, picture of the mission list). The rule (`missions.md` §7.6) was never coded. Now in
+      `missions/texts.rs` (`resources`, `name`, `header`, `plain`) for the map, the Mission tab, messages, the summary and the
+      sonar. Fixed, tests `mineral_missions_name_what_they_want`, `no_mission_text_shows_a_variable`.
+   30. The status monitor shows a piece of the outpost beside the submarine (user, 2026-12-23, with a picture). The blueprint was baked
+      from the whole scene; now only from the sprites of the monitor's own submarine (`blueprint.rs` `baked`). Fixed, test
+      `only_the_monitors_own_submarine_is_baked`. A docked shuttle is still not shown (known gap, spec §4.2).
+   31. Characters sometimes pick up empty fuel rods of the reactor for no visible reason (user, 2026-12-23). Tidying is
+      as in the original: the reactor's operator drops the spent rod, then somebody puts it into the reactor cabinet. Ours also
+      took the reactor itself for the best storage (`unequip.rs` `find_container` read what fits, not `containablerestrictions`),
+      so a rod could go back in and be dropped again without end. Fixed, install test
+      `a_spent_rod_is_not_put_back_into_the_reactor`.
+   32. The welding tool is not heard at all in a diving suit (user, 2026-12-23; the first example for point 23). **Not
+      reproduced**, cause unknown. Checked link by link: the tool reports a use in each tick, with and without a suit
+      (`a_tool_works_in_every_tick_with_and_without_a_suit`); our mixer plays its loop at -25.5 dB, muffled at -33.1
+      (cutter -17.7 and -27.0; `a_muffled_tool_is_still_heard`), what a 600 Hz filter must leave. So it is duller and
+      quieter, as in the original, and small loudspeakers hardly play what is left. Next: the user listens in the new build;
+      if it is still silent, `RUST_LOG=abyssal::view::audio::out=trace` shows whether the voice starts.
+   33. There is no sound when an item is picked up (user, 2026-12-23). The original plays the interface sound `PickItem` for the
+      own character; ours only in the inventory window. New event `InteractionEvent::Taken`. Fixed, test in
+      `picking_from_containers_and_the_floor`. The interface sounds are not muffled by a suit.
+   34. The swimming sound is missing too; the user asks to check **every sound and the music in a diving suit** (2026-12-23,
+      with points 23, 32, 33). **Open.** Compared by reading: muffle rule and 600 Hz filter, pool of 32 voices, water ambience (the
+      swimming sound is this ambience, louder with the speed of the body while the head is in water), compression: all equal
+      to the original; music is never muffled. The filter leaves the welder at -31.9 dB instead of -24.3, so audible.
+      Next: a run that lists every voice with its gain while a suited character swims and welds (needs a build).
+   35. A character floating in water does not turn after the mouse, it hangs stiff (user's question, 2026-12-23). Compared by
+      reading: as in the original. In water the body turns to the mouse only while aiming; without movement only the head follows
+      it within the neck's limits, legs and hands float slightly; the facing changes by swimming. Nothing changed.
+   36. Do bots change empty tanks in the suit, welder and cutter, and reload weapons (user's question, 2026-12-23)? Compared by
+      reading: yes, as in the original. Suit: at 0 % (below 10 % the bot already goes to safety; quirk of the original), own
+      spare first, then the submarine's. Welder: before welding. Weapons: from the inventory, then fetched, in combat only.
+      Cutter: bots use it only as a weapon, then it is reloaded like one. Fixed: with no good tank left a bot took an **empty**
+      one (`diving.rs` `LEAST_AIR`), did not take gear or tanks of others in an emergency, and could not clear a wrong tank
+      out of the welder. Fixed, install tests `a_suited_bot_changes_its_empty_tank`,
+      `a_welder_without_fuel_gets_a_new_tank`.
+      Also compared (user, same night): masks follow the same code as suits; battery weapons (stun baton, coil rifle,
+      scrap cannon) are reloaded like others, but not the arc emitter (its weapon component names no battery); an empty
+      battery of a scooter is changed from the bot's own pockets only; flashlights and hand-held sonars are never
+      recharged by bots, in the original either. No differences found, nothing changed.
+   37. **Decision of the user (2026-12-23)**: bots also change the empty battery of the arc emitter; the original's do not (our
+      deviation, `AiTweaks::recharge_unnamed_batteries`, `ai-objectives.md` §10.12). The headset was meant too, but in this
+      version of the game it has no battery. Fixed, install test `a_bot_changes_the_battery_of_an_arc_emitter`.
+   38. The health window showed dozens of small icons over the body, and noise instead of the icon in the list (user,
+      2026-12-23, with a picture). It was one buff ("Вдохновитель"): its icon is a cell of the talents' sheet (`sheetindex`),
+      and `hud.rs` read only `sourcerect`, so the whole sheet was drawn, on the health bar too. One reader for all now
+      (`crew.rs` `icon_source`, also used by `machines.rs`). Which conditions the window shows equals the original. Fixed, tests `an_icon_is_one_cell_of_its_sheet`, `affliction_icons_are_cells`.
+   39. The texture compression setting says "(recommended)" in the game and the launcher, with a tooltip of ours (user,
+      2026-12-23: BC7 saves much and nothing can be seen; the original's text warns of artifacts, which its DXT5 has). Keys
+      `settings-recommended`, `settings-texture-compression-tooltip`; layout: `the_graphics_page_fits_in_every_language`.
 0-w. **Final gate of phase 5, passed 2026-12-22 19:19**: fmt, clippy `-D warnings`, i18n-check, license-check; all ordinary tests
    (2864); every ignored install and graphics card test of the workspace in release, except
    `mods_hash_to_their_expected_hash` (needs a folder of mods, `ABYSSAL_TEST_MODS_DIR`). Parts that later edits did not touch
@@ -942,8 +1002,60 @@ Phase 2 so far:
    limit now. From the start of the program to the first world frame 3.1 s (1.0 opening the card, 0.36 pipelines, 0.44 textures).
    Checked on this state (2026-12-23 01:24): fmt, clippy, licence, 2882 ordinary tests, 163 simulation and 65 client tests with
    the game's files. Points 19–25 of 0-x are in the same commit.
-   Next: renderer thread (half is `encoder.finish`: fewer texture changes, i.e. texture arrays or bindless), `char_hud.update`,
-   `character_views.frame`; then tick spikes, loading, memory. Never compile while measuring.
+   **Early morning of 2026-12-23: the rest of this item** (user: "all optimizations but PGO"). Same scene, same flags,
+   nothing else running: **about 325 to 400-410 frames/s**, graphics card 1.68 to 1.44 ms a frame, tick of the hurried
+   journey 7.4 to 5.6-5.8 ms (`a_hurried_journey_keeps_the_pace` prints a digest of the world: unchanged), private and shared
+   memory together **2198 to 904 MB, peak 2616 to 1114**; the card 2085 to 1829 MB, with texture compression 1061.
+   11. Card: what an opaque back wall covers is not shaded (`world/cover.rs`), dark and off-screen lights and the unneeded
+      water copy are left out.
+   12. Tick: `sim/having.rs` picks the items with a component in one look; the power net is taken out of the world only for
+      the parts that use it; rooms are looked at in the physics step only when somebody outside touches a hull (`env.rs`
+      `Outside`); motion sensors no longer make a full snapshot of everybody.
+   13. Long ticks: `EntityIds` remembers up to where all ids are taken. Each creature and each breach walked through
+      thousands: 80 ms of the first tick, 20 ms of a crash. (Measured before the fix: 214 and 60 ms at most in a level with
+      monsters, 5 to 19 otherwise.)
+   14. View: items are read on three threads of the view's own after a tick (`items/mod.rs` `refresh`); one snapshot of the
+      characters per frame instead of eight.
+   15. Memory, by size: the blueprint of the status monitor kept 259 MiB of decoded pictures (now baked in the background
+      when a monitor is opened, ADR 0027 §4); mimalloc kept what sleeping threads had freed (`memory.rs`, ADR 0024: the
+      **only `unsafe`** of ours, three calls of mimalloc's own functions); glyph pages two times and four bytes a pixel (160
+      MiB); trees of all outpost modules (170 MiB, now the packed files, `SubFile::pack`); sounds as `f32` (now `i16`);
+      about 15 copies of the game's texts (`TextLibrary`); every music file that ever played; textures of the last round.
+   16. Sounds decoded in one round serve the next (`KeptSounds`). The launcher's "frames in flight" did nothing, now it does.
+   17. Building a level: the mass of a static body was added up again for each of its thousands of fixtures (88 % of the
+      time). Kept as a running sum, bit for bit the same (`World::add_mass`): from the start of the program to the first
+      picture 3.4 s instead of about 6, and 2.9 instead of 4.6 (`--level seed1`, `seed2`).
+   18. Path search with a heap instead of a look through all nodes for each step; same paths
+      (`the_heap_finds_what_a_full_look_finds`).
+   19. One copy of a picture on the card for the scene, the characters and the interface (`shared.rs`, ADR 0023 §2): 2085 to
+      1829 MB without texture compression.
+   20. Loading: texts of all languages in parallel, no copies of the module trees, parsed files freed in the background.
+   **The rest of the list, measured (user, 2026-12-23: "all of it, but PGO")**, dropped where the numbers show no gain:
+   - Level generation on several threads: the generation itself takes about 100 ms after point 17.
+   - Physics islands in parallel: the solver is 0.7 % of a tick (0.05 ms); waking threads costs more.
+   - Cache and budget for paths: 0.15 % of a tick. Spatial grid: looking for things nearby is 0.05 %.
+   - Cache of parsed XML: all XML takes 235 ms of processor time, about 20 ms on twelve threads, of 3 s.
+   - Texture arrays (all sprite textures in one binding): written whole, the picture identical to the pixel, frames the same
+     (408 against 410) and recording slower (0.31 against 0.28 ms, in a level 0.42 against 0.28): wgpu goes through all
+     bound textures again. An earlier test with one white texture had promised 22 %; that was cheaper sampling.
+   - Finishing the command buffers on a second thread: 353 against 350 frames/s, more processor time.
+   - Smaller GUI atlases: not made smaller; point 19 saves more.
+   Already there: BC7 on by default, saves written on their own thread.
+   **Planned (user, 2026-12-23): less graphics memory for the interface.** Measured at an outpost before point 19: textures of
+   the world about 1290 MiB as RGBA8 with mipmaps, 290 as BC7; pictures of the interface 281; glyph pages 75; the rest about
+   415-440 (targets, driver, upload memory; only the difference, not measured by part). No picture may change:
+   1. Pictures only the main menu shows (about 30 MiB: `MainMenuVignette`, `MainMenu1`, `UI_MainMenu`, `titleText`) are
+      neither preloaded nor kept during a round (`play/warm.rs` `gui_textures`, `abyssal-ui/gpu.rs`); the map's `MapHUD`
+      (16 MiB) only in a campaign.
+   2. Glyph pages with two bytes a pixel instead of four (coverage, and "part of a glyph"): about 37 MiB less.
+   3. Share with the world also when it has mipmaps: now only exactly the same kind is shared, and mipmaps are the user's
+      setting (109 MiB of the interface's pictures are the world's too). The interface must then read level 0 only.
+   4. Measure the rest by part (targets, upload memory).
+   Checked on this state (2026-12-23): fmt, clippy, licence, i18n, 2898 ordinary tests, all 370 tests with the game's files, 28
+   on the graphics card.
+   Longest ticks in levels with monsters: first tick 94 to 39 ms and 214 to 83 ms, a crash 60 to 31 ms.
+   Tools, scratch `bench/`: `run.py` (frames), `mem.py`, `memline.py` (memory by kind, over time), `spikes.py` (what long ticks
+   did), `lvl.sh` (loading a level). Never compile while measuring. PGO: phase 9.
    Frame limit (user, 2026-12-22): without vsync there is none by default (`settings.md`); game view and renderer run freely,
    a frame is drawn once (`GuiRate::game_tick`, `render.rs` `IDLE_REDRAW`).
    Nothing here may change results (RNG order, item order, floats: no FMA) or pixels (render check "identical").

@@ -219,7 +219,7 @@ fn mission_entry(
     // One skull adds no experience, each further one 10 % (missions.md §3.3).
     let bonus = p.difficulty.map_or(0, |d| (d - 1) * 10);
     MissionEntry {
-        header: p.name_with_package(sources.text),
+        header: texts::header(sources.text, p),
         package: None,
         texts,
         difficulty: p.difficulty.map_or(0, |d| d.max(0) as u32),

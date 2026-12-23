@@ -201,7 +201,7 @@ fn plants_and_genes_are_shown() {
         assert!(sim.put_item_at(input, slot, g, PutOptions::plain(None)));
     }
     for lang in ["Russian", "English", "German"] {
-        let texts = TextStore::build(&content.text_files, lang);
+        let texts = content.texts.store(lang);
         let text = |k: &str| abyssal_l10n::unescape(texts.get(k).expect("a text"));
         for size in [(1920, 1080), (1280, 720)] {
             let at = (lang, size);
@@ -250,7 +250,7 @@ fn goggles(
             self.0.get(tag).map(abyssal_l10n::unescape)
         }
     }
-    let texts = Texts(TextStore::build(&content.text_files, lang));
+    let texts = Texts(content.texts.store(lang));
     let info = super::super::plant_info::read(sim, pot, &content.prefabs, &texts).expect("info");
     let plant = info.plant.as_ref().expect("a plant");
     assert!(plant.grown && plant.rate > 0.0 && plant.products.len() == 2);

@@ -13,6 +13,10 @@ menu-not-implemented = Noch nicht umgesetzt
 settings-remote-content = Neuigkeiten von der Spiel-Website laden
 # review
 settings-remote-content-tooltip = Zeigt die Neuigkeiten im Hauptmenü und nutzt die Spam-Serverliste der Spiel-Website. Standardmäßig aus: Abyssal kontaktiert ohne deine Erlaubnis keinen Server.
+# review
+settings-recommended = { $name } (empfohlen)
+# review
+settings-texture-compression-tooltip = Texturen belegen dann nur etwa ein Viertel des Grafikspeichers; ein Unterschied ist nicht zu sehen. Die komprimierten Kopien entstehen im Hintergrund, daher wirkt es ab dem nächsten Start.
 
 # review
 support-title = Den Autor unterstützen (USDT)

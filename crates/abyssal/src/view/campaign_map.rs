@@ -315,7 +315,7 @@ impl MapSource {
                 .cloned()
                 .collect()
         };
-        let name = |m: &Mission| m.prefab.name_with_package(&|k| text(h.texts, k));
+        let name = |m: &Mission| mission_texts::header(&|k| text(h.texts, k), &m.prefab);
         let accent = |m: &Mission| self.accent(m);
         let inside: Vec<Mission> = visible(l)
             .into_iter()
@@ -536,7 +536,7 @@ impl MapSource {
         MissionMark {
             mission: m.prefab.identifier.clone(),
             locations: m.locations,
-            name: m.prefab.display_name(&|k| text(h.texts, k)),
+            name: mission_texts::name(&|k| text(h.texts, k), &m.prefab),
             destination: h
                 .session
                 .map
@@ -607,7 +607,7 @@ impl MapSource {
                 let bonus = ((difficulty - 1).clamp(0, 3) * 10).to_string();
                 Some(MissionRow {
                     id: (r.location, r.index),
-                    name: m.prefab.display_name(&|k| text(h.texts, k)),
+                    name: mission_texts::name(&|k| text(h.texts, k), &m.prefab),
                     package: accent.map(|c| (m.prefab.package.name.clone(), c)),
                     ticked: (kind == ListedKind::Main).then_some(m.selected),
                     next_location: kind == ListedKind::NextLocation,

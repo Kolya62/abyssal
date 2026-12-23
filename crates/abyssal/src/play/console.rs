@@ -87,7 +87,7 @@ pub fn build(
         .iter()
         .map(|(action, key)| (action.clone(), key.clone()))
         .collect();
-    let texts = TextStore::build(&content.text_files, language);
+    let texts = content.texts.store(language);
     let get = |key: &str| {
         texts
             .get(key)

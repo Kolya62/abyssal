@@ -160,7 +160,7 @@ impl GlowViews {
     /// else around every living human aboard a submarine.
     pub fn halos(
         &self,
-        sim: &Simulation,
+        people: &[abyssal_sim::sim::characters::CharacterSnapshot],
         controlled: Option<EntityId>,
         ambient: [f32; 4],
         draw_position: &dyn Fn(&abyssal_sim::sim::characters::CharacterSnapshot) -> [f32; 2],
@@ -168,8 +168,8 @@ impl GlowViews {
         let Some(texture) = self.halo else {
             return Vec::new();
         };
-        let all = abyssal_sim::sim::characters::snapshot(sim.world());
-        all.iter()
+        people
+            .iter()
             .filter(|c| match controlled {
                 Some(id) => c.id == id,
                 None => c.alive && c.submarine.is_some() && c.species.eq_ignore_ascii_case("human"),

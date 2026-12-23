@@ -705,3 +705,50 @@ fn the_way_out_opens_after_the_first_lessons() {
     let button = r.campaign.button.as_ref().map(|(key, _)| *key);
     assert_eq!(button, Some("LeaveLocation"));
 }
+
+/// Every text of every mission has all its variables filled in (reported
+/// from play 2026-12-23: mineral missions showed theirs). Those of the
+/// player-versus-player missions wait for multiplayer.
+#[test]
+#[ignore = "needs ABYSSAL_GAME_DIR"]
+fn no_mission_text_shows_a_variable() {
+    use abyssal_content::missions::MissionClass;
+    use abyssal_world::map::missions::Mission;
+    use abyssal_world::missions::texts;
+
+    let content = content();
+    let scratch = Scratch::new("mission-texts");
+    let session = new_session(&content, &scratch, "abyssal");
+    let t = |k: &str| content.texts.lookup(k);
+    let mut minerals = 0;
+    for p in &content.map.missions.prefabs {
+        if p.class == Some(MissionClass::Combat) {
+            continue;
+        }
+        let m = Mission::new(p, [0, 1]);
+        let reward = Some(texts::Reward {
+            total: 1500,
+            cargo: None,
+        });
+        let fill = |s: &str| texts::fill(&content.texts, &session.map, &m, reward, s);
+        let mut all = vec![
+            texts::name(&t, p),
+            texts::description(&content, &session.map, &m, reward),
+            fill(&p.success_text(&t)),
+            fill(&p.failure_text(&t)),
+        ];
+        all.extend(
+            p.sonar_label_text(&t)
+                .map(|s| fill(&texts::plain(&t, p, s))),
+        );
+        all.extend(p.message_texts(&t).into_iter().map(|(_, s)| fill(&s)));
+        for s in &all {
+            assert!(!s.contains('['), "{}: {s}", p.identifier);
+        }
+        if p.class == Some(MissionClass::Mineral) {
+            minerals += 1;
+            eprintln!("{}: {}", all[0], all[1]);
+        }
+    }
+    assert!(minerals > 3, "{minerals}");
+}

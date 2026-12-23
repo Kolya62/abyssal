@@ -93,7 +93,7 @@ impl PauseView {
         let own = Localizer::new(settings.language.as_deref());
         let language = own.language().original.to_owned();
         let texts = Texts {
-            game: TextStore::build(&content.text_files, &language),
+            game: content.texts.store(&language),
             own,
         };
         let g = &settings.graphics;
@@ -106,7 +106,7 @@ impl PauseView {
             inventory_scale: g.inventory_scale,
             text_scale: g.text_scale,
         };
-        let languages = abyssal_l10n::languages(&content.text_files)
+        let languages = abyssal_l10n::languages(&content.texts.files)
             .into_iter()
             .map(|(id, info)| (id, info.translated_name))
             .collect();

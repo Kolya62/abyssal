@@ -11,6 +11,9 @@
 //! penalties, filters, visibility rays) comes through [`SearchEnv`], so the
 //! worked example of §12.1 runs against a hand-written graph in the tests.
 
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
+
 use abyssal_physics::Vec2;
 use bevy_ecs::prelude::Entity;
 
@@ -337,14 +340,11 @@ fn valid(env: &dyn SearchEnv, n: &Node, from: Vec2, start: bool, visibility: boo
     !visibility || env.visible(from, n, start)
 }
 
-/// Inserts `(value, index)` before the first entry with an equal or larger
-/// value (§4.3 step 5: later equal entries come first).
-fn sorted_insert(list: &mut Vec<(f32, usize)>, value: f32, index: usize) {
-    let at = list
-        .iter()
-        .position(|(v, _)| *v >= value)
-        .unwrap_or(list.len());
-    list.insert(at, (value, index));
+/// The nodes by value, of equal ones the later first (§4.3 step 5).
+fn by_value(mut list: Vec<(f32, usize)>) -> impl Iterator<Item = usize> {
+    list.reverse();
+    list.sort_by(|a, b| a.0.total_cmp(&b.0));
+    list.into_iter().map(|(_, i)| i)
 }
 
 /// The start cost of a node (§4.3 step 2).
@@ -384,11 +384,11 @@ pub fn start_node(graph: &Graph, env: &dyn SearchEnv, req: &Request<'_>) -> Opti
     {
         order.extend(path.nodes.iter().rev().copied());
     }
-    for i in 0..graph.nodes.len() {
-        if !order.contains(&i) {
-            order.push(i);
-        }
+    let mut on_path = vec![false; graph.nodes.len()];
+    for &i in &order {
+        on_path[i] = true;
     }
+    order.extend((0..graph.nodes.len()).filter(|&i| !on_path[i]));
     let skip = if req.inside_submarine {
         SKIP_INSIDE
     } else {
@@ -440,9 +440,9 @@ pub fn start_node(graph: &Graph, env: &dyn SearchEnv, req: &Request<'_>) -> Opti
             }
             return Some(best.1);
         }
-        sorted_insert(&mut sorted, cost + end_bias(env, req, n), i);
+        sorted.push((cost + end_bias(env, req, n), i));
     }
-    sorted.into_iter().map(|(_, i)| i).find(|&i| is_valid(i))
+    by_value(sorted).find(|&i| is_valid(i))
 }
 
 /// The end node (§4.4).
@@ -474,9 +474,9 @@ pub fn end_node(graph: &Graph, env: &dyn SearchEnv, req: &Request<'_>) -> Option
         if v < END_SHORTCUT && env.inside_sub(n) == req.inside_submarine && ok(n) {
             return Some(i);
         }
-        sorted_insert(&mut sorted, v, i);
+        sorted.push((v, i));
     }
-    sorted.into_iter().map(|(_, i)| i).find(|&i| {
+    by_value(sorted).find(|&i| {
         valid(
             env,
             &graph.nodes[i],
@@ -486,6 +486,35 @@ pub fn end_node(graph: &Graph, env: &dyn SearchEnv, req: &Request<'_>) -> Option
         )
     })
 }
+
+/// An open node: the lowest F first, of equal ones the last node.
+#[derive(Debug, Clone, Copy)]
+struct Open {
+    f: f32,
+    node: usize,
+}
+
+impl Ord for Open {
+    fn cmp(&self, other: &Self) -> Ordering {
+        // The heap gives the greatest.
+        let by_f = other.f.total_cmp(&self.f);
+        by_f.then(self.node.cmp(&other.node))
+    }
+}
+
+impl PartialOrd for Open {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Open {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for Open {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -535,31 +564,29 @@ pub fn search(
         return SteeringPath::new(graph, vec![start], 0.0);
     }
     let count = graph.nodes.len();
-    let temp: Vec<Vec2> = graph.nodes.iter().map(|n| env.temp_pos(n)).collect();
+    let temp = |i: usize| env.temp_pos(&graph.nodes[i]);
+    let target = temp(end);
     let mut state = vec![State::Unvisited; count];
     let mut g = vec![0.0f32; count];
     let mut h = vec![0.0f32; count];
     let mut f = vec![0.0f32; count];
     let mut parent: Vec<Option<usize>> = vec![None; count];
-    let usable: Vec<bool> = graph
-        .nodes
-        .iter()
-        .map(|n| env.node_filter(n) && env.gap_fits(n))
-        .collect();
+    let mut open = BinaryHeap::new();
     state[start] = State::Open;
-    loop {
-        let mut current: Option<usize> = None;
-        for i in 0..count {
-            if state[i] != State::Open || !usable[i] {
-                continue;
-            }
-            if current.is_none_or(|c| f[i] <= f[c]) {
-                current = Some(i);
-            }
+    open.push(Open {
+        f: 0.0,
+        node: start,
+    });
+    // A node whose F fell is in the heap twice; the old entry comes later
+    // and finds it closed. One that must not be entered stays out.
+    while let Some(Open { f: seen, node: c }) = open.pop() {
+        let n = &graph.nodes[c];
+        if state[c] != State::Open
+            || seen.to_bits() != f[c].to_bits()
+            || !(env.node_filter(n) && env.gap_fits(n))
+        {
+            continue;
         }
-        let Some(c) = current else {
-            break;
-        };
         if let Some(t) = trace.as_deref_mut() {
             t.push(Expansion {
                 node: c,
@@ -571,10 +598,11 @@ pub fn search(
             break;
         }
         state[c] = State::Closed;
-        let a = &graph.nodes[c];
+        let a = n;
+        let from = temp(c);
         for &next in &a.connections {
             let b = &graph.nodes[next];
-            let mut cost = g[c] + (temp[c] - temp[next]).length();
+            let mut cost = g[c] + (from - temp(next)).length();
             let penalty = if a.obstructed.contains(&next) {
                 None
             } else {
@@ -589,12 +617,16 @@ pub fn search(
             }
             match state[next] {
                 State::Unvisited => {
-                    h[next] = (temp[next] - temp[end]).length();
+                    h[next] = (temp(next) - target).length();
                     if cost.is_finite() {
                         g[next] = cost;
                         f[next] = cost + h[next];
                         parent[next] = Some(c);
                         state[next] = State::Open;
+                        open.push(Open {
+                            f: f[next],
+                            node: next,
+                        });
                     } else {
                         g[next] = f32::INFINITY;
                         state[next] = State::Rejected;
@@ -606,6 +638,10 @@ pub fn search(
                         f[next] = cost + h[next];
                         parent[next] = Some(c);
                         state[next] = State::Open;
+                        open.push(Open {
+                            f: f[next],
+                            node: next,
+                        });
                     }
                 }
                 State::Closed => {}

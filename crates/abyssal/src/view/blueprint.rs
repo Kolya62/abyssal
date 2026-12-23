@@ -62,20 +62,11 @@ impl Image {
     }
 }
 
-/// One texture decoded by the prefill thread (`None`: unreadable).
-type Prefilled = (Arc<Path>, Option<Arc<Image>>);
+/// The decoded textures of one bake (`None`: unreadable). Together they take
+/// hundreds of megabytes, so they live only as long as it.
+type Images = HashMap<Arc<Path>, Option<Arc<Image>>>;
 
-/// Decoded textures by path (kept between bakes).
-#[derive(Default)]
-pub struct TextureCache {
-    images: HashMap<Arc<Path>, Option<Arc<Image>>>,
-    /// Textures decoded in the background ahead of the first bake
-    /// (`docs/adr/0027-interface-hitches.md`).
-    prefill: Option<std::sync::mpsc::Receiver<Prefilled>>,
-}
-
-/// Reads and decodes a texture for the bake (the only decoder, so a
-/// prefilled texture is the texture a bake would decode).
+/// Reads and decodes a texture for the bake.
 fn decode(path: &Path) -> Option<Arc<Image>> {
     let bytes = std::fs::read(path).ok()?;
     let image = image::load_from_memory(&bytes).ok()?.into_rgba8();
@@ -89,16 +80,25 @@ fn decode(path: &Path) -> Option<Arc<Image>> {
     })
 }
 
-/// The scene textures a bake reads, ascending by scene index.
-fn bake_textures(scene: &WorldScene) -> Vec<Arc<Path>> {
+/// The sprites a bake of submarine `sub` (load index) draws, back to front:
+/// its walls and fixed items, not those of an outpost or another submarine
+/// beside it (§4.2). Moving bodies (pickable items) and light sprites are
+/// not baked.
+fn baked(scene: &WorldScene, sub: usize) -> impl Iterator<Item = &SceneSprite> {
     let lists = &scene.lists;
-    let mut indices: Vec<u32> = lists
+    let tag = (sub + 1) as f32;
+    lists
         .back_structures
         .iter()
         .chain(&lists.back)
         .chain(&lists.walls)
         .chain(&lists.front)
-        .filter(|s| s.sprite.body == 0.0 && s.sprite.light == 0.0)
+        .filter(move |s| s.sprite.body == 0.0 && s.sprite.light == 0.0 && s.sprite.pad[1] == tag)
+}
+
+/// The scene textures a bake reads, ascending by scene index.
+fn bake_textures(scene: &WorldScene, sub: usize) -> Vec<Arc<Path>> {
+    let mut indices: Vec<u32> = baked(scene, sub)
         .map(|s| s.texture)
         .filter(|&t| t != WHITE_TEXTURE)
         .collect();
@@ -108,48 +108,6 @@ fn bake_textures(scene: &WorldScene) -> Vec<Arc<Path>> {
         .into_iter()
         .filter_map(|i| scene.textures.get(i as usize).cloned())
         .collect()
-}
-
-impl TextureCache {
-    /// Starts decoding the textures a bake of `scene` reads on a
-    /// background thread, so opening a status monitor does not decode the
-    /// whole sub on the client thread. A bake that needs a texture before
-    /// it arrives decodes it itself, as without a prefill.
-    pub fn prefill(&mut self, scene: &Arc<WorldScene>) {
-        let files = bake_textures(scene);
-        let (send, receive) = std::sync::mpsc::channel();
-        let spawned = std::thread::Builder::new()
-            .name("blueprint textures".into())
-            .spawn(move || {
-                for path in files {
-                    let image = decode(&path);
-                    // Stops when the cache was dropped.
-                    if send.send((path, image)).is_err() {
-                        return;
-                    }
-                }
-            });
-        match spawned {
-            Ok(_) => self.prefill = Some(receive),
-            Err(e) => tracing::warn!("blueprint texture thread: {e}"),
-        }
-    }
-
-    /// Takes the textures the prefill finished.
-    fn take_prefilled(&mut self) {
-        if let Some(rx) = &self.prefill {
-            for (path, image) in rx.try_iter() {
-                self.images.entry(path).or_insert(image);
-            }
-        }
-    }
-
-    fn get(&mut self, path: &Arc<Path>) -> Option<Arc<Image>> {
-        self.images
-            .entry(Arc::clone(path))
-            .or_insert_with(|| decode(path))
-            .clone()
-    }
 }
 
 /// One sprite mapped into the bake: inverse transform from bake pixels to
@@ -214,6 +172,8 @@ impl Placed {
 pub struct BakeInput<'a> {
     /// The static world scene.
     pub scene: &'a WorldScene,
+    /// The submarine to show (load index).
+    pub sub: usize,
     /// The sub's world position the scene was built at.
     pub origin: [f32; 2],
     /// Borders (sub-local, y up).
@@ -222,10 +182,13 @@ pub struct BakeInput<'a> {
     pub container: [f32; 2],
 }
 
+/// The size of a baked blueprint and its RGBA8 pixels.
+pub type Baked = ([u32; 2], Vec<u8>);
+
 /// Bakes the blueprint (§7.1) and applies the filter (§7.2). Returns the
 /// image size and its RGBA8 pixels (straight alpha; the tint alpha is
 /// applied by the draw).
-pub fn bake(input: &BakeInput<'_>, cache: &mut TextureCache) -> Option<([u32; 2], Vec<u8>)> {
+pub fn bake(input: &BakeInput<'_>) -> Option<Baked> {
     let [bx, by, bw, bh] = input.borders;
     let [cw, ch] = input.container;
     if bw <= 0.0 || bh <= 0.0 || cw < 1.0 || ch < 1.0 {
@@ -242,25 +205,21 @@ pub fn bake(input: &BakeInput<'_>, cache: &mut TextureCache) -> Option<([u32; 2]
             (by - (wy - input.origin[1])) * sy + m,
         ]
     };
-    cache.take_prefilled();
-    let lists = &input.scene.lists;
-    let sprites: Vec<&SceneSprite> = lists
-        .back_structures
-        .iter()
-        .chain(&lists.back)
-        .chain(&lists.walls)
-        .chain(&lists.front)
-        // Moving bodies (pickable items) and light sprites are not baked.
-        .filter(|s| s.sprite.body == 0.0 && s.sprite.light == 0.0)
+    let images: Images = bake_textures(input.scene, input.sub)
+        .into_par_iter()
+        .map(|path| {
+            let image = decode(&path);
+            (path, image)
+        })
         .collect();
-    let mut placed = Vec::with_capacity(sprites.len());
-    for s in sprites {
+    let mut placed = Vec::new();
+    for s in baked(input.scene, input.sub) {
         let sp = &s.sprite;
         let image = if s.texture == WHITE_TEXTURE {
             None
         } else {
             let path = input.scene.textures.get(s.texture as usize)?;
-            match cache.get(path) {
+            match images.get(path).cloned().flatten() {
                 Some(i) => Some(i),
                 None => continue,
             }
@@ -388,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn the_prefill_reads_the_baked_textures_in_index_order() {
+    fn a_bake_reads_its_textures_in_index_order() {
         let sprite = |texture: u32, body: f32, light: f32| SceneSprite {
             texture,
             sprite: abyssal_render::world::WorldSprite {
@@ -400,7 +359,7 @@ mod tests {
                 src: [0.0; 4],
                 color: [1.0; 4],
                 body,
-                pad: [0.0; 3],
+                pad: [0.0, 1.0, 0.0],
             },
         };
         let mut scene = WorldScene {
@@ -416,11 +375,52 @@ mod tests {
             sprite(1, 1.0, 0.0),
         ];
         scene.lists.walls = vec![sprite(0, 0.0, 0.0), sprite(3, 0.0, 1.0)];
-        let names: Vec<String> = bake_textures(&scene)
+        // A piece of the outpost beside it.
+        let mut outpost = sprite(5, 0.0, 0.0);
+        outpost.sprite.pad[1] = 2.0;
+        scene.lists.walls.push(outpost);
+        let names: Vec<String> = bake_textures(&scene, 0)
             .iter()
             .map(|p| p.display().to_string())
             .collect();
         // Moving bodies (1) and light sprites (3) are not baked.
         assert_eq!(names, ["t0.png", "t2.png", "t4.png"]);
+        assert_eq!(bake_textures(&scene, 1).len(), 1);
+    }
+
+    /// Reported from play 2026-12-23: the margin round the submarine showed
+    /// a piece of the outpost it was docked to.
+    #[test]
+    fn only_the_monitors_own_submarine_is_baked() {
+        let wall = |x: f32, tag: f32| SceneSprite {
+            texture: WHITE_TEXTURE,
+            sprite: abyssal_render::world::WorldSprite {
+                pivot: [x, 0.0],
+                offset: [0.0; 2],
+                size: [20.0; 2],
+                rotation: 0.0,
+                light: 0.0,
+                src: [0.0; 4],
+                color: [1.0; 4],
+                body: 0.0,
+                pad: [0.0, tag, 0.0],
+            },
+        };
+        let mut scene = WorldScene::default();
+        scene.lists.walls = vec![wall(0.0, 1.0), wall(150.0, 2.0)];
+        let baked_at = |sub: usize| {
+            let input = BakeInput {
+                scene: &scene,
+                sub,
+                origin: [0.0; 2],
+                borders: [0.0, 0.0, 100.0, 100.0],
+                container: [100.0; 2],
+            };
+            let ([w, _], rgba) = bake(&input).expect("baked");
+            let y = MARGIN + 10;
+            [10, 160].map(|x| rgba[((y * w + MARGIN + x) * 4 + 3) as usize] > 0)
+        };
+        assert_eq!(baked_at(0), [true, false]);
+        assert_eq!(baked_at(1), [false, true]);
     }
 }

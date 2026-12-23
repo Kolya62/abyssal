@@ -114,8 +114,9 @@ fn prop_i32(value: &str) -> Option<i32> {
 
 /// What the handlers and updates may touch besides their own state.
 pub struct Cx<'a> {
-    /// The power net (lights' active flag, wiring queries).
-    pub net: &'a mut PowerNet,
+    /// The power net (lights' active flag, wiring queries), for the kinds
+    /// that ask for it ([`LogicSlot::uses_net`]).
+    pub net: Option<&'a mut PowerNet>,
     /// The item's index in the power net.
     pub item: usize,
     /// Game time (s).
@@ -127,13 +128,15 @@ pub struct Cx<'a> {
 impl Cx<'_> {
     /// Some connection of the item with this exact name has a wire.
     fn named_connected(&self, name: &str) -> bool {
-        self.net.items().get(self.item).is_some_and(|i| {
+        let Some(net) = self.net.as_deref() else {
+            return false;
+        };
+        net.items().get(self.item).is_some_and(|i| {
             i.connections.iter().any(|&c| {
-                self.net
-                    .connections()
+                net.connections()
                     .get(c.0 as usize)
                     .is_some_and(|x| x.name == name)
-                    && self.net.has_wires(c)
+                    && net.has_wires(c)
             })
         })
     }
@@ -807,6 +810,14 @@ pub fn build_slot(
 }
 
 impl LogicSlot {
+    /// The kind reads or changes the power net while it runs.
+    fn uses_net(&self) -> bool {
+        matches!(
+            self.kind,
+            Logic::Light(_) | Logic::Selector(_) | Logic::Controller(_)
+        )
+    }
+
     /// True for a wifi component.
     pub fn is_wifi(&self) -> bool {
         matches!(self.kind, Logic::Wifi(_))
@@ -1429,7 +1440,11 @@ impl LogicSlot {
             Logic::Motion(m) => m.update(dt, env, &mut outs),
             Logic::ButtonTerminal(t) => t.update(&mut outs),
             Logic::CustomInterface(c) => c.update(dt, &mut outs),
-            Logic::Controller(c) => c.update(cx.net, &mut outs),
+            Logic::Controller(c) => {
+                if let Some(net) = cx.net.as_deref_mut() {
+                    c.update(net, &mut outs);
+                }
+            }
             Logic::Modulo { .. }
             | Logic::Pow { .. }
             | Logic::Function(_)
@@ -2018,7 +2033,11 @@ impl LightInputs {
             return;
         };
         let set = |cx: &mut Cx<'_>, on: bool| {
-            if let Some(dev) = cx.net.devices_mut().get_mut(d) {
+            if let Some(dev) = cx
+                .net
+                .as_deref_mut()
+                .and_then(|n| n.devices_mut().get_mut(d))
+            {
                 dev.set_active(on);
             }
         };
@@ -2030,7 +2049,11 @@ impl LightInputs {
                 if !self.ignore_continuous_toggle
                     || self.last_toggle.is_none_or(|t| cx.now - t > TOGGLE_REPEAT)
                 {
-                    let on = cx.net.devices().get(d).is_some_and(|dev| dev.is_active());
+                    let on = cx
+                        .net
+                        .as_deref()
+                        .and_then(|n| n.devices().get(d))
+                        .is_some_and(|dev| dev.is_active());
                     set(cx, !on);
                 }
                 self.last_toggle = Some(cx.now);
@@ -2052,6 +2075,42 @@ pub(crate) fn send_outs(world: &mut World, item: usize, outs: Outs) {
     }
 }
 
+/// Runs a handler or update of signal component `index` of item `entity`.
+/// Only the few kinds that ask for the power net pay for taking it out of
+/// the world.
+fn with_slot(
+    world: &mut World,
+    item: usize,
+    entity: Entity,
+    index: usize,
+    f: impl FnOnce(&mut LogicSlot, &mut Cx<'_>) -> Outs,
+) -> Outs {
+    let now = world.resource::<SignalBus>().time;
+    let run = |world: &mut World, net: Option<&mut PowerNet>| {
+        let mut cx = Cx {
+            net,
+            item,
+            now,
+            dt: DT,
+        };
+        world
+            .get_mut::<LogicParts>(entity)
+            .and_then(|mut parts| parts.0.get_mut(index).map(|slot| f(slot, &mut cx)))
+            .unwrap_or_default()
+    };
+    let uses_net = world
+        .get::<LogicParts>(entity)
+        .and_then(|p| p.0.get(index))
+        .is_some_and(LogicSlot::uses_net);
+    if uses_net {
+        world.resource_scope(|world, mut net: bevy_ecs::world::Mut<PowerNet>| {
+            run(world, Some(&mut net))
+        })
+    } else {
+        run(world, None)
+    }
+}
+
 /// Delivers a signal into signal component `index` of item `entity`.
 pub(crate) fn receive(
     world: &mut World,
@@ -2070,21 +2129,8 @@ pub(crate) fn receive(
         wifi::receive(world, item, entity, index, name, signal);
         return;
     }
-    let now = world.resource::<SignalBus>().time;
-    let outs = world.resource_scope(|world, mut net: bevy_ecs::world::Mut<PowerNet>| {
-        let Some(mut parts) = world.get_mut::<LogicParts>(entity) else {
-            return Outs::new();
-        };
-        let Some(slot) = parts.0.get_mut(index) else {
-            return Outs::new();
-        };
-        let mut cx = Cx {
-            net: &mut net,
-            item,
-            now,
-            dt: DT,
-        };
-        slot.receive(name, signal, &mut cx)
+    let outs = with_slot(world, item, entity, index, |slot, cx| {
+        slot.receive(name, signal, cx)
     });
     send_outs(world, item, outs);
 }
@@ -2134,22 +2180,7 @@ pub(crate) fn update(world: &mut World, item: usize, entity: Entity, index: usiz
         }
     };
     use_sensor(world, entity, index);
-    let now = world.resource::<SignalBus>().time;
-    let outs = world.resource_scope(|world, mut net: bevy_ecs::world::Mut<PowerNet>| {
-        let Some(mut parts) = world.get_mut::<LogicParts>(entity) else {
-            return Outs::new();
-        };
-        let Some(slot) = parts.0.get_mut(index) else {
-            return Outs::new();
-        };
-        let mut cx = Cx {
-            net: &mut net,
-            item,
-            now,
-            dt: DT,
-        };
-        slot.update(&mut cx, &env)
-    });
+    let outs = with_slot(world, item, entity, index, |slot, cx| slot.update(cx, &env));
     send_outs(world, item, outs);
     interface_effects::update(world, entity, index);
 }

@@ -81,6 +81,7 @@ impl VideoTarget {
             view: self.output.view.clone(),
             width: self.output.width,
             height: self.output.height,
+            shared: None,
         }
     }
 }
@@ -218,6 +219,7 @@ impl VideoConverter {
             view,
             width,
             height,
+            shared: None,
         };
         let black: Vec<u8> = [0, 0, 0, 255].repeat(width as usize * height as usize);
         output.write_rgba(gpu, &black);

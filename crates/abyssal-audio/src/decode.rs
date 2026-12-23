@@ -1,7 +1,9 @@
 // Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
-//! OGG Vorbis decoding into interleaved `f32` samples.
+//! OGG Vorbis decoding into interleaved samples: 16 bits as the decoder
+//! gives them for whole sounds (a round keeps hundreds of them in memory),
+//! `f32` blocks for streams.
 
 use std::io::Cursor;
 
@@ -14,8 +16,13 @@ pub struct SoundData {
     pub channels: u16,
     /// Sample rate in Hz.
     pub rate: u32,
-    /// Interleaved samples in −1…1.
-    pub samples: Vec<f32>,
+    /// Interleaved samples as decoded; [`level`] makes them −1…1.
+    pub samples: Vec<i16>,
+}
+
+/// A decoded sample in −1…1.
+pub fn level(sample: i16) -> f32 {
+    f32::from(sample) / 32768.0
 }
 
 impl SoundData {
@@ -56,8 +63,9 @@ pub fn decode_ogg(bytes: &[u8]) -> Result<SoundData, DecodeError> {
     }
     let mut samples = Vec::new();
     while let Some(packet) = reader.read_dec_packet_itl()? {
-        samples.extend(packet.into_iter().map(|s| f32::from(s) / 32768.0));
+        samples.extend(packet);
     }
+    samples.shrink_to_fit();
     Ok(SoundData {
         channels: u16::from(channels),
         rate,
@@ -115,7 +123,7 @@ pub fn spawn_stream(
                             skip -= n;
                             samples = &samples[(n as usize * ch).min(samples.len())..];
                         }
-                        block.extend(samples.iter().map(|s| f32::from(*s) / 32768.0));
+                        block.extend(samples.iter().map(|&s| level(s)));
                         decoded += frames;
                         if block.len() >= STREAM_BLOCK_FRAMES * ch {
                             pos.store(decoded, Ordering::Relaxed);

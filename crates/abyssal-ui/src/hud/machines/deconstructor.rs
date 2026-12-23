@@ -31,6 +31,8 @@ pub struct DeconstructorUi {
     info: Option<NodeId>,
     preview: Option<NodeId>,
     entries: Vec<(String, NodeId, NodeId)>,
+    /// The numbers on the entries, each after its shadow.
+    counts: Vec<NodeId>,
     input: Option<InvKey>,
     output: Option<InvKey>,
     cancel_text: String,
@@ -203,6 +205,7 @@ impl DeconstructorUi {
             info,
             preview,
             entries: Vec::new(),
+            counts: Vec::new(),
             input: m.input,
             output: m.output,
             cancel_text: t("DeconstructorCancel"),
@@ -222,7 +225,12 @@ impl DeconstructorUi {
     #[cfg(test)]
     pub(crate) fn texts(&self) -> Vec<(&'static str, NodeId)> {
         let info = self.info.map(|i| ("info", i));
-        [("button", self.button)].into_iter().chain(info).collect()
+        let counts = self.counts.iter().map(|&c| ("count", c));
+        [("button", self.button)]
+            .into_iter()
+            .chain(info)
+            .chain(counts)
+            .collect()
     }
 
     /// Where the entries of the preview are (layout tests).
@@ -263,6 +271,7 @@ impl DeconstructorUi {
         for (_, f, _) in self.entries.drain(..) {
             ui.remove(f);
         }
+        self.counts.clear();
         // Abyssal: more than ten kinds share the row, where the original
         // scrolls.
         let width = 0.1f32.min(1.0 / m.preview.len().max(1) as f32);
@@ -285,16 +294,27 @@ impl DeconstructorUi {
                 );
                 ui.set_text_options(q, Some("LargeFont"), false, None);
             } else {
-                let c = ui.text(
-                    Some(icon),
-                    rel(0.5, 0.5).anchor(Anchor::BottomRight),
-                    &self
-                        .quantity_text
-                        .replace("[amount]", &e.amount.to_string()),
-                    Alignment::BOTTOM_RIGHT,
-                    StyleRef::Named("GUITextBlock"),
-                );
-                ui.set_text_color(c, Color::WHITE);
+                // In the corner of the icon with its shadow, without the
+                // style's padding: that left no room for the number.
+                let count = self
+                    .quantity_text
+                    .replace("[amount]", &e.amount.to_string());
+                for (away, color) in [(1, Color::BLACK), (0, Color::WHITE)] {
+                    let c = ui.text(
+                        Some(icon),
+                        rel(1.0, 0.5)
+                            .anchor(Anchor::BottomRight)
+                            .offset(-away, -away),
+                        &count,
+                        Alignment::BOTTOM_RIGHT,
+                        StyleRef::Named("GUITextBlock"),
+                    );
+                    ui.set_text_padding(c, [0.0; 4]);
+                    ui.set_text_options(c, Some("Font"), false, None);
+                    ui.set_auto_scale(c, true, false);
+                    ui.set_text_color(c, color);
+                    self.counts.push(c);
+                }
             }
             self.entries
                 .push((format!("{}#{}", e.identifier, e.amount), f, icon));

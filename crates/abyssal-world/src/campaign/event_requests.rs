@@ -240,7 +240,10 @@ fn unlock_mission(
         let text = t("missionunlocked").unwrap_or_else(|| "missionunlocked".to_owned());
         round.campaign.notices.push(RoundNotice::Box(NoticeBox {
             header: String::new(),
-            text: text.replace("[missionname]", &u.prefab.name_with_package(&t)),
+            text: text.replace(
+                "[missionname]",
+                &crate::missions::texts::header(&t, &u.prefab),
+            ),
             icon: BoxIcon::Mission(u.prefab.identifier.clone()),
         }));
     }

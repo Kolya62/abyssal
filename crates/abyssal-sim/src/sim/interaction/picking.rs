@@ -114,6 +114,9 @@ pub(crate) fn on_picked(world: &mut World, e: Entity, item: Entity, k: usize) ->
         ii.attached = false;
         crate::sim::level_items::detached(world, item);
     }
+    if ok {
+        emit(world, InteractionEvent::Taken { character: e, item });
+    }
     ok
 }
 

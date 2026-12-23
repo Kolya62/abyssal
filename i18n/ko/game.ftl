@@ -13,6 +13,10 @@ menu-not-implemented = 아직 구현되지 않음
 settings-remote-content = 게임 웹사이트에서 뉴스 불러오기
 # review
 settings-remote-content-tooltip = 메인 메뉴에 뉴스 열을 표시하고 게임 웹사이트의 스팸 서버 목록을 사용합니다. 기본값은 꺼짐이며, 허락 없이 abyssal은 어떤 서버에도 연결하지 않습니다.
+# review
+settings-recommended = { $name } (권장)
+# review
+settings-texture-compression-tooltip = 텍스처가 차지하는 비디오 메모리가 약 4분의 1로 줄고, 눈에 띄는 차이는 없습니다. 압축본은 백그라운드에서 만들어지므로 다음 실행부터 효과가 나타납니다.
 
 # review
 support-title = 제작자 후원하기 (USDT)

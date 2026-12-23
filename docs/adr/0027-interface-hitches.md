@@ -80,7 +80,7 @@ the causes were:
   frame (and stops after 4 MiB in a frame). A texture drawn before it arrives is
   loaded on the spot as before, and the late arrival is skipped, so the image never
   depends on timing. GUI textures stay RGBA8 (ADR 0023 §4).
-- `ABYSSAL_WARM=0` turns the warm-up (textures, fonts, blueprint textures) off.
+- `ABYSSAL_WARM=0` turns the warm-up (textures, fonts) off.
 
 ### 3. Fonts
 
@@ -106,11 +106,16 @@ the causes were:
   lands. A dynamic face warmed in a different order than on-demand use then draws
   the same image.
 
-### 4. Blueprint textures
+### 4. The blueprint is baked in the background (changed 2026-12-23)
 
-At round start the status monitor's bake textures (the static lists' textures,
-ascending by scene index) are decoded on a `blueprint textures` thread with the
-bake's own decoder; the bake takes what has arrived and decodes the rest itself.
+When a status monitor is opened for the first time, a worker decodes the static scene
+textures its bake reads and bakes it; until then the monitor shows itself without the
+blueprint. The textures are thrown away with the bake. Before, they were decoded at round
+start and kept for the whole round: 259 MiB for a picture of a few hundred pixels
+(Dugong), whether anybody opened a monitor or not.
+
+A face that was warmed up moves to the renderer (`FontWarmup::take`), and its pages keep
+one byte per pixel; both copies together took 160 MiB.
 
 ### 5. Not done, with the measurements that decided it
 
@@ -165,8 +170,7 @@ teleport into the reactor room; not an interface cost).
 - Memory: the preloaded GUI textures are resident from the start: a Humpback
   round's GUI textures at the end of the tour went from 126–139 MiB (36–40 files)
   to 319 MiB (106 files) of GPU memory; process resident memory 1.71–1.73 →
-  1.77–1.90 GiB (the blueprint's decoded textures now from round start instead of
-  from the first status monitor opening; they were kept afterwards already). A
+  1.77–1.90 GiB (then with the blueprint's textures, see §4). A
   byte budget for the preload would trade some of this back for hitches; a
   decision for the user if the GPU memory matters more.
 - Text drawn at fractional scale may differ from before this change for glyphs

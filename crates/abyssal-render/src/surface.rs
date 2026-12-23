@@ -28,13 +28,16 @@ impl std::fmt::Debug for WindowSurface {
 impl WindowSurface {
     /// Configures `surface` for `window`. With `vsync`, presentation waits
     /// for vertical blank (FIFO); without, it uses mailbox or immediate mode
-    /// when the GPU offers one. With `capture`, frames can be read back
+    /// when the GPU offers one. `frames_in_flight` (1 to 3) is how many
+    /// frames may wait for the screen: fewer react sooner, more keep the
+    /// graphics card busy. With `capture`, frames can be read back
     /// (screenshots) if the surface allows it.
     pub fn new(
         gpu: &GpuContext,
         window: Arc<Window>,
         surface: wgpu::Surface<'static>,
         vsync: bool,
+        frames_in_flight: u32,
         capture: bool,
     ) -> Self {
         let size = window.inner_size();
@@ -60,7 +63,7 @@ impl WindowSurface {
             width: size.width.max(1),
             height: size.height.max(1),
             present_mode,
-            desired_maximum_frame_latency: 2,
+            desired_maximum_frame_latency: frames_in_flight.clamp(1, 3),
             alpha_mode: caps.alpha_modes[0],
             view_formats: Vec::new(),
             color_space: wgpu::SurfaceColorSpace::default(),

@@ -22,8 +22,9 @@ use crate::ui::Ui;
 pub const RANGE_SAME_HULL: f32 = 500.0;
 /// See [`RANGE_SAME_HULL`].
 pub const RANGE_OTHER: f32 = 100.0;
-/// The range of an item's icon (§6.6).
-pub const RANGE_ITEM: [f32; 2] = [-100.0, 500.0];
+/// The range of the icon of something to examine, item or character (§6.3,
+/// §6.6): seen from close by.
+pub const RANGE_EXAMINE: [f32; 2] = [-100.0, 500.0];
 /// Matches original behaviour: the bubble sits 35 units left of and 25
 /// above the head and is 30 × GUI scale px wide (§6.2).
 const BUBBLE_OFFSET: [f32; 2] = [-35.0, 25.0];
@@ -44,8 +45,10 @@ pub struct IconTarget {
     pub label: Option<String>,
     /// The entity is in the viewer's hull.
     pub same_hull: bool,
-    /// An item's icon (§6.6): its own distance range and never moved aside
-    /// for other icons.
+    /// Something to examine: shown near by instead of from afar.
+    pub examine: bool,
+    /// An item's icon (§6.6): shown near by, and never moved aside for other
+    /// icons.
     pub item: bool,
 }
 
@@ -55,6 +58,18 @@ pub fn distance_factor(viewer: [f32; 2], target: [f32; 2]) -> f32 {
     let d = (target[0] - viewer[0]).hypot(target[1] - viewer[1]);
     let t = 1.0 - ((d - 1000.0) / 2000.0).clamp(0.0, 1.0);
     0.3 + 0.7 * t
+}
+
+/// How far from the view centre an icon is seen: something to examine near
+/// by, everything else from afar, where its bubble is not seen (§6.3).
+pub fn visible_range(t: &IconTarget) -> [f32; 2] {
+    if t.item || t.examine {
+        RANGE_EXAMINE
+    } else if t.same_hull {
+        [RANGE_SAME_HULL, f32::INFINITY]
+    } else {
+        [RANGE_OTHER, f32::INFINITY]
+    }
 }
 
 /// Draws the interaction icons in list order.
@@ -79,13 +94,7 @@ pub fn draw_icons(
         let Some(icon) = paint::slot_icon_of(ui, &sprite) else {
             continue;
         };
-        let range = if t.item {
-            RANGE_ITEM
-        } else if t.same_hull {
-            [RANGE_SAME_HULL, f32::INFINITY]
-        } else {
-            [RANGE_OTHER, f32::INFINITY]
-        };
+        let range = visible_range(t);
         let mut alone = Indicators::default();
         let place = if t.item { &mut alone } else { &mut used };
         let Some(p) = place.place(t.position, camera, range, icon.source[2], 1.0, g, None) else {

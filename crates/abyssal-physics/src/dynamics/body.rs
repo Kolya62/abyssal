@@ -130,6 +130,8 @@ pub struct Body {
     /// Unique id used as the broad-phase owner tag (D7); never reused.
     pub(crate) serial: u64,
     pub(crate) island_index: usize,
+    /// `mass` is the sum over the fixtures of a static body, in their order.
+    pub(crate) mass_is_sum: bool,
 
     pub(crate) xf: Transform,
     pub(crate) sweep: Sweep,
@@ -192,6 +194,7 @@ impl Body {
             in_world: false,
             serial,
             island_index: 0,
+            mass_is_sum: false,
             xf,
             sweep: Sweep {
                 local_center: Vec2::ZERO,

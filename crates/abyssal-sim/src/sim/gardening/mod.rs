@@ -368,7 +368,10 @@ impl Simulation {
     pub fn plants(&self) -> Vec<PlantedView<'_>> {
         let world = self.world();
         let mut out = Vec::new();
-        for &e in &world.resource::<super::EntityOrder>().items {
+        for e in crate::sim::having::having::<Planter>(
+            world,
+            &world.resource::<super::EntityOrder>().items,
+        ) {
             let (Some(p), Some(planter)) = (world.get::<Planter>(e), gid(world, e)) else {
                 continue;
             };

@@ -139,7 +139,7 @@ pub fn interactables_in_range(world: &World, who: &Who, spaces: &Spaces) -> Vec<
     };
     let physics = world.get_resource::<Physics>();
     let mut out = Vec::new();
-    for &e in &order.items {
+    for e in crate::sim::having::having::<ItemInteract>(world, &order.items) {
         let Some(ii) = world.get::<ItemInteract>(e) else {
             continue;
         };

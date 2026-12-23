@@ -43,6 +43,17 @@ pub struct RangedState {
     pub last_projectile: Option<Entity>,
 }
 
+impl RangedState {
+    /// Another update would change nothing.
+    pub(crate) fn at_rest(&self, max_charge: f32) -> bool {
+        self.reload_timer == 0.0
+            && self.charge == 0.0
+            && self.charging == Charging::Inactive
+            && !self.trying
+            && (max_charge > 0.0 || !self.active)
+    }
+}
+
 /// Reload time before stats (§3.3 step 2): the skill-scaled reload, then
 /// the dual-wield penalty (the penalty-reduction stat is 0).
 pub fn base_reload(def: &RangedWeaponDef, weapons_skill: f32, by: Handling) -> f32 {

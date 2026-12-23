@@ -33,7 +33,7 @@ use abyssal_sim::sim::weapons::turret::ChargeView;
 use abyssal_sim::{EntityId, Simulation};
 
 use super::bank::{Decoder, WorldSounds};
-use super::items::{ComponentState, ItemEnv};
+use super::items::ItemEnv;
 use super::out::{Output, Play};
 use super::{Cx, ItemState, effective_gain, play_damage, play_round};
 
@@ -127,7 +127,6 @@ pub struct WeaponAudio {
     resolve: Box<PathResolve>,
     effects: HashMap<usize, EffectSounds>,
     waiting: Vec<Waiting>,
-    known: HashSet<EntityId>,
     turrets: HashMap<EntityId, TurretSounds>,
     charges: HashMap<EntityId, ChargeSound>,
 }
@@ -149,7 +148,6 @@ impl WeaponAudio {
             resolve,
             effects: HashMap::default(),
             waiting: Vec::new(),
-            known: HashSet::default(),
             turrets: HashMap::default(),
             charges: HashMap::default(),
         }
@@ -173,14 +171,13 @@ pub(super) struct Play2<'a, 'c> {
 /// One tick of weapon and effect sounds.
 pub(super) fn tick(
     state: &mut WeaponAudio,
-    items: &mut Vec<ItemState>,
+    items: &mut [ItemState],
     sim: &Simulation,
     prefabs: &MapPrefabs,
     events: &[WeaponEvent],
     time: f64,
     p: &mut Play2<'_, '_>,
 ) {
-    register_items(state, items, sim, prefabs, p.decoder);
     for e in events {
         match e {
             WeaponEvent::Fired {
@@ -298,61 +295,6 @@ pub(super) fn structure_tags(sim: &Simulation, prefabs: &MapPrefabs, id: EntityI
         .and_then(|s| prefabs.structures.get(s.prefab))
         .map(|p| p.tags.clone())
         .unwrap_or_default()
-}
-
-/// Items created after the view started join the item sound list; removed
-/// ones leave it.
-fn register_items(
-    state: &mut WeaponAudio,
-    items: &mut Vec<ItemState>,
-    sim: &Simulation,
-    prefabs: &MapPrefabs,
-    decoder: &mut Decoder,
-) {
-    let world = sim.world();
-    let index = world.resource::<abyssal_sim::sim::EntityIndex>();
-    if state.known.is_empty() {
-        state.known.extend(items.iter().map(|i| i.id));
-    }
-    items.retain(|i| index.get(i.id).is_some());
-    state.known.retain(|id| index.get(*id).is_some());
-    for &e in &world.resource::<abyssal_sim::sim::EntityOrder>().items {
-        let (Some(id), Some(item)) = (
-            world.get::<abyssal_sim::sim::GameId>(e),
-            world.get::<abyssal_sim::sim::ItemRef>(e),
-        ) else {
-            continue;
-        };
-        if !state.known.insert(id.0) {
-            continue;
-        }
-        let Some(prefab) = prefabs.items.get(item.prefab) else {
-            continue;
-        };
-        if prefab.sounds.is_empty() || items.iter().any(|i| i.id == id.0) {
-            continue;
-        }
-        for c in &prefab.sounds.components {
-            for g in &c.groups {
-                for s in &g.sounds {
-                    decoder.request(&s.sound.path);
-                }
-            }
-        }
-        items.push(ItemState {
-            id: id.0,
-            prefab: item.prefab,
-            components: prefab
-                .sounds
-                .components
-                .iter()
-                .map(|c| ComponentState::new(Arc::new(c.clone())))
-                .collect(),
-            intact: true,
-            door: None,
-            hull: None,
-        });
-    }
 }
 
 /// Plays a type on an item's component through its sound state (§6.3).
@@ -608,7 +550,9 @@ fn turret_move(
     let world = sim.world();
     let order = world.resource::<abyssal_sim::sim::EntityOrder>();
     let mut seen = HashSet::default();
-    for &e in &order.items {
+    for e in
+        abyssal_sim::sim::having::having::<abyssal_sim::sim::weapons::Weapon>(world, &order.items)
+    {
         let Some(w) = world.get::<abyssal_sim::sim::weapons::Weapon>(e) else {
             continue;
         };
@@ -754,7 +698,7 @@ mod tests {
             abyssal_audio::SoundData {
                 channels: 1,
                 rate: 44_100,
-                samples: vec![0.0; 16],
+                samples: vec![0; 16],
             },
         );
         let graph = super::super::muffle::HullGraph::default();

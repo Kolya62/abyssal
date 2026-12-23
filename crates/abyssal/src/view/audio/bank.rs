@@ -9,7 +9,7 @@
 
 use abyssal_core::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use abyssal_audio::SoundData;
 use abyssal_content::sounds::WorldSound;
@@ -26,9 +26,23 @@ pub struct WorldEntry {
 
 type Decoded = (PathBuf, Result<SoundData, String>);
 
+/// Decoded sounds that outlive a round: the next one needs nearly the same
+/// ones, and decoding all of them keeps every core busy for a while.
+#[derive(Debug, Clone, Default)]
+pub struct KeptSounds(Arc<Mutex<HashMap<PathBuf, Arc<SoundData>>>>);
+
+impl KeptSounds {
+    /// Only the client thread asks, between rounds and when a sound is
+    /// asked for the first time, so nobody ever waits here.
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, Arc<SoundData>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// Decoded sounds by file.
 #[derive(Debug)]
 pub struct Decoder {
+    kept: KeptSounds,
     ready: HashMap<PathBuf, Arc<SoundData>>,
     pending: HashSet<PathBuf>,
     failed: HashSet<PathBuf>,
@@ -38,8 +52,16 @@ pub struct Decoder {
 
 impl Default for Decoder {
     fn default() -> Self {
+        Self::with(KeptSounds::default())
+    }
+}
+
+impl Decoder {
+    /// A decoder that takes what earlier rounds decoded from `kept`.
+    pub fn with(kept: KeptSounds) -> Self {
         let (tx, rx) = crossbeam_channel::unbounded();
         Self {
+            kept,
             ready: HashMap::default(),
             pending: HashSet::default(),
             failed: HashSet::default(),
@@ -47,9 +69,7 @@ impl Default for Decoder {
             rx,
         }
     }
-}
 
-impl Decoder {
     /// The decoded sound, or `None` while it decodes (decoding starts on
     /// the first request) or when it cannot be decoded.
     pub fn get(&mut self, path: &Path) -> Option<Arc<SoundData>> {
@@ -68,6 +88,10 @@ impl Decoder {
         {
             return;
         }
+        if let Some(data) = self.kept.lock().get(path) {
+            self.ready.insert(path.to_path_buf(), Arc::clone(data));
+            return;
+        }
         self.pending.insert(path.to_path_buf());
         let tx = self.tx.clone();
         let path = path.to_path_buf();
@@ -82,11 +106,14 @@ impl Decoder {
 
     /// Takes finished decodes.
     pub fn poll(&mut self) {
+        let waiting = !self.pending.is_empty();
         while let Ok((path, result)) = self.rx.try_recv() {
             self.pending.remove(&path);
             match result {
                 Ok(data) => {
-                    self.ready.insert(path, Arc::new(data));
+                    let data = Arc::new(data);
+                    self.kept.lock().insert(path.clone(), Arc::clone(&data));
+                    self.ready.insert(path, data);
                 }
                 Err(e) => {
                     tracing::error!("sound {}: {e}", path.display());
@@ -94,12 +121,29 @@ impl Decoder {
                 }
             }
         }
+        if waiting && self.pending.is_empty() {
+            let bytes: usize = self.ready.values().map(|s| size_of_val(&*s.samples)).sum();
+            tracing::debug!(
+                "{} sounds decoded, {:.0} MiB",
+                self.ready.len(),
+                bytes as f64 / (1024.0 * 1024.0)
+            );
+        }
     }
 
     /// Inserts a decoded sound (tests).
     #[cfg(test)]
     pub fn insert(&mut self, path: &Path, data: SoundData) {
         self.ready.insert(path.to_path_buf(), Arc::new(data));
+    }
+}
+
+/// Sounds only an earlier round used are let go with the round after it.
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        self.kept
+            .lock()
+            .retain(|path, _| self.ready.contains_key(path));
     }
 }
 
@@ -338,5 +382,38 @@ mod tests {
         }
         assert!(set.tag("AMBIENT", &mut rng).is_some());
         assert!(set.tag("hull", &mut rng).is_none());
+    }
+}
+
+#[cfg(test)]
+mod kept_tests {
+    use super::*;
+
+    #[test]
+    fn a_round_takes_over_what_the_last_one_decoded() {
+        let data = || SoundData {
+            channels: 1,
+            rate: 8000,
+            samples: vec![0; 4],
+        };
+        let (shared, old) = (Path::new("shared.ogg"), Path::new("old.ogg"));
+        let kept = KeptSounds::default();
+        let mut first = Decoder::with(kept.clone());
+        for path in [shared, old] {
+            first
+                .tx
+                .send((path.to_path_buf(), Ok(data())))
+                .expect("open");
+        }
+        first.poll();
+        drop(first);
+        let mut second = Decoder::with(kept.clone());
+        second.request(shared);
+        assert!(second.pending.is_empty(), "nothing to decode");
+        assert!(second.get(shared).is_some());
+        drop(second);
+        let mut third = Decoder::with(kept);
+        third.request(old);
+        assert!(third.get(old).is_none(), "the second round did not need it");
     }
 }

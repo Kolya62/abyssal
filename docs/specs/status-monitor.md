@@ -1544,7 +1544,7 @@ Not yet (gaps):
   outline is drawn from the odd corners without the 1 px shrink.
 - §9.5.2 crew/order cards and §9.7 report buttons: need the crew manager and orders.
 - §9.3 turret indicators; §6.5 electrical icon flip for rotated monitors.
-- §4.2 docked subs (only the item's own sub is shown); §4.1 portable rule beyond "in a
+- §4.2 docked subs (only the item's own sub is shown, in the hulls and in the bake); §4.1 portable rule beyond "in a
   sub"; handheld monitors (equipped HUDs, §5.1) are not opened yet.
 - §5.1 alternative layout and the linked side-by-side HUD with the nav terminal (done
   with the nav terminal step).

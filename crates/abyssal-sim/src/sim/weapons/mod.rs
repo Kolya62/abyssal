@@ -596,9 +596,13 @@ pub fn add_systems(schedule: &mut Schedule) {
 /// deactivation, sticking). Turrets update in the item loop
 /// ([`super::items`]).
 fn update_weapons(world: &mut World) {
-    let items = world.resource::<EntityOrder>().items.clone();
-    for e in items {
-        if world.get::<Weapon>(e).is_none() {
+    let armed: Vec<Entity> = {
+        let order = world.resource::<EntityOrder>();
+        super::having::having::<Weapon>(world, &order.items).collect()
+    };
+    for e in armed {
+        // Most of them lie in cabinets or hang on a wall.
+        if world.get::<Weapon>(e).is_none() || at_rest(world, e) {
             continue;
         }
         hold::sync_holder(world, e);
@@ -618,6 +622,43 @@ fn update_weapons(world: &mut World) {
         }
         turret::update(world, e);
     }
+}
+
+/// Something holdable that no character has and that does nothing:
+/// every step of [`update_weapons`] would leave it as it is.
+fn at_rest(world: &World, e: Entity) -> bool {
+    let Some(w) = world.get::<Weapon>(e) else {
+        return false;
+    };
+    let defs = &w.defs.defs;
+    let still = w.turret.is_none()
+        && defs.turret.is_none()
+        && w.body.is_none()
+        && w.hold.holder.is_none()
+        && !w.hold.active
+        && w.hold.pose.is_none()
+        && w.melee.as_ref().is_none_or(|m| !m.swinging)
+        && w.throwable.as_ref().is_none_or(|t| !t.in_flight)
+        && w.projectile
+            .as_ref()
+            .is_none_or(|p| !p.active && p.impacts.is_empty())
+        && w.ranged.as_ref().is_none_or(|r| {
+            let charge = defs.ranged.as_ref().map_or(0.0, |d| d.max_charge_time);
+            r.at_rest(charge)
+        });
+    still
+        && gid(world, e).is_some_and(|id| {
+            world
+                .get_resource::<crate::sim::inventory::Inventories>()
+                .is_some_and(|s| {
+                    // Outside every inventory it would let go of the rope of
+                    // its last shot (`ropes.md` §7.2).
+                    s.container_of(id).is_some()
+                        || (s.parent(id).is_none()
+                            && w.ranged.is_none_or(|r| r.last_projectile.is_none()))
+                })
+        })
+        && world.get::<super::ropes::Rope>(e).is_none_or(|r| !r.active)
 }
 
 /// `TickSet::SpawnQueue`: due removals, then queued spawns.
@@ -999,10 +1040,8 @@ impl Simulation {
             return Vec::new();
         };
         let order = world.resource::<EntityOrder>();
-        order
-            .items
-            .iter()
-            .filter_map(|&e| {
+        crate::sim::having::having::<Weapon>(world, &order.items)
+            .filter_map(|e| {
                 let w = world.get::<Weapon>(e)?;
                 let b = w.body?;
                 let body = physics.0.solver().body(b.handle)?;
