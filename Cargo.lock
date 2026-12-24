@@ -196,6 +196,7 @@ dependencies = [
  "abyssal-video",
  "bcdec_rs",
  "bytemuck",
+ "fastrand",
  "image",
  "md-5",
  "naga",

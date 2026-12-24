@@ -235,9 +235,8 @@ struct Uploaded {
     normal: Range<u32>,
     /// Texture (for bind groups) and light per instance.
     light_textures: LightInstances,
-    /// Shadow-casting scene lights and their visibility polygons (§4.4),
-    /// kept to rebuild the meshes when doors move.
-    shadow_lights: Vec<(usize, Option<Vec<[f32; 2]>>)>,
+    /// Shadow-casting scene lights with their shapes (§4.4).
+    shadow_lights: Vec<ShadowLight>,
     /// Their light volumes.
     volumes: VolumeBuffer,
     /// Door open amounts the volumes were built with (`Casters::door_shadows`).
@@ -256,8 +255,13 @@ struct Uploaded {
     dynamic_textures: LightInstances,
     /// How many of them (first) are background lights.
     dynamic_behind: u32,
-    /// This frame's light volumes of per-frame lights.
+    /// The light volumes of the per-frame lights, and what they show: light
+    /// and its place among the lights of the frame.
     dynamic_volumes: VolumeBuffer,
+    dynamic_drawn: Vec<(usize, super::WorldLight)>,
+    /// The shapes of the per-frame lights among `occluders`: most of them
+    /// (the lamps of an outpost) stay where they are.
+    shapes: Vec<(super::WorldLight, Shape)>,
     /// The lights of this frame: scene, then per-frame.
     now: Vec<LightNow>,
     /// Which of them add anything to this frame.
@@ -283,6 +287,29 @@ struct Uploaded {
     /// The damage shader's bind group and its per-section damage buffer.
     wall_group: wgpu::BindGroup,
     wall_damage: wgpu::Buffer,
+}
+
+/// The part of the world a light reaches; `None`: nothing.
+type Shape = Option<Vec<[f32; 2]>>;
+
+/// A shadow-casting light of the scene.
+#[derive(Debug)]
+struct ShadowLight {
+    /// Its index in the scene.
+    light: usize,
+    shape: Shape,
+    /// Something moved since its shape was computed. That is done when the
+    /// light is seen again.
+    stale: bool,
+}
+
+/// Two lights at the same place reach the same: everything a shape depends
+/// on besides the occluders.
+fn same_shape(a: &super::WorldLight, b: &super::WorldLight) -> bool {
+    a.position == b.position
+        && a.range == b.range
+        && a.origin == b.origin
+        && a.rotation == b.rotation
 }
 
 /// Occluders at the places of their submarines and doors, with what they
@@ -316,6 +343,26 @@ impl PlacedOccluders {
 }
 
 impl Uploaded {
+    /// Places the occluders where doors and submarines are now. Returns
+    /// whether they have changed.
+    fn place_occluders(&mut self) -> bool {
+        let (casters, doors, subs) = (&self.casters, &self.door_applied, &self.sub_applied);
+        let changed = !self.occluders.fits(casters, doors, subs);
+        if changed {
+            self.occluders = PlacedOccluders::new(casters, doors, subs);
+            self.shapes.clear();
+        }
+        changed
+    }
+
+    /// Something these shadow lights (indices into `shadow_lights`) reach has
+    /// moved.
+    fn mark_stale(&mut self, affected: &[usize]) {
+        for &k in affected {
+            self.shadow_lights[k].stale = true;
+        }
+    }
+
     fn is_lit(&self, light: usize) -> bool {
         self.lit.get(light).copied().unwrap_or(true)
     }
@@ -1444,10 +1491,14 @@ impl WorldRenderer {
             .collect();
         let refs: Vec<&super::WorldLight> =
             volume_lights.iter().map(|&i| &scene.lights[i]).collect();
-        let shadow_lights: Vec<(usize, Option<Vec<[f32; 2]>>)> = volume_lights
+        let shadow_lights: Vec<ShadowLight> = volume_lights
             .iter()
-            .copied()
             .zip(light_polygons(&refs, &occluders))
+            .map(|(&light, shape)| ShadowLight {
+                light,
+                shape,
+                stale: false,
+            })
             .collect();
         let mut volumes = VolumeBuffer::default();
         volumes.write(gpu, static_volumes(&scene.lights, &shadow_lights));
@@ -1499,6 +1550,8 @@ impl WorldRenderer {
             wall_damage,
             light_count: scene.lights.len(),
             dynamic_volumes: VolumeBuffer::default(),
+            dynamic_drawn: Vec::new(),
+            shapes: Vec::new(),
             occluders: PlacedOccluders::default(),
             now: Vec::new(),
             lit: Vec::new(),
@@ -1655,25 +1708,23 @@ impl WorldRenderer {
             .shadow_lights
             .iter()
             .enumerate()
-            .filter(|(_, (i, _))| {
+            .filter(|(_, s)| {
                 let in_moved = scene
                     .subs
-                    .light(*i)
+                    .light(s.light)
                     .checked_sub(1)
                     .is_some_and(|s| moved.contains(&(s as usize)));
                 in_moved
                     || up
                         .placed_lights
-                        .get(*i)
+                        .get(s.light)
                         .is_some_and(|l| boxes.iter().any(|b| placement::light_reaches(l, *b)))
             })
             .map(|(k, _)| k)
             .collect();
-        if !affected.is_empty() {
-            rebuild_volumes(gpu, up, &affected);
-        }
+        up.mark_stale(&affected);
         tracing::debug!(
-            "sub placement: {} sub(s) moved, {} light volumes rebuilt in {:.2} ms",
+            "sub placement: {} sub(s) moved, {} light volumes changed, {:.2} ms",
             moved.len(),
             affected.len(),
             started.elapsed().as_secs_f64() * 1000.0
@@ -1702,9 +1753,9 @@ impl WorldRenderer {
         up.los_segments = segments;
         up.los_ends = ends;
         let all: Vec<usize> = (0..up.shadow_lights.len()).collect();
-        rebuild_volumes(gpu, up, &all);
+        up.mark_stale(&all);
         tracing::debug!(
-            "shadow casters replaced: {} light volumes rebuilt in {:.2} ms",
+            "shadow casters replaced: {} light volumes changed, {:.2} ms",
             all.len(),
             started.elapsed().as_secs_f64() * 1000.0
         );
@@ -1747,8 +1798,8 @@ impl WorldRenderer {
             .shadow_lights
             .iter()
             .enumerate()
-            .filter(|(_, (i, _))| {
-                up.placed_lights.get(*i).is_some_and(|l| {
+            .filter(|(_, s)| {
+                up.placed_lights.get(s.light).is_some_and(|l| {
                     moved
                         .iter()
                         .any(|&d| placement::light_reaches(l, door_box(d)))
@@ -1759,13 +1810,8 @@ impl WorldRenderer {
         if affected.is_empty() {
             return;
         }
-        let started = std::time::Instant::now();
-        rebuild_volumes(gpu, up, &affected);
-        tracing::debug!(
-            "door shadows: {} light volumes rebuilt in {:.2} ms",
-            affected.len(),
-            started.elapsed().as_secs_f64() * 1000.0
-        );
+        up.mark_stale(&affected);
+        tracing::debug!("door shadows: {} light volumes changed", affected.len());
     }
 
     /// The screen-sized targets, and the light maps at `map_size`.
@@ -2177,14 +2223,16 @@ impl WorldRenderer {
 
     /// Uploads this frame's per-frame lights: plain sprites, and light
     /// volumes against the current occluders (doors as last applied) for
-    /// shadow-casting ones, rebuilt every frame.
+    /// shadow-casting ones that are seen. A shape is computed again only when
+    /// its light or an occluder has moved.
     fn update_dynamic_lights(&mut self, gpu: &GpuContext, frame: &WorldFrame) {
         let Some(up) = &mut self.uploaded else { return };
         up.dynamic = None;
         up.dynamic_textures.clear();
         up.dynamic_behind = 0;
-        up.dynamic_volumes.draws.clear();
         if frame.dynamic_lights.is_empty() {
+            up.dynamic_volumes.draws.clear();
+            up.dynamic_drawn.clear();
             return;
         }
         let lights: Vec<(usize, &super::WorldLight)> = frame
@@ -2225,29 +2273,49 @@ impl WorldRenderer {
                     }),
             );
         }
-        let shadowed: Vec<(usize, &super::WorldLight)> = lights
-            .into_iter()
+        up.place_occluders();
+        let shadowed: Vec<&(usize, &super::WorldLight)> = lights
+            .iter()
             .filter(|(_, l)| l.cast_shadows && !l.behind_subs)
             .collect();
-        if shadowed.is_empty() {
+        // Shapes of lights that are gone are let go; one that only flickers
+        // keeps its own.
+        up.shapes
+            .retain(|(old, _)| shadowed.iter().any(|(_, l)| same_shape(old, l)));
+        let shown: Vec<(usize, super::WorldLight)> = shadowed
+            .iter()
+            .filter(|(index, _)| up.is_lit(*index))
+            .map(|&&(index, l)| (index, *l))
+            .collect();
+        let mut wanted: Vec<&super::WorldLight> = Vec::new();
+        for (_, l) in &shown {
+            let known = up.shapes.iter().any(|(old, _)| same_shape(old, l));
+            if !known && !wanted.iter().any(|w| same_shape(w, l)) {
+                wanted.push(l);
+            }
+        }
+        // Colour and brightness are not part of the meshes.
+        type Placed = (usize, super::WorldLight);
+        let as_drawn = |((i, a), (j, b)): (&Placed, &Placed)| {
+            i == j && a.texture == b.texture && same_shape(a, b)
+        };
+        if wanted.is_empty()
+            && up.dynamic_drawn.len() == shown.len()
+            && up.dynamic_drawn.iter().zip(&shown).all(as_drawn)
+        {
             return;
         }
-        if !up
-            .occluders
-            .fits(&up.casters, &up.door_applied, &up.sub_applied)
-        {
-            up.occluders = PlacedOccluders::new(&up.casters, &up.door_applied, &up.sub_applied);
-        }
-        let occluders = &up.occluders.placed;
-        let refs: Vec<&super::WorldLight> = shadowed.iter().map(|(_, l)| *l).collect();
-        let polygons = light_polygons(&refs, occluders);
-        up.dynamic_volumes.write(
-            gpu,
-            shadowed
-                .iter()
-                .zip(&polygons)
-                .filter_map(|(&(index, l), p)| p.as_deref().map(|p| (l, index, p))),
-        );
+        let made = light_polygons(&wanted, &up.occluders.placed);
+        up.shapes.extend(wanted.into_iter().copied().zip(made));
+        let shape_of = |l: &super::WorldLight| {
+            let found = up.shapes.iter().find(|(old, _)| same_shape(old, l));
+            found.and_then(|(_, shape)| shape.as_deref())
+        };
+        let volumes = shown
+            .iter()
+            .filter_map(|(index, l)| Some((l, *index, shape_of(l)?)));
+        up.dynamic_volumes.write(gpu, volumes);
+        up.dynamic_drawn = shown;
     }
 
     /// The per-frame lights: background ones (`behind`) or the others
@@ -2590,6 +2658,38 @@ impl WorldRenderer {
         self.update_sub_placement(gpu, frame);
         self.update_casters(gpu, frame);
         self.update_door_shadows(gpu, frame);
+        // Which lights are seen, before their shadows are computed.
+        if let Some(up) = &mut self.uploaded {
+            up.now.clear();
+            // The scene's lights, then the per-frame lights with factors
+            // of 1 (theirs are in their colour).
+            let scene = up.scene.lights.iter().enumerate();
+            up.now.extend(scene.map(|(i, l)| LightNow {
+                factor: [
+                    frame.brightness.get(i).copied().unwrap_or(1.0),
+                    frame.light_power.get(i).copied().unwrap_or(1.0),
+                ],
+                pad: [0.0; 2],
+                color: frame.light.colors.get(i).copied().unwrap_or(l.color),
+            }));
+            let dynamic = frame.dynamic_lights.iter().take(super::DYNAMIC_LIGHTS);
+            up.now.extend(dynamic.clone().map(|l| LightNow {
+                factor: [1.0; 2],
+                pad: [0.0; 2],
+                color: l.color,
+            }));
+            let view = View::of(&frame.camera, size);
+            up.lit.clear();
+            up.lit.extend(
+                up.now
+                    .iter()
+                    .zip(up.placed_lights.iter().chain(dynamic))
+                    .map(|(now, l)| lights_up(now, l, &view)),
+            );
+        }
+        if let Some(up) = &mut self.uploaded {
+            refresh_shadow_lights(gpu, up);
+        }
         self.prepare_textures(gpu, frame);
         self.update_dynamic_lights(gpu, frame);
         self.particles.upload(gpu, &frame.particles);
@@ -2622,34 +2722,6 @@ impl WorldRenderer {
             size,
             &self.options.loader,
         );
-        if let Some(up) = &mut self.uploaded {
-            up.now.clear();
-            // The scene's lights, then the per-frame lights with factors
-            // of 1 (theirs are in their colour).
-            let scene = up.scene.lights.iter().enumerate();
-            up.now.extend(scene.map(|(i, l)| LightNow {
-                factor: [
-                    frame.brightness.get(i).copied().unwrap_or(1.0),
-                    frame.light_power.get(i).copied().unwrap_or(1.0),
-                ],
-                pad: [0.0; 2],
-                color: frame.light.colors.get(i).copied().unwrap_or(l.color),
-            }));
-            let dynamic = frame.dynamic_lights.iter().take(super::DYNAMIC_LIGHTS);
-            up.now.extend(dynamic.clone().map(|l| LightNow {
-                factor: [1.0; 2],
-                pad: [0.0; 2],
-                color: l.color,
-            }));
-            let view = View::of(&frame.camera, size);
-            up.lit.clear();
-            up.lit.extend(
-                up.now
-                    .iter()
-                    .zip(up.placed_lights.iter().chain(dynamic))
-                    .map(|(now, l)| lights_up(now, l, &view)),
-            );
-        }
         let (Some(up), Some(t)) = (&self.uploaded, &self.targets) else {
             return;
         };
@@ -3137,20 +3209,22 @@ fn light_buffer(
     (buffer, textures, behind, normal)
 }
 
-/// Recomputes the visibility polygons of these shadow lights (indices into
-/// `Uploaded::shadow_lights`) against the current casters and rewrites the
-/// static light volumes.
-fn rebuild_volumes(gpu: &GpuContext, up: &mut Uploaded, affected: &[usize]) {
-    let occluders = placement::placed_occluders(&up.casters, &up.door_applied, &up.sub_applied);
-    let polygons = {
-        let refs: Vec<&super::WorldLight> = affected
-            .iter()
-            .filter_map(|&k| up.placed_lights.get(up.shadow_lights[k].0))
-            .collect();
-        light_polygons(&refs, &occluders)
-    };
-    for (k, polygon) in affected.iter().zip(polygons) {
-        up.shadow_lights[*k].1 = polygon;
+/// Recomputes the shapes of the scene's lights that are seen and stale
+/// against the current casters and rewrites the static light volumes.
+fn refresh_shadow_lights(gpu: &GpuContext, up: &mut Uploaded) {
+    let needed: Vec<usize> = (0..up.shadow_lights.len())
+        .filter(|&k| up.shadow_lights[k].stale && up.is_lit(up.shadow_lights[k].light))
+        .collect();
+    if needed.is_empty() {
+        return;
+    }
+    up.place_occluders();
+    let light_of = |&k: &usize| up.placed_lights.get(up.shadow_lights[k].light);
+    let refs: Vec<&super::WorldLight> = needed.iter().filter_map(light_of).collect();
+    let shapes = light_polygons(&refs, &up.occluders.placed);
+    for (k, shape) in needed.iter().zip(shapes) {
+        let s = &mut up.shadow_lights[*k];
+        (s.shape, s.stale) = (shape, false);
     }
     up.volumes
         .write(gpu, static_volumes(&up.placed_lights, &up.shadow_lights));
@@ -3196,11 +3270,11 @@ fn body_buffer(gpu: &GpuContext, capacity: usize) -> wgpu::Buffer {
 /// polygon (lights without a polygon have no volume).
 fn static_volumes<'a>(
     lights: &'a [super::WorldLight],
-    shadow_lights: &'a [(usize, Option<Vec<[f32; 2]>>)],
+    shadow_lights: &'a [ShadowLight],
 ) -> impl Iterator<Item = (&'a super::WorldLight, usize, &'a [[f32; 2]])> {
     shadow_lights
         .iter()
-        .filter_map(|(i, polygon)| Some((lights.get(*i)?, *i, polygon.as_deref()?)))
+        .filter_map(|s| Some((lights.get(s.light)?, s.light, s.shape.as_deref()?)))
 }
 #[cfg(test)]
 mod door_shadow_tests {

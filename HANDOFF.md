@@ -1132,11 +1132,15 @@ Phase 2 so far:
    - All 13 languages lay unpacked, English twice: `PackedTexts`, `Language` (`abyssal-l10n`).
    - Saved DLC resources kept their XML: only what we do not know (`Held::unread`).
    Left as they are: 275 decoded sounds of a round (104 MB, no copies), XML of definitions (27 MB, read by many parts).
+0-u4. **Lights (user, 2026-12-24: "speed up the light", "what else could the graphics card draw", "can the steps of shadows made on the card not
+   be removed"): DONE.** Shapes of lights are kept until something moves, not made for lights nobody sees, and computed faster with
+   the same bits. Berilia at an outpost 104 to 231 frames/s, crew of 13 64 to 100. Answers with numbers in ADR 0016 (addition): shadows on
+   the card would have no steps with a test per pixel, but differ from the original and win nothing any more; nothing else is worth moving.
+   User decision 2026-12-24: shadows stay as in the original.
 0-u3. **All results are written down for the comparison with the original (user, 2026-12-24): `docs/MEASUREMENTS.md`**, with conditions, how
    the scenes are started and empty columns for the user's numbers of the original (saves `Harbor` and `Abyssal-test`). In short, commit
    `2330ef3` to now: 32 monsters 14 to 41-59 frames/s, crew of 13 15-50 to 54-118, `Harbor` 409 to 422-476; memory about a quarter less, the
-   card 1061 to 597 MiB. **Next to look at**: Berilia at an outpost got no faster (about 110): the renderer waits for the shapes of the
-   lights, computed anew for every frame (`light_polygons`); and the 1100 MB while loading. Measure while the computer is quiet, and
+   card 1061 to 597 MiB. **Next to look at**: the 1100 MB while loading. Measure while the computer is quiet, and
    only one game at a time (`pgrep abyssal`, the measuring builds have names of their own).
 0-u2. **Spread the load over all cores (user, 2026-12-23): DONE 2026-12-24 (ADR 0031).** In heavy scenes the ticks fill 60 % of
    the `client` thread, what is left makes the frames. Now beside each other: sounds and reading the items after a tick, particles;

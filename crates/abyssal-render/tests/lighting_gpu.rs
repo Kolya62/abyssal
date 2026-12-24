@@ -15,9 +15,10 @@ use abyssal_render::world::characters::{
     CharacterSprite, ClipShape, FRAME_TEXTURE_BASE, SpriteMode,
 };
 use abyssal_render::world::{
-    BodyTransform, Camera, Casters, CharacterFrame, HighlightFrame, HullView, HullWater,
-    LightFrame, LosView, Occluder, ParticleLists, SceneSprite, TextureOptions, WHITE_TEXTURE,
-    WorldFrame, WorldLight, WorldScene, WorldSprite, render_offscreen,
+    BodyTransform, Camera, CasterTags, Casters, CharacterFrame, DoorShadow, HighlightFrame,
+    HullView, HullWater, LightFrame, LosView, Occluder, ParticleLists, SceneSprite, SubTags,
+    TextureOptions, WHITE_TEXTURE, WorldFrame, WorldLight, WorldScene, WorldSprite,
+    render_offscreen, render_offscreen_sequence,
 };
 use abyssal_render::{GpuContext, TextureLoader};
 
@@ -169,6 +170,113 @@ fn draw(gpu: &GpuContext, frame: &WorldFrame) -> Image {
         ..TextureOptions::default()
     };
     Image(render_offscreen(gpu, FORMAT, options, frame, SIZE).expect("render"))
+}
+
+/// Shapes of lights are kept while nothing moves, and not computed for lights
+/// that nobody sees. Whatever happens in between, each frame looks as if it
+/// were the first one.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn kept_shadows_look_like_new_ones() {
+    let gpu = GpuContext::headless().expect("Vulkan GPU");
+    let dir = Dir::new("kept");
+    let door = DoorShadow {
+        rect: [20.0, 60.0, 12.0, 120.0],
+        horizontal: false,
+        open: 0.0,
+        los: None,
+        shadow_scale: [1.0; 2],
+        mirrored: false,
+        window: None,
+    };
+    let walls = |x: f32| Casters {
+        occluders: vec![
+            wall(x, -60.0, x + 14.0, -20.0),
+            wall(-20.0, 70.0, 60.0, 84.0),
+            wall(-120.0, -90.0, -106.0, 30.0),
+        ],
+        door_shadows: vec![door],
+        subs: CasterTags {
+            occluders: vec![1, 1, 2],
+            door_shadows: vec![1],
+            los_segments: vec![],
+        },
+        ..Casters::default()
+    };
+    let mut scene = WorldScene {
+        textures: vec![dir.white()],
+        lights: vec![
+            lamp([-40.0, 0.0], 220.0, 0.15),
+            lamp([80.0, -30.0], 180.0, 0.1),
+        ],
+        casters: Arc::new(walls(-60.0)),
+        subs: SubTags {
+            lights: vec![1, 2],
+            hulls: vec![],
+        },
+        ..WorldScene::default()
+    };
+    scene.lists.front = vec![everything()];
+    let mut frame = frame(scene);
+    frame.sub_offsets = vec![[0.0; 2]; 2];
+    frame.door_open = vec![0.0];
+    frame.light_power = vec![1.0; 2];
+    let flash = lamp([-20.0, 40.0], 200.0, 0.12);
+    let cone = WorldLight {
+        origin: [0.0, 0.5],
+        rotation: 0.7,
+        ..lamp([70.0, 10.0], 160.0, 0.1)
+    };
+    frame.dynamic_lights = vec![flash];
+    let mut frames = vec![("at first", frame.clone())];
+    let mut next = |what: &'static str, change: &dyn Fn(&mut WorldFrame)| {
+        let mut f = frames.last().expect("one").1.clone();
+        change(&mut f);
+        frames.push((what, f));
+    };
+    next("nothing moves", &|_| {});
+    next("another colour", &|f| {
+        f.dynamic_lights[0].color[1] = 0.02;
+    });
+    next("it moves", &|f| f.dynamic_lights[0].position[0] += 45.0);
+    next("a cone joins", &|f| f.dynamic_lights.insert(0, cone));
+    next("a lamp goes out, the door opens", &|f| {
+        f.light_power[0] = 0.0;
+        f.door_open[0] = 1.0;
+    });
+    next("the lamp goes on again", &|f| f.light_power[0] = 1.0);
+    next("a submarine moves", &|f| f.sub_offsets[0] = [24.0, -9.0]);
+    next("the cone is dark, the other submarine moves", &|f| {
+        f.dynamic_lights[0].color = [0.0, 0.0, 0.0, 1.0];
+        f.sub_offsets[1] = [-13.0, 21.0];
+    });
+    next("the cone is back", &|f| f.dynamic_lights[0] = cone);
+    next("the camera is far away, the door closes", &|f| {
+        f.camera.position = [9000.0, 0.0];
+        f.door_open[0] = 0.0;
+    });
+    next("the camera is back", &|f| f.camera.position = [0.0; 2]);
+    next("a wall has broken", &|f| {
+        f.light.casters = Some(Arc::new(walls(10.0)));
+    });
+    next("no light in hands", &|f| f.dynamic_lights.clear());
+    next("and one again", &|f| f.dynamic_lights.push(flash));
+    next("the wall is whole", &|f| f.light.casters = None);
+
+    let options = || TextureOptions {
+        loader: TextureLoader::uncompressed(),
+        ..TextureOptions::default()
+    };
+    let all: Vec<&WorldFrame> = frames.iter().map(|(_, f)| f).collect();
+    let kept = render_offscreen_sequence(&gpu, FORMAT, options(), &all, SIZE).expect("render");
+    for ((what, frame), kept) in frames.iter().zip(&kept) {
+        let new = draw(&gpu, frame);
+        let wrong = new.0.iter().zip(kept).filter(|(a, b)| a != b).count();
+        assert_eq!(wrong, 0, "{what}");
+    }
+    // The steps do change the picture: the test looks at something.
+    let changes = kept.windows(2).filter(|w| w[0] != w[1]).count();
+    assert!(changes >= 13, "{changes}");
 }
 
 /// §4.4: 25 units into a wall the light falls linearly to nothing.

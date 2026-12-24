@@ -27,6 +27,7 @@ winit = "0.30"
 workspace = true
 
 [dev-dependencies]
+fastrand = "2.5.0"
 abyssal-video = { path = "../abyssal-video" }
 bcdec_rs = "0.2.1"
 naga = { version = "30", features = ["wgsl-in"] }

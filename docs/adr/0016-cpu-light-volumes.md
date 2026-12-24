@@ -54,3 +54,35 @@ and the rim makes every boundary a 25-unit gradient.
   end of the ray, less near the corner (corrected 2026-12-22).
 - Moving hulls (other submarines, docking) will need the remaining §10 triggers
   when they exist; the code path (rebuild the affected lights) is the same.
+
+## Addition (2026-12-24): shapes are computed only when something has moved
+
+The user asked to speed up the light and whether the card could make the shadows without steps.
+
+- **Measured**: Berilia at an outpost drew 100 frames a second, and 6.9 ms of the 10 ms of a frame went into nine per-frame lights (lamps of the
+  outpost) that had not moved: "per-frame lights are rebuilt every frame" above was meant for fires and torches.
+- **Per-frame lights keep their shapes** too, by place, range and texture, until an occluder moves. Lights that add nothing to the picture get
+  none, and the scene's lights are only marked when something near them moves; the shape is made when they are seen.
+- **The computation asks less, with the same bits**: only edges whose boxes meet are tested for crossings, a ray asks the edges of its own
+  of 64 directions, the angle of a point is computed once. Tests: `the_shortcuts_change_nothing` (against asking every edge),
+  `kept_shadows_look_like_new_ones` (each frame against a fresh renderer, to the pixel).
+- **Result** (measuring build): Berilia at an outpost 104 to 231 frames a second with half the processor time of all threads; a crew of 13 in a
+  level 64 to 100. The worker threads that made the shapes went from about 80 % of a core to 2.5 % while the submarine moves.
+
+**Shadows made on the card: not done.** A shader that tests the walls for every pixel would have no steps (those came from the resolution of the
+mask atlas), but its shape and rim would differ from the original's, and there is nothing left to win: 2.5 % of one core. The user decided on 2026-12-24 that they stay as in the original.
+
+**What else a frame prepares on the processor**, and why it stays there (shares of one core, Berilia at an outpost at about 230 frames a
+second, from a profile, so rough):
+
+| Work | Share | On the card? |
+|---|---|---|
+| Ticks of the simulation | 42 % | No: order counts, multiplayer needs the same results, and the answer is needed in the same tick |
+| wgpu checking and submitting the draws | 23 % | Fewer draws need all textures in one binding: tried on 2026-12-23, recording got slower |
+| Interface: asking the simulation, layout | 17 % | No: decisions, not pixels; its pictures are drawn by the card |
+| Sprites of items and characters: choosing, sorting | 20 % | Possible with the same binding as above, so no gain now |
+| Water columns, sight, lights of items | 6 % in all | Small, and the rooms are read by the simulation too |
+| Particles | under 1 % | ADR 0014 |
+
+The card is busy to 60-80 % in calm scenes: work moved there would soon cost frames instead of saving them. In heavy scenes it waits for the
+ticks.

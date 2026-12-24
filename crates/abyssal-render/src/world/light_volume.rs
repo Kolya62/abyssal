@@ -197,22 +197,52 @@ fn crossing(e: &Edge, f: &Edge) -> Option<(f64, f64)> {
     ((-EPS..=1.0 + EPS).contains(&t) && (-EPS..=1.0 + EPS).contains(&u)).then_some((t, u))
 }
 
+/// The pairs of edges whose boxes meet, the lower index first; no others
+/// can cross. Swept from left to right: a light of a large submarine has
+/// several hundred edges.
+fn meeting_pairs(edges: &[Edge]) -> Vec<(usize, usize)> {
+    // Left, right, bottom, top, with room for [`crossing`]'s tolerance.
+    let boxes: Vec<[f64; 4]> = edges
+        .iter()
+        .map(|e| {
+            let room = 0.01 + 1e-5 * len2(sub(e.b, e.a)).sqrt();
+            [
+                e.a[0].min(e.b[0]) - room,
+                e.a[0].max(e.b[0]) + room,
+                e.a[1].min(e.b[1]) - room,
+                e.a[1].max(e.b[1]) + room,
+            ]
+        })
+        .collect();
+    let mut order: Vec<usize> = (0..edges.len()).collect();
+    order.sort_by(|&a, &b| boxes[a][0].total_cmp(&boxes[b][0]));
+    let mut out = Vec::new();
+    for (k, &i) in order.iter().enumerate() {
+        let [_, right, bottom, top] = boxes[i];
+        let after = order[k + 1..].iter();
+        for &j in after.take_while(|&&j| boxes[j][0] <= right) {
+            if boxes[j][2] <= top && boxes[j][3] >= bottom {
+                out.push((i.min(j), i.max(j)));
+            }
+        }
+    }
+    out
+}
+
 /// Splits edges where they cross each other, except near their own ends,
 /// then drops pieces with an end outside the square.
 fn split_edges(edges: &[Edge], area: &Area) -> Vec<Edge> {
     let mut cuts: Vec<Vec<f64>> = vec![Vec::new(); edges.len()];
-    for i in 0..edges.len() {
-        for j in i + 1..edges.len() {
-            let Some((t, u)) = crossing(&edges[i], &edges[j]) else {
-                continue;
-            };
-            for (k, s) in [(i, t), (j, u)] {
-                let e = &edges[k];
-                let d = sub(e.b, e.a);
-                let l = len2(d).sqrt();
-                if s * l > SPLIT_MARGIN && (1.0 - s) * l > SPLIT_MARGIN {
-                    cuts[k].push(s);
-                }
+    for (i, j) in meeting_pairs(edges) {
+        let Some((t, u)) = crossing(&edges[i], &edges[j]) else {
+            continue;
+        };
+        for (k, s) in [(i, t), (j, u)] {
+            let e = &edges[k];
+            let d = sub(e.b, e.a);
+            let l = len2(d).sqrt();
+            if s * l > SPLIT_MARGIN && (1.0 - s) * l > SPLIT_MARGIN {
+                cuts[k].push(s);
             }
         }
     }
@@ -254,37 +284,86 @@ fn merge_points(mut points: Vec<P>) -> Vec<P> {
 
 /// Sorts points clockwise around the light (Y up: decreasing angle).
 fn sort_clockwise(points: &mut [P]) {
-    points.sort_by(|a, b| {
-        let (aa, ab) = (a[1].atan2(a[0]), b[1].atan2(b[0]));
-        ab.total_cmp(&aa).then(len2(*a).total_cmp(&len2(*b)))
-    });
+    let key = |p: &P| (p[1].atan2(p[0]), len2(*p), *p);
+    let mut keyed: Vec<(f64, f64, P)> = points.iter().map(key).collect();
+    keyed.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.total_cmp(&b.1)));
+    for (p, k) in points.iter_mut().zip(keyed) {
+        *p = k.2;
+    }
 }
 
-/// The nearest edge hit by a ray from the light to `r`: edge index, hit
-/// point and its squared distance.
-fn cast(edges: &[Edge], r: P) -> Option<(usize, P, f64)> {
-    let mut best: Option<(usize, f64)> = None;
-    for (i, e) in edges.iter().enumerate() {
-        let d = sub(e.b, e.a);
-        let denom = cross(r, d);
-        if denom.abs() < 1e-12 {
-            continue;
+/// Directions the edges are sorted into around the light.
+const SECTORS: usize = 64;
+
+/// The edges by the directions they are seen in from the light, so that a ray
+/// asks only the few that lie in its own.
+struct Fan<'a> {
+    edges: &'a [Edge],
+    /// Edges by index, in ascending order.
+    sectors: Vec<Vec<u32>>,
+}
+
+impl<'a> Fan<'a> {
+    fn new(edges: &'a [Edge]) -> Self {
+        let mut sectors = vec![Vec::new(); SECTORS];
+        let all = SECTORS as i64;
+        for (i, e) in edges.iter().enumerate() {
+            let (a, b) = (Self::direction(e.a), Self::direction(e.b));
+            // The short way round from one end to the other.
+            let half = SECTORS as f64 / 2.0;
+            let way = (b - a + half).rem_euclid(2.0 * half) - half;
+            let (from, to) = (a.min(a + way), a.max(a + way));
+            // One more on both sides: a ray may miss an end by a hair.
+            let (mut first, mut last) = (from.floor() as i64 - 1, to.floor() as i64 + 1);
+            // From close by an edge may be seen in every direction.
+            if e.dist2([0.0; 2]) < 1.0 || last - first >= all {
+                (first, last) = (0, all - 1);
+            }
+            for s in first..=last {
+                sectors[s.rem_euclid(all) as usize].push(i as u32);
+            }
         }
-        let t = cross(e.a, d) / denom;
-        let u = cross(e.a, r) / denom;
-        if t > EPS && t <= 1.0 && (-EPS..=1.0 + EPS).contains(&u) && best.is_none_or(|b| t < b.1) {
-            best = Some((i, t));
-        }
+        Self { edges, sectors }
     }
-    best.map(|(i, t)| {
-        let p = [r[0] * t, r[1] * t];
-        (i, p, len2(p))
-    })
+
+    /// The direction of a point, in sectors.
+    fn direction(p: P) -> f64 {
+        (p[1].atan2(p[0]) / std::f64::consts::TAU + 0.5) * SECTORS as f64
+    }
+
+    /// The nearest edge hit by a ray from the light to `r`: edge index, hit
+    /// point and its squared distance.
+    fn cast(&self, r: P) -> Option<(usize, P, f64)> {
+        let sector = (Self::direction(r) as usize).min(SECTORS - 1);
+        let mut best: Option<(usize, f64)> = None;
+        for &i in &self.sectors[sector] {
+            let i = i as usize;
+            let e = &self.edges[i];
+            let d = sub(e.b, e.a);
+            let denom = cross(r, d);
+            if denom.abs() < 1e-12 {
+                continue;
+            }
+            let t = cross(e.a, d) / denom;
+            let u = cross(e.a, r) / denom;
+            if t > EPS
+                && t <= 1.0
+                && (-EPS..=1.0 + EPS).contains(&u)
+                && best.is_none_or(|b| t < b.1)
+            {
+                best = Some((i, t));
+            }
+        }
+        best.map(|(i, t)| {
+            let p = [r[0] * t, r[1] * t];
+            (i, p, len2(p))
+        })
+    }
 }
 
 /// Vertices one candidate point contributes (§4.4 ray pair rules); the
 /// rays are `reach` long.
-fn point_vertices(edges: &[Edge], p: P, reach: f64, out: &mut Vec<P>) {
+fn point_vertices(fan: &Fan<'_>, p: P, reach: f64, out: &mut Vec<P>) {
     let d = len2(p).sqrt();
     if d <= EPS {
         return;
@@ -293,12 +372,12 @@ fn point_vertices(edges: &[Edge], p: P, reach: f64, out: &mut Vec<P>) {
     let end = [dir[0] * reach, dir[1] * reach];
     let side = [-dir[1] * RAY_OFFSET, dir[0] * RAY_OFFSET];
     let (Some(h1), Some(h2)) = (
-        cast(edges, [end[0] + side[0], end[1] + side[1]]),
-        cast(edges, [end[0] - side[0], end[1] - side[1]]),
+        fan.cast([end[0] + side[0], end[1] + side[1]]),
+        fan.cast([end[0] - side[0], end[1] - side[1]]),
     ) else {
         return;
     };
-    let near = |h: &(usize, P, f64)| edges[h.0].dist2(p) < NEAR_EDGE * NEAR_EDGE;
+    let near = |h: &(usize, P, f64)| fan.edges[h.0].dist2(p) < NEAR_EDGE * NEAR_EDGE;
     let (n1, n2) = (near(&h1), near(&h2));
     if n1 && n2 {
         out.push(p);
@@ -334,9 +413,10 @@ pub(crate) fn visibility_polygon(
     let edges = split_edges(&collect_edges(origin, area, occluders), area);
     let points = merge_points(edges.iter().flat_map(|e| [e.a, e.b]).collect());
     let reach = 2.0 * area.half;
+    let fan = Fan::new(&edges);
     let mut vertices = Vec::with_capacity(points.len() * 2);
     for &p in &points {
-        point_vertices(&edges, p, reach, &mut vertices);
+        point_vertices(&fan, p, reach, &mut vertices);
     }
     let mut vertices = merge_points(vertices);
     if vertices.len() < 3 {
@@ -556,6 +636,95 @@ mod tests {
             })
             .sum();
         assert!(area < 0.0, "{poly:?}");
+    }
+
+    /// The nearest hit, asking every edge.
+    fn cast_plainly(edges: &[Edge], r: P) -> Option<(usize, P, f64)> {
+        let mut best: Option<(usize, f64)> = None;
+        for (i, e) in edges.iter().enumerate() {
+            let d = sub(e.b, e.a);
+            let denom = cross(r, d);
+            if denom.abs() < 1e-12 {
+                continue;
+            }
+            let (t, u) = (cross(e.a, d) / denom, cross(e.a, r) / denom);
+            let on_both = t > EPS && t <= 1.0 && (-EPS..=1.0 + EPS).contains(&u);
+            if on_both && best.is_none_or(|b| t < b.1) {
+                best = Some((i, t));
+            }
+        }
+        best.map(|(i, t)| (i, [r[0] * t, r[1] * t], len2([r[0] * t, r[1] * t])))
+    }
+
+    /// The shortcuts (boxes that meet, directions) give bit for bit what
+    /// asking every edge gives.
+    #[test]
+    fn the_shortcuts_change_nothing() {
+        let mut rng = fastrand::Rng::with_seed(7);
+        let mut hits = 0;
+        for round in 0..60 {
+            let mut at = |r: f64| (rng.f64() - 0.5) * r;
+            let mut boxes = Vec::new();
+            for k in 0..=round * 4 {
+                let (x, y) = (at(4000.0) as f32, at(3000.0) as f32);
+                // Walls, posts, and some that are nearly parallel.
+                let (w, h) = match k % 4 {
+                    0 => (at(1200.0).abs() as f32 + 5.0, 16.0),
+                    1 => (16.0, at(900.0).abs() as f32 + 5.0),
+                    _ => (at(90.0).abs() as f32 + 1.0, at(90.0).abs() as f32 + 1.0),
+                };
+                let lean = if k % 5 == 0 { at(4.0) as f32 } else { 0.0 };
+                boxes.push(Occluder {
+                    corners: [[x, y], [x + w, y + lean], [x + w, y - h + lean], [x, y - h]],
+                });
+            }
+            let light = [at(3000.0), at(2000.0)];
+            let area = Area::centred(400.0 + 60.0 * f64::from(round));
+            let edges = collect_edges(light, &area, &boxes);
+            let mut plain = Vec::new();
+            for i in 0..edges.len() {
+                for j in i + 1..edges.len() {
+                    if crossing(&edges[i], &edges[j]).is_some() {
+                        plain.push((i, j));
+                    }
+                }
+            }
+            let mut quick = meeting_pairs(&edges);
+            quick.retain(|&(i, j)| crossing(&edges[i], &edges[j]).is_some());
+            quick.sort_unstable();
+            assert_eq!(quick, plain, "round {round}");
+            let edges = split_edges(&edges, &area);
+            let fan = Fan::new(&edges);
+            let ends = edges.iter().flat_map(|e| [e.a, e.b]);
+            let others = (0..200).map(|_| [at(9000.0), at(9000.0)]);
+            for p in ends.chain(others).collect::<Vec<_>>() {
+                for r in [p, [p[0] * 9.0 + 6.0, p[1] * 9.0], [-p[0], p[1] + 1e-9]] {
+                    let (a, b) = (fan.cast(r), cast_plainly(&edges, r));
+                    assert_eq!(a, b, "round {round}, ray {r:?}");
+                    hits += usize::from(a.is_some());
+                }
+            }
+        }
+        assert!(hits > 50_000, "{hits}");
+    }
+
+    /// How long the largest shapes take (run in release, `--nocapture`).
+    #[test]
+    #[ignore = "a measurement"]
+    fn how_long_a_large_shape_takes() {
+        let mut rng = fastrand::Rng::with_seed(3);
+        let boxes: Vec<Occluder> = (0..370)
+            .map(|_| {
+                let (x, y) = (rng.f32() * 6000.0 - 3000.0, rng.f32() * 2000.0 - 1000.0);
+                rect(x, y, x + 40.0 + rng.f32() * 200.0, y + 16.0)
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        for _ in 0..50 {
+            let shape = visibility_polygon([10.0, 5.0], &Area::centred(3000.0), &boxes);
+            assert!(shape.is_some());
+        }
+        eprintln!("{:.2} ms", started.elapsed().as_secs_f64() * 1000.0 / 50.0);
     }
 
     #[test]

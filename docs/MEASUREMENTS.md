@@ -39,8 +39,18 @@ lowest and the highest of the runs; "before" did not tell its slow frames and ti
 - **Better**: heavy scenes (F about four times, E about twice, with a wide spread), a tenth more at `Harbor`; about a quarter less memory
   and about 40 % less memory of the card everywhere.
 - **Not better**: B, C (a few percent) and D (103–112 against one run of 114). In D the client thread is only half busy: the shapes of the
-  lights are computed for every frame on the worker threads, and the renderer waits for them. That is the next thing to look at.
+  lights were computed for every frame on the worker threads, and the renderer waited for them. Done since: see below.
 - **Loading**: the game takes up to about 1100 MB for a moment, more than the build of 2026-12-23 14:15 (977 MB, one run each). Not looked into.
+
+## After the light (2026-12-24, 06:15; not in the table above)
+
+Shapes of lights are computed only when something has moved (ADR 0016). Measuring build (no link-time optimisation, so a little slower than a
+release), one run each, load average 4 to 5:
+
+| Scene | Before: frames/s, all threads | After |
+|---|---|---|
+| D. Berilia at a generated outpost | 104, 321 % | 231, 168 % |
+| E. Berilia in a level, crew of 13 | 64, 243 % | 100, 164 % |
 
 ## The same in the original
 
