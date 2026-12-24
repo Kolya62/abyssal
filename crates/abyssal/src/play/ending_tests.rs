@@ -37,7 +37,8 @@ fn slides_then_credits_then_the_next_run() {
             ..Settings::default()
         };
         for size in [(1920, 1080), (1280, 720)] {
-            let mut e = Ending::new(&content, &settings, size, Some("Humpback")).expect("ending");
+            let mut e =
+                Ending::new(&content, &settings, size, Some("Humpback"), None).expect("ending");
             let mut shot = |e: &mut Ending, name: &str| {
                 let mut list = UiDrawList::new(size);
                 e.draw(&mut list, true);
@@ -90,7 +91,8 @@ fn slides_then_credits_then_the_next_run() {
         }
     }
     // Nobody presses anything after the slides: the credits end by themselves.
-    let mut e = Ending::new(&content, &Settings::default(), (1920, 1080), None).expect("ending");
+    let mut e =
+        Ending::new(&content, &Settings::default(), (1920, 1080), None, None).expect("ending");
     for _ in 0..3 {
         run_for(&mut e, 14.0);
         press(&mut e);

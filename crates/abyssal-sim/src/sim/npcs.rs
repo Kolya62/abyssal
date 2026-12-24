@@ -174,6 +174,8 @@ pub struct OutpostNpc {
     /// It lives in the outpost (else a mission brought it along): its death
     /// is recorded at the location.
     pub of_outpost: bool,
+    /// It lives in the player's outpost for good (Home & Harbor).
+    pub resident: bool,
 }
 
 /// Abyssal switches for the quirks that hurt play (`npc-interactions.md`
@@ -577,6 +579,8 @@ pub struct NpcView {
     pub faction: String,
     /// Health window disabled.
     pub health_window_disabled: bool,
+    /// It lives in the player's outpost.
+    pub resident: bool,
 }
 
 fn view_of(world: &World, e: Entity) -> Option<NpcView> {
@@ -596,6 +600,7 @@ fn view_of(world: &World, e: Entity) -> Option<NpcView> {
         merchant: npc.map(|n| n.merchant.clone()).unwrap_or_default(),
         faction: npc.map(|n| n.faction.clone()).unwrap_or_default(),
         health_window_disabled: npc.is_some_and(|n| n.health_window_disabled),
+        resident: npc.is_some_and(|n| n.resident),
     })
 }
 
@@ -843,9 +848,134 @@ impl Simulation {
             fight: fight_stats(&prefab),
             endless: endless_items(&prefab),
             of_outpost: true,
+            resident: false,
         };
         self.world_mut().entity_mut(e).insert(npc);
         Ok(id)
+    }
+
+    /// Makes somebody an inhabitant of the player's outpost (Home & Harbor):
+    /// they keep to it, belong to no faction, bear no grudge and offer no
+    /// service. A job that only outpost people have becomes `common`, with
+    /// the skills they have.
+    pub fn make_dweller(
+        &mut self,
+        character: EntityId,
+        common: Option<&Arc<abyssal_content::jobs::JobPrefab>>,
+    ) {
+        let Some(e) = crate::sim::ai::items::entity_of(self.world(), character) else {
+            return;
+        };
+        let Some(mut info) = self.character_info(character).cloned() else {
+            return;
+        };
+        info.team = Team::FriendlyNpc;
+        if let (Some(job), Some(common)) = (&mut info.job, common)
+            && job.prefab.hidden
+        {
+            job.prefab = Arc::clone(common);
+            job.variant = 0;
+        }
+        let behavior = info.job.as_ref().map(|j| j.prefab.idle_behavior);
+        let identity_hash = info.identity_hash();
+        self.set_character_info(character, info);
+        let old = self.world().get::<OutpostNpc>(e).cloned();
+        let world = self.world_mut();
+        crate::sim::ai::controller::set_forced_order(world, e, None, |_| {});
+        world.entity_mut(e).insert(OutpostNpc {
+            prefab: String::new(),
+            tags: Vec::new(),
+            store_identifiers: Vec::new(),
+            faction: String::new(),
+            behavior: behavior.unwrap_or_default(),
+            preferred_modules: Vec::new(),
+            service: InteractionType::None,
+            merchant: String::new(),
+            health_window_disabled: false,
+            stay_hull: None,
+            stay: None,
+            stay_pending: false,
+            speaker: old.as_ref().is_some_and(|o| o.speaker),
+            identity_hash,
+            fight: old.map(|o| o.fight).unwrap_or_default(),
+            endless: Vec::new(),
+            of_outpost: true,
+            resident: true,
+        });
+        self.clear_orders(character);
+        let world = self.world_mut();
+        crate::sim::ai::controller::stay_in(world, e, None);
+        crate::sim::ai::controller::begin_anew(world, e);
+    }
+
+    /// An inhabitant does not live in the player's outpost any more; they
+    /// stay for this round.
+    pub fn end_residence(&mut self, character: EntityId) {
+        self.set_workplace(character, None);
+        if let Some(e) = crate::sim::ai::items::entity_of(self.world(), character)
+            && let Some(mut n) = self.world_mut().get_mut::<OutpostNpc>(e)
+        {
+            n.resident = false;
+        }
+    }
+
+    /// An inhabitant of the player's outpost joins the crew, with another
+    /// job if one is given and the skills they have.
+    pub fn dweller_to_crew(
+        &mut self,
+        character: EntityId,
+        job: Option<&Arc<abyssal_content::jobs::JobPrefab>>,
+    ) -> bool {
+        use crate::sim::ai::controller;
+        self.set_workplace(character, None);
+        let entity = crate::sim::ai::items::entity_of(self.world(), character);
+        let info = self.character_info(character).cloned();
+        let (Some(e), Some(mut info)) = (entity, info) else {
+            return false;
+        };
+        info.team = Team::Team1;
+        if let (Some(own), Some(new)) = (&mut info.job, job) {
+            own.prefab = Arc::clone(new);
+            own.variant = 0;
+        }
+        self.set_character_info(character, info);
+        self.clear_orders(character);
+        let world = self.world_mut();
+        controller::set_forced_order(world, e, None, |_| {});
+        world.entity_mut(e).remove::<OutpostNpc>();
+        controller::stay_in(world, e, None);
+        controller::begin_anew(world, e);
+        self.wear_headset(character, true);
+        self.add_to_crew(character)
+    }
+
+    /// A crew member stays in the player's outpost and lives there.
+    pub fn crew_to_dweller(
+        &mut self,
+        character: EntityId,
+        common: Option<&Arc<abyssal_content::jobs::JobPrefab>>,
+    ) {
+        self.remove_from_crew(character, true, true);
+        self.make_dweller(character, common);
+        self.wear_headset(character, false);
+    }
+
+    /// Matches original behaviour: who joins the crew puts the headset on,
+    /// who leaves it takes it off.
+    fn wear_headset(&mut self, character: EntityId, on: bool) {
+        let world = self.world();
+        let is = |id: &EntityId| {
+            crate::sim::ai::items::entity_of(world, *id)
+                .is_some_and(|e| crate::sim::ai::items::matches(world, e, "headset"))
+        };
+        let Some(headset) = self.carried_items(character).into_iter().find(is) else {
+            return;
+        };
+        if on {
+            self.equip_item(character, headset);
+        } else {
+            self.take_off_item(character, headset);
+        }
     }
 
     /// Gives a human the items of its prefab (`outpost-generation.md` §18.4
@@ -908,6 +1038,7 @@ impl Simulation {
             fight: fight_stats(prefab),
             endless: endless_items(prefab),
             of_outpost: false,
+            resident: false,
         });
     }
 

@@ -353,12 +353,13 @@ impl Trade {
         unlocked: &dyn Fn(&str) -> bool,
         bank: &mut i32,
     ) -> Option<PurchaseOutcome> {
+        let price_key = |item: &str| stores.get(key).map_or(key, |s| s.price_key(item));
         let lines: Vec<CrateLine> = self
             .crate_lines(key, Tab::Buy)
             .iter()
             .filter(|l| {
                 content.item(&l.item).is_some_and(|i| {
-                    can_buy(i, key, view)
+                    can_buy(i, price_key(&l.item), view)
                         && (!i.prices.default.as_ref().is_some_and(|d| d.requires_unlock)
                             || unlocked(&i.identifier))
                 })
@@ -442,13 +443,14 @@ impl Trade {
         if tab == Tab::Buy {
             return None;
         }
+        let price_key = |item: &str| stores.get(key).map_or(key, |s| s.price_key(item));
         let lines: Vec<CrateLine> = self
             .crate_lines(key, tab)
             .iter()
             .filter(|l| {
                 content
                     .item(&l.item)
-                    .is_some_and(|i| i.price_info(key).is_some())
+                    .is_some_and(|i| i.price_info(price_key(&l.item)).is_some())
             })
             .cloned()
             .collect();

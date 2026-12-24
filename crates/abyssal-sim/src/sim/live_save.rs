@@ -178,6 +178,35 @@ fn own_state(world: &World, e: Entity, k: usize, kind: &str, out: &mut Attrs) {
                 out.float("CorrectTurbineOutput", r.correct_turbine_output);
             }
         }
+        "singularityreactor" => {
+            if let Some(r) = world.get::<ReactorState>(e).filter(|r| r.component == k) {
+                out.flag("PowerOn", r.power_on, "False");
+                out.flag("AutoTemp", r.auto_temp || r.ai_user().is_some(), "False");
+                out.flag("LastUserWasPlayer", r.last_user_was_player, "False");
+                out.float("FeedingRate", r.fission_rate());
+                out.float("ContainmentRate", r.containment());
+                out.float("TargetFeedingRate", r.target_fission_rate);
+                out.float("TargetContainmentRate", r.target_containment());
+            }
+        }
+        "itemcatalogblueprint" => {
+            for (name, text) in super::misc_items::furnishing::saved_attributes(world, e) {
+                out.text(name, text, "");
+            }
+        }
+        "itemcatalog" => {
+            let parts = world.get::<MiscParts>(e);
+            for p in parts.iter().flat_map(|p| &p.0).filter(|p| p.component == k) {
+                if let MiscKind::Catalog(c) = &p.kind {
+                    out.text("OriginalLevelSeed", c.seed.clone(), "");
+                }
+            }
+        }
+        "singularitycomponent" => {
+            if let Some(s) = super::misc_items::singularity::strength(world, e) {
+                out.float("Strength", s);
+            }
+        }
         "lightcomponent" => {
             if let Some(Logic::Light(l)) = logic(world, e, k) {
                 out.text("LightColor", color_text(l.color), "255,255,255,255");
@@ -225,6 +254,23 @@ fn own_state(world: &World, e: Entity, k: usize, kind: &str, out: &mut Attrs) {
             for p in parts.iter().flat_map(|p| &p.0).filter(|p| p.component == k) {
                 if let MiscKind::Spawner(s) = &p.kind {
                     out.flag("CanSpawn", s.on, "True");
+                }
+            }
+        }
+        "infestableventcomponent" => {
+            let parts = world.get::<MiscParts>(e);
+            for p in parts.iter().flat_map(|p| &p.0).filter(|p| p.component == k) {
+                if let MiscKind::Nest(n) = &p.kind {
+                    out.flag("IsInfested", n.infested, "False");
+                    out.float("InfestationProgress", n.progress);
+                }
+            }
+        }
+        "turretcontrolpanel" => {
+            let parts = world.get::<MiscParts>(e);
+            for p in parts.iter().flat_map(|p| &p.0).filter(|p| p.component == k) {
+                if let MiscKind::GunPanel(p) = &p.kind {
+                    out.float("RotationDeg", p.rotation);
                 }
             }
         }

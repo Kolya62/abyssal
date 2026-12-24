@@ -341,8 +341,10 @@ pub fn can_interact_with(
     if attached && (who.selected == Some(e) || who.secondary == Some(e)) {
         return Some(0.0);
     }
-    // 3–4.
-    if !who.can_interact || !interactable(world, who, e) {
+    // 3–4. A catalog in hand reaches what it can take back, too
+    // (`home-harbor/11-catalogs.md` §1).
+    let taken_back = || crate::sim::misc_items::furnishing::can_take_back(world, who.entity, e);
+    if !who.can_interact || !(interactable(world, who, e) || taken_back()) {
         return None;
     }
     // 5. In an inventory: access to that inventory decides.

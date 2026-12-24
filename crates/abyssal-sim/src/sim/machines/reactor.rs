@@ -56,7 +56,7 @@ fn lerp2(a: Interval, b: Interval, t: f32) -> Interval {
 }
 
 /// Moves `value` towards `target` by at most `step` without overshooting.
-fn approach(value: f32, target: f32, step: f32) -> f32 {
+pub(super) fn approach(value: f32, target: f32, step: f32) -> f32 {
     let diff = target - value;
     if diff.abs() <= step {
         target
@@ -199,6 +199,10 @@ pub struct ReactorState {
     /// Sum of the condition percentages of the contained `reactorfuel`
     /// items in the last update.
     pub fuel_left: f32,
+    /// What it has besides when it lives off a singularity
+    /// (`home-harbor/10-singularity.md` §1): the fission rate is its feeding
+    /// rate, the turbine output 100 − its containment rate.
+    pub singular: Option<Box<super::singular::Singular>>,
 }
 
 impl ReactorState {
@@ -239,6 +243,7 @@ impl ReactorState {
             contents: Vec::new(),
             catalog: abyssal_core::collections::HashMap::default(),
             fuel_left: 0.0,
+            singular: None,
         }
     }
 
@@ -249,6 +254,12 @@ impl ReactorState {
     /// they exist from load on).
     pub fn load(component: usize, prefab: &Element, saved: Option<&Element>) -> Self {
         let mut r = Self::new(component);
+        if prefab.is("singularityreactor") {
+            r.singular = Some(Box::new(super::singular::Singular::load(prefab, saved)));
+            // Matches original behaviour: the defaults of its rates.
+            r.turbine_output = 80.0;
+            r.target_turbine_output = 100.0;
+        }
         for el in std::iter::once(prefab).chain(saved) {
             for (name, value) in &el.attributes {
                 r.apply_attribute(name, value);
@@ -324,6 +335,26 @@ impl ReactorState {
                 }
             }
             "explosiondamagesothersubs" => self.explosion_damages_other_subs = b(),
+            "feedingrate" => {
+                if let Some(v) = f() {
+                    self.set_fission_rate(v);
+                }
+            }
+            "targetfeedingrate" => {
+                if let Some(v) = f().filter(|v| v.is_finite()) {
+                    self.target_fission_rate = v.clamp(0.0, 100.0);
+                }
+            }
+            "containmentrate" => {
+                if let Some(v) = f() {
+                    self.set_turbine_output(100.0 - v);
+                }
+            }
+            "targetcontainmentrate" => {
+                if let Some(v) = f() {
+                    self.set_target_containment(v);
+                }
+            }
             // `TemperatureCritical`'s setter ignores the value.
             _ => {}
         }
@@ -525,6 +556,10 @@ impl ReactorState {
     /// `operator` scales the speed by the stored skill. `output` is the
     /// reactor's output (−current consumption), `load` its grid share.
     pub fn auto_control(&mut self, speed: f32, dt: f32, operator: bool, output: f32, load: f32) {
+        if self.singular.is_some() {
+            self.singular_control(speed, dt, operator, load);
+            return;
+        }
         let mut v = speed;
         if operator {
             v *= lerp(0.5, 2.0, self.skill);
@@ -563,7 +598,9 @@ impl ReactorState {
         // Step 4: OnActive effects (none on the vanilla reactor): hook.
         if !self.power_on {
             self.target_fission_rate = 0.0;
-            self.target_turbine_output = 0.0;
+            // Nothing holds the singularity in any more.
+            let open = self.singular.is_some();
+            self.target_turbine_output = if open { 100.0 } else { 0.0 };
         } else if self.auto_temp {
             self.auto_control(AUTO_SPEED, dt, self.ai_user.is_some(), output, load);
         }
@@ -583,8 +620,8 @@ impl ReactorState {
         }
     }
 
-    /// The reactor update after the base part (§4.2 steps 2–7).
-    pub fn reactor_update(&mut self, dt: f32, now: f64, load: f32) {
+    /// The rates go to where signals want them (§7.2).
+    pub(super) fn signal_targets(&mut self, dt: f32, now: f64) {
         if Self::fresh(self.signal_fission, now) {
             if let Some(s) = self.signal_fission {
                 self.target_fission_rate =
@@ -601,6 +638,11 @@ impl ReactorState {
         } else {
             self.signal_turbine = None;
         }
+    }
+
+    /// The reactor update after the base part (§4.2 steps 2–7).
+    pub fn reactor_update(&mut self, dt: f32, now: f64, load: f32) {
+        self.signal_targets(dt, now);
         let p = self.effective_max_output();
         if p.abs() >= NEAR_ZERO_POWER {
             let c = self.correct_turbine_output;

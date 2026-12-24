@@ -11,7 +11,7 @@ use abyssal_xml::color::{from_unit, parse_color_or_white};
 use abyssal_xml::format::{float_s, parse_float_any};
 use bevy_ecs::prelude::{Component, World};
 
-use super::decals::SECTION_SIZE;
+use super::decals::{HullDecals, MAX_DECALS_PER_HULL, SECTION_SIZE};
 use super::{EntityIndex, EntityOrder, HullState, Simulation};
 use crate::{EntityId, EntityKind};
 
@@ -99,6 +99,16 @@ impl HullPaint {
     pub(crate) fn clean(&mut self, section: usize, v: f32) {
         if let Some(c) = self.cells.get_mut(section) {
             c.add(v);
+        }
+    }
+
+    /// Dirt settles everywhere, more of it further down.
+    fn soil(&mut self, amount: f32) {
+        let last = self.cells.len().saturating_sub(1) / self.columns.max(1);
+        for i in 0..self.cells.len() {
+            let (column, row) = (i % self.columns, i / self.columns);
+            let part = row as f32 / last.max(1) as f32;
+            self.paint(i, dirt(column, row), amount * part);
         }
     }
 
@@ -203,6 +213,40 @@ pub struct PaintedCell {
 }
 
 impl Simulation {
+    /// Makes a room dirtier by this much (1: as dirty as can be) at the
+    /// floor, less above it.
+    pub fn soil_hull(&mut self, hull: EntityId, amount: f32) {
+        let world = self.world_mut();
+        let Some(e) = world.resource::<EntityIndex>().get(hull) else {
+            return;
+        };
+        let Some(rect) = world.get::<HullState>(e).map(|h| h.rect) else {
+            return;
+        };
+        let mut paint = world.entity_mut(e).take::<HullPaint>().unwrap_or_default();
+        paint.fill(rect.w, rect.h);
+        paint.soil(amount);
+        world.entity_mut(e).insert(paint);
+    }
+
+    /// How dirty a room is: its walls on average (0-1) and its stains
+    /// (0-0.5).
+    pub fn hull_dirt(&self, hull: EntityId) -> f32 {
+        let world = self.world();
+        let Some(e) = world.resource::<EntityIndex>().get(hull) else {
+            return 0.0;
+        };
+        let average = world.get::<HullPaint>(e).map_or(0.0, |p| {
+            // Painted walls do not count, however dirty the paint is.
+            let cells = p.cells.iter().enumerate();
+            let dirty = cells.filter(|(i, c)| c.color == dirt(i % p.columns, i / p.columns));
+            let sum: f32 = dirty.map(|(_, c)| c.strength / MAX_STRENGTH).sum();
+            sum / p.cells.len().max(1) as f32
+        });
+        let stains = world.get::<HullDecals>(e).map_or(0, |d| d.list.len());
+        average + stains as f32 / (MAX_DECALS_PER_HULL * 2) as f32
+    }
+
     /// The painted cells of all hulls.
     pub fn painted_cells(&self) -> Vec<PaintedCell> {
         let world = self.world();

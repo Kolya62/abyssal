@@ -11,9 +11,11 @@
 
 mod build;
 pub mod dock;
+pub mod extend;
 pub mod geometry;
 mod hallway;
 pub mod npcs;
+pub mod saved;
 pub mod select;
 
 use abyssal_core::collections::HashMap;
@@ -25,9 +27,10 @@ use abyssal_content::outposts::params::{LevelType, LocationType, OutpostGenerati
 use abyssal_content::prefabs::MapPrefabs;
 use abyssal_core::random::{GameRng, random_index};
 
-use crate::entities::EntityKind;
+use crate::entities::{EntityKind, MapEntity, Rect};
 use crate::{EntityId, Submarine, World};
 use build::{BuildError, Builder};
+use geometry::BRect;
 use select::{Attach, CountContext, Entries, Layout, PickContext, PlacedModule};
 
 /// Retries of the module loop (§5).
@@ -72,8 +75,8 @@ pub struct OutpostRequest<'a> {
     pub factions: Vec<String>,
 }
 
-/// A placed module of the generated outpost (for dumps and parity data).
-#[derive(Debug, Clone, PartialEq)]
+/// A placed module of the outpost.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct PlacedModuleInfo {
     /// Module file name.
     pub file: String,
@@ -89,6 +92,24 @@ pub struct PlacedModuleInfo {
     pub entities: usize,
     /// Number of its hallway entities.
     pub hallway: usize,
+    /// Sides where a module is joined.
+    pub used_sides: Sides,
+    /// The gap that joins it to the previous module.
+    pub this_gap: Option<EntityId>,
+    /// The previous module's gap at that place.
+    pub previous_gap: Option<EntityId>,
+    /// How far its entities were moved from where its file has them.
+    pub moved: [f32; 2],
+    /// Its walls, in file coordinates.
+    pub walls: BRect,
+    /// Its hulls, in file coordinates.
+    pub hulls: BRect,
+    /// Everything that can be seen of it, in file coordinates.
+    pub visible: BRect,
+    /// Its gaps, also those that were closed, with their file rects.
+    pub gaps: Vec<(EntityId, Rect)>,
+    /// What the player bought it as (Home & Harbor).
+    pub category: String,
 }
 
 /// The result of [`generate`].
@@ -113,6 +134,15 @@ pub struct GeneratedOutpost {
     /// Entities of each placed record (record order = `modules`), for the
     /// docking-port extension (§16.3).
     pub record_entities: Vec<Vec<EntityId>>,
+    /// The element of each entity that came from a module file: the module
+    /// (index into the content's) and the child of its root. A save writes
+    /// the outpost from them. [`saved::OWN`] in place of a module: the
+    /// saved outpost it was loaded from.
+    pub elements: HashMap<EntityId, (u32, u32)>,
+    /// The ids in the round of the gaps asked for ([`extend::Changes`]).
+    pub gaps: Vec<(i64, EntityId)>,
+    /// It is as a save had it ([`saved::load`]).
+    pub loaded: bool,
 }
 
 /// Why no outpost could be made (the original throws; round start fails).
@@ -318,6 +348,26 @@ fn apply_faction_layers(sub: &mut Submarine, req: &OutpostRequest<'_>) {
             if !e.layer.is_empty() && id_eq(&e.layer, faction) {
                 e.disabled = !enabled;
             }
+        }
+    }
+}
+
+/// §3.1 step 8: hidden entity subcategories of the location type.
+fn hide_subcategories(entities: &mut [MapEntity], req: &OutpostRequest<'_>) {
+    let Some(lt) = &req.location_type else { return };
+    if lt.hide_entity_subcategories.is_empty() {
+        return;
+    }
+    for e in entities {
+        if let EntityKind::Item(item) = &e.kind
+            && let Some(p) = req.prefabs.items.get(item.prefab)
+            && let Some((_, sub)) = p
+                .attributes
+                .iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case("subcategory"))
+            && lt.hide_entity_subcategories.iter().any(|h| id_eq(h, sub))
+        {
+            e.disabled = true;
         }
     }
 }
@@ -565,6 +615,7 @@ fn build_outpost(
         module_index: HashMap::default(),
         max_moves: 2000,
         door_map: HashMap::default(),
+        elements: HashMap::default(),
     };
     let mut running = offset;
     for k in 0..layout.placed.len() {
@@ -584,49 +635,10 @@ fn build_outpost(
     }
     b.align_ladders();
     b.fill_water(rng);
-    let modules: Vec<PlacedModuleInfo> = b
-        .mods
-        .iter()
-        .map(|m| PlacedModuleInfo {
-            file: req.content.modules[m.module].name.clone(),
-            index: m.index,
-            previous: m.prev.map(|p| b.mods[p].index),
-            own_side: m.own_side,
-            offset: m.offset,
-            entities: m.entities.iter().filter(|&&i| b.alive(i)).count(),
-            hallway: m.hallway.iter().filter(|&&i| b.alive(i)).count(),
-        })
-        .collect();
-    let record_entities: Vec<Vec<EntityId>> = b
-        .mods
-        .iter()
-        .map(|m| {
-            m.entities
-                .iter()
-                .chain(&m.hallway)
-                .filter(|&&i| b.alive(i))
-                .map(|&i| b.entities[i].id)
-                .collect()
-        })
-        .collect();
+    let modules = b.placed_modules(&req.content.modules);
+    let record_entities = b.record_entities();
     let mut entities = b.finish();
-    // §3.1 step 8: hidden entity subcategories of the location type.
-    if let Some(lt) = &req.location_type
-        && !lt.hide_entity_subcategories.is_empty()
-    {
-        for e in &mut entities {
-            if let EntityKind::Item(item) = &e.kind
-                && let Some(p) = req.prefabs.items.get(item.prefab)
-                && let Some((_, sub)) = p
-                    .attributes
-                    .iter()
-                    .find(|(n, _)| n.eq_ignore_ascii_case("subcategory"))
-                && lt.hide_entity_subcategories.iter().any(|h| id_eq(h, sub))
-            {
-                e.disabled = true;
-            }
-        }
-    }
+    hide_subcategories(&mut entities, req);
     let name = req
         .location
         .as_ref()
@@ -663,6 +675,9 @@ fn build_outpost(
         module_tags: b.module_tags,
         module_index: b.module_index,
         record_entities,
+        elements: b.elements,
+        gaps: Vec::new(),
+        loaded: false,
     })
 }
 

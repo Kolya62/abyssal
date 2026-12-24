@@ -33,8 +33,8 @@ fn the_picture_opens_the_preview() {
         for size in [(1920, 1080), (1280, 720)] {
             let about = format!("{language}-{}", size.1);
             let resources = UiResources {
-                styles: Arc::new(content.styles.clone()),
-                fonts: Arc::new(content.fonts.clone()),
+                styles: Arc::clone(&content.styles),
+                fonts: Arc::clone(&content.fonts),
                 install_root: Arc::from(Path::new(&content.install_root)),
                 language: language.to_owned(),
                 hud_scale: 1.0,

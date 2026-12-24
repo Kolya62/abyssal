@@ -421,6 +421,44 @@ pub fn parse_component_sounds(
     (!out.groups.is_empty() || out.power_on.is_some()).then_some(out)
 }
 
+/// The loops of a singularity reactor that are as loud as its rates
+/// (`home-harbor/10-singularity.md` §1), each like a component of its own:
+/// they sound at the same time.
+fn rate_sounds(
+    component: usize,
+    el: &Element,
+    resolve: &ResolveSound<'_>,
+    errors: &mut Vec<String>,
+) -> Vec<ComponentSounds> {
+    let mut out = Vec::new();
+    for name in ["FeedingRateSound", "ContainmentRateSound"] {
+        for child in el.children.iter().filter(|c| c.is(name)) {
+            let Some(mut sound) = parse_round_sound(child, resolve, errors) else {
+                continue;
+            };
+            sound.volume_property = Some(name.to_owned());
+            let kind = ActionType::OnActive;
+            let sounds = vec![ItemSound {
+                sound,
+                kind,
+                looping: true,
+                only_in_same_sub: false,
+            }];
+            out.push(ComponentSounds {
+                component,
+                name: el.name.clone(),
+                groups: vec![SoundGroup {
+                    kind,
+                    mode: SelectionMode::default(),
+                    sounds,
+                }],
+                ..ComponentSounds::default()
+            });
+        }
+    }
+    out
+}
+
 /// An item prefab's sound definitions.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ItemSoundDefs {
@@ -444,7 +482,11 @@ impl ItemSoundDefs {
         let components = components
             .iter()
             .enumerate()
-            .filter_map(|(k, c)| parse_component_sounds(k, &c.element, resolve, &mut errors))
+            .flat_map(|(k, c)| {
+                let own = parse_component_sounds(k, &c.element, resolve, &mut errors);
+                let rates = rate_sounds(k, &c.element, resolve, &mut errors);
+                own.into_iter().chain(rates)
+            })
             .collect();
         Self {
             components,

@@ -533,7 +533,7 @@ pub struct FrameInputs<'a> {
     /// Ambient light of a hull by id (0–1), for silhouettes.
     pub hull_ambient: &'a dyn Fn(EntityId) -> Option<[f32; 4]>,
     /// Item prefabs, for worn and held items (`snapshot.worn`/`held`).
-    pub items: &'a [ItemPrefab],
+    pub items: &'a [Arc<ItemPrefab>],
     /// The character the controlled one focuses: highlighted, and it does
     /// not hide glows (`world-rendering.md` §4.5).
     pub focused: Option<EntityId>,
@@ -810,7 +810,7 @@ impl CharacterViews {
         &mut self,
         art: &Art,
         c: &CharacterSnapshot,
-        items: &'a [ItemPrefab],
+        items: &'a [Arc<ItemPrefab>],
         alpha: f32,
     ) -> Worn<'a> {
         let mut out = Worn {
@@ -820,7 +820,7 @@ impl CharacterViews {
         let list: Vec<(u32, &'a ItemPrefab)> = c
             .worn
             .iter()
-            .filter_map(|w| Some((w.slot, items.get(w.prefab)?)))
+            .filter_map(|w| Some((w.slot, &**items.get(w.prefab)?)))
             .collect();
         let slots = c
             .worn

@@ -539,6 +539,7 @@ impl ScreenFxBuilder {
             grain: s.grain,
             grain_color: s.grain_color,
             overlays,
+            pulls: Vec::new(),
         }
     }
 }
@@ -674,10 +675,8 @@ impl ViewerFx {
         self.attacked = attacks
             .iter()
             .any(|a| a.damage.abs() >= 0.01 && a.attacker != Some(id));
-        let health = abyssal_sim::sim::characters::snapshot(sim.world())
-            .into_iter()
-            .find(|c| c.id == id)
-            .and_then(|c| c.health);
+        let health =
+            abyssal_sim::sim::characters::snapshot_one(sim.world(), id).and_then(|c| c.health);
         let Some(health) = health else {
             self.health = None;
             return;

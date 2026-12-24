@@ -86,6 +86,8 @@ pub(crate) struct CharacterContacts<'a> {
     pub limb_hits: Vec<(usize, usize, usize, Vec2, Vec2, u64)>,
     /// Held shields and the slots of their holders.
     pub pushers: HashMap<BodyHandle, Option<usize>>,
+    /// Barriers and which characters (by slot) they let through.
+    pub fences: HashMap<BodyHandle, Vec<bool>>,
     /// The record counter shared with the level-impact layer, so limb and
     /// level records keep their event order (physics.md §6.8.6).
     pub seq: &'a std::cell::Cell<u64>,
@@ -181,6 +183,11 @@ impl CharacterContacts<'_> {
         // A shield does not block who holds it.
         if let Some(holder) = self.pushers.get(&other_body) {
             return *holder != Some(slot);
+        }
+        // A barrier stops whom it does not know.
+        let known = self.fences.get(&other_body);
+        if known.is_some_and(|p| p.get(slot).copied().unwrap_or(false)) {
+            return false;
         }
         let other_sub = self.sub_bodies.get(&other_body).copied();
         let Some(c) = self.chars.get(slot) else {

@@ -115,7 +115,13 @@ fn a_pet_comes_back_from_a_save() {
     let mut second = start(&content, loaded);
     let pets = species(&second.sim, "Peanut");
     assert_eq!(pets.len(), 1);
-    assert!(species(&second.sim, "Crawler").is_empty());
+    // With the DLC the outpost remembers what lives there
+    // (`home-harbor/09-animals.md` §4); it did not come aboard.
+    let aboard = |id: &EntityId| {
+        let b = second.sim.character_brief(*id);
+        b.is_some_and(|b| b.sub == Some(second.info.main_sub))
+    };
+    assert!(!species(&second.sim, "Crawler").iter().any(aboard));
     let p = second.sim.pet(pets[0]).unwrap();
     eprintln!("hunger {}, happiness {}", p.hunger, p.happiness);
     assert!((p.hunger - 33.0).abs() < 0.5 && (p.happiness - 71.0).abs() < 0.5);

@@ -9,6 +9,11 @@
 //! §4.2, §5.2, §5.3.
 
 mod clinic;
+mod harbor;
+mod harbor_people;
+mod harbor_research;
+mod harbor_stores;
+mod harbor_yard;
 mod hiring;
 mod shipyard;
 #[cfg(test)]
@@ -21,15 +26,18 @@ use std::sync::Arc;
 use abyssal_config::Settings;
 use abyssal_content::prefabs::sprite::SpriteDef;
 use abyssal_platform::CaseInsensitiveResolver;
+use abyssal_sim::EntityId;
 use abyssal_sim::sim::npcs::InteractionType;
+use abyssal_ui::MouseButton;
 use abyssal_ui::hud::inventory::Icon;
 use abyssal_ui::screens::crew_hiring::HiringScreen;
+use abyssal_ui::screens::harbor::{HarborScreen, Tab as HarborTab};
 use abyssal_ui::screens::medical_clinic::ClinicScreen;
 use abyssal_ui::screens::new_game::CrewArt;
 use abyssal_ui::screens::shipyard::ShipyardScreen;
 use abyssal_ui::screens::upgrade_store::RefitScreen;
-use abyssal_ui::{InputEvent, UiDrawList, UiResources, UiSound};
-use abyssal_world::round::RoundView;
+use abyssal_ui::{Color, InputEvent, State, StyleRegistry, UiDrawList, UiResources, UiSound};
+use abyssal_world::round::{RoundContent, RoundView};
 use abyssal_xml::Element;
 
 use super::store::Texts;
@@ -41,6 +49,10 @@ struct Shared {
     resolve: Box<super::screen_effects::ContentResolve>,
     sizes: HashMap<std::path::PathBuf, Option<[f32; 2]>>,
     icons: HashMap<String, Option<Icon>>,
+    /// The game's folder.
+    root: Arc<std::path::Path>,
+    styles: Arc<StyleRegistry>,
+    language: String,
 }
 
 impl Shared {
@@ -52,6 +64,36 @@ impl Shared {
         let icon = super::crew::sprite_icon(el, &*self.resolve, &mut self.sizes);
         self.icons.insert(key.to_owned(), icon.clone());
         icon
+    }
+
+    /// The picture of a skill with its colour: that of the job the skill
+    /// belongs to, else a style of its own (mods). A style without a colour
+    /// leaves it to `color`.
+    fn skill_icon(
+        &mut self,
+        content: &RoundContent,
+        skill: &str,
+        color: Option<Color>,
+    ) -> Option<(Icon, Color)> {
+        let styles = Arc::clone(&self.styles);
+        let style = styles.style(&format!("SkillIcon.{skill}"));
+        let own = style.map(|s| s.color).filter(|c| c.a > 0);
+        let jobs = &content.crew.jobs;
+        if let Some(job) = hiring::icon_job(skill).and_then(|j| jobs.get(j)) {
+            let icon = self.icon(&format!("job {}", job.identifier), &job.icon.clone()?)?;
+            let [r, g, b, a] = job.ui_color;
+            let color = own.or(color).unwrap_or(Color::rgba(r, g, b, a));
+            return Some((icon, color));
+        }
+        let sprite = &style?.sprites_for(State::None).next()?.sprite;
+        let (texture, source) = sprite.for_language(&self.language);
+        let [x, y, w, h] = source?.map(|v| v as f32);
+        let icon = Icon {
+            texture: Arc::clone(texture?),
+            source: [x, y, w, h],
+            origin: [0.5, 0.5],
+        };
+        Some((icon, own.or(color).unwrap_or(Color::WHITE)))
     }
 
     /// A sprite of a prefab.
@@ -78,6 +120,16 @@ impl Shared {
     }
 }
 
+/// An item has a component of this name.
+fn has_part(view: &RoundView<'_>, content: &RoundContent, item: EntityId, name: &str) -> bool {
+    let drawn = view.sim.item_draw_state(item);
+    let prefab = drawn.and_then(|d| content.prefabs.items.get(d.prefab));
+    prefab.is_some_and(|p| {
+        let mut all = p.components.iter();
+        all.any(|c| c.name.eq_ignore_ascii_case(name))
+    })
+}
+
 /// The first NPC of a service says a line, at most once per `interval`
 /// seconds (`README.md` S1).
 fn npc_says(view: &mut RoundView<'_>, kind: InteractionType, line: &str, interval: f32) {
@@ -102,8 +154,11 @@ pub struct Services {
     clinic: clinic::ClinicView,
     upgrades: upgrades::UpgradesView,
     shipyard: shipyard::ShipyardView,
+    harbor: harbor::HarborView,
     /// Sounds of the next frame.
     sounds: Vec<UiSound>,
+    /// The button of the management window was clicked.
+    manage: bool,
 }
 
 impl Services {
@@ -118,8 +173,8 @@ impl Services {
             .to_owned();
         let g = &settings.graphics;
         let res = UiResources {
-            styles: Arc::new(content.styles.clone()),
-            fonts: Arc::new(content.fonts.clone()),
+            styles: Arc::clone(&content.styles),
+            fonts: Arc::clone(&content.fonts),
             install_root: Arc::from(content.install_root.as_path()),
             language: language.clone(),
             hud_scale: g.hud_scale,
@@ -127,6 +182,8 @@ impl Services {
             text_scale: g.text_scale,
         };
         let root = content.install_root.clone();
+        let folder: Arc<std::path::Path> = Arc::from(root.as_path());
+        let styles = Arc::clone(&res.styles);
         let resolver = CaseInsensitiveResolver::new();
         let art = content.new_game.art.clone();
         Ok(Self {
@@ -134,11 +191,13 @@ impl Services {
             clinic: clinic::ClinicView::new(ClinicScreen::new(res.clone(), size, art.clone())?),
             upgrades: upgrades::UpgradesView::new(RefitScreen::new(res.clone(), size)?),
             shipyard: shipyard::ShipyardView::new(
-                ShipyardScreen::new(res, size)?,
+                ShipyardScreen::new(res.clone(), size)?,
                 content.new_game.subs.clone(),
                 Arc::clone(&content.campaign_map),
             ),
+            harbor: harbor::HarborView::new(HarborScreen::new(res, size, art.clone())?),
             sounds: Vec::new(),
+            manage: false,
             shared: Shared {
                 texts: Texts(content.texts.store(&language)),
                 art,
@@ -147,6 +206,9 @@ impl Services {
                 }),
                 sizes: HashMap::default(),
                 icons: HashMap::default(),
+                root: folder,
+                styles,
+                language,
             },
         })
     }
@@ -169,12 +231,50 @@ impl Services {
         true
     }
 
+    /// What the campaign map tells about the economy of a location.
+    pub fn on_map(
+        &mut self,
+        view: &RoundView<'_>,
+        location: usize,
+    ) -> Option<abyssal_ui::screens::campaign_map::OutpostModel> {
+        harbor::on_map(view, location, &mut self.shared)
+    }
+
+    /// Opens the management window of the player's outposts.
+    pub fn manage(&mut self, tab: HarborTab, view: &mut RoundView<'_>) {
+        self.close();
+        self.harbor.open(tab, view, &mut self.shared);
+    }
+
+    /// Places the button of the management window right of the others in
+    /// the top left corner; returns the last of them all.
+    pub fn place_door(&mut self, buttons: &[abyssal_ui::Rect]) -> Option<abyssal_ui::Rect> {
+        let shown = || buttons.iter().filter(|b| b.w > 0);
+        let last = shown().next_back().copied()?;
+        let before = shown().nth_back(1);
+        let gap = before.map_or(last.h / 10, |b| (last.x - b.right()).max(0));
+        let offered = self.harbor.offered;
+        let door = self.harbor.screen.place_door(last, gap, offered);
+        door.or(Some(last))
+    }
+
+    /// Draws that button.
+    pub fn draw_door(&mut self, list: &mut UiDrawList) {
+        self.harbor.draw_door(list, &self.shared);
+    }
+
+    /// See [`harbor::HarborView::take_reload`].
+    pub fn take_reload(&mut self) -> bool {
+        self.harbor.take_reload()
+    }
+
     /// Closes whatever is open.
     pub fn close(&mut self) {
         self.hiring.screen.close();
         self.clinic.screen.close();
         self.upgrades.screen.close();
         self.shipyard.screen.close();
+        self.harbor.screen.close();
     }
 
     /// A window is open: it has the mouse and draws the cursor.
@@ -183,6 +283,7 @@ impl Services {
             || self.clinic.screen.is_open()
             || self.upgrades.screen.is_open()
             || self.shipyard.screen.is_open()
+            || self.harbor.screen.is_open()
     }
 
     /// Follows the pointer and the window size, and feeds the open window.
@@ -193,6 +294,15 @@ impl Services {
         self.clinic.screen.event(ev);
         self.upgrades.screen.event(ev);
         self.shipyard.screen.event(ev);
+        self.harbor.screen.event(ev);
+        let press = InputEvent::Button {
+            button: MouseButton::Left,
+            pressed: true,
+        };
+        if *ev == press && self.harbor.screen.at_door() {
+            self.manage = true;
+            return true;
+        }
         self.is_open()
             && matches!(
                 ev,
@@ -206,11 +316,21 @@ impl Services {
 
     /// One frame; returns the sounds to play.
     pub fn frame(&mut self, view: &mut RoundView<'_>, dt: f32) -> Vec<UiSound> {
+        if std::mem::take(&mut self.manage) {
+            let tab = harbor::HarborView::first_tab(view);
+            self.sounds.push(UiSound::Select);
+            self.manage(tab, view);
+        }
+        if self.harbor.follow_terminal(view) {
+            self.manage(HarborTab::Building, view);
+        }
+        self.harbor.look(view, dt, &mut self.shared);
         let mut sounds = std::mem::take(&mut self.sounds);
         sounds.extend(self.hiring.frame(view, dt, &mut self.shared));
         sounds.extend(self.clinic.frame(view, dt, &mut self.shared));
         sounds.extend(self.upgrades.frame(view, dt, &mut self.shared));
         sounds.extend(self.shipyard.frame(view, dt, &mut self.shared));
+        sounds.extend(self.harbor.frame(view, dt, &mut self.shared));
         sounds
     }
 
@@ -220,5 +340,6 @@ impl Services {
         self.clinic.screen.draw(list);
         self.upgrades.screen.draw(list, &self.upgrades.model);
         self.shipyard.screen.draw(list);
+        self.harbor.screen.draw(list);
     }
 }

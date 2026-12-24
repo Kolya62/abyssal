@@ -65,8 +65,8 @@ fn run_inner(
     let g = &screens.settings.graphics;
     let mut ui = Ui::new(
         UiResources {
-            styles: Arc::new(content.styles.clone()),
-            fonts: Arc::new(content.fonts.clone()),
+            styles: Arc::clone(&content.styles),
+            fonts: Arc::clone(&content.fonts),
             install_root: Arc::from(content.install_root.as_path()),
             language,
             hud_scale: g.hud_scale,

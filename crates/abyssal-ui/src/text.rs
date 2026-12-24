@@ -131,9 +131,34 @@ pub struct TextLayout {
     pub line_align: LineAlign,
 }
 
+/// Whether wrapping has broken a word of `text` (in scripts with spaces
+/// between words).
+pub fn is_torn(text: &str, wrapped: &str) -> bool {
+    // Chinese, Japanese and the like may break anywhere.
+    let free =
+        |c: char| ('\u{2e80}'..='\u{d7ff}').contains(&c) || ('\u{f900}'..='\u{ffef}').contains(&c);
+    !text.contains(free) && wrapped.split_whitespace().count() > text.split_whitespace().count()
+}
+
 fn measure(text: &mut TextRenderer, font: &ResolvedFont, s: &str) -> Result<[f32; 2], FontError> {
     let s = if s.is_empty() { " " } else { s };
     text.measure(font, s).map(|(w, h)| [w, h])
+}
+
+/// Where a text of height `text` begins in a block of height `block` with
+/// padding above and below.
+// Matches original behaviour: the place in the block and the text's own
+// middle are cut to whole pixels one by one. Cutting their difference puts
+// letters a pixel too high.
+fn first_line(a: Alignment, block: f32, [above, below]: [f32; 2], text: f32, scale: f32) -> f32 {
+    let (y, origin) = if a.has(Alignment::TOP) {
+        (above, 0.0)
+    } else if a.has(Alignment::BOTTOM) {
+        (block - below, text)
+    } else {
+        (above + (block - above - below) / 2.0, text / 2.0)
+    };
+    y.trunc() - origin.trunc() * scale
 }
 
 /// Lays out a text block of size `size` (`gui-layout.md` §10.3).
@@ -177,19 +202,15 @@ pub fn layout(
         } else {
             pl + inner_w / 2.0
         };
-        let (y, origin_y) = if a.has(Alignment::TOP) {
-            (pt, 0.0)
-        } else if a.has(Alignment::BOTTOM) {
-            (size[1] - pb, measured[1])
-        } else {
-            (pt + inner_h / 2.0, measured[1] / 2.0)
-        };
         return Ok(TextLayout {
             overflow: !params.wrap && measured[0] * scale > inner_w,
             wrapped,
             size: measured,
             scale,
-            offset: [x.trunc(), (y - origin_y * scale).trunc()],
+            offset: [
+                x.trunc(),
+                first_line(a, size[1], [pt, pb], measured[1], scale),
+            ],
             line_align: a.line_align(),
         });
     }
@@ -198,6 +219,25 @@ pub fn layout(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_stands_in_the_middle() {
+        let y = |a, block, text| first_line(a, block, [0.0; 2], text, 1.0);
+        // A box of 20 px and a line of 14.4: 10 − 7, not 2.8 cut to 2.
+        assert_eq!(y(Alignment::CENTER_LEFT, 20.0, 14.4), 3.0);
+        assert_eq!(y(Alignment::NONE, 25.0, 18.0), 3.0);
+        assert_eq!(y(Alignment::BOTTOM_RIGHT, 20.0, 14.4), 6.0);
+        assert_eq!(y(Alignment::TOP_LEFT, 20.0, 14.4), 0.0);
+        let padded = first_line(Alignment::CENTER, 30.0, [8.0, 2.0], 14.4, 0.5);
+        assert_eq!(padded, 14.5);
+    }
+
+    #[test]
+    fn a_word_is_torn_by_a_break_inside_it() {
+        assert!(is_torn("СТАБИЛИЗАТОР РАЗРУШЕН", "СТАБИЛИЗАТО\nР\nРАЗРУШЕН"));
+        assert!(!is_torn("LOW\nFUEL LEFT", "LOW\nFUEL \nLEFT"));
+        assert!(!is_torn("奇點反應堆", "奇點\n反應堆"));
+    }
 
     #[test]
     fn alignment_parsing() {
@@ -229,8 +269,8 @@ pub struct RichRange {
 }
 
 /// Splits rich text into plain text and its ranges (`docs/specs/texts.md`
-/// §4): `‖color:X‖…‖end‖`, `‖metadata:X‖`, `‖icon:X‖` (drawn as `?`
-/// until the icon font exists). `\r` is dropped.
+/// §4): `‖color:X‖…‖end‖`, `‖metadata:X‖`, `‖icon:X‖` (a character of
+/// the icon font). `\r` is dropped.
 pub fn parse_rich(text: &str) -> (String, Vec<RichRange>) {
     const DELIM: char = '\u{2016}';
     if !text.contains(DELIM) {
@@ -253,6 +293,7 @@ pub fn parse_rich(text: &str) -> (String, Vec<RichRange>) {
             let mut color = None;
             let mut metadata = false;
             let mut end = false;
+            let mut icon = false;
             for setting in part.split(';') {
                 let (key, value) = setting.split_once(':').unwrap_or((setting, ""));
                 match key.trim().to_ascii_lowercase().as_str() {
@@ -261,11 +302,16 @@ pub fn parse_rich(text: &str) -> (String, Vec<RichRange>) {
                     "color" => color = Some(value.trim().to_owned()),
                     "metadata" => metadata = true,
                     "icon" => {
-                        plain.push('?');
+                        plain.push(abyssal_font::icon_char(value));
+                        icon = true;
                         count += 1;
                     }
                     _ => {}
                 }
+            }
+            // An icon has the colour of the text it stands in.
+            if icon && !end && color.is_none() && !metadata {
+                continue;
             }
             if let Some(mut r) = open.take() {
                 r.end = count;
@@ -344,9 +390,12 @@ mod rich_tests {
         assert_eq!((ranges[0].start, ranges[0].end), (0, 5));
         assert_eq!(ranges[0].color.as_deref(), Some("gui.white"));
         let (plain, ranges) = parse_rich("a‖icon:x‖b‖metadata:1‖c");
-        assert_eq!(plain, "a?bc");
+        assert_eq!(plain, format!("a{}bc", abyssal_font::icon_char("X")));
         assert!(ranges[0].metadata && ranges[0].start == 3 && ranges[0].end == 4);
         assert_eq!(parse_rich("plain\r\n").0, "plain\n");
+        let (plain, ranges) = parse_rich("‖color:gui.green‖‖icon:up‖‖end‖ 5");
+        assert_eq!(plain.chars().count(), 3);
+        assert_eq!((ranges[0].start, ranges[0].end, ranges.len()), (0, 1, 1));
     }
 
     #[test]

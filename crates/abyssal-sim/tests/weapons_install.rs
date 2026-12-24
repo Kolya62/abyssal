@@ -1150,3 +1150,149 @@ fn vanilla_spear_drags_on_its_target() {
     );
     assert!(most > 0.0, "the victim is not slowed");
 }
+
+/// The turrets of Home & Harbor on a hull of our own: a turret with its
+/// loader and a battery, far from everything else.
+fn mounted(h: &mut Humpback, turret: &str, loader: &str, ammo: &str) -> [EntityId; 2] {
+    let xml = format!(
+        r#"<Submarine name="Raft" gameversion="1.15.40.0">
+          <Hull ID="1" rect="-1000,200,2000,400"/>
+          <Structure ID="2" name="" identifier="shuttlewall" rect="-1016,216,2032,16"/>
+          <Item ID="10" name="" identifier="{turret}" rect="0,360,144,136" linked="11">
+            <Turret rotationlimits="180,360"/>
+            <ConnectionPanel><input name="power_in"><link w="20" i="0"/></input>
+              <input name="position_in"/><input name="trigger_in"/></ConnectionPanel></Item>
+          <Item ID="11" name="" identifier="{loader}" rect="-300,0,93,177" linked="10"/>
+          <Item ID="12" name="" identifier="supercapacitor" rect="-500,0,64,96">
+            <PowerContainer charge="4000" capacity="4000"/>
+            <ConnectionPanel><output name="power_out"><link w="20" i="1"/></output></ConnectionPanel></Item>
+          <Item ID="20" name="" identifier="wire" rect="0,0,4,4"><Wire nodes=""/></Item>
+        </Submarine>"#
+    );
+    let doc = abyssal_xml::Document::parse(&xml).expect("a submarine");
+    h.records = World::new();
+    { h.records.load_submarine(&doc.root, &h.prefabs, [0.0; 2]) }.expect("loads");
+    h.reset();
+    let of = |sim: &Simulation, name: &str| {
+        let prefab = sim.prefab_index(name).expect("a prefab");
+        let world = sim.world();
+        let mut all = world.resource::<EntityOrder>().items.iter();
+        let is = |e: &&bevy_ecs::entity::Entity| {
+            { world.get::<abyssal_sim::sim::ItemRef>(**e) }.is_some_and(|r| r.prefab == prefab)
+        };
+        let e = *all.find(is).expect("an item");
+        world.get::<abyssal_sim::sim::GameId>(e).expect("an id").0
+    };
+    let (turret, loader) = (of(&h.sim, turret), of(&h.sim, loader));
+    let box_ = h.sim.spawn_item_in_container(loader, 0, ammo);
+    assert!(box_.is_some(), "{ammo} fits");
+    for _ in 0..30 {
+        h.sim.tick();
+    }
+    [turret, loader]
+}
+
+fn strength(sim: &Simulation, who: EntityId, affliction: &str) -> f32 {
+    let index = sim.affliction_prefabs().and_then(|r| r.index(affliction));
+    let index = index.expect("an affliction");
+    sim.character_health(who).map_or(0.0, |h| {
+        let of = h.afflictions().filter(|(a, _)| a.prefab == index);
+        of.map(|(a, _)| a.strength).sum()
+    })
+}
+
+/// `docs/specs/home-harbor/08-devices.md` §1, §3: the cutting laser burns
+/// what its line reaches; its ammunition says how much and in which colour.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn the_cutting_laser_burns_what_its_line_reaches() {
+    let mut h = humpback();
+    let mut burns = Vec::new();
+    for ammo in [
+        "cuttinglaserammo_basic",
+        "cuttinglaserammo_antiarmor",
+        "cuttinglaserammo_antibio",
+    ] {
+        let [turret, _] = mounted(&mut h, "cuttinglaserturret", "cuttinglaserloader", ammo);
+        assert!(h.sim.turret_lines().is_empty(), "off without a shot");
+        let prey = h.spawn("Crawler", [72.0, 1500.0], false);
+        let gunner = h.spawn("Human", [0.0, 60.0], true);
+        // Straight up.
+        assert!(h.sim.deliver_signal(turret, "position_in", "270"));
+        let (mut hits, mut shown, mut fired) = (0, 0, 0);
+        for _ in 0..240 {
+            assert!(h.sim.deliver_signal(turret, "position_in", "270"));
+            assert!(h.sim.deliver_signal(turret, "trigger_in", "1"));
+            // A signal from nobody leaves the turret without a gunner.
+            assert!(h.sim.seat_gunner(turret, gunner));
+            h.sim.tick();
+            shown += h.sim.turret_lines().len();
+            let is =
+                |e: &WeaponEvent| matches!(e, WeaponEvent::Fired { item, .. } if *item == turret);
+            fired += h.sim.take_weapon_events().iter().filter(|e| is(e)).count();
+            use abyssal_sim::sim::repair_tool::{HitTarget, RepairToolEvent as E};
+            let is = |e: &E| matches!(e, E::Hit { item, target: HitTarget::Character, .. } if *item == turret);
+            hits += h
+                .sim
+                .take_repair_tool_events()
+                .iter()
+                .filter(|e| is(e))
+                .count();
+        }
+        let harm = [
+            strength(&h.sim, prey, "burn"),
+            strength(&h.sim, prey, "radiationsickness"),
+        ];
+        eprintln!("{ammo}: {fired} shots, {hits} hits, {shown} lines, {harm:?}");
+        assert!(fired > 0 && hits > 0 && shown > 0, "{ammo}");
+        burns.push(harm);
+    }
+    assert!(burns[0][0] > 0.0 && burns[1][0] > 0.0);
+    assert!(burns[2][1] > 0.0, "the green one poisons");
+}
+
+/// §4: the arcs of the Thales cannon leave its muzzle to where it points;
+/// the bolts change how far they reach.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn the_thales_cannon_strikes_from_its_muzzle() {
+    use abyssal_sim::sim::misc_items::MiscEvent;
+    let mut h = humpback();
+    let mut lengths = Vec::new();
+    for ammo in ["thalescannonammobox", "thalescannonammoboxchaining"] {
+        let [turret, _] = mounted(&mut h, "thalescannon", "thalescannonloader", ammo);
+        let prey = h.spawn("Crawler", [72.0, 2200.0], false);
+        let gunner = h.spawn("Human", [0.0, 60.0], true);
+        let mut strike = None;
+        for _ in 0..400 {
+            assert!(h.sim.deliver_signal(turret, "position_in", "270"));
+            assert!(h.sim.deliver_signal(turret, "trigger_in", "1"));
+            // A signal from nobody leaves the turret without a gunner.
+            assert!(h.sim.seat_gunner(turret, gunner));
+            h.sim.tick();
+            strike = h.sim.take_misc_events().into_iter().find_map(|e| match e {
+                MiscEvent::Discharged {
+                    nodes, hits, ammo, ..
+                } => Some((nodes, hits, ammo)),
+                _ => None,
+            });
+            if strike.is_some() {
+                break;
+            }
+        }
+        let (nodes, hits, with) = strike.expect("a strike");
+        let top = nodes.iter().map(|n| n.position[1]).fold(f32::MIN, f32::max);
+        let shock = strength(&h.sim, prey, "electricshock");
+        eprintln!(
+            "{ammo}: {} nodes from {:?} up to {top}, {} hits, shock {shock}",
+            nodes.len(),
+            nodes[0].position,
+            hits.len()
+        );
+        assert!(with.is_some(), "it knows its ammunition");
+        assert!(nodes[0].position[1] > 350.0, "it starts at the muzzle");
+        assert!(!hits.is_empty() && shock > 0.0);
+        lengths.push(top);
+    }
+    assert!(lengths[0] > lengths[1], "{lengths:?}");
+}

@@ -44,6 +44,10 @@ pub struct ItemOrigin {
 /// Something the client shows (floating messages, `reputation.md` §5).
 #[derive(Debug, Clone, PartialEq)]
 pub enum RoundNotice {
+    /// The management window of the player's outpost opens with the modules.
+    ManageOutpost,
+    /// The story of the Home & Harbor DLC ends with this slideshow.
+    Ending(String),
     /// A reputation change with a non-zero integer change.
     Reputation(Change),
     /// A crew member's skill reached a new integer level
@@ -131,6 +135,10 @@ pub struct CampaignRound {
     pub end_biome: bool,
     /// The start outpost belongs to team 1 (items are not illegitimate).
     pub team1_outpost: bool,
+    /// Who of the outpost's people is left (Home & Harbor).
+    pub claims: crate::home_harbor::claims::Watch,
+    /// The people of the player's outpost (Home & Harbor).
+    pub dwellers: Vec<crate::home_harbor::dwellers::Living>,
     /// Game time of the round (unpaused ticks).
     pub duration: f32,
     /// Reputation of every faction at the round start (`reputation.md` §6).
@@ -405,6 +413,10 @@ pub fn update(round: &mut RoundView<'_>, content: &RoundContent, dt: f32) -> Ses
             kind => kind,
         });
     }
+    // Furniture and devices from a catalog count for the outpost.
+    if round.sim.take_furnished() {
+        crate::home_harbor::counting::settle(round, content);
+    }
     super::radiation::update(round, content);
     changed |= round.campaign.known_balance != balance(round);
     // Event checks and the hostility rule read the campaign as it is now.
@@ -420,6 +432,9 @@ pub fn update(round: &mut RoundView<'_>, content: &RoundContent, dt: f32) -> Ses
     }
     if round.campaign.ticks % 30 == 1 {
         scan_thefts(round);
+    }
+    if round.campaign.ticks % 30 == 2 {
+        crate::home_harbor::claims::watch(round, content);
     }
     if round.campaign.ticks % 15 == 1 {
         refresh_transition(round, content);
@@ -649,7 +664,7 @@ pub(crate) fn drain_events(
 /// the illegitimate items (outpost items that may not be stolen, unless the
 /// outpost is the player team's) and the player-owned-outpost flag
 /// (`ai-human.md` §6.5.1 step 1, §6.8).
-fn hand_over_theft_rules(round: &mut RoundView<'_>) {
+pub(super) fn hand_over_theft_rules(round: &mut RoundView<'_>) {
     let team1 = round.campaign.team1_outpost;
     round.sim.set_team1_outpost(team1);
     let foreign: Vec<EntityId> = round.campaign.origins.keys().copied().collect();

@@ -27,6 +27,12 @@ pub struct SubIndex(pub usize);
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 pub struct LocalRect(pub Rect);
 
+/// The item was made during the round (or at its start): it is in no
+/// document the round was loaded from, though its id can be there, left by
+/// an item that is gone.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct MadeLater;
+
 /// Disabled entities (`IsDisabled`): present but inactive.
 #[derive(Component, Debug, Clone, Copy, Default)]
 pub struct Disabled;

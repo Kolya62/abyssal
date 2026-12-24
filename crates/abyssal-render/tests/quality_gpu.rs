@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use abyssal_render::world::{
     AntiAliasing, Camera, Casters, CharacterFrame, HullView, ImageQuality, LightFrame, LosView,
-    ParticleLists, SceneSprite, TextureOptions, WHITE_TEXTURE, WorldFrame, WorldScene, WorldSprite,
-    render_offscreen, render_offscreen_as,
+    ParticleLists, Pull, SceneSprite, TextureOptions, WHITE_TEXTURE, WorldFrame, WorldScene,
+    WorldSprite, render_offscreen, render_offscreen_as,
 };
 use abyssal_render::{GpuContext, TextureLoader};
 
@@ -225,4 +225,39 @@ fn distant_details_are_calm() {
     assert!(without.1 - without.0 > 100, "{without:?}");
     // Eight columns hold two or three of the lines.
     assert_eq!(with, (64, 96), "the mean of what each pixel covers");
+}
+
+/// A point in the middle of a square makes it smaller or larger; nothing
+/// changes out of its reach.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn a_point_bends_the_picture() {
+    let gpu = GpuContext::headless().expect("Vulkan GPU");
+    let scene = |size| {
+        let mut scene = WorldScene::default();
+        scene.lists.front.push(SceneSprite {
+            texture: WHITE_TEXTURE,
+            sprite: sprite(size, 0.0, 1.0),
+        });
+        scene
+    };
+    let width = |image: &[u8]| {
+        let row = &image[200 * 400..201 * 400];
+        row.iter().filter(|p| **p > 128).count()
+    };
+    let shot = |size: f32, strength: f32| {
+        let mut f = frame(scene(size));
+        f.screen.pulls = vec![Pull {
+            position: [0.0, 0.0],
+            strength,
+            radius: 300.0,
+        }];
+        width(&draw(&gpu, &f, ImageQuality::default(), false))
+    };
+    let plain = shot(100.0, 0.0);
+    assert_eq!(plain, 100);
+    let (small, large) = (shot(100.0, 0.5), shot(100.0, -0.5));
+    assert!(small < 85 && large > 115, "{small} {large}");
+    // The edge of a square of 360 px is 180 px away, the reach is 120.
+    assert_eq!(shot(360.0, -0.5), 360);
 }

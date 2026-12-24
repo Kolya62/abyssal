@@ -388,5 +388,6 @@ pub fn session() -> GameSession {
         pending_summary: None,
         services: Default::default(),
         map_memory: Default::default(),
+        home_harbor: None,
     }
 }

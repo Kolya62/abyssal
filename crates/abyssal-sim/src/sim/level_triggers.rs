@@ -380,6 +380,8 @@ impl Object {
 pub(crate) struct LevelObjects {
     prefabs: Arc<LevelObjectPrefabs>,
     objects: Vec<Object>,
+    /// Which of them have triggers or are gone when broken.
+    changing: Vec<u32>,
     /// Seconds for the global force decrease.
     timer: f32,
     /// Shake of the controlled character's surroundings this tick.
@@ -439,7 +441,7 @@ pub struct Push {
 }
 
 /// How a level object fares; the list index is the placement index.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct LevelObjectView {
     /// Per trigger: triggered.
     pub triggered: Vec<bool>,
@@ -1184,11 +1186,25 @@ impl Simulation {
                 active: None,
             });
         }
+        let before = world
+            .get_resource::<LevelObjects>()
+            .map_or(0, |l| l.objects.len());
+        let hides = |o: &Object| {
+            let prefab = prefabs.prefabs.get(o.prefab);
+            prefab.is_some_and(|p| p.hide_when_broken)
+        };
+        let changing = |o: &Object| !o.triggers.is_empty() || hides(o);
+        let changing = objects.iter().enumerate().filter(|(_, o)| changing(o));
+        let changing: Vec<u32> = changing.map(|(k, _)| (before + k) as u32).collect();
         match world.get_resource_mut::<LevelObjects>() {
-            Some(mut l) => l.objects.extend(objects),
+            Some(mut l) => {
+                l.objects.extend(objects);
+                l.changing.extend(changing);
+            }
             None => world.insert_resource(LevelObjects {
                 prefabs: Arc::clone(prefabs),
                 objects,
+                changing,
                 timer: 0.0,
                 shake: 0.0,
             }),
@@ -1197,28 +1213,47 @@ impl Simulation {
 
     /// The state of every level object, in placement order.
     pub fn level_objects(&self) -> Vec<LevelObjectView> {
+        let l = self.world().get_resource::<LevelObjects>();
+        let mut out = vec![LevelObjectView::default(); l.map_or(0, |l| l.objects.len())];
+        let mut changing = Vec::new();
+        self.read_level_objects(&mut changing);
+        for (k, v) in changing {
+            out[k as usize] = v;
+        }
+        out
+    }
+
+    /// The states of the level objects that can change (those with triggers
+    /// or that are gone when broken), each with its place in the order, into the list of
+    /// the last tick: a level has thousands of others.
+    pub fn read_level_objects(&self, out: &mut Vec<(u32, LevelObjectView)>) {
         let Some(l) = self.world().get_resource::<LevelObjects>() else {
-            return Vec::new();
+            out.clear();
+            return;
         };
-        l.objects
-            .iter()
-            .map(|o| LevelObjectView {
-                triggered: (0..o.triggers.len()).map(|t| o.triggered(t)).collect(),
-                fluctuation: o.triggers.iter().map(|t| t.fluctuation).collect(),
-                active: o.active,
-                hidden: o.health <= 0.0 && l.prefabs.prefabs[o.prefab].hide_when_broken,
-                pushes: o
-                    .triggers
-                    .iter()
-                    .flat_map(|t| t.entered.iter().map(move |e| (t.at, e)))
-                    .filter_map(|(at, &(who, from))| {
-                        let p = place_of(self.world(), who)?;
-                        let moved = [p[0] - from[0], p[1] - from[1]];
-                        Some(Push { at, moved })
-                    })
-                    .collect(),
-            })
-            .collect()
+        out.resize_with(l.changing.len(), Default::default);
+        for ((place, v), &k) in out.iter_mut().zip(&l.changing) {
+            let o = &l.objects[k as usize];
+            *place = k;
+            v.triggered.clear();
+            v.triggered
+                .extend((0..o.triggers.len()).map(|t| o.triggered(t)));
+            v.fluctuation.clear();
+            v.fluctuation
+                .extend(o.triggers.iter().map(|t| t.fluctuation));
+            v.active = o.active;
+            v.hidden = o.health <= 0.0 && l.prefabs.prefabs[o.prefab].hide_when_broken;
+            v.pushes.clear();
+            let entered = o
+                .triggers
+                .iter()
+                .flat_map(|t| t.entered.iter().map(move |e| (t.at, e)));
+            v.pushes.extend(entered.filter_map(|(at, &(who, from))| {
+                let p = place_of(self.world(), who)?;
+                let moved = [p[0] - from[0], p[1] - from[1]];
+                Some(Push { at, moved })
+            }));
+        }
     }
 
     /// The level objects a sonar at `centre` with range `range` notices, in

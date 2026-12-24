@@ -11,7 +11,7 @@ use abyssal_core::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use abyssal_font::{GlyphSource, TextRenderer, layout_aligned};
+use abyssal_font::{TextRenderer, layout_aligned};
 use abyssal_render::{GpuContext, read_rgba, wgpu};
 use abyssal_ui::{DrawCmd, TextureKey, UiDrawList, UiRenderer, repeat};
 use image::RgbaImage;
@@ -80,26 +80,17 @@ impl Painter {
                     let Ok(face) = self.text.face(&spec) else {
                         continue;
                     };
-                    let (base, line) = (face.baseline() as f32, face.line_height());
                     for (i, g) in layout_aligned(&text, face, *align).into_iter().enumerate() {
-                        let Ok(Some(info)) = face.glyph(g.c) else {
+                        let origin = [origin[0].trunc(), origin[1].trunc()];
+                        let Ok(Some((info, dst))) = face.letter(&g, origin, *scale) else {
                             continue;
                         };
                         let c = colors.as_ref().and_then(|c| c.get(i)).unwrap_or(color);
                         let [x, y, gw, gh] = info.rect.map(|v| v as f32);
-                        let dst = [
-                            origin[0].trunc() + (g.x + info.left as f32) * scale,
-                            origin[1].trunc()
-                                + (g.line as f32 * line * scale).ceil()
-                                + (base - info.top as f32) * scale,
-                            gw * scale,
-                            gh * scale,
-                        ];
-                        let page = &face.pages[info.page].coverage;
-                        let side = (page.len() as f32).sqrt() as usize;
+                        let page = &face.pages[info.page];
                         let pixel = |u: f32, v: f32| {
-                            let k = (y + v * gh) as usize * side + (x + u * gw) as usize;
-                            page.get(k).map_or([0; 4], |&c| [255, 255, 255, c])
+                            let at = page.covered((x + u * gw) as u32, (y + v * gh) as u32, 1);
+                            at.first().map_or([0; 4], |&c| [255, 255, 255, c])
                         };
                         fill(&mut out, clip, dst, *c, 0.0, [0.0; 2], &pixel);
                     }
@@ -210,6 +201,17 @@ impl Painter {
                     let x = (sx + u * sw).clamp(0.0, w - 1.0) as u32;
                     let y = (sy + v * sh).clamp(0.0, h - 1.0) as u32;
                     i.get_pixel(x, y).0
+                };
+                fill(out, clip, dst, color, rotation, pivot, &pixel);
+            }
+            TextureKey::Image(i) => {
+                let [w, h] = i.size.map(|v| v as f32);
+                let [sx, sy, sw, sh] = src.unwrap_or([0.0, 0.0, w, h]);
+                let pixel = |u: f32, v: f32| {
+                    let x = (sx + u * sw).clamp(0.0, w - 1.0) as usize;
+                    let y = (sy + v * sh).clamp(0.0, h - 1.0) as usize;
+                    let k = (y * i.size[0] as usize + x) * 4;
+                    i.rgba[k..k + 4].try_into().unwrap_or([0; 4])
                 };
                 fill(out, clip, dst, color, rotation, pivot, &pixel);
             }

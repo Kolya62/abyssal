@@ -17,7 +17,7 @@ use abyssal_l10n::TextStore;
 use abyssal_sim::EntityId;
 use abyssal_ui::hud::character::floating::Notice;
 use abyssal_ui::hud::character::give_in::GiveInUi;
-use abyssal_ui::screens::campaign_map::{CampaignMapScreen, MapAction, MapModel};
+use abyssal_ui::screens::campaign_map::{CampaignMapScreen, MapAction, MapModel, OutpostModel};
 use abyssal_ui::screens::round_summary::EndRoundUi;
 use abyssal_ui::{InputEvent, UiDrawList, UiResources, UiSound};
 use abyssal_world::campaign::leave::{self, Departure};
@@ -29,6 +29,7 @@ use abyssal_world::map::selection::{self, MissionRef};
 use abyssal_world::round::RoundView;
 
 use super::campaign_map::{MapSource, MapTexts, mission_limit, remember, restore};
+use super::round_lines::Line;
 use crate::play::flow::ViewAction;
 
 // What the yes/no questions ask (`round-flow.md` §7.6).
@@ -43,6 +44,7 @@ const UNDOCK_LEAVES: u32 = 6;
 const LEAVE_LOCATION: u32 = 7;
 const UNDOCK: u32 = 8;
 const DOCK_LEAVES: u32 = 9;
+const SHORTCUT_UNSAFE: u32 = 10;
 
 /// Seconds between model refreshes while the world runs behind the map (a
 /// conversation is open).
@@ -56,15 +58,26 @@ pub struct Notices {
     pub messages: Vec<(Option<EntityId>, Notice)>,
     /// In-game message boxes.
     pub boxes: Vec<NoticeBox>,
+    /// Lines at the top of the screen, without a sound.
+    pub lines: Vec<Line>,
+    /// The management window of the player's outpost opens.
+    pub manage: bool,
+    /// The story of the Home & Harbor DLC ends with this slideshow.
+    pub ending: Option<String>,
 }
 
 /// The game screen's campaign controls.
 pub struct CampaignHud {
+    /// The place whose shortcut the party is about to take.
+    shortcut: Option<usize>,
     end: EndRoundUi,
     give_in: GiveInUi,
     /// The player has just given in.
     gave_in: bool,
     texts: TextStore,
+    language: String,
+    /// The lines of the round's start were shown.
+    greeted: bool,
     /// The UI style's blue (experience messages).
     blue: abyssal_ui::Color,
     /// The UI style's green, red, orange and yellow (the other messages).
@@ -116,8 +129,8 @@ impl CampaignHud {
             .to_owned();
         let g = &settings.graphics;
         let res = UiResources {
-            styles: Arc::new(content.styles.clone()),
-            fonts: Arc::new(content.fonts.clone()),
+            styles: Arc::clone(&content.styles),
+            fonts: Arc::clone(&content.fonts),
             install_root: Arc::from(content.install_root.as_path()),
             language: language.clone(),
             hud_scale: g.hud_scale,
@@ -132,6 +145,8 @@ impl CampaignHud {
             source,
             model: MapModel::default(),
             own: abyssal_l10n::fluent::Localizer::new(settings.language.as_deref()),
+            language,
+            greeted: false,
             stale: true,
             age: 0.0,
             restored: false,
@@ -152,6 +167,7 @@ impl CampaignHud {
                 .map(|n| content.styles.color(n).unwrap_or(abyssal_ui::Color::WHITE)),
             balance: None,
             terminal: None,
+            shortcut: None,
         })
     }
 
@@ -393,6 +409,17 @@ impl CampaignHud {
                     return self.end_round(TransitionKind::Teleport);
                 }
             }
+            MapAction::Shortcut(to) => {
+                let content = view.campaign.content.clone()?;
+                let danger = leave::dangers(view, &content);
+                self.shortcut = Some(to);
+                if danger.any() {
+                    self.ask_unsafe(&danger, SHORTCUT_UNSAFE);
+                    return None;
+                }
+                return self.take_shortcut(view);
+            }
+            MapAction::Confirmed(SHORTCUT_UNSAFE) => return self.take_shortcut(view),
             MapAction::Confirmed(LOW_FUEL) => return self.leave_or_map(view),
             MapAction::Confirmed(UNSAFE) => return self.check_missions(view),
             MapAction::Confirmed(NO_MISSION) => return self.depart(view),
@@ -553,6 +580,22 @@ impl CampaignHud {
         if !danger.any() {
             return self.check_missions(view);
         }
+        self.ask_unsafe(&danger, UNSAFE);
+        None
+    }
+
+    /// Goes to the other end of a shortcut: the round ends.
+    fn take_shortcut(&mut self, view: &mut RoundView<'_>) -> Option<ViewAction> {
+        let content = view.campaign.content.clone()?;
+        let to = self.shortcut.take()?;
+        self.stale = true;
+        teleport::teleport(view, &content, to, true)
+            .then(|| self.end_round(TransitionKind::Teleport))
+            .flatten()
+    }
+
+    /// Asks whether to leave with the submarine as it is.
+    fn ask_unsafe(&mut self, danger: &leave::Dangers, id: u32) {
         let mut body = String::new();
         for (on, key) in [
             (danger.flooded, "leaveoutpostwarning.flooded"),
@@ -566,8 +609,7 @@ impl CampaignHud {
         body.push('\n');
         body.push_str(&text(&self.texts, "leaveoutpostwarning.confirm"));
         let header = text(&self.texts, "warning");
-        self.ask(UNSAFE, &header, &body, ["yes", "no"]);
-        None
+        self.ask(id, &header, &body, ["yes", "no"]);
     }
 
     fn check_missions(&mut self, view: &mut RoundView<'_>) -> Option<ViewAction> {
@@ -623,6 +665,7 @@ impl CampaignHud {
         use abyssal_ui::Color;
         let [green, red, orange, yellow] = self.notice_colors;
         let mut boxes = Vec::new();
+        let (mut manage, mut ending) = (false, None);
         let plain = |text: String, color: Color| Notice {
             text,
             color,
@@ -634,6 +677,14 @@ impl CampaignHud {
         for n in view.campaign.take_notices() {
             let message = (|| {
                 Some(match n {
+                    RoundNotice::ManageOutpost => {
+                        manage = true;
+                        return None;
+                    }
+                    RoundNotice::Ending(slideshow) => {
+                        ending = Some(slideshow);
+                        return None;
+                    }
                     RoundNotice::Message(m) => {
                         let ok = text(&self.texts, "OK");
                         self.map.tell(&m.header, &m.text, ok);
@@ -736,9 +787,17 @@ impl CampaignHud {
             ));
         }
         self.balance = balance;
+        let lines = if std::mem::replace(&mut self.greeted, true) {
+            Vec::new()
+        } else {
+            super::round_lines::of_round(view, &self.texts, &self.language)
+        };
         Notices {
+            manage,
+            ending,
             messages: out,
             boxes,
+            lines,
         }
     }
 
@@ -782,6 +841,17 @@ impl CampaignHud {
     /// The cursor the button asks for while the mouse is on it.
     pub fn cursor_kind(&self) -> Option<abyssal_ui::CursorKind> {
         self.end.cursor_kind().or(self.give_in.cursor_kind())
+    }
+
+    /// The location under the mouse on the map, when nothing has been told
+    /// about its economy.
+    pub fn looked_at(&self) -> Option<usize> {
+        self.map.looked_at()
+    }
+
+    /// Tells it; `None`: nothing is known.
+    pub fn tell_outpost(&mut self, location: usize, outpost: Option<OutpostModel>) {
+        self.map.tell_outpost(location, outpost);
     }
 
     /// The map screen and its model (tests).

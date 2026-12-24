@@ -25,6 +25,7 @@ pub mod power_up;
 pub(crate) mod propeller;
 pub mod pump;
 pub mod reactor;
+pub mod singular;
 pub mod sonar;
 pub mod steering;
 

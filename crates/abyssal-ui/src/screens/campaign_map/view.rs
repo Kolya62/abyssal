@@ -231,6 +231,20 @@ impl View {
         });
     }
 
+    /// The camera goes to a point; `limits` and `gui_scale` as in
+    /// [`ViewInput`].
+    pub fn look_at(&mut self, to: [f32; 2], [min, max]: [f32; 2], gui_scale: f32) {
+        self.animations.clear();
+        self.animations.push_back(Animation {
+            from: None,
+            to,
+            start_zoom: None,
+            end_zoom: inverse_lerp(min, max, self.zoom / gui_scale),
+            timer: 0.0,
+            duration: 0.5,
+        });
+    }
+
     /// An animation runs: the map takes no input.
     pub fn animating(&self) -> bool {
         !self.animations.is_empty()

@@ -613,6 +613,8 @@ fn a_save_of_the_original_comes_through() {
             let known = empty.is_some_and(|(old, _)| old.chars().all(|c| c == ','))
                 || d.contains("/PowerContainer Charge")
                 || d.contains("/LightComponent AllowInGameEditing")
+                // Components that the DLC adds, in a save made without it.
+                || d.contains("ResourceGeneratorComponent GeneratorId: None")
                 || d.ends_with("children, new [\"link\"]");
             !known
         });

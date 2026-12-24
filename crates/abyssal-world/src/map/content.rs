@@ -12,8 +12,12 @@ use std::cmp::Ordering;
 use std::sync::Arc;
 
 use abyssal_content::factions::FactionPrefabs;
+use abyssal_content::home_harbor::generators::Origin;
+use abyssal_content::home_harbor::{HomeHarbor, ItemCatalog};
+use abyssal_content::jobs::SkillSettings;
 use abyssal_content::missions::MissionContent;
 use abyssal_content::prefab_files::PrefabSource;
+use abyssal_content::prefabs::item::ItemPrefab;
 use abyssal_xml::{Element, values};
 
 use crate::level::params::{ContentFile, LevelGenContent};
@@ -340,6 +344,17 @@ pub enum OutpostTeam {
     FriendlyNpc,
 }
 
+impl From<OutpostTeam> for abyssal_content::jobs::Team {
+    fn from(t: OutpostTeam) -> Self {
+        match t {
+            OutpostTeam::None => Self::None,
+            OutpostTeam::Team1 => Self::Team1,
+            OutpostTeam::Team2 => Self::Team2,
+            OutpostTeam::FriendlyNpc => Self::FriendlyNpc,
+        }
+    }
+}
+
 /// `BiomeGate` of a location type (§2.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BiomeGate {
@@ -421,6 +436,8 @@ pub struct LocationTypeDef {
     pub has_outpost: bool,
     /// `outpostteam`.
     pub outpost_team: OutpostTeam,
+    /// Its outposts have resources (Home & Harbor).
+    pub has_resources: bool,
     /// `BiomeGate`.
     pub biome_gate: BiomeGate,
     /// `ForceAsStartOutpost`.
@@ -459,6 +476,8 @@ pub struct LocationTypeDef {
     pub replace_killed_characters_after: i32,
     /// `InsufficientPopulationThreshold`.
     pub insufficient_population_threshold: f32,
+    /// `allowclaimingwhenpopulationlow` (Home & Harbor).
+    pub claimable: bool,
     /// Forced name identifier (`ForceLocationName`, legacy `name`).
     pub forced_name: Option<String>,
     /// `nameidentifiers` (default: the type identifier).
@@ -652,6 +671,7 @@ impl LocationTypeDef {
             numeric_id: 0,
             has_outpost: bool_attr(el, "hasoutpost", true),
             outpost_team,
+            has_resources: bool_attr(el, "hasresources", true),
             biome_gate,
             force_as_start_outpost: bool_attr(el, "forceasstartoutpost", false),
             allow_in_random_levels: bool_attr(el, "allowinrandomlevels", true),
@@ -686,6 +706,7 @@ impl LocationTypeDef {
                 5,
                 errors,
             ),
+            claimable: bool_attr(el, "allowclaimingwhenpopulationlow", true),
             insufficient_population_threshold: f32_attr(
                 el,
                 "insufficientpopulationthreshold",
@@ -873,6 +894,13 @@ pub struct MapContent {
     pub outpost_end_indices: Vec<OutpostEndIndex>,
     /// Mission prefabs (loaded separately, [`MapContent::with_missions`]).
     pub missions: Arc<MissionContent>,
+    /// The Home & Harbor DLC's own data; empty without it
+    /// ([`MapContent::with_home_harbor`]).
+    pub home_harbor: Arc<HomeHarbor>,
+    /// The generators of items, by where a save says they stand.
+    pub generators: Arc<Vec<(Origin, Element)>>,
+    /// How skills grow ([`MapContent::with_skills`]).
+    pub skills: SkillSettings,
     /// Content errors.
     pub errors: Vec<String>,
 }
@@ -1032,6 +1060,9 @@ impl MapContent {
             factions,
             outpost_end_indices,
             missions: Arc::default(),
+            home_harbor: Arc::default(),
+            generators: Arc::default(),
+            skills: SkillSettings::default(),
             errors,
         }
     }
@@ -1068,6 +1099,54 @@ impl MapContent {
             .errors
             .extend(content.level.errors.iter().map(|(_, e)| e.clone()));
         content
+    }
+
+    /// How skills grow.
+    #[must_use]
+    pub fn with_skills(mut self, skills: SkillSettings) -> Self {
+        self.skills = skills;
+        self
+    }
+
+    /// Adds the DLC's data, with the generators of `items`.
+    #[must_use]
+    pub fn with_home_harbor(mut self, mut data: HomeHarbor, items: &[Arc<ItemPrefab>]) -> Self {
+        if data.resources.is_empty() {
+            return self;
+        }
+        let names = items.iter();
+        data.items = ItemCatalog::new(names.map(|i| (i.identifier.as_str(), i.tags.as_slice())));
+        let mut generators = Vec::new();
+        for item in items {
+            let mut seen: Vec<&str> = Vec::new();
+            for c in &item.components {
+                let same = seen.iter().filter(|n| n.eq_ignore_ascii_case(&c.name));
+                let index = same.count() as i32;
+                seen.push(&c.name);
+                if let Some(e) = c.element.child("resourcegenerator") {
+                    let origin = Origin {
+                        item: item.identifier.clone(),
+                        component: c.name.clone(),
+                        index,
+                    };
+                    generators.push((origin, e.clone()));
+                }
+            }
+        }
+        self.home_harbor = Arc::new(data);
+        self.generators = Arc::new(generators);
+        self
+    }
+
+    /// The definition of a saved generator.
+    pub(crate) fn generator(&self, origin: &Origin) -> Option<Element> {
+        let same = |o: &Origin| {
+            id_eq(&o.item, &origin.item)
+                && id_eq(&o.component, &origin.component)
+                && o.index == origin.index
+        };
+        let found = self.generators.iter().find(|(o, _)| same(o));
+        found.map(|(_, e)| e.clone())
     }
 
     /// The content with these mission prefabs.

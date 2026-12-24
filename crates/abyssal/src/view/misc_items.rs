@@ -14,6 +14,7 @@
 use abyssal_core::collections::HashMap;
 
 use abyssal_content::prefabs::MapPrefabs;
+use abyssal_content::prefabs::weapons::WeaponDefs;
 use abyssal_render::world::{SceneSprite, WorldSprite};
 use abyssal_sim::EntityId;
 use abyssal_sim::sim::misc_items::{ArcNode, ArcSnapshot, MiscEvent};
@@ -182,7 +183,7 @@ impl DischargeLook {
 /// The discharge and propulsion visuals of the view.
 #[derive(Debug, Default)]
 pub struct MiscVisuals {
-    looks: HashMap<(usize, usize), DischargeLook>,
+    looks: HashMap<(usize, usize, Option<usize>), DischargeLook>,
     propulsion: HashMap<(usize, usize), String>,
     /// The sprite frame offset of each visible arc (item, component) and
     /// the tick it was drawn for (§2.5: a new one every update).
@@ -192,20 +193,30 @@ pub struct MiscVisuals {
 }
 
 impl MiscVisuals {
-    fn look(&mut self, prefabs: &MapPrefabs, prefab: usize, component: usize) -> DischargeLook {
-        self.looks
-            .entry((prefab, component))
-            .or_insert_with(|| {
-                prefabs
-                    .items
-                    .get(prefab)
-                    .and_then(|p| p.components.get(component))
-                    .map_or_else(
-                        || DischargeLook::read(&empty()),
-                        |c| DischargeLook::read(&c.element),
-                    )
-            })
-            .clone()
+    /// How a discharge looks, with what the ammunition of its turret
+    /// changes (`docs/specs/home-harbor/08-devices.md` §4).
+    fn look(
+        &mut self,
+        prefabs: &MapPrefabs,
+        [prefab, component]: [usize; 2],
+        ammo: Option<usize>,
+    ) -> DischargeLook {
+        let read = || {
+            let item = prefabs.items.get(prefab);
+            let own = item.and_then(|p| p.components.get(component));
+            let mut look = DischargeLook::read(own.map_or(&empty(), |c| &c.element));
+            let ammo = ammo.and_then(|a| prefabs.items.get(a));
+            if let Some(a) = ammo.and_then(|p| WeaponDefs::parse(p).turret_ammo) {
+                let arc = &mut look.arc;
+                arc.color1 = a.arcs.colors[0].unwrap_or(arc.color1);
+                arc.color2 = a.arcs.colors[1].unwrap_or(arc.color2);
+                arc.scale = a.arcs.scale.unwrap_or(arc.scale);
+                look.spark_color = a.arcs.sparks.unwrap_or(look.spark_color);
+            }
+            look
+        };
+        let key = (prefab, component, ammo);
+        self.looks.entry(key).or_insert_with(read).clone()
     }
 
     /// The arc sprites of every visible discharge this frame (§2.13), with
@@ -227,7 +238,7 @@ impl MiscVisuals {
         };
         let mut out = Vec::new();
         for a in arcs {
-            let look = self.look(prefabs, a.prefab, a.component).arc;
+            let look = self.look(prefabs, [a.prefab, a.component], a.ammo).arc;
             let rng = &mut self.rng;
             let entry = self
                 .frames
@@ -264,9 +275,10 @@ impl MiscVisuals {
                     component,
                     nodes,
                     hits,
+                    ammo,
                     ..
                 } => {
-                    let look = self.look(prefabs, *prefab, *component);
+                    let look = self.look(prefabs, [*prefab, *component], *ammo);
                     discharge(&look, nodes, hits, particles, env);
                 }
                 MiscEvent::PropulsionParticle {
@@ -472,6 +484,7 @@ mod tests {
             item: EntityId(5),
             prefab: 0,
             component: 0,
+            ammo: None,
             nodes: vec![
                 node([0.0, 0.0], None, 0.0, 0.0),
                 node([0.0, 64.0], Some(0), 64.0, 0.0),

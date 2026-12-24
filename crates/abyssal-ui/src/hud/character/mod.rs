@@ -20,9 +20,11 @@ pub mod health;
 pub mod indicators;
 pub mod layout;
 pub mod limbs;
+pub mod link_tool;
 pub mod mission_bars;
 pub mod model;
 pub mod paint;
+pub mod placing;
 pub mod plant_info;
 #[cfg(test)]
 mod tests;
@@ -366,6 +368,12 @@ impl CharacterHud {
             .then_some(UiSound::UiMessage)
     }
 
+    /// Adds a top-centre message (§10.5) without a sound; `lifetime`: by
+    /// the text's length when `None`.
+    pub fn line(&mut self, text: &str, color: Color, lifetime: Option<f32>) {
+        self.messages.add(text, color, lifetime);
+    }
+
     /// A progress bar request of the controlled character (§10.4); `subs`
     /// are the submarines' drawn positions by index.
     pub fn request_bar(
@@ -450,8 +458,11 @@ impl CharacterHud {
             let (_, hidden_rects) =
                 health::row_rects(hidden_row, false, self.bar.hidden_row.len(), spacing);
             let on_plus = plus_rect.is_some_and(|r| r.contains(input.mouse));
-            let on_hidden =
-                self.bar.hidden_shown && hidden_rects.iter().any(|r| r.contains(input.mouse));
+            // The button, the hidden icons and what lies between them, so that
+            // the mouse can cross the gap.
+            let on_hidden = self.bar.hidden_shown
+                && plus_rect
+                    .is_some_and(|p| health::hover_area(p, &hidden_rects).contains(input.mouse));
             self.bar.hidden_shown = plus && (on_plus || on_hidden);
             if self.bar.hidden_shown {
                 for (k, r) in hidden_rects.iter().enumerate() {
@@ -919,7 +930,7 @@ impl CharacterHud {
             }
             let t = format!("+{}", self.bar.hidden_row.len());
             let ts = paint::measure(ui, "SubHeadingFont", &t);
-            let tc = st.as_ref().map_or(Color::WHITE, |s| s.text_color);
+            let tc = health::button_text_color(st.as_deref());
             paint::text(
                 ui,
                 list,

@@ -33,6 +33,8 @@ pub struct ComponentEffects {
     /// Connection effects of a connection panel: lower-case connection
     /// name and effect indices (applied as OnUse, `signals.md` §7.3).
     pub connections: Vec<(String, Vec<u32>)>,
+    /// What turret ammunition does to what the turret hits.
+    pub hits: Vec<u32>,
     /// Active-state conditionals (`<IsActive>` and its aliases).
     pub active_conditionals: Vec<Comparison>,
     /// `isactiveconditionalcomparison` (default And).
@@ -153,6 +155,10 @@ pub fn compile_item_effects(
                     c.active_conditionals
                         .extend(parse_conditional(child, &mut errors));
                     issues.errors.extend(errors);
+                }
+                "hitstatuseffect" if lower == "turretammo" => {
+                    let index = push(&mut out, child, false, &mut issues);
+                    c.hits.push(index);
                 }
                 "input" | "output" if lower == "connectionpanel" => {
                     let conn = child.attr("name").unwrap_or("").trim().to_lowercase();

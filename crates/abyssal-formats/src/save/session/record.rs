@@ -90,6 +90,29 @@ impl Source {
         self.el.as_ref()
     }
 
+    /// Sets an attribute this crate does not know (a plugin's).
+    pub fn set_attr(&mut self, name: &str, value: &str) {
+        self.made().set_attr(name, value);
+    }
+
+    /// Puts a child this crate does not know in the place of the one with
+    /// its name, or at the end.
+    pub fn set_child(&mut self, child: RawElement) {
+        let el = self.made();
+        let old = el.elements().find(|(_, c)| c.is(child.name()));
+        match old.map(|(i, _)| i) {
+            Some(i) => {
+                el.fill(i, child);
+            }
+            None => el.push(child),
+        }
+    }
+
+    fn made(&mut self) -> &mut RawElement {
+        // Its record gives it its name.
+        self.el.get_or_insert_with(|| RawElement::new("record"))
+    }
+
     /// Unknown child elements kept from the source.
     pub fn extra_children(&self) -> impl Iterator<Item = &RawElement> {
         self.el.iter().flat_map(|e| e.elements().map(|(_, c)| c))

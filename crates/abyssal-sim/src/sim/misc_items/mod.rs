@@ -17,9 +17,15 @@
 
 pub mod area_spawner;
 pub mod discharger;
+pub mod fence;
+pub mod furnishing;
+pub mod gun_panel;
 pub mod inherit;
 pub mod label;
+pub mod link_tool;
+pub mod nest;
 pub mod propulsion;
+pub mod singularity;
 pub mod trigger;
 
 #[cfg(test)]
@@ -53,6 +59,18 @@ pub enum MiscKind {
     Inherit(inherit::Inherit),
     /// `EntitySpawnerComponent` (§13).
     Spawner(Box<area_spawner::AreaSpawner>),
+    /// `TurretControlPanel` (`home-harbor/08-devices.md` §5).
+    GunPanel(Box<gun_panel::GunPanel>),
+    /// `InfestableVentComponent` (`home-harbor/08-devices.md` §7).
+    Nest(Box<nest::Nest>),
+    /// `SelectiveColliderComponent` (§16).
+    Fence(Box<fence::Fence>),
+    /// `SingularityComponent` (`home-harbor/10-singularity.md` §2).
+    Singularity(Box<singularity::Singularity>),
+    /// `PositionalDistortionComponent` (§4).
+    Distortion(singularity::Distortion),
+    /// `ItemCatalog` (`home-harbor/11-catalogs.md` §1).
+    Catalog(furnishing::Catalog),
 }
 
 /// One component of an item.
@@ -98,10 +116,25 @@ pub enum MiscEvent {
         prefab: usize,
         /// Component index.
         component: usize,
+        /// The prefab of the turret's ammunition: it colours the arcs.
+        ammo: Option<usize>,
         /// The arc tree.
         nodes: Vec<ArcNode>,
         /// Hit characters: world position, node index.
         hits: Vec<([f32; 2], usize)>,
+    },
+    /// A nest in a vent was hurt, or is gone.
+    NestHurt {
+        /// The vent.
+        item: EntityId,
+        /// Its prefab.
+        prefab: usize,
+        /// Component index.
+        component: usize,
+        /// Where it is (world px).
+        position: [f32; 2],
+        /// Nothing is left of it.
+        gone: bool,
     },
     /// **[server]** a discharger use (§2.12): the user's id, 0 for none.
     DischargerUsed {
@@ -132,6 +165,11 @@ pub enum MiscEvent {
         component: usize,
         /// The fluctuation quantised to 8 bits over [0, 1].
         value: u8,
+    },
+    /// What somebody uses a catalog on cannot be taken back with it.
+    CannotTakeBack {
+        /// Who.
+        user: EntityId,
     },
     /// **[server]** a label's text after the 0.1 s quiet time (§6.6).
     LabelText {
@@ -181,6 +219,7 @@ pub fn build(world: &mut World, records: &crate::World, _prefabs: &MapPrefabs) {
             .collect(),
     ));
     inherit::subscribe_all(world, records);
+    furnishing::build(world, records);
     let items = world.resource::<super::EntityOrder>().items.clone();
     for e in items {
         trigger::build_bodies(world, e);
@@ -298,6 +337,20 @@ pub(crate) fn build_slot(
         "entityspawnercomponent" => {
             MiscKind::Spawner(Box::new(area_spawner::AreaSpawner::load(prefab, saved)))
         }
+        "turretcontrolpanel" => {
+            MiscKind::GunPanel(Box::new(gun_panel::GunPanel::load(prefab, saved)))
+        }
+        "selectivecollidercomponent" => {
+            MiscKind::Fence(Box::new(fence::Fence::load(prefab, saved)))
+        }
+        "infestableventcomponent" => MiscKind::Nest(Box::new(nest::Nest::load(prefab, saved))),
+        "itemcatalog" => MiscKind::Catalog(furnishing::Catalog::load(prefab, saved)),
+        "positionaldistortioncomponent" => {
+            MiscKind::Distortion(singularity::Distortion::load(prefab, saved))
+        }
+        "singularitycomponent" => {
+            MiscKind::Singularity(Box::new(singularity::Singularity::load(prefab, saved)))
+        }
         _ => return None,
     };
     let inherits = bool_attr(prefab, saved, "inheritparentisactive", true);
@@ -346,7 +399,13 @@ impl MiscSlot {
             MiscKind::Discharger(d) => d.active,
             MiscKind::Trigger(t) => t.active,
             MiscKind::Propulsion(p) => p.active,
-            MiscKind::Spawner(_) => true,
+            MiscKind::Spawner(_)
+            | MiscKind::GunPanel(_)
+            | MiscKind::Fence(_)
+            | MiscKind::Singularity(_)
+            | MiscKind::Catalog(_) => true,
+            MiscKind::Nest(n) => n.infested,
+            MiscKind::Distortion(d) => d.active,
             MiscKind::Label(_) | MiscKind::Inherit(_) => false,
         }
     }
@@ -371,7 +430,15 @@ pub(crate) fn set_active(world: &mut World, e: Entity, k: usize, on: bool) {
             MiscKind::Discharger(d) => d.set_active(on),
             MiscKind::Trigger(t) => t.set_active(on),
             MiscKind::Propulsion(p) => p.active = on,
-            MiscKind::Label(_) | MiscKind::Inherit(_) | MiscKind::Spawner(_) => {}
+            MiscKind::Distortion(d) => d.active = on,
+            MiscKind::Label(_)
+            | MiscKind::Inherit(_)
+            | MiscKind::Spawner(_)
+            | MiscKind::GunPanel(_)
+            | MiscKind::Nest(_)
+            | MiscKind::Singularity(_)
+            | MiscKind::Catalog(_)
+            | MiscKind::Fence(_) => {}
         }
     }
     if changed {
@@ -458,8 +525,21 @@ pub(crate) fn update(world: &mut World, e: Entity, power: Option<usize>, index: 
                 area_spawner::update(world, e, power, index);
             }
         }
+        MiscKind::GunPanel(_) => {
+            if !broken || when_broken {
+                gun_panel::update(world, e, index);
+            }
+        }
+        MiscKind::Fence(_) => fence::update(world, e),
+        MiscKind::Singularity(_) => singularity::update(world, e),
+        MiscKind::Catalog(_) => furnishing::update(world, e, index),
+        MiscKind::Nest(n) => {
+            if n.infested && (!broken || when_broken) {
+                nest::update(world, e);
+            }
+        }
         MiscKind::Label(_) => label::update(world, e, index),
-        MiscKind::Inherit(_) => {}
+        MiscKind::Inherit(_) | MiscKind::Distortion(_) => {}
     }
 }
 
@@ -473,7 +553,14 @@ pub(crate) fn signal(world: &mut World, e: Entity, index: usize, name: &str, sig
         MiscKind::Trigger(_) => trigger::signal(world, e, index, name, &signal.value),
         MiscKind::Label(_) => label::signal(world, e, index, name, &signal.value),
         MiscKind::Spawner(_) => area_spawner::signal(world, e, index, name, &signal.value),
-        MiscKind::Propulsion(_) | MiscKind::Inherit(_) => {}
+        MiscKind::Propulsion(_)
+        | MiscKind::Inherit(_)
+        | MiscKind::GunPanel(_)
+        | MiscKind::Nest(_)
+        | MiscKind::Singularity(_)
+        | MiscKind::Distortion(_)
+        | MiscKind::Catalog(_)
+        | MiscKind::Fence(_) => {}
     }
 }
 
@@ -525,6 +612,10 @@ pub(crate) fn component_use(
     let kind = match &world.get::<MiscParts>(item)?.0[index].kind {
         MiscKind::Discharger(_) => 0,
         MiscKind::Propulsion(_) => 1,
+        MiscKind::Catalog(_) => {
+            furnishing::use_catalog(world, item, index, user);
+            return Some(false);
+        }
         _ => return None,
     };
     Some(match kind {
@@ -549,6 +640,14 @@ pub(crate) fn apply_conditional(world: &mut World, e: Entity, k: usize, on: bool
         return;
     }
     set_active(world, e, k, on);
+}
+
+/// An item is about to be gone: so are the bodies its parts have made.
+pub(crate) fn forget(world: &mut World, e: Entity) {
+    if world.get::<MiscParts>(e).is_some() {
+        fence::remove(world, e);
+        nest::remove_body(world, e);
+    }
 }
 
 /// The item's game id.
@@ -581,6 +680,8 @@ pub struct ArcSnapshot {
     pub prefab: usize,
     /// Component index.
     pub component: usize,
+    /// The prefab of the turret's ammunition: it colours the arcs.
+    pub ammo: Option<usize>,
     /// The nodes.
     pub nodes: Vec<ArcNode>,
 }
@@ -634,6 +735,7 @@ impl Simulation {
                         item: id,
                         prefab,
                         component: s.component,
+                        ammo: d.ammo,
                         nodes: d.nodes.clone(),
                     });
                 }

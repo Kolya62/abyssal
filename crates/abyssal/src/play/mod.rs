@@ -32,7 +32,7 @@ use std::sync::Arc;
 use abyssal_config::{DisplayMode, Settings};
 use abyssal_content::{ContentPackage, ContentPath, EnabledSet, StoredList};
 use abyssal_font::{FontDef, StyleFile};
-use abyssal_l10n::TextFile;
+use abyssal_l10n::{PackedTexts, TextFile};
 use abyssal_platform::{CaseInsensitiveResolver, GameInstall, OriginalUserData};
 use abyssal_render::GpuOptions;
 use abyssal_ui::screens::host_server::{
@@ -54,11 +54,11 @@ pub struct Content {
     /// Install root.
     pub install_root: PathBuf,
     /// Font slots.
-    pub fonts: HashMap<&'static str, FontDef>,
+    pub fonts: Arc<HashMap<&'static str, FontDef>>,
     /// Component styles, colours and sprite slots.
-    pub styles: StyleRegistry,
+    pub styles: Arc<StyleRegistry>,
     /// The texts of all enabled packages.
-    pub texts: abyssal_l10n::TextLibrary,
+    pub texts: Arc<abyssal_l10n::TextLibrary>,
     /// Container tag prefabs (`inventory-hud.md` §4.5).
     pub container_tags: Vec<abyssal_content::container_tags::ContainerTag>,
     /// Tutorials in list order.
@@ -665,11 +665,11 @@ pub(crate) fn load_content_with(
     }
 
     // Thirteen languages of long texts.
-    let text_files: Vec<TextFile> = {
+    let text_files: Vec<PackedTexts> = {
         use rayon::prelude::*;
         text_docs
             .into_par_iter()
-            .map(TextFile::from_element)
+            .map(|root| PackedTexts::new(TextFile::from_element(root)))
             .collect()
     };
     let item_sets = abyssal_content::crew::merge_start_item_files(&item_files);
@@ -700,7 +700,7 @@ pub(crate) fn load_content_with(
             resolve,
         })
         .collect();
-    let fonts = abyssal_font::collect_fonts(&files);
+    let fonts = Arc::new(abyssal_font::collect_fonts(&files));
     let sources: Vec<StyleSource<'_>> = style_docs
         .iter()
         .zip(&resolvers)
@@ -712,9 +712,10 @@ pub(crate) fn load_content_with(
         .collect();
     let styles = StyleRegistry::build(&sources);
     tracing::info!("{} UI styles", styles.len());
+    let texts = Arc::new(abyssal_l10n::TextLibrary::new(text_files));
     // Fonts and texts are drawable from here on (§2.2 step 4).
     if let Some(r) = reporter {
-        r.early(&fonts, &text_files);
+        r.early(&fonts, &texts);
     }
 
     let mut slideshows = Vec::new();
@@ -851,7 +852,7 @@ pub(crate) fn load_content_with(
             .and_then(|bytes| Document::parse_bytes(&bytes).ok())
             .map(|doc| Arc::new(abyssal_content::crew::NamesFile::parse(&doc.root)))
     });
-    let presets = read_install("Data/campaignsettings.xml")
+    let mut presets = read_install("Data/campaignsettings.xml")
         .and_then(|bytes| Document::parse_bytes(&bytes).ok())
         .map(|doc| abyssal_config::campaign::CampaignPresets::parse(&doc.root))
         .unwrap_or_else(|| {
@@ -912,6 +913,11 @@ pub(crate) fn load_content_with(
             .collect()
     };
     tracing::info!("{} submarines", subs.len());
+    // The original's plugin of Home & Harbor switches radiation off.
+    presets.no_radiation = { enabled.regular.iter().chain([&enabled.core]) }.any(|&i| {
+        let mut files = packages[i].files.iter();
+        files.any(|f| f.kind.eq_ignore_ascii_case("OutpostResources"))
+    });
     let mut new_game = NewGameData {
         subs,
         packages: Vec::new(),
@@ -1066,7 +1072,15 @@ pub(crate) fn load_content_with(
         tracing::warn!("{}: {error}", selected[*package].name);
     }
     tracing::info!("{} mission prefabs", missions.prefabs.len());
-    let map = abyssal_world::map::MapContent::from_reports(&loaded).with_missions(missions);
+    let mut home_harbor = abyssal_content::home_harbor::HomeHarbor::from_reports(&loaded);
+    let folders: Vec<&Path> = selected.iter().map(|p| p.dir.as_path()).collect();
+    home_harbor.find_icons(&folders);
+    for (package, error) in &home_harbor.errors {
+        tracing::warn!("{}: {error}", selected[*package].name);
+    }
+    let map = abyssal_world::map::MapContent::from_reports(&loaded)
+        .with_missions(missions)
+        .with_home_harbor(home_harbor, &prefabs.items);
     for e in &map.errors {
         tracing::warn!("campaign map content: {e}");
     }
@@ -1107,8 +1121,8 @@ pub(crate) fn load_content_with(
     Ok(Content {
         install_root: install.root.clone(),
         fonts,
-        styles,
-        texts: abyssal_l10n::TextLibrary::new(text_files),
+        styles: Arc::new(styles),
+        texts,
         container_tags,
         tutorials,
         credits,
@@ -1127,7 +1141,7 @@ pub(crate) fn load_content_with(
         prefabs,
         particles,
         characters,
-        map: Arc::new(map),
+        map: Arc::new(map.with_skills(crew.skill_settings.clone())),
         campaign_map: Arc::new(campaign_map),
         slideshows,
         hints,
@@ -1442,7 +1456,10 @@ impl App {
                             sound: started.sound,
                             backdrop: None,
                             summary: None,
-                            console_log,
+                            console_feed: console::ConsoleFeed {
+                                log: console_log,
+                                ..Default::default()
+                            },
                             input: input_rx,
                             frames: frames_in,
                             proxy,

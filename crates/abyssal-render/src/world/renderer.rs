@@ -13,6 +13,7 @@ use super::characters::LevelLayer;
 use super::cover::{self, Cover};
 use super::light_volume::{self, VolumeVertex};
 use super::placement;
+use super::pulls;
 use super::scene_list::{SceneList, View, runs_between, texture_runs};
 use super::smoothing::{AntiAliasing, ImageQuality, Smoothing};
 use super::{
@@ -489,6 +490,13 @@ pub struct WorldRenderer {
     times: GpuTimes,
     fxaa: wgpu::RenderPipeline,
     smoothing: Option<Smoothing>,
+    /// Bends the finished picture (`pulls.rs`): how, with what, into what,
+    /// and whether in this frame.
+    pull: wgpu::RenderPipeline,
+    pull_buffer: wgpu::Buffer,
+    pull_group: wgpu::BindGroup,
+    bent: Option<pulls::Bent>,
+    pulls_on: bool,
     /// This frame's particles (`particles.md` §8.4).
     particles: ParticleBuffer,
     /// This frame's characters (`character-rendering.md`).
@@ -1015,6 +1023,27 @@ impl WorldRenderer {
                 cover: Cover::None,
             },
         );
+        let pull_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("pull"),
+            source: wgpu::ShaderSource::Wgsl(pulls::SHADER.into()),
+        });
+        let pull = pipeline(
+            device,
+            PipelineSpec {
+                label: "pull",
+                module: &pull_shader,
+                vs: "vs_pull",
+                fs: "fs_pull",
+                layouts: &screen_layouts,
+                buffers: &[],
+                format: TARGET,
+                blend: None,
+                strip: false,
+                cover: Cover::None,
+            },
+        );
+        let pull_buffer = uniform_buffer(device, "pull", size_of::<pulls::Uniform>());
+        let pull_group = uniform_group(device, &one_uniform, &[&pull_buffer]);
         let copy_alpha = full(
             "copy alpha",
             "fs_copy",
@@ -1308,6 +1337,11 @@ impl WorldRenderer {
             times: GpuTimes::new(gpu),
             fxaa,
             smoothing: None,
+            pull,
+            pull_buffer,
+            pull_group,
+            bent: None,
+            pulls_on: false,
             particles: ParticleBuffer::default(),
             characters: super::character_pass::CharacterPass::new(
                 gpu,
@@ -2446,6 +2480,24 @@ impl WorldRenderer {
             frame.level.as_ref().map_or(0.0, |l| l.aberration),
         );
         self.screen_fx.prepare(gpu, &frame.screen, aberration);
+        let pulls = pulls::uniform(&frame.screen.pulls, &frame.camera, size);
+        self.pulls_on = pulls.is_some();
+        if let Some(u) = pulls {
+            gpu.queue
+                .write_buffer(&self.pull_buffer, 0, bytemuck::bytes_of(&u));
+            if self.bent.as_ref().is_none_or(|b| b.size != world_size) {
+                let image = target_texture(gpu, world_size, "bent", TARGET);
+                let group = self.group(gpu, &image.view, &self.linear);
+                self.bent = Some(pulls::Bent {
+                    size: world_size,
+                    image,
+                    group,
+                });
+            }
+        } else {
+            // Nothing bends the picture any more: its image is not needed.
+            self.bent = None;
+        }
         gpu.queue.write_buffer(
             &self.post_buffer,
             0,
@@ -2913,7 +2965,17 @@ impl WorldRenderer {
         let Some(t) = &self.targets else {
             return;
         };
-        let image = self.smoothing.as_ref().map_or(&t.final_group, |s| &s.group);
+        let mut image = self.smoothing.as_ref().map_or(&t.final_group, |s| &s.group);
+        if let Some(bent) = self.bent.as_ref().filter(|_| self.pulls_on) {
+            let black = Some([0.0, 0.0, 0.0, 1.0]);
+            let mut pass = begin(&self.times, encoder, "pull", &bent.image.view, black);
+            pass.set_pipeline(&self.pull);
+            pass.set_bind_group(0, image, &[]);
+            pass.set_bind_group(1, &self.pull_group, &[]);
+            pass.draw(0..3, 0..1);
+            drop(pass);
+            image = &bent.group;
+        }
         // 17. Post-process into the surface: blur / aberration /
         // distortion combined, aberration alone, or a plain copy.
         {

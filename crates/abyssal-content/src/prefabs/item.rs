@@ -426,7 +426,8 @@ pub struct ItemPrefab {
     /// `spritedepthwhendropped` of the holdable: the draw depth of an
     /// attachable item that is not attached (`holdable.md` §8.5).
     pub dropped_depth: f32,
-    /// Every component element in order.
+    /// Every component element in order, last those that other packages add
+    /// ([`super::extensions`]).
     pub components: Vec<ComponentDef>,
     /// Lights.
     pub lights: Vec<LightDef>,
@@ -514,6 +515,9 @@ pub struct ItemPrefab {
     pub supplies: super::preferred::SupplyData,
     /// `<aitarget>` (`ai-core.md` §4.2).
     pub ai_target: Option<super::ai_target::AiTargetDef>,
+    /// `CatalogItem` elements: the item brings its own entries for catalogs
+    /// (`home-harbor/11-catalogs.md` §1).
+    pub catalog_entries: Vec<Element>,
 }
 
 impl ItemPrefab {
@@ -568,8 +572,10 @@ const COMPONENT_CLASSES: &[&str] = &[
     "circuitbox",
     "colorcomponent",
     "concatcomponent",
+    "conditionalresourcegeneratorcomponent",
     "connectionpanel",
     "controller",
+    "creatureresourcegeneratorcomponent",
     "custominterface",
     "deconstructor",
     "delaycomponent",
@@ -587,15 +593,20 @@ const COMPONENT_CLASSES: &[&str] = &[
     "geneticmaterial",
     "greatercomponent",
     "growable",
+    "growableresourcegeneratorcomponent",
     "holdable",
     "idcard",
+    "infestableventcomponent",
     "inheritconditionfromlinkedwall",
     "itemcomponent",
     "itemcontainer",
     "itemlabel",
     "ladder",
+    "launchbutton",
     "lightcomponent",
+    "linedrawer",
     "linkedcontrollercharactercomponent",
+    "linktoolcomponent",
     "meleeweapon",
     "memorycomponent",
     "minimap",
@@ -607,16 +618,19 @@ const COMPONENT_CLASSES: &[&str] = &[
     "notcomponent",
     "orcomponent",
     "oscillatorcomponent",
+    "outpostmanagementcomponent",
     "outpostterminal",
     "oxygendetector",
     "oxygengenerator",
     "pickable",
     "planter",
+    "positionaldistortioncomponent",
     "powercontainer",
     "powerdistributor",
     "powered",
     "powertransfer",
     "projectile",
+    "propelledprojectile",
     "propulsion",
     "pump",
     "quality",
@@ -630,6 +644,7 @@ const COMPONENT_CLASSES: &[&str] = &[
     "rope",
     "scanner",
     "signalcheckcomponent",
+    "singularitycomponent",
     "singularityreactor",
     "smokedetector",
     "sonar",
@@ -645,11 +660,13 @@ const COMPONENT_CLASSES: &[&str] = &[
     "trigonometricfunctioncomponent",
     "turret",
     "turretammo",
+    "turretcontrolpanel",
     "vent",
     "waterdetector",
     "wearable",
     "wificomponent",
     "wire",
+    "workstationcomponent",
     "xorcomponent",
 ];
 
@@ -679,6 +696,7 @@ const NOT_COMPONENTS: &[&str] = &[
     "aitarget",
     "hidelinkedentity",
     "treatmentsuitability",
+    "catalogitem",
 ];
 
 fn sprite_child(
@@ -838,6 +856,10 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
     );
     let prices = super::price::ItemPrices::parse(el, &identifier);
     let mut prefab = ItemPrefab {
+        catalog_entries: { el.children.iter() }
+            .filter(|c| c.is("catalogitem"))
+            .cloned()
+            .collect(),
         ai_target: super::ai_target::AiTargetDef::parse(el),
         fireproof: bool_or(el, "fireproof", false),
         sonar_size: el
@@ -1060,6 +1082,28 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
     prefab
 }
 
+/// The element as it is kept for later readers, who no longer know which
+/// package it came from: paths in the package's own folder (`%ModDir%`) are
+/// whole.
+fn with_paths(el: &Element, ctx: TextureContext<'_>) -> Element {
+    fn expand(el: &mut Element, ctx: TextureContext<'_>) {
+        for (_, value) in &mut el.attributes {
+            let start = value.trim_start().get(..7);
+            if start.is_some_and(|s| s.eq_ignore_ascii_case("%moddir"))
+                && let Some(path) = (ctx.resolve)(value)
+            {
+                *value = path.to_string_lossy().into_owned();
+            }
+        }
+        for c in &mut el.children {
+            expand(c, ctx);
+        }
+    }
+    let mut out = el.clone();
+    expand(&mut out, ctx);
+    out
+}
+
 /// Adds a component and, before it, the components nested in it,
 /// depth-first (`submarine-format.md` §3.3.2 steps 2–3). Returns the
 /// component's index.
@@ -1094,7 +1138,7 @@ fn add_component(
     let index = prefab.components.len();
     prefab.components.push(ComponentDef {
         name: child.name.clone(),
-        element: child.clone(),
+        element: with_paths(child, ctx),
     });
     // Lights nested directly in this component get it as their parent.
     for l in nested_lights {

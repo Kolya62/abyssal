@@ -14,6 +14,7 @@ pub mod refit;
 pub mod shipyard;
 
 use crate::campaign::reputation;
+use crate::home_harbor::outpost::money_spent;
 use crate::map::Location;
 use crate::round::{RoundContent, RoundView};
 
@@ -60,8 +61,11 @@ fn discount(view: &RoundView<'_>, content: &RoundContent, most: f32) -> f32 {
 
 /// Takes `price` from the campaign's money; false (and nothing taken) when
 /// there is not enough (`campaign-ui/README.md` S4).
-pub fn pay(view: &mut RoundView<'_>, price: i32) -> bool {
-    let Some(c) = view.session.as_deref_mut().and_then(|s| s.campaign_mut()) else {
+pub fn pay(view: &mut RoundView<'_>, content: &RoundContent, price: i32) -> bool {
+    let Some(s) = view.session.as_deref_mut() else {
+        return false;
+    };
+    let Some(c) = s.campaign_mut() else {
         return false;
     };
     if c.wallet.balance < price {
@@ -70,5 +74,6 @@ pub fn pay(view: &mut RoundView<'_>, price: i32) -> bool {
     if price != 0 {
         c.wallet.set_balance(c.wallet.balance.saturating_sub(price));
     }
+    money_spent(&mut s.map, &content.map, price);
     true
 }

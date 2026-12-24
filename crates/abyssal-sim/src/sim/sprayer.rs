@@ -95,7 +95,7 @@ pub(crate) fn build(world: &mut World, prefabs: &MapPrefabs) {
             .position(|c| c.name.eq_ignore_ascii_case("sprayer"))?;
         Some(parse(k, &p.components[k].element))
     };
-    world.insert_resource(Sprayers(prefabs.items.iter().map(of).collect()));
+    world.insert_resource(Sprayers(prefabs.items.iter().map(|p| of(p)).collect()));
 }
 
 /// The sections around `(column, row)` a spray of this size reaches, the

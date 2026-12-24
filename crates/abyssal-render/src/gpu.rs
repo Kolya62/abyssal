@@ -113,7 +113,44 @@ impl std::fmt::Debug for GpuContext {
     }
 }
 
+/// The card's memory is taken in blocks of this size
+/// (`docs/adr/0023-texture-pipeline.md` §2, measured).
+const MEMORY_BLOCK: u64 = 32 << 20;
+
 impl GpuContext {
+    /// What this program holds in the card's memory, by name, largest first
+    /// (measurements): files are one entry, everything else one per label.
+    pub fn memory_report(&self) -> String {
+        use std::fmt::Write;
+        let Some(report) = self.device.generate_allocator_report() else {
+            return "no report".to_owned();
+        };
+        let mib = |b: u64| b as f64 / f64::from(1 << 20);
+        let mut parts: std::collections::BTreeMap<&str, (usize, u64)> = Default::default();
+        for a in &report.allocations {
+            let name = if a.name.contains(".png") {
+                "files"
+            } else {
+                a.name.as_str()
+            };
+            let part = parts.entry(name).or_default();
+            part.0 += 1;
+            part.1 += a.size;
+        }
+        let mut parts: Vec<_> = parts.into_iter().collect();
+        parts.sort_by_key(|(_, (_, bytes))| std::cmp::Reverse(*bytes));
+        let mut out = format!(
+            "{:.0} MiB used of {:.0} reserved in {} blocks:",
+            mib(report.total_allocated_bytes),
+            mib(report.total_reserved_bytes),
+            report.blocks.len()
+        );
+        for (name, (count, bytes)) in parts.into_iter().take(24) {
+            let _ = write!(out, " {name} x{count} {:.1};", mib(bytes));
+        }
+        out
+    }
+
     /// Opens the GPU for `window` and returns the context with the window's
     /// surface. The adapter is the preferred one if it can present to the
     /// window, otherwise the best one that can.
@@ -206,6 +243,11 @@ fn open_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), R
             label: Some("Abyssal device"),
             required_features: adapter.features() & optional,
             required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
+            // The default takes 128 to 256 MiB at once: at an outpost 390 MiB
+            // stood empty.
+            memory_hints: wgpu::MemoryHints::Manual {
+                suballocated_device_memory_block_size: MEMORY_BLOCK..MEMORY_BLOCK,
+            },
             ..wgpu::DeviceDescriptor::default()
         },
     ))?)

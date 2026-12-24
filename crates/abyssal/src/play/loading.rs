@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use abyssal_config::Settings;
 use abyssal_font::{FontDef, ResolvedFont};
-use abyssal_l10n::{TextFile, TextStore};
+use abyssal_l10n::{TextLibrary, TextStore};
 use abyssal_platform::GameInstall;
 use abyssal_ui::screens::intro::{IntroConditions, IntroSequence, SkipInput, intro_queue};
 use abyssal_ui::screens::loading::{
@@ -28,6 +28,9 @@ use super::render::Frame;
 use super::sound::{SoundContent, SoundSystem};
 use super::video::{ClientVideo, Videos};
 
+/// Font slots by name.
+type Fonts = Arc<HashMap<&'static str, FontDef>>;
+
 /// An unattended run (screenshots, scripted input) whose loading has not
 /// finished by then fails with an error (watchdog).
 pub const UNATTENDED_TIMEOUT: Duration = Duration::from_secs(120);
@@ -37,9 +40,9 @@ pub enum LoadEvent {
     /// Fonts and texts are available (first UI style and text files).
     Ui {
         /// Font slots.
-        fonts: HashMap<&'static str, FontDef>,
+        fonts: Fonts,
         /// Text files of all enabled packages.
-        text_files: Vec<TextFile>,
+        texts: Arc<TextLibrary>,
     },
     /// The readout's fixed strings (ADR 0018).
     Readout(Vec<String>),
@@ -110,10 +113,10 @@ impl Reporter {
     }
 
     /// Fonts and texts became available.
-    pub fn early(&self, fonts: &HashMap<&'static str, FontDef>, text_files: &[TextFile]) {
+    pub fn early(&self, fonts: &Fonts, texts: &Arc<TextLibrary>) {
         let _ = self.tx.send(LoadEvent::Ui {
-            fonts: fonts.clone(),
-            text_files: text_files.to_vec(),
+            fonts: Arc::clone(fonts),
+            texts: Arc::clone(texts),
         });
     }
 }
@@ -226,7 +229,7 @@ pub fn startup(
             .original
             .to_owned()
     };
-    let mut ui_data: Option<(HashMap<&'static str, FontDef>, Vec<TextFile>)> = None;
+    let mut ui_data: Option<(Fonts, Arc<TextLibrary>)> = None;
     let mut content: Option<Content> = None;
     let mut error: Option<String> = None;
     let mut sound: Option<SoundSystem> = None;
@@ -308,17 +311,17 @@ pub fn startup(
         loop {
             match rx.try_recv() {
                 Ok(LoadEvent::Readout(strings)) => screen.set_readout_strings(strings),
-                Ok(LoadEvent::Ui { fonts, text_files }) => {
+                Ok(LoadEvent::Ui { fonts, texts }) => {
                     apply_ui(
                         &mut screen,
                         &fonts,
-                        &text_files,
+                        &texts,
                         &language(&settings),
                         size,
                         &settings,
                         &root,
                     );
-                    ui_data = Some((fonts, text_files));
+                    ui_data = Some((fonts, texts));
                 }
                 Ok(LoadEvent::Done(result)) => match *result {
                     Ok(c) => {
@@ -329,11 +332,7 @@ pub fn startup(
                             && (abyssal_l10n::fluent::detected_system_language().is_none()
                                 || std::env::var_os("ABYSSAL_LANGUAGE_PICKER").is_some())
                         {
-                            let entries = abyssal_l10n::languages(&c.texts.files)
-                                .into_iter()
-                                .map(|(id, info)| (id, info.translated_name))
-                                .collect();
-                            screen.show_picker(entries);
+                            screen.show_picker(c.texts.languages());
                         }
                         if options.start_sound && !screen.picker_shown() {
                             start_sound(&mut sound, &mut settings, c.sounds.clone());
@@ -364,7 +363,7 @@ pub fn startup(
             if let Some((fonts, files)) = &ui_data {
                 let lang = language(&settings);
                 apply_ui(&mut screen, fonts, files, &lang, size, &settings, &root);
-                screen.repick_tip(&tips(&TextStore::build(files, &lang)));
+                screen.repick_tip(&tips(&files.store(&lang)));
             }
             clicked = false;
             if options.start_sound
@@ -587,7 +586,7 @@ pub fn round(
         apply_ui(
             screen,
             &content.fonts,
-            &content.texts.files,
+            &content.texts,
             &language,
             screens.size,
             &screens.settings,
@@ -696,7 +695,7 @@ pub fn round(
 fn apply_ui(
     screen: &mut LoadingScreen,
     fonts: &HashMap<&'static str, FontDef>,
-    text_files: &[TextFile],
+    texts: &TextLibrary,
     language: &str,
     size: (u32, u32),
     settings: &Settings,
@@ -706,7 +705,7 @@ fn apply_ui(
         resolve_font(fonts, "LargeFont", language, size, settings, root),
         resolve_font(fonts, "Font", language, size, settings, root),
     );
-    let store = TextStore::build(text_files, language);
+    let store = texts.store(language);
     let text = |key: &str| {
         store
             .get(key)
@@ -721,7 +720,7 @@ fn apply_ui(
 /// itself instead of a message box).
 fn draw_error(
     list: &mut UiDrawList,
-    ui: &Option<(HashMap<&'static str, FontDef>, Vec<TextFile>)>,
+    ui: &Option<(Fonts, Arc<TextLibrary>)>,
     language: &str,
     size: (u32, u32),
     settings: &Settings,

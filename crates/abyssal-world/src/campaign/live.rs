@@ -119,6 +119,27 @@ impl<'a> Live<'a> {
         }
     }
 
+    /// The first item each wire is connected to.
+    pub fn wire_owners(&self) -> HashMap<EntityId, EntityId> {
+        let mut out: HashMap<EntityId, (u8, EntityId)> = HashMap::default();
+        for (item, p) in &self.panels {
+            for (wire, end) in p.connections.iter().flat_map(|c| &c.links) {
+                let first = out.entry(*wire).or_insert((*end, *item));
+                if (*end, item.0) < (first.0, first.1.0) {
+                    *first = (*end, *item);
+                }
+            }
+        }
+        out.into_iter().map(|(w, (_, i))| (w, i)).collect()
+    }
+
+    /// The item's prefab comes from an `<Override>`.
+    pub fn is_override(&self, identifier: &str) -> bool {
+        let prefab = self.prefabs.item(identifier);
+        let prefab = prefab.and_then(|i| self.prefabs.items.get(i));
+        prefab.is_some_and(|p| p.from_override)
+    }
+
     /// The tags of an item prefab.
     pub fn prefab_tags(&self, identifier: &str) -> Vec<String> {
         let prefab = self.prefabs.item(identifier);
@@ -175,6 +196,12 @@ impl<'a> Live<'a> {
             if !same(el.attr(&a.name).unwrap_or(a.default), &a.value) {
                 el.set_attr(&a.name, a.value);
             }
+        }
+        for (name, nth, values) in self.sim.live_makers(id) {
+            put_maker(el, &name, nth, values);
+        }
+        if let Some((links, together)) = self.sim.changed_links(id) {
+            put_linked(el, &links, together, at);
         }
         let components = self.sim.live_components(id);
         let prefab = el
@@ -406,6 +433,46 @@ fn flora(f: &Element, at: At<'_>) -> Element {
     out
 }
 
+/// Writes what an item's part that makes resources keeps (Home & Harbor).
+/// An empty value is none.
+fn put_maker(el: &mut RawElement, name: &str, nth: usize, values: Vec<(&'static str, String)>) {
+    let of_name = |el: &RawElement| {
+        let all = el.elements().filter(|(_, c)| c.is(name));
+        all.map(|(i, _)| i).collect::<Vec<_>>()
+    };
+    let mut there = of_name(el);
+    while there.len() <= nth {
+        el.push(RawElement::new(name));
+        there = of_name(el);
+    }
+    let Some(RawNode::Element(c)) = el.children_mut().get_mut(there[nth]).map(|c| &mut c.node)
+    else {
+        return;
+    };
+    for (name, value) in values {
+        if value.is_empty() {
+            c.remove_attr(name);
+        } else if c.attr(name) != Some(value.as_str()) {
+            c.set_attr(name, value);
+        }
+    }
+}
+
+/// What the link tool changed (`home-harbor/08-devices.md` §9).
+fn put_linked(el: &mut RawElement, links: &[EntityId], together: bool, at: At<'_>) {
+    let mut ids: Vec<i64> = links.iter().filter_map(|l| at.written(*l)).collect();
+    ids.sort_unstable();
+    if ids.is_empty() {
+        el.remove_attr("linked");
+    } else {
+        let text: Vec<String> = ids.iter().map(i64::to_string).collect();
+        el.set_attr("linked", text.join(","));
+    }
+    if together {
+        el.set_attr("DisplaySideBySideWhenLinked", "True");
+    }
+}
+
 /// Sets the wires of a connection, unless they are the same.
 fn put_links(n: &mut RawElement, live: &[(i64, u8)]) {
     let old: Vec<Option<(i64, u8)>> = n
@@ -459,4 +526,27 @@ fn wall(el: &mut RawElement, sections: &[(usize, f32, bool)]) {
         })
         .collect();
     replace_children(el, &["section"], &new);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changed_links_are_written_with_the_ids_of_the_file() {
+        let ids = IdMap([(EntityId(7), 70), (EntityId(8), 5)].into_iter().collect());
+        let at = At {
+            ids: &ids,
+            offset: [0, 0],
+        };
+        let mut el = RawElement::new("Item");
+        el.set_attr("linked", "9");
+        // One that is not in the file stays out of it.
+        let links = [EntityId(7), EntityId(8), EntityId(9)];
+        put_linked(&mut el, &links, true, at);
+        assert_eq!(el.attr("linked"), Some("5,70"));
+        assert_eq!(el.attr("DisplaySideBySideWhenLinked"), Some("True"));
+        put_linked(&mut el, &[], true, at);
+        assert_eq!(el.attr("linked"), None);
+    }
 }

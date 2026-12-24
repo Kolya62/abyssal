@@ -462,7 +462,15 @@ impl HiringScreen {
         };
         let person = people.iter().find(|p| p.id == row.id);
         if let (Some(p), Some(panels), Some(tab)) = (person, self.built.panels, self.built.tab) {
-            let frame = preview(&mut self.window.ui, tab, panels, &row, p, t);
+            let ui = &mut self.window.ui;
+            let (beside, name) = if row.list == List::Candidates {
+                let right = ui.rect(panels[0]).right();
+                (Beside::RightOf(right + PREVIEW_GAP), &p.original_name)
+            } else {
+                let left = ui.rect(panels[1]).x;
+                (Beside::LeftOf(left - PREVIEW_GAP), &p.name)
+            };
+            let frame = card(ui, tab, row.frame, beside, name, p, t);
             self.preview = Some((row.list, row.id, frame));
         }
     }
@@ -1008,12 +1016,22 @@ impl HiringScreen {
     }
 }
 
-/// The preview of a person beside their row (§2.4).
-fn preview(
+/// The side of a list a preview stands on.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Beside {
+    /// It begins there.
+    RightOf(i32),
+    /// It ends there.
+    LeftOf(i32),
+}
+
+/// The preview of a person beside their row (§2.4), called `name`.
+pub(super) fn card(
     ui: &mut Ui,
     tab: NodeId,
-    panels: [NodeId; 2],
-    row: &Row,
+    row: NodeId,
+    beside: Beside,
+    name: &str,
     p: &Person,
     t: &dyn MenuTexts,
 ) -> NodeId {
@@ -1037,12 +1055,7 @@ fn preview(
         .styles
         .color("TextColorBright")
         .unwrap_or(Color::WHITE);
-    let name = if row.list == List::Candidates {
-        &p.original_name
-    } else {
-        &p.name
-    };
-    let mut facts = vec![(t.game("name"), name.clone())];
+    let mut facts = vec![(t.game("name"), name.to_owned())];
     facts.extend(p.category.clone());
     if !p.job.is_empty() {
         facts.push((t.game("tabmenu.job"), p.job.clone()));
@@ -1141,11 +1154,10 @@ fn preview(
     let size = [size[0], (height as f32 / 0.95) as i32];
     ui.set_abs_size(frame, size);
     // Beside the panel of the row; upwards where the window ends.
-    let r = ui.rect(row.frame);
-    let x = if row.list == List::Candidates {
-        ui.rect(panels[0]).right() + PREVIEW_GAP
-    } else {
-        ui.rect(panels[1]).x - PREVIEW_GAP - size[0]
+    let r = ui.rect(row);
+    let x = match beside {
+        Beside::RightOf(x) => x.min(ui.screen().0 as i32 - size[0]),
+        Beside::LeftOf(x) => x - size[0],
     };
     let bottom = ui.screen().1 as i32;
     let y = if r.y + size[1] > bottom {

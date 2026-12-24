@@ -864,6 +864,7 @@ fn step_physics(world: &mut World) {
             entries: Vec::new(),
             limb_hits: Vec::new(),
             pushers,
+            fences: crate::sim::misc_items::fence::who_passes(world, &slots),
             seq: &seq,
         };
         let mut level =

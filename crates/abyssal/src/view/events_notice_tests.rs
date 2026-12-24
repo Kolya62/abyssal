@@ -15,6 +15,7 @@ use abyssal_world::session::{GameSession, NewCampaignSetup};
 
 use super::*;
 use crate::view::campaign::{CampaignHud, Notices};
+use crate::view::hud::HudView;
 use crate::view::tab_menu::TabMenuView;
 
 const INVENTORY_TOP: i32 = 600;
@@ -304,6 +305,65 @@ fn bosses_have_their_bar() {
                     p.save(&drawn, &format!("bosses-{language}-{}-{}", size.0, five[0]));
                 }
             }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A round says at the top where it is (`round-flow.md` §6.1), once, inside
+/// the message area.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+#[allow(clippy::print_stderr)]
+fn a_round_says_where_it_is() {
+    use abyssal_ui::hud::character::{paint, world::Messages};
+    let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+    let content = crate::play::load_content(&install, &Settings::default()).expect("content");
+    let dir = std::env::temp_dir().join(format!("abyssal-where-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("scratch");
+    let mut painter = crate::view::cpu_paint::Painter::from_env();
+    let mut round = round(&content, "Russian", &dir);
+    let session = round.session.as_ref().expect("session");
+    let here = session.map.current_location.expect("location");
+    let name = session.map.locations[here].display_name.clone();
+    for language in ["English", "Russian", "German"] {
+        for size in [(1920u32, 1080u32), (1280, 720)] {
+            let settings = settings(language);
+            let mut hud = CampaignHud::new(&content, &settings, size).expect("controls");
+            let lines = hud.notices(&mut round.view()).lines;
+            assert_eq!(lines.len(), 2, "{lines:?}");
+            assert!(lines[0].text.is_empty() && lines[1].text.ends_with(&format!(": {name}")));
+            assert!(!lines[1].text.starts_with("Location:") || language == "English");
+            assert!(hud.notices(&mut round.view()).lines.is_empty(), "once");
+            let mut view = HudView::new(&content, &settings, size).expect("view");
+            let area = view.layout().messages;
+            let mut messages = Messages::default();
+            for l in &lines {
+                messages.add(&l.text, l.color, l.lifetime);
+            }
+            let mut rested = false;
+            for frame in 0..(6 * 60) {
+                let mut m = |s: &str| paint::measure(view.ui(), "LargeFont", s)[0];
+                messages.update(area.w as f32, 1.0 / 60.0, &mut m);
+                let mut list = UiDrawList::new(size);
+                messages.draw(view.ui(), &mut list, area);
+                let texts = list.cmds.iter().filter_map(|c| match c {
+                    DrawCmd::Text { text, origin, .. } => Some((text.clone(), *origin)),
+                    _ => None,
+                });
+                for (text, origin) in texts.filter(|(t, _)| !t.is_empty()) {
+                    assert!(frame >= 170, "the empty line comes first");
+                    let w = paint::measure(view.ui(), "LargeFont", &text)[0];
+                    rested |= origin[0] >= area.x as f32 && origin[0] + w <= area.right() as f32;
+                }
+                if frame == 300
+                    && let Some(p) = &mut painter
+                {
+                    p.save(&list, &format!("where-{language}-{}", size.0));
+                }
+            }
+            assert!(rested, "{language} {size:?}: {}", lines[1].text);
+            eprintln!("{language} {size:?}: {}", lines[1].text);
         }
     }
     let _ = std::fs::remove_dir_all(&dir);

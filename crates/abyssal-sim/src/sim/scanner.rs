@@ -83,7 +83,7 @@ struct Scanners {
 /// Reads the components and prepares the loaded items.
 pub(crate) fn build(world: &mut World, prefabs: &MapPrefabs) {
     world.insert_resource(Scanners {
-        defs: prefabs.items.iter().map(Scanner::of).collect(),
+        defs: prefabs.items.iter().map(|p| Scanner::of(p)).collect(),
         items: Vec::new(),
     });
     for e in world.resource::<EntityOrder>().items.clone() {

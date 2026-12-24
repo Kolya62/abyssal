@@ -24,11 +24,12 @@ use abyssal_ui::hud::machines::frame::label_value;
 use abyssal_ui::hud::tab_menu::rules::{ReputationTier, format_reputation};
 use abyssal_ui::screens::campaign_map::{
     CampaignMapScreen, ConnectionModel, FactionModel, LocationModel, MapModel, MapState,
-    MissionMark, MissionRow, News, PanelModel, RadiationModel, depth_warning, icon,
+    MissionMark, MissionRow, News, PanelModel, RadiationModel, WayRow, depth_warning, icon,
 };
 use abyssal_ui::screens::main_menu::MenuTexts;
 use abyssal_ui::{Color, StyleRegistry};
 use abyssal_world::campaign::{leave, reputation, transition};
+use abyssal_world::home_harbor::shortcuts;
 use abyssal_world::map::drawing::{MapCamera, MapMemory, MissionIconMemory, NewsItem};
 use abyssal_world::map::missions::{Mission, in_connection};
 use abyssal_world::map::selection::{self, ListedKind};
@@ -44,7 +45,7 @@ pub struct MapSource {
     content: Arc<CampaignMapContent>,
     factions: Arc<FactionPrefabs>,
     events: Arc<EventContent>,
-    styles: StyleRegistry,
+    styles: Arc<StyleRegistry>,
     language: String,
     /// Location types whose outposts have a shipyard.
     shipyards: Vec<String>,
@@ -116,7 +117,7 @@ impl MapSource {
             content: Arc::clone(&content.campaign_map),
             factions: Arc::clone(&content.factions),
             events: Arc::clone(&content.events),
-            styles: content.styles.clone(),
+            styles: Arc::clone(&content.styles),
             language: language.to_owned(),
             shipyards,
             sizes: HashMap::default(),
@@ -158,7 +159,7 @@ impl MapSource {
                     .unwrap_or_default()
             })
             .collect();
-        let locations = map
+        let locations: Vec<LocationModel> = map
             .locations
             .iter()
             .enumerate()
@@ -196,6 +197,25 @@ impl MapSource {
             .filter(|d| d.level_type == abyssal_world::map::LevelType::LocationConnection)
             .and(level.start.zip(level.end))
             .map(|(a, b)| [a, b]);
+        // Where the shortcut here leads.
+        let per_km = self.content.look.pixels_per_km.max(1.0);
+        let row = |w: shortcuts::Way| {
+            let l: &LocationModel = &locations[w.to];
+            let km = format!("{:.1}", w.distance / per_km);
+            let far = text(texts, "kilometerformatted").unwrap_or_default();
+            let color = l.faction.as_ref().map_or(Color::WHITE, |f| f.color);
+            let own = w.owned.then_some(l.color);
+            WayRow {
+                to: w.to,
+                name: l.name.clone(),
+                kind: l.type_name.clone(),
+                distance: far.replace("[value]", &km),
+                icon: l.symbol.clone().map(|i| (i, own.unwrap_or(color))),
+                color: own,
+            }
+        };
+        let ways = shortcuts::ways(session, &content.map);
+        let ways = ways.map(|w| w.into_iter().map(row).collect());
         Some(MapModel {
             revision,
             size: [map.width as f32, map.height as f32],
@@ -219,6 +239,7 @@ impl MapSource {
                 .unwrap_or_default(),
             can_start: false,
             teleport: session.map_memory.teleport,
+            shortcuts: ways,
         })
     }
 
@@ -365,6 +386,8 @@ impl MapSource {
             sub_tiers: self.sub_tiers(h, l),
             portrait,
             faction: l.faction.as_deref().and_then(|f| self.faction(h, f)),
+            shortcut: shortcuts::marked(h.session, types, i),
+            owned: l.outpost.as_ref().is_some_and(|o| o.player_owned),
         }
     }
 

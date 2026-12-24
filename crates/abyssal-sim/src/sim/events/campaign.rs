@@ -23,10 +23,12 @@ use abyssal_content::events::actions::{
     ReputationTarget,
 };
 use abyssal_content::events::prefab::{EventKind, EventPrefab, ScriptedDef};
+use abyssal_content::home_harbor::events::{Deed, Move, Question, Service};
 use abyssal_core::random::{MtRandom, string_to_int};
 
 use super::runner::{Cx, EvCtx, Node};
 use super::{EventError, EventManager, MetaValue, Shared};
+use crate::EntityId;
 use crate::sim::Simulation;
 use crate::sim::campaign::{CampaignEvent, push_event};
 use crate::sim::npcs::{FactionReputation, NpcState};
@@ -34,6 +36,13 @@ use crate::sim::npcs::{FactionReputation, NpcState};
 /// What an event action asks of the campaign.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CampaignRequest {
+    /// `NPCChangeTeamAction` (§10.13): somebody joined or left the crew.
+    Crew {
+        /// Who.
+        who: EntityId,
+        /// They joined.
+        joined: bool,
+    },
     /// `MissionAction` (§8): find a location and unlock a mission.
     Mission(Box<MissionRequest>),
     /// `ReputationAction` (§10.19).
@@ -83,6 +92,38 @@ pub enum CampaignRequest {
         operation: PriceOperation,
         /// The multiplier of repairs and shuttles, not of the clinic.
         mechanical: bool,
+    },
+    /// An action of the Home & Harbor DLC.
+    HomeHarbor {
+        /// The action.
+        deed: Box<Deed>,
+        /// The mission that triggered the event (its place in the round's
+        /// list).
+        mission: Option<usize>,
+    },
+    /// Something happens to people of the player's outpost.
+    Residents {
+        /// What.
+        what: Move,
+        /// To whom.
+        who: Vec<EntityId>,
+    },
+    /// Somebody of the outpost does something for the player;
+    /// [`Simulation::answer_event_talk`] with what they say.
+    Service {
+        /// The action instance.
+        action: u32,
+        /// What.
+        what: Box<Service>,
+    },
+    /// A question of the DLC's; [`Simulation::answer_event_question`].
+    Question {
+        /// The action instance.
+        action: u32,
+        /// The question.
+        question: Box<Question>,
+        /// As above.
+        mission: Option<usize>,
     },
     /// `ModifyLocationAction` (§10.12).
     ModifyLocation {
@@ -251,6 +292,28 @@ pub(super) fn request_mission(
     );
 }
 
+/// Asks the campaign and waits for its answer, which comes before the next
+/// tick.
+pub(super) fn ask(cx: &mut Cx<'_>, action: u32, question: &Question) -> Option<bool> {
+    if !cx.sh.campaign {
+        return Some(false);
+    }
+    let asked = &mut cx.sh.questions;
+    if let Some(i) = asked.iter().position(|(k, _)| *k == action) {
+        let answer = asked[i].1?;
+        asked.swap_remove(i);
+        return Some(answer).filter(|yes| *yes || !question.waits());
+    }
+    asked.push((action, None));
+    let request = CampaignRequest::Question {
+        action,
+        question: Box::new(question.clone()),
+        mission: cx.ev.mission,
+    };
+    self::request(cx.sim, request);
+    None
+}
+
 /// Sends a request to the campaign layer.
 pub(super) fn request(sim: &mut Simulation, r: CampaignRequest) {
     push_event(sim.world_mut(), CampaignEvent::Request(r));
@@ -313,6 +376,15 @@ fn action_owner(mission: &str) -> Arc<EventPrefab> {
     })
 }
 
+/// The actions of a mission's result while they run.
+pub struct ResultActions {
+    ev: EvCtx,
+    nodes: Vec<Node>,
+    /// The action that runs.
+    at: usize,
+    budget: u32,
+}
+
 impl Simulation {
     /// Tells the event checks how the campaign stands.
     pub fn set_campaign_facts(&mut self, facts: CampaignFacts) {
@@ -337,6 +409,20 @@ impl Simulation {
         tag: &str,
         mission: usize,
     ) -> Result<(), EventError> {
+        self.start_found_event(identifier, tag, Some(mission))
+    }
+
+    /// Activates an event by identifier, else a weighted pick by tag.
+    pub fn trigger_event(&mut self, identifier: &str, tag: &str) -> Result<(), EventError> {
+        self.start_found_event(identifier, tag, None)
+    }
+
+    fn start_found_event(
+        &mut self,
+        identifier: &str,
+        tag: &str,
+        mission: Option<usize>,
+    ) -> Result<(), EventError> {
         let Some(mut mgr) = self.world_mut().remove_resource::<EventManager>() else {
             return Err(EventError::NoContent);
         };
@@ -349,7 +435,7 @@ impl Simulation {
             Some(p) => mgr.new_instance(&p).map(|mut e| {
                 e.init(self, &mgr.shared, None);
                 if let Some(s) = e.scripted_mut() {
-                    s.ctx.mission = Some(mission);
+                    s.ctx.mission = mission;
                 }
                 mgr.active.push(e);
             }),
@@ -366,53 +452,69 @@ impl Simulation {
         result
     }
 
-    /// Runs the actions of a mission's result (`missions.md` §6.6 "Running
-    /// actions"). What they ask of the campaign is in the campaign events
-    /// afterwards.
-    pub fn run_mission_actions(&mut self, identifier: &str, actions: &Group) {
+    /// Prepares the actions of a mission's result (`missions.md` §6.6
+    /// "Running actions"); [`Self::run_mission_actions`] runs them.
+    pub fn mission_actions(&mut self, identifier: &str, actions: &Group) -> Option<ResultActions> {
         if actions.is_empty() {
-            return;
+            return None;
         }
-        let Some(mut mgr) = self.world_mut().remove_resource::<EventManager>() else {
-            return;
-        };
         // Without an event the generator of a `MissionAction` has a random
         // seed (`event-actions.md` §8.2).
-        let seed = self
-            .world_mut()
-            .resource_mut::<crate::sim::Unsynced>()
-            .0
-            .next_int();
-        mgr.shared.mission_generator = Some(MtRandom::from_u32(seed as u32));
-        let mut ev = EvCtx {
-            uid: 0,
-            prefab: action_owner(identifier),
-            targets: Default::default(),
-            state: abyssal_content::events::actions::EventState::Incomplete,
-            finished: false,
-            gotos: HashMap::default(),
-            mission: None,
+        self.events()?;
+        let mut unsynced = self.world_mut().resource_mut::<crate::sim::Unsynced>();
+        let seed = unsynced.0.next_int();
+        let mut mgr = self.events_mut()?;
+        let sh = &mut mgr.shared;
+        sh.mission_generator = Some(MtRandom::from_u32(seed as u32));
+        Some(ResultActions {
+            ev: EvCtx {
+                uid: 0,
+                prefab: action_owner(identifier),
+                targets: Default::default(),
+                state: abyssal_content::events::actions::EventState::Incomplete,
+                finished: false,
+                gotos: HashMap::default(),
+                mission: None,
+            },
+            nodes: actions.iter().map(|d| Node::new(d, sh)).collect(),
+            at: 0,
+            budget: RESULT_ACTION_BUDGET,
+        })
+    }
+
+    /// Runs the actions of a mission's result. What they ask of the campaign
+    /// is in the campaign events afterwards; true = one of them waits for an
+    /// answer, and they go on with the next call.
+    pub fn run_mission_actions(&mut self, run: &mut ResultActions) -> bool {
+        let Some(mut mgr) = self.world_mut().remove_resource::<EventManager>() else {
+            return false;
         };
-        let mut nodes: Vec<Node> = actions
-            .iter()
-            .map(|d| Node::new(d, &mut mgr.shared))
-            .collect();
-        let mut budget = RESULT_ACTION_BUDGET;
-        for n in &mut nodes {
+        let mut waits = false;
+        while let Some(n) = run.nodes.get_mut(run.at) {
             let mut cx = Cx {
                 sim: self,
                 sh: &mut mgr.shared,
-                ev: &mut ev,
+                ev: &mut run.ev,
                 dt: 1.0,
             };
-            while budget > 0 && !n.finished(&mut cx).0 {
-                n.update(&mut cx);
-                budget -= 1;
+            if run.budget == 0 || n.finished(&mut cx).0 {
+                run.at += 1;
+                continue;
+            }
+            n.update(&mut cx);
+            run.budget -= 1;
+            waits = mgr.shared.questions.iter().any(|(_, a)| a.is_none())
+                || mgr.shared.talks.iter().any(|(_, a)| a.is_none());
+            if waits {
+                // The answer takes no time.
+                run.budget += 1;
+                break;
             }
         }
         // Events they trigger start with the next update.
         super::apply_requests(self, &mut mgr, &mut []);
         self.world_mut().insert_resource(mgr);
+        waits
     }
 
     /// Evaluates the `CompleteCheckDataAction` of a mission.
@@ -445,6 +547,36 @@ impl Simulation {
         if let Some(mut m) = self.events_mut() {
             m.shared.generators.retain(|(k, _)| *k != action);
             m.shared.generators.push((action, generator));
+        }
+    }
+
+    /// Ends the events about opening the way to the next biome (nobody has to
+    /// be asked any more); true when there was one.
+    pub fn finish_path_events(&mut self) -> bool {
+        let Some(mut mgr) = self.world_mut().remove_resource::<EventManager>() else {
+            return false;
+        };
+        let mut found = false;
+        for e in &mut mgr.active {
+            if e.prefab.unlock_path_event
+                && let Some(s) = e.scripted_mut()
+                && !s.ctx.finished
+            {
+                s.ctx.finished = true;
+                found = true;
+            }
+        }
+        self.world_mut().insert_resource(mgr);
+        found
+    }
+
+    /// Answers a question an event asked the campaign.
+    pub fn answer_event_question(&mut self, action: u32, answer: bool) {
+        if let Some(mut m) = self.events_mut() {
+            let asked = m.shared.questions.iter_mut();
+            for (_, a) in asked.filter(|(k, _)| *k == action) {
+                *a = Some(answer);
+            }
         }
     }
 

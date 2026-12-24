@@ -149,6 +149,7 @@ fn render_loop(
     );
     let mut world: Option<WorldRenderer> = None;
     let mut textures = texture_options(&gpu, setup.compress_textures, setup.mipmaps);
+    ui.set_texture_loader(textures.loader.clone());
     let mut drawn = 0_u32;
     let mut last_frame = Instant::now();
     let mut counted = (0_u32, Instant::now());
@@ -177,6 +178,7 @@ fn render_loop(
                 Ok(RenderMsg::Textures { compress, mipmaps }) => {
                     let loader = &mut textures.loader;
                     loader.set_compress(compress, &gpu, texture_cache_dir());
+                    ui.set_texture_loader(loader.clone());
                     if mipmaps != setup.mipmaps {
                         setup.mipmaps = mipmaps;
                         *loader = loader.clone().with_mipmaps(mipmaps);
@@ -320,6 +322,7 @@ fn render_loop(
                 .map(WorldRenderer::texture_memory)
                 .unwrap_or_default();
             stats.report(memory, ui.texture_memory());
+            tracing::debug!(target: "abyssal::gpu_memory", "{}", gpu.memory_report());
             if let Some(previous) = previous_ui.as_ref().filter(|_| check) {
                 gui_check(previous, list);
             }

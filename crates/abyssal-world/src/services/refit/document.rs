@@ -122,7 +122,7 @@ pub(super) fn ids(el: &RawElement, name: &str) -> Vec<String> {
 pub(super) fn prefab<'a>(el: &RawElement, prefabs: &'a MapPrefabs) -> Option<&'a ItemPrefab> {
     let id = el.attr("identifier").filter(|i| !i.trim().is_empty());
     let i = prefabs.item(id.or_else(|| el.attr("name"))?)?;
-    prefabs.items.get(i)
+    prefabs.items.get(i).map(|p| &**p)
 }
 
 fn sub_type(root: &RawElement) -> &str {

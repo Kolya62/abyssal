@@ -53,6 +53,19 @@ pub struct Texture {
 }
 
 impl Texture {
+    /// The largest level of a shared texture alone: drawn like the same file
+    /// without smaller levels.
+    pub(crate) fn largest_level_of(shared: Arc<Self>) -> Self {
+        let view = shared.texture.create_view(&wgpu::TextureViewDescriptor {
+            mip_level_count: Some(1),
+            ..wgpu::TextureViewDescriptor::default()
+        });
+        Self {
+            view,
+            ..Self::copy_of(shared)
+        }
+    }
+
     /// Another handle to a shared texture.
     pub(crate) fn copy_of(shared: Arc<Self>) -> Self {
         Self {
@@ -74,6 +87,13 @@ impl Texture {
             1,
             label,
         )
+    }
+
+    /// Uploads a glyph page: two bytes a pixel, the coverage and 255 where a
+    /// glyph is. Its sprites are marked with [`crate::GLYPHS`].
+    pub fn from_glyphs(gpu: &GpuContext, size: u32, pixels: &[u8], label: &str) -> Self {
+        let format = wgpu::TextureFormat::Rg8Unorm;
+        Self::upload(gpu, (size, size), format, pixels, 1, label)
     }
 
     /// Uploads loaded texels: RGBA8 or BC7 blocks, both straight alpha
@@ -150,8 +170,10 @@ impl Texture {
         }
     }
 
-    /// Replaces the whole texture's pixels with RGBA8 data of the same size.
-    pub fn write_rgba(&self, gpu: &GpuContext, rgba: &[u8]) {
+    /// Replaces the whole texture's pixels: data of the same size and format
+    /// (RGBA8, or a glyph page's two bytes).
+    pub fn write_pixels(&self, gpu: &GpuContext, pixels: &[u8]) {
+        let bytes = self.texture.format().block_copy_size(None).unwrap_or(4);
         gpu.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.texture,
@@ -159,15 +181,45 @@ impl Texture {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            rgba,
+            pixels,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(4 * self.width),
+                bytes_per_row: Some(bytes * self.width),
                 rows_per_image: Some(self.height),
             },
             wgpu::Extent3d {
                 width: self.width,
                 height: self.height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
+    /// Replaces whole rows of the first level, from `first` on.
+    pub fn write_rows(&self, gpu: &GpuContext, first: u32, pixels: &[u8]) {
+        let bytes = self.texture.format().block_copy_size(None).unwrap_or(4);
+        let row = bytes * self.width;
+        let rows = (pixels.len() as u32 / row).min(self.height.saturating_sub(first));
+        gpu.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: first,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row),
+                rows_per_image: Some(rows),
+            },
+            wgpu::Extent3d {
+                width: self.width,
+                height: rows,
                 depth_or_array_layers: 1,
             },
         );

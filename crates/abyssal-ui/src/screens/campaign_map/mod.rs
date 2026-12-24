@@ -20,8 +20,10 @@ mod column;
 mod draw;
 mod fog;
 pub mod model;
+mod outpost;
 mod overlay;
 mod panel;
+mod shortcuts;
 #[cfg(test)]
 mod tests;
 mod ticker;
@@ -34,7 +36,7 @@ use abyssal_content::campaign_map::CampaignMapContent;
 pub use art::icon;
 pub use model::{
     ConnectionModel, DepthWarning, FactionModel, LocationModel, MapAction, MapModel, MapState,
-    MissionMark, MissionRow, PanelModel, RadiationModel, depth_warning,
+    MissionMark, MissionRow, PanelModel, RadiationModel, WayRow, depth_warning,
 };
 pub use ticker::News;
 
@@ -54,8 +56,10 @@ use crate::ui::{Layout, NodeId, StyleRef, Ui, UiEvent, UiResources, UiSound};
 use art::Art;
 use draw::{Drawn, Radiation, Scene, Tip};
 use fog::Tiles;
+pub use outpost::{Gauge, OutpostModel};
 use overlay::Overlay;
 use panel::Panel;
+use shortcuts::{Deed, Shortcuts};
 use view::{HOVER_DELAY, Pan, Target, View, ViewInput};
 
 /// A component the screen draws itself.
@@ -81,6 +85,8 @@ struct Built {
     /// The ticker's title.
     title: NodeId,
     panel_frame: NodeId,
+    /// What the panels stand in.
+    container: NodeId,
     /// The panel and its destination.
     panel: Option<(usize, Panel)>,
 }
@@ -161,6 +167,11 @@ pub struct CampaignMapScreen {
     revision: Option<u64>,
     resized: bool,
     overlay: Option<Overlay>,
+    /// The list of the shortcuts, when it is open.
+    shortcuts: Option<Shortcuts>,
+    on_shortcut: Option<usize>,
+    /// What is known of the economy of the location under the mouse.
+    told: Option<(usize, Option<OutpostModel>)>,
     on_bubble: bool,
     tip: Option<Tip>,
     question: Option<(Question, MessageBox)>,
@@ -210,6 +221,9 @@ impl CampaignMapScreen {
             revision: None,
             resized: false,
             overlay: None,
+            shortcuts: None,
+            on_shortcut: None,
+            told: None,
             on_bubble: false,
             tip: None,
             question: None,
@@ -284,6 +298,21 @@ impl CampaignMapScreen {
         if let Some(v) = &mut self.view {
             v.leave();
         }
+    }
+
+    /// The location under the mouse, when nobody has told yet what is known
+    /// of its economy.
+    pub fn looked_at(&self) -> Option<usize> {
+        let at = self.view.as_ref()?.hovered?;
+        let told = self.told.as_ref().is_some_and(|(i, _)| *i == at);
+        (!told).then_some(at)
+    }
+
+    /// Tells it; `None`: nothing is known.
+    pub fn tell_outpost(&mut self, location: usize, outpost: Option<OutpostModel>) {
+        self.told = Some((location, outpost));
+        // A box without it is made anew.
+        self.hide_overlay();
     }
 
     fn clear(&mut self) {
@@ -544,6 +573,7 @@ impl CampaignMapScreen {
             ticker,
             title,
             panel_frame,
+            container,
             panel: None,
         });
         // An open question stays open.
@@ -598,6 +628,11 @@ impl CampaignMapScreen {
             .map(|s| s * self.content.look.tile_scale);
         self.tiles = Tiles::new(size, model, &self.reached);
         self.fill_panel(model, scroll, t);
+        if let Some(old) = self.shortcuts.take()
+            && model.selected.is_none()
+        {
+            self.open_shortcuts(model, old.chosen, t);
+        }
         if let Some(r) = model.radiation {
             let shown = self.radiation_shown.unwrap_or(r.amount);
             if r.amount > shown {
@@ -609,6 +644,7 @@ impl CampaignMapScreen {
             self.radiation_shown = Some(r.amount);
         }
         self.revision = Some(model.revision);
+        self.told = None;
         self.ui.recompute();
     }
 
@@ -644,6 +680,7 @@ impl CampaignMapScreen {
             self.map(dt, wheel, &events, model, t, &mut out);
             if !asked {
                 self.panel_events(&events, model, &mut out);
+                self.shortcut_events(&events, model, &mut out);
             }
         }
         self.held.last_mouse = self.ui.mouse_pos();
@@ -666,6 +703,61 @@ impl CampaignMapScreen {
             b.close(&mut self.ui);
         }
         true
+    }
+
+    /// Opens the list of the shortcuts, with a place chosen.
+    fn open_shortcuts(&mut self, model: &MapModel, chosen: Option<usize>, t: &dyn MenuTexts) {
+        self.close_shortcuts();
+        let (Some(built), Some(ways)) = (&self.built, &model.shortcuts) else {
+            return;
+        };
+        let here = model.current.and_then(|c| model.locations.get(c));
+        let Some(here) = here else { return };
+        let ui = &mut self.ui;
+        let frame = ui.frame(
+            Some(built.container),
+            Shortcuts::layout(),
+            StyleRef::Default,
+        );
+        ui.set_color(frame, Color::BLACK);
+        ui.recompute();
+        let mut s = Shortcuts::build(ui, frame, &here.name, ways, t);
+        ui.recompute();
+        if let Some(to) = chosen {
+            s.choose(ui, to);
+        }
+        self.custom.extend(s.custom.iter().cloned());
+        self.shortcuts = Some(s);
+    }
+
+    fn close_shortcuts(&mut self) {
+        if let Some(s) = self.shortcuts.take() {
+            self.custom.retain(|c| !s.custom.contains(c));
+            self.ui.remove(s.frame);
+        }
+    }
+
+    /// The list of the shortcuts.
+    fn shortcut_events(&mut self, events: &[UiEvent], model: &MapModel, out: &mut MapOutput) {
+        if model.selected.is_some() || model.shortcuts.is_none() {
+            // The panel of a destination takes its place.
+            self.close_shortcuts();
+        }
+        let Some(s) = &mut self.shortcuts else { return };
+        match s.update(&mut self.ui, events) {
+            Some(Deed::Chosen(to)) => self.look_at(model, to),
+            Some(Deed::Taken(to)) => out.actions.push(MapAction::Shortcut(to)),
+            Some(Deed::Closed) => self.close_shortcuts(),
+            None => {}
+        }
+    }
+
+    fn look_at(&mut self, model: &MapModel, location: usize) {
+        let limits = self.content.look.zoom;
+        let g = self.ui.scale().scale;
+        if let (Some(v), Some(l)) = (&mut self.view, model.locations.get(location)) {
+            v.look_at(l.position, limits, g);
+        }
     }
 
     fn panel_events(&mut self, events: &[UiEvent], model: &MapModel, out: &mut MapOutput) {
@@ -731,10 +823,10 @@ impl CampaignMapScreen {
         }
         let mouse_on = self.ui.mouse_on();
         self.hover(
-            area,
-            displayed,
+            (area, displayed),
             model,
             mouse_on.is_none_or(|m| m == map),
+            events,
             dt,
             t,
         );
@@ -764,6 +856,14 @@ impl CampaignMapScreen {
         let clicked = events
             .iter()
             .any(|e| matches!(e, UiEvent::MouseClicked { on, .. } if *on == Some(map)));
+        if let Some(i) = self.on_shortcut.filter(|_| clicked && on_map) {
+            // Its own mark opens the list, another one chooses that place.
+            let other = Some(i).filter(|i| model.current != Some(*i));
+            out.actions.push(MapAction::Select(None));
+            self.open_shortcuts(model, other, t);
+            self.look_at(model, i);
+            return;
+        }
         if model.teleport && clicked && on_map {
             let double = |e: &UiEvent| matches!(e, UiEvent::MouseClicked { double: true, .. });
             match view.hovered {
@@ -800,10 +900,10 @@ impl CampaignMapScreen {
     /// The location under the mouse and its information (§6.1).
     fn hover(
         &mut self,
-        area: Rect,
-        displayed: usize,
+        (area, displayed): (Rect, usize),
         model: &MapModel,
         on_map: bool,
+        events: &[UiEvent],
         dt: f32,
         t: &dyn MenuTexts,
     ) {
@@ -817,17 +917,22 @@ impl CampaignMapScreen {
                     self.custom.retain(|c| !old.custom.contains(c));
                     self.ui.remove(old.canvas);
                 }
-                let o = Overlay::build(&mut self.ui, h, l, t);
+                let told = self.told.as_ref().filter(|(i, _)| *i == h);
+                let outpost = told.and_then(|(_, o)| o.as_ref());
+                let o = Overlay::build(&mut self.ui, h, l, outpost, t);
                 self.custom.extend(o.custom.iter().cloned());
                 self.overlay = Some(o);
             }
             if let Some(o) = &mut self.overlay {
+                let (new, gone) = o.clicked(&mut self.ui, events, t);
+                self.custom.retain(|c| !gone.contains(c));
+                self.custom.extend(new);
                 o.place(&mut self.ui, view.screen(area, l.position), area);
             }
         }
         // The box stays while the mouse is on it or on its location.
         let keep = self.overlay.as_ref().is_some_and(|o| {
-            let on_box = self.ui.mouse_is_on(o.frame);
+            let on_box = o.under_mouse(&self.ui);
             let near = model.locations.get(o.location).is_some_and(|l| {
                 let p = view.screen(area, l.position);
                 let half = self.content.look.icon_size / 2.0;
@@ -844,7 +949,8 @@ impl CampaignMapScreen {
         }
         let inside = self.ui.pointer().is_some();
         let mut found = false;
-        if on_map && inside && !self.on_bubble && self.question.is_none() {
+        let on_mark = self.on_bubble || self.on_shortcut.is_some();
+        if on_map && inside && !on_mark && self.question.is_none() {
             let icon = self.content.look.icon_size;
             let near = |i: usize| {
                 model
@@ -865,8 +971,7 @@ impl CampaignMapScreen {
                 .collect();
             found = view.hover(area, mouse, &targets, dt);
         }
-        if (!found && self.overlay.is_none()) || (self.on_bubble && view.hover_time <= HOVER_DELAY)
-        {
+        if (!found && self.overlay.is_none()) || (on_mark && view.hover_time <= HOVER_DELAY) {
             view.leave();
         }
         if view.hovered.is_none() {
@@ -958,6 +1063,7 @@ impl CampaignMapScreen {
             .filter(|b| self.ui.is_visible(b.panel_frame))
             .map(|b| self.ui.rect(b.panel_frame).x);
         let in_news = self.locations_in_news();
+        let shortcuts = self.shortcuts.as_ref().map(|s| s.looked_at(&self.ui));
         let Self {
             ui,
             custom,
@@ -994,6 +1100,7 @@ impl CampaignMapScreen {
                         in_news: &in_news,
                         mouse: mouse.filter(|m| r.contains(*m)),
                         panel,
+                        shortcuts,
                         texts: t,
                     };
                     drawn = draw::draw(ui, list, &scene);
@@ -1011,6 +1118,7 @@ impl CampaignMapScreen {
             }
         });
         self.on_bubble = drawn.on_bubble;
+        self.on_shortcut = drawn.on_shortcut;
         self.tip = drawn.tip.filter(|_| self.overlay.is_none());
         if let Some(tip) = &self.tip {
             self.ui.draw_tooltip_at(
@@ -1073,6 +1181,9 @@ impl CampaignMapScreen {
                 }
             }
         }
+        for (id, parent) in self.shortcuts.iter().flat_map(|s| &s.texts) {
+            check("shortcuts", *id, *parent);
+        }
         if let Some(o) = &self.overlay {
             let screen = ui.screen();
             let r = ui.rect(o.frame);
@@ -1117,6 +1228,20 @@ impl CampaignMapScreen {
         out
     }
 
+    /// The mark of a location's shortcut on the screen (tests).
+    pub fn shortcut_on_screen(&self, model: &MapModel, location: usize) -> Option<[f32; 2]> {
+        let at = self.location_on_screen(model, location)?;
+        let z = self.view.as_ref()?.zoom;
+        Some(at.map(|v| v + 20.0 * z))
+    }
+
+    /// The open list of the shortcuts: the row of a place, the button to go
+    /// and the one to leave (tests).
+    pub fn shortcut_list(&self, to: usize) -> Option<[Option<Rect>; 3]> {
+        let s = self.shortcuts.as_ref()?;
+        Some(s.places(to).map(|id| id.map(|id| self.ui.rect(id))))
+    }
+
     /// Screen position of a location (tests).
     pub fn location_on_screen(&self, model: &MapModel, location: usize) -> Option<[f32; 2]> {
         let area = self.ui.rect(self.built.as_ref()?.map);
@@ -1159,6 +1284,17 @@ impl CampaignMapScreen {
     /// The location box is shown for this location (tests).
     pub fn information(&self) -> Option<usize> {
         self.overlay.as_ref().map(|o| o.location)
+    }
+
+    /// The button of the log in that box, the open log, and texts that do
+    /// not fit (tests).
+    pub fn information_parts(&self) -> (Option<Rect>, Option<Rect>, Vec<String>) {
+        let Some(o) = &self.overlay else {
+            return (None, None, Vec::new());
+        };
+        let (button, log) = o.log();
+        let place = |id: Option<NodeId>| id.map(|id| self.ui.rect(id));
+        (place(button), place(log), self.ui.text_problems())
     }
 
     /// Locations a visible news text is about (§5.7 "News pulse").

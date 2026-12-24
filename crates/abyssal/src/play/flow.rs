@@ -78,8 +78,8 @@ pub struct Screens {
     /// The summary of the last round, open over the one that starts
     /// (`round-flow.md` §11 step 3).
     pub summary: Option<Box<abyssal_ui::screens::round_summary::RoundSummaryUi>>,
-    /// The debug console's `tracing` feed.
-    pub console_log: Option<abyssal_core::logging::ConsoleLog>,
+    /// The debug console's `tracing` feed, and what it remembers.
+    pub console_feed: super::console::ConsoleFeed,
     /// Window events.
     pub input: super::input_queue::InputQueue,
     /// Frames to the render thread.
@@ -187,6 +187,10 @@ pub enum ViewAction {
     EndRound(abyssal_world::campaign::TransitionKind),
     /// The crew-dead timer ran out (round-flow §7.8).
     CrewDead,
+    /// The story of the Home & Harbor DLC is over: the game is saved, then
+    /// come the video, the slideshow (its place in the content) and the
+    /// credits.
+    StoryEnding(usize),
 }
 
 /// The pause menu's mode for a round (`pause-menu.md` §6.1).
@@ -282,7 +286,12 @@ pub fn run(
                     } => {
                         screens = *back;
                         flow.return_round(*round);
+                        let story = match action {
+                            ViewAction::StoryEnding(slides) => Some(slides),
+                            _ => None,
+                        };
                         let command = match action {
+                            ViewAction::StoryEnding(_) => FlowCommand::SaveAndQuit,
                             ViewAction::MainMenu => FlowCommand::Quit,
                             ViewAction::Retry => FlowCommand::Reload,
                             ViewAction::SaveAndQuit => FlowCommand::SaveAndQuit,
@@ -295,6 +304,12 @@ pub fn run(
                                 tracing::error!("{e}");
                                 break;
                             }
+                        }
+                        if let Some(slides) = story
+                            && super::ending::run_story(&mut screens, &mut flow, slides, &closing)
+                                == super::summary::SummaryExit::Closed
+                        {
+                            break;
                         }
                     }
                     crate::view::viewer::ViewOutcome::Exit => {

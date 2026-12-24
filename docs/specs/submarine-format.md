@@ -752,6 +752,10 @@ lossless edit of the document the round loaded:
    (`reputation.md` §4.3).
 6. `checkval` (a random number that only multiplayer compares) and `description` are kept.
 
+**Reused ids (Abyssal).** An id that became free during the round can belong to an item made later. Such an item is new to the document
+whatever its id: the element with that id described the one that is gone. Items that are switched off (`IsDisabled`) are not in the
+round's item list; their elements stay as they are.
+
 ### 4.10 What the original writes, and what Abyssal does with it
 
 "Kept": the source text stays. "State": written from the running round when it differs (§4.9).

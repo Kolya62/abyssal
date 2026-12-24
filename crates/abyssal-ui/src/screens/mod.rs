@@ -9,6 +9,7 @@ pub mod campaign_settings;
 pub mod credits;
 pub mod crew_hiring;
 pub mod dlc_ending;
+pub mod harbor;
 pub mod host_server;
 pub mod intro;
 pub mod load_game;

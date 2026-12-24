@@ -12,7 +12,9 @@ mod mixer;
 pub mod spatial;
 
 pub use capture::{Capture, SILENCE_DB, peak_db};
-pub use decode::{DecodeError, SoundData, decode_ogg, ogg_length_frames, spawn_stream};
+pub use decode::{
+    DecodeError, SoundData, decode_ogg, ogg_file_length, ogg_length_frames, spawn_stream,
+};
 pub use engine::{
     AudioEngine, AudioError, PlayOptions, device_matches, input_devices, output_devices,
 };

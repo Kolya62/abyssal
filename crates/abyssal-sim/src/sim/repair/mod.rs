@@ -388,7 +388,7 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
         durability: prefabs
             .items
             .iter()
-            .map(ItemDurabilityDef::from_prefab)
+            .map(|p| ItemDurabilityDef::from_prefab(p))
             .collect(),
         kinds: prefabs
             .items

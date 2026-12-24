@@ -499,14 +499,19 @@ impl LevelObjectViews {
             .unwrap_or(p)
     }
 
-    /// The simulation's triggers (§5.3), in placement order; every tick.
-    /// An object that is gone for good leaves the lists.
-    pub fn set_states(&mut self, states: Vec<LevelObjectView>) {
-        for (o, s) in self.objects.iter_mut().zip(states) {
-            if s.hidden && !o.state.as_ref().is_some_and(|old| old.hidden) {
+    /// The simulation's triggers (§5.3) of the objects that can change, by
+    /// place; every tick. An object that is gone for good leaves the lists. `states` gets the
+    /// old ones, whose lists the next tick fills again.
+    pub fn set_states(&mut self, states: &mut [(u32, LevelObjectView)]) {
+        for (k, s) in states {
+            let Some(o) = self.objects.get_mut(*k as usize) else {
+                continue;
+            };
+            let old = o.state.get_or_insert_default();
+            if s.hidden && !old.hidden {
                 self.shown = None;
             }
-            o.state = Some(s);
+            std::mem::swap(old, s);
         }
     }
 

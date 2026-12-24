@@ -43,10 +43,12 @@ pub mod level;
 pub mod level_effects;
 pub mod level_objects;
 pub mod light_limit;
+pub mod link_tool;
 pub mod machine_particles;
 pub mod machines;
 pub mod misc_items;
 pub mod music;
+pub mod nests;
 pub mod npcs;
 #[cfg(test)]
 mod outpost_tests;
@@ -55,15 +57,18 @@ pub mod particles;
 pub mod pause;
 #[cfg(test)]
 mod pets_tests;
+pub mod placing;
 pub mod plant_info;
 #[cfg(test)]
 mod prosthesis_tests;
 pub mod repair_tools;
 pub mod repair_visuals;
+pub mod round_lines;
 pub mod scene;
 pub mod screen_effects;
 pub mod screen_flash;
 pub mod services;
+pub mod singularities;
 pub mod status_hud;
 pub mod store;
 pub mod sub_frames;
@@ -73,6 +78,7 @@ pub mod tab_menu;
 #[cfg(test)]
 mod talents_tests;
 pub mod tiling;
+pub mod turret_lines;
 pub mod turrets;
 pub mod viewer;
 pub mod vision;

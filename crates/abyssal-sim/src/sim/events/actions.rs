@@ -14,10 +14,12 @@ use abyssal_content::events::actions::{
     ActionDef, ActionKind, Check, CheckItemDef, CountTargetsDef, DataOp, SpawnDef, TagDef, TextDef,
     TriggerDef, VisibilityDef,
 };
+use abyssal_content::home_harbor::events::Deed;
 use abyssal_content::status_effects::{LogicOp, check_conditionals, item_matches, matches};
 use abyssal_core::random::{GameRng, random_index, range_f32, vector};
 use bevy_ecs::prelude::{Entity, World};
 
+use super::residents::{self, Stage};
 use super::runner::{Cx, St};
 use super::targets::{Predicate, Target};
 use super::world::{self as w, Requirements};
@@ -58,6 +60,7 @@ pub(crate) fn finished(def: &ActionDef, st: &mut St, cx: &mut Cx<'_>) -> (bool, 
             (true, None)
         }
         (ActionKind::Trigger(_), St::Trigger(s)) => (s.triggered, None),
+        (_, St::Talk(_, stage)) => (*stage == Stage::Done, None),
         (_, St::Mission(done, _)) => (*done, None),
         (_, St::Npc { done, .. }) => (*done, None),
         (_, St::Once(done)) => (*done, None),
@@ -107,6 +110,11 @@ pub(crate) fn reset(def: &ActionDef, st: &mut St, key: u32, cx: &mut Cx<'_>) {
             *done = false;
         }
         (_, St::Once(done) | St::Mission(done, _)) => *done = false,
+        (_, St::Talk(id, stage)) => {
+            cx.sh.conversation_box.retain(|b| b != id);
+            cx.sh.talks.retain(|(k, _)| *k != key);
+            *stage = Stage::New;
+        }
         _ => {}
     }
 }
@@ -129,7 +137,10 @@ pub(crate) fn update(def: &ActionDef, st: &mut St, key: u32, cx: &mut Cx<'_>) {
                 recheck,
             },
         ) => {
-            if !*done {
+            // Matches original behaviour: for people of the player's outpost
+            // it waits until the player is there.
+            let waits = t.residents.is_some() && !crate::sim::makers::own_outpost(cx.sim.world());
+            if !*done && !waits {
                 tag_action(t, not_found, recheck, cx);
                 *done = true;
             }
@@ -156,6 +167,7 @@ pub(crate) fn update(def: &ActionDef, st: &mut St, key: u32, cx: &mut Cx<'_>) {
             campaign::request_mission(cx.sim, cx.sh, key, cx.ev, m, generator);
             *done = true;
         }
+        (ActionKind::Service(t), St::Talk(id, stage)) => residents::talk(t, *id, stage, key, cx),
         (kind, St::Once(done)) if !*done => *done = once(def, kind, cx),
         _ => {}
     }
@@ -208,6 +220,27 @@ fn once(def: &ActionDef, kind: &ActionKind, cx: &mut Cx<'_>) -> bool {
                     CampaignRequest::Metadata {
                         key: identifier.clone(),
                         value: v,
+                    },
+                );
+            }
+        }
+        ActionKind::Residents(p) => return residents::happens(p, cx),
+        ActionKind::HomeHarbor(deed) => {
+            if let Deed::Ceasefire(on) = **deed {
+                residents::ceasefire(cx.sim, on);
+            } else if let Deed::Menu {
+                speaker_tag,
+                target_tag,
+                kind,
+            } = &**deed
+            {
+                residents::menu(speaker_tag, target_tag, kind, cx);
+            } else if cx.sh.campaign {
+                campaign::request(
+                    cx.sim,
+                    CampaignRequest::HomeHarbor {
+                        deed: deed.clone(),
+                        mission: cx.ev.mission,
                     },
                 );
             }
@@ -832,11 +865,15 @@ fn change_team(
         let Some(id) = w::game_id(cx.sim.world(), e) else {
             continue;
         };
-        if add && player_team {
+        let joined = add && player_team;
+        if joined {
             cx.sim.add_to_crew(id);
         } else if remove && player_team {
             cx.sim.remove_from_crew(id, true, true);
+        } else {
+            continue;
         }
+        campaign::request(cx.sim, CampaignRequest::Crew { who: id, joined });
     }
 }
 
@@ -1188,6 +1225,7 @@ fn requirements(t: &TagDef) -> Requirements {
         sub_type: t.submarine_type,
         allow_hidden: t.allow_hidden_items,
         allow_non_interactable: t.allow_non_interactable,
+        residents: t.residents.clone(),
     }
 }
 
@@ -2377,7 +2415,7 @@ fn npc_reset(kind: &ActionKind, affected: &[Entity], chosen: &[Target], cx: &mut
 // ------------------------------------------------------------------ checks
 
 /// Evaluates a binary option's condition (§2.4); `None` = undecided.
-pub(crate) fn evaluate(def: &ActionDef, check: &Check, cx: &mut Cx<'_>) -> Option<bool> {
+pub(crate) fn evaluate(def: &ActionDef, check: &Check, key: u32, cx: &mut Cx<'_>) -> Option<bool> {
     Some(match check {
         Check::Affliction {
             identifier,
@@ -2568,6 +2606,8 @@ pub(crate) fn evaluate(def: &ActionDef, check: &Check, cx: &mut Cx<'_>) -> Optio
             }
         }
         // Single player: the shared bank, with or without a target (§9.12).
+        Check::HomeHarbor(q) => return campaign::ask(cx, key, q),
+        Check::Workstation(p) => residents::works(p, cx),
         Check::Money { amount, .. } => cx.sh.facts.balance.is_some_and(|b| b >= *amount),
         Check::Mission {
             kind,

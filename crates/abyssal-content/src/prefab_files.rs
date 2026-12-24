@@ -24,7 +24,7 @@ pub struct PrefabSource<'a> {
 pub(crate) struct Shape {
     /// Plural container names (lower case).
     pub plural: &'static [&'static str],
-    /// The prefab element name (lower case).
+    /// The prefab element name (lower case); empty: every other name.
     pub prefab: &'static str,
     /// The identifier attribute.
     pub id_attr: &'static str,
@@ -58,7 +58,7 @@ fn collect<'a>(
         for child in &el.children {
             collect(child, shape, priority, is_override, out, clears, errors);
         }
-    } else if el.is(shape.prefab) {
+    } else if shape.prefab.is_empty() || el.is(shape.prefab) {
         let id = el.attr(shape.id_attr).unwrap_or("").trim();
         if id.is_empty() {
             errors.push((

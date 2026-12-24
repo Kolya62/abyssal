@@ -35,6 +35,7 @@ use super::objectives::{
     loops::LoopObj,
     operate::Operate,
     prepare::{GetItems, Prepare},
+    ranching::Ranch,
     rescue::Rescue,
     safety::FindSafety,
     scrapping::ScrapItem,
@@ -244,6 +245,8 @@ pub enum Kind {
     Scrap(Box<ScrapItem>),
     /// Tend the plants of one planter (§17.8).
     Tend(Box<Tend>),
+    /// Looking after a pen of animals (Home & Harbor).
+    Ranch(Box<Ranch>),
     /// Get ready with the items of an order (§14).
     Prepare(Box<Prepare>),
     /// Get several items (§11.4).
@@ -299,6 +302,8 @@ pub enum Tag {
     Scrap,
     /// Tend a planter.
     Tend,
+    /// Look after a pen.
+    Ranch,
     /// Get ready.
     Prepare,
     /// Get several items.
@@ -420,6 +425,7 @@ impl Objective {
             Kind::Load(_) => Tag::Load,
             Kind::Scrap(_) => Tag::Scrap,
             Kind::Tend(_) => Tag::Tend,
+            Kind::Ranch(_) => Tag::Ranch,
             Kind::Prepare(_) => Tag::Prepare,
             Kind::GetItems(_) => Tag::GetItems,
             Kind::Noises(_) => Tag::Noises,
@@ -452,17 +458,18 @@ impl Objective {
 
     /// Abandons when a subobjective fails.
     pub fn abandon_on_failed_subs(&self) -> bool {
-        !matches!(
-            self.kind,
-            Kind::Loop(_)
-                | Kind::GetItem(_)
-                | Kind::GoTo(_)
-                | Kind::Combat(_)
-                | Kind::FindSafety(_)
-                | Kind::FindDivingGear(_)
-                | Kind::Trip(_)
-                | Kind::Idle(_)
-        )
+        !matches!(&self.kind, Kind::Operate(p) if p.workplace.is_some())
+            && !matches!(
+                self.kind,
+                Kind::Loop(_)
+                    | Kind::GetItem(_)
+                    | Kind::GoTo(_)
+                    | Kind::Combat(_)
+                    | Kind::FindSafety(_)
+                    | Kind::FindDivingGear(_)
+                    | Kind::Trip(_)
+                    | Kind::Idle(_)
+            )
     }
 
     /// Forces running (§3 step 17).
@@ -545,6 +552,7 @@ impl Objective {
             | Kind::Load(_)
             | Kind::Scrap(_)
             | Kind::Tend(_)
+            | Kind::Ranch(_)
             | Kind::Operate(_)
             | Kind::Prepare(_)
             | Kind::RepairItem(_) => Hands::One,
@@ -574,7 +582,9 @@ impl Objective {
                 LoopTag::FixLeaks | LoopTag::Repair | LoopTag::Deconstruct => Places::Friendly,
                 _ => Places::Own,
             },
-            Kind::RepairItem(_) | Kind::Scrap(_) | Kind::Tend(_) => Places::Friendly,
+            Kind::RepairItem(_) | Kind::Scrap(_) | Kind::Tend(_) | Kind::Ranch(_) => {
+                Places::Friendly
+            }
             _ => Places::Own,
         }
     }
@@ -590,6 +600,7 @@ impl Objective {
             | Kind::Trip(_) => true,
             Kind::Loop(l) => l.tag() == LoopTag::Rescue,
             Kind::GoTo(g) => g.allow_outside,
+            Kind::Operate(p) => p.workplace == Some(true),
             _ => false,
         }
     }
@@ -723,6 +734,7 @@ impl Kind {
             Kind::Load(s) => s.reset(),
             Kind::Scrap(s) => s.reset(),
             Kind::Tend(s) => s.reset(),
+            Kind::Ranch(s) => s.reset(),
             Kind::Prepare(s) => s.reset(),
             Kind::GetItems(s) => s.reset(),
             Kind::Noises(s) => s.reset(),
@@ -825,6 +837,7 @@ pub fn raw_priority(o: &mut Objective, cx: &mut Cx<'_>) -> f32 {
         Kind::Stow(s) => s.priority(o, cx),
         Kind::Load(s) => s.priority(o, cx),
         Kind::Tend(s) => s.priority(o, cx),
+        Kind::Ranch(s) => s.priority(o),
         Kind::Prepare(s) => s.priority(o),
         Kind::Noises(s) => s.priority(o),
         Kind::Search(s) => s.priority(o, cx),
@@ -974,6 +987,7 @@ fn act(k: &mut Kind, o: &mut Objective, cx: &mut Cx<'_>) {
         Kind::Load(s) => s.act(o, cx),
         Kind::Scrap(s) => s.act(o, cx),
         Kind::Tend(s) => s.act(o, cx),
+        Kind::Ranch(s) => s.act(o, cx),
         Kind::Prepare(s) => s.act(o, cx),
         Kind::GetItems(s) => s.act(o, cx),
         Kind::Search(s) => s.act(o, cx),
@@ -1000,6 +1014,7 @@ fn completed(k: &mut Kind, o: &mut Objective, cx: &mut Cx<'_>) -> bool {
         Kind::Load(s) => s.done,
         Kind::Scrap(s) => s.completed(o, cx),
         Kind::Tend(s) => s.completed(),
+        Kind::Ranch(s) => s.completed(),
         Kind::Prepare(s) => s.done,
         Kind::GetItems(s) => s.completed(o),
         Kind::Search(s) => s.done,
@@ -1051,6 +1066,7 @@ fn on_child_done(
         Kind::Load(s) => s.on_child_done(o, cx, child, done),
         Kind::Scrap(s) => s.on_child_done(o, cx, child, done),
         Kind::Tend(s) => s.on_child_done(o, cx, child, done),
+        Kind::Ranch(s) => s.on_child_done(o, cx, child, done),
         Kind::Prepare(s) => s.on_child_done(o, child, done),
         Kind::GetItems(s) => s.on_child_done(o, done),
         Kind::Noises(s) => s.on_child_done(child),

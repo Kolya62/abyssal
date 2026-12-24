@@ -15,7 +15,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use abyssal_content::characters::CharacterPrefabs;
+use abyssal_content::characters::{CharacterPrefab, CharacterPrefabs};
 use abyssal_content::jobs::Team;
 use abyssal_content::status_effects::{SpawnCharacter, StatusEffectDef};
 use abyssal_core::random::{range_i32, vector};
@@ -29,6 +29,7 @@ use super::info::{info_of, team_of};
 use super::inventory::{
     Inventories, InventoryDefs, Placements, PutOptions, with_world_inventories,
 };
+use super::misc_items::nest::FromNest;
 use super::weapons::spawn::{Place, spawn_item};
 use super::{EntityOrder, Simulation, SubIndex, Unsynced};
 use crate::EntityId;
@@ -76,6 +77,8 @@ enum Request {
     Remove(Entity),
     /// A creature of a species, by an item (`misc-item-components.md` §13).
     Creature(String, [f32; 2]),
+    /// Vermin from the nest of an item (`home-harbor/08-devices.md` §7).
+    Vermin(String, [f32; 2], Entity),
     /// A dead character with a husk affliction rises.
     Rise(Entity, String),
 }
@@ -310,7 +313,17 @@ pub(crate) fn process(world: &mut World) {
         match request {
             Request::Remove(e) => super::characters::remove_entity(world, e),
             Request::Spawn(batch) => spawn_batch(world, &batch),
-            Request::Creature(species, position) => spawn_creature(world, &species, position),
+            Request::Creature(species, position) => {
+                spawn_creature(world, &species, position);
+            }
+            Request::Vermin(species, position, nest) => {
+                let made = spawn_creature(world, &species, position);
+                if let Some(e) = made.and_then(|id| entity_of(world, id)) {
+                    // There would be more of them after every round.
+                    let marks = (super::creatures::Unsaved, FromNest(nest));
+                    world.entity_mut(e).insert(marks);
+                }
+            }
             Request::Rise(e, affliction) => super::husks::transform(world, e, &affliction),
         }
     }
@@ -332,15 +345,39 @@ pub(crate) fn queue_creature(world: &mut World, species: &str, position: [f32; 2
     }
 }
 
-fn spawn_creature(world: &mut World, species: &str, position: [f32; 2]) {
+/// Queues a creature that comes out of a nest.
+pub(crate) fn queue_vermin(world: &mut World, species: &str, at: [f32; 2], nest: Entity) {
+    if let Some(mut q) = world.get_resource_mut::<CharacterQueue>() {
+        q.0.push_back(Request::Vermin(species.to_owned(), at, nest));
+    }
+}
+
+/// The species whose `Tags` contain `tag`.
+pub(crate) fn species_tagged(world: &World, tag: &str) -> Vec<String> {
+    let Some(prefabs) = content(world) else {
+        return Vec::new();
+    };
+    let tagged = |p: &&CharacterPrefab| {
+        let tags = p.element.attr("tags").unwrap_or_default();
+        { tags.split(',') }.any(|t| t.trim().eq_ignore_ascii_case(tag))
+    };
+    let all = prefabs.species.iter().filter(tagged);
+    all.map(|p| p.identifier.clone()).collect()
+}
+
+fn spawn_creature(world: &mut World, species: &str, position: [f32; 2]) -> Option<EntityId> {
     let seed = random_seed(world);
     let made = match content(world) {
         Some(prefabs) => super::creatures::spawn(world, &prefabs, species, position, &seed)
             .map_err(|e| e.to_string()),
         None => Err("no character prefabs".to_owned()),
     };
-    if let Err(e) = made {
-        super::effects::report(world, format!("creature spawner \"{species}\": {e}"));
+    match made {
+        Ok(id) => Some(id),
+        Err(e) => {
+            super::effects::report(world, format!("creature spawner \"{species}\": {e}"));
+            None
+        }
     }
 }
 

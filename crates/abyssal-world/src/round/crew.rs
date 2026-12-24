@@ -472,7 +472,7 @@ pub fn restore_inventory(
         let prefab = from.prefabs.item(i.identifier());
         prefab
             .and_then(|p| from.prefabs.items.get(p))
-            .is_some_and(is_prosthesis)
+            .is_some_and(|p| is_prosthesis(p))
     };
     let (prostheses, others): (Vec<_>, Vec<_>) = inventory.items.iter().partition(first);
     let fitted = prostheses.len();

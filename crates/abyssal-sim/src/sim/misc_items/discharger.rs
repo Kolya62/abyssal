@@ -12,13 +12,13 @@
 //! §2.16).
 //!
 //! The node search is a plain function over a [`Scene`] built from the
-//! world, so it can run on hand-made fixtures. Turret ammunition (§2.15)
+//! world, so it can run on hand-made fixtures. Turret ammunition (§2.15,
 //! and attack overrides of contained items (§2.1) are not modelled: no
 //! vanilla content uses them.
 
 use std::sync::Arc;
 
-use abyssal_content::prefabs::weapons::AttackDef;
+use abyssal_content::prefabs::weapons::{ArcTuning, AttackDef};
 use abyssal_content::status_effects::ActionType;
 use abyssal_core::random::{GameRng, range_f32, vector};
 use abyssal_xml::Element;
@@ -30,7 +30,7 @@ use crate::sim::characters::{Character, Ragdoll};
 use crate::sim::power::{PowerNet, Role};
 use crate::sim::walls::{WallGeometry, WallState};
 use crate::sim::water::HullState;
-use crate::sim::weapons::CompiledAttack;
+use crate::sim::weapons::{CompiledAttack, turret};
 use crate::sim::{EntityOrder, ItemRef, SubIndex, Unsynced};
 
 // Matches original behaviour: the node cap, node spacing, random arc
@@ -91,6 +91,10 @@ pub struct Discharger {
     pub nodes: Vec<ArcNode>,
     /// Hit characters and their recorded node, in insertion order.
     pub hits: Vec<(Entity, usize)>,
+    /// What the ammunition of its turret changes (at the last use).
+    pub tuning: Option<ArcTuning>,
+    /// The prefab of that ammunition.
+    pub ammo: Option<usize>,
 }
 
 impl Discharger {
@@ -138,6 +142,8 @@ impl Discharger {
             user: None,
             nodes: Vec::new(),
             hits: Vec::new(),
+            tuning: None,
+            ammo: None,
         }
     }
 
@@ -152,15 +158,25 @@ impl Discharger {
 
     /// The search parameters (§2.8).
     pub fn params(&self) -> Params {
+        let t = self.tuning;
+        let factor = |f: fn(&ArcTuning) -> f32| t.as_ref().map_or(1.0, f);
+        let variance = |i: usize| t.and_then(|t| t.variance[i]);
         Params {
-            range: self.range,
-            raycast_range: self.raycast_range,
-            mult: self.range_multiplier_in_walls,
-            main_variance: self.main_arc_variance,
-            child_variance: self.child_arc_variance,
+            range: self.range * factor(|t| t.range),
+            raycast_range: self.raycast_range * factor(|t| t.raycast),
+            mult: self.range_multiplier_in_walls * factor(|t| t.walls),
+            main_variance: variance(0).unwrap_or(self.main_arc_variance),
+            child_variance: variance(1).unwrap_or(self.child_arc_variance),
             across_variance: self.child_arc_variance_across,
             outdoors_only: self.outdoors_only,
         }
+    }
+}
+
+impl Discharger {
+    /// How long a discharge lasts (s).
+    fn lasts(&self) -> f32 {
+        self.duration * self.tuning.map_or(1.0, |t| t.duration)
     }
 }
 
@@ -400,6 +416,18 @@ pub fn search<R: GameRng>(
     aim: [f32; 2],
     rng: &mut R,
 ) -> Tree {
+    search_from(scene, p, item, item, aim, rng)
+}
+
+/// [`search`] whose main arc begins at the muzzle of a turret.
+pub fn search_from<R: GameRng>(
+    scene: &Scene,
+    p: Params,
+    muzzle: [f32; 2],
+    item: [f32; 2],
+    aim: [f32; 2],
+    rng: &mut R,
+) -> Tree {
     let c = centre(item, aim, p.raycast_range);
     let mut s = Search {
         scene,
@@ -410,7 +438,7 @@ pub fn search<R: GameRng>(
     };
     // §2.8.3 root and main arc.
     let start = if p.raycast_range > 0.0 {
-        let root = s.push(item, None);
+        let root = s.push(muzzle, None);
         s.intermediate(item, c, p.main_variance, Some(root))
     } else {
         Some(s.push(c, None))
@@ -824,11 +852,18 @@ pub(crate) fn use_discharger(
         .get::<MiscParts>(e)
         .and_then(|p| p.0.get(index))
         .map_or(0, |s| s.component);
-    // 4. No turret: the user is the character, or none.
+    // 4. The user is the character, or the gunner of its turret; the
+    // ammunition is the one of the turret's last shot
+    // (`docs/specs/home-harbor/08-devices.md` §4).
+    let mount = turret::mount(world, e);
+    let tuning = turret::last_ammo(world, e).map(|a| a.arcs);
+    let ammo = turret::last_ammo_prefab(world, e);
     with(world, e, index, |d| {
+        d.tuning = tuning;
+        d.ammo = ammo;
         d.charging = true;
-        d.discharge_timer = d.duration;
-        d.user = user;
+        d.discharge_timer = d.lasts();
+        d.user = user.or(mount.and_then(|m| m.user));
     });
     super::set_active(world, e, k, true);
     if let Some(item) = super::gid(world, e) {
@@ -903,7 +938,7 @@ fn discharge(world: &mut World, e: Entity, index: usize, k: usize) {
     // 3.
     let Some(d) = with(world, e, index, |d| {
         d.reload_timer = d.reload;
-        d.discharge_timer = d.duration;
+        d.discharge_timer = d.lasts();
         d.clone()
     }) else {
         return;
@@ -917,12 +952,17 @@ fn discharge(world: &mut World, e: Entity, index: usize, k: usize) {
     }
     // 5.
     let item_pos = crate::sim::weapons::item_world_position(world, e);
-    let aim = aim_direction(world, e);
-    let c = centre(item_pos, aim, d.raycast_range);
+    let mount = turret::mount(world, e);
+    let aim = match mount {
+        Some(m) => [m.aim.cos(), m.aim.sin()],
+        None => aim_direction(world, e),
+    };
+    let muzzle = mount.map_or(item_pos, |m| m.muzzle);
+    let c = centre(item_pos, aim, d.params().raycast_range);
     let (scene, chars) = build_scene(world, e, &d, c);
     let tree = {
         let mut rng = world.resource_mut::<Unsynced>();
-        search(&scene, d.params(), item_pos, aim, &mut rng.0)
+        search_from(&scene, d.params(), muzzle, item_pos, aim, &mut rng.0)
     };
     let hits: Vec<(Entity, usize)> = tree.hits.iter().map(|&(i, n)| (chars[i], n)).collect();
     with(world, e, index, |d| {
@@ -947,6 +987,7 @@ fn discharge(world: &mut World, e: Entity, index: usize, k: usize) {
                 item: id,
                 prefab,
                 component: k,
+                ammo: d.ammo,
                 nodes: tree.nodes,
                 hits: hit_points,
             },
@@ -956,8 +997,7 @@ fn discharge(world: &mut World, e: Entity, index: usize, k: usize) {
     with(world, e, index, |d| d.charging = false);
 }
 
-/// §2.8.1: the body's facing direction, else (1, 0) (no turret is
-/// modelled with a discharger).
+/// §2.8.1: the body's facing direction, else (1, 0).
 fn aim_direction(world: &World, e: Entity) -> [f32; 2] {
     let body = world
         .get::<crate::sim::weapons::Weapon>(e)
@@ -987,7 +1027,7 @@ fn aim_direction(world: &World, e: Entity) -> [f32; 2] {
 /// Builds the search scene (§2.8.2–§2.8.3); also returns the character
 /// entities in scene order.
 fn build_scene(world: &World, e: Entity, d: &Discharger, c: [f32; 2]) -> (Scene, Vec<Entity>) {
-    let r = d.range;
+    let r = d.params().range;
     let own_sub = world.get::<SubIndex>(e).map(|s| s.0);
     let borders = world.get_resource::<SubBorders>();
     let sub_count = borders.map_or(0, |b| b.0.len());

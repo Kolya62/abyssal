@@ -225,7 +225,10 @@ fn items<'a>(
 > {
     refit::fitted_subs(view).flat_map(move |(_, s)| {
         s.entities.iter().filter_map(move |e| match &e.kind {
-            EntityKind::Item(i) => Some((s, e, &**i, content.prefabs.items.get(i.prefab)?)),
+            EntityKind::Item(i) => {
+                let prefab = content.prefabs.items.get(i.prefab)?;
+                Some((s, e, &**i, &**prefab))
+            }
             _ => None,
         })
     })
@@ -341,7 +344,8 @@ fn plan(view: &RoundView<'_>, content: &RoundContent, sh: &mut Shared) -> Drawn 
         // A new item shows itself while it is on its way.
         let pending = slot
             .and_then(|s| s.marks.pending.as_deref())
-            .and_then(|id| content.prefabs.items.get(content.prefabs.item(id)?));
+            .and_then(|id| content.prefabs.items.get(content.prefabs.item(id)?))
+            .map(|p| &**p);
         let shown = pending.filter(|p| p.upgrade_preview.is_some()).unwrap_or(p);
         let side = PREVIEW * p.upgrade_preview_scale * e.scale / w;
         let sprite = shown.upgrade_preview.as_ref().and_then(|s| sh.sprite(s));

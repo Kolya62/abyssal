@@ -21,6 +21,7 @@ use abyssal_platform::CaseInsensitiveResolver;
 use abyssal_sim::sim::hud::{ProgressColors, ProgressKey, ProgressRequest};
 use abyssal_sim::sim::interaction::{InteractionEvent, Tone};
 use abyssal_sim::sim::medical::TreatmentRefusal;
+use abyssal_sim::sim::misc_items::furnishing::PlacementView;
 use abyssal_sim::sim::weapons::WeaponEvent;
 use abyssal_sim::sim::weapons::attack::HitKind;
 use abyssal_sim::sim::{BodySnapshot, CharacterSnapshot, GameId};
@@ -384,6 +385,10 @@ pub struct HudView {
     status: super::status_hud::StatusHud,
     /// The planter the goggles tell about, and what.
     plant: Option<(EntityId, abyssal_ui::hud::character::plant_info::PlantInfo)>,
+    /// The link tool in hand.
+    link_tool: super::link_tool::LinkTool,
+    /// What the player aims to put up, and the keys for that.
+    placing: Option<(PlacementView, String)>,
     /// Species thermal goggles do not see, lower case.
     no_heat: HashSet<String>,
 }
@@ -442,8 +447,8 @@ impl HudView {
         let texts = Texts(content.texts.store(&language));
         let g = &settings.graphics;
         let resources = UiResources {
-            styles: Arc::new(content.styles.clone()),
-            fonts: Arc::new(content.fonts.clone()),
+            styles: Arc::clone(&content.styles),
+            fonts: Arc::clone(&content.fonts),
             install_root: Arc::from(content.install_root.as_path()),
             language,
             hud_scale: g.hud_scale,
@@ -548,6 +553,8 @@ impl HudView {
             out: CharHudOutput::default(),
             treatment_cooldown: None,
             status: super::status_hud::StatusHud::default(),
+            link_tool: super::link_tool::LinkTool::default(),
+            placing: None,
             plant: None,
             no_heat: content
                 .characters
@@ -785,6 +792,7 @@ impl HudView {
                 user,
                 attached,
                 limit,
+                bounds,
             } = e
             else {
                 continue;
@@ -792,13 +800,18 @@ impl HudView {
             if Some(*user) != controlled {
                 continue;
             }
-            let key = if *limit > 0 {
-                "itemmsgtotalnumberlimited"
-            } else {
-                "itemmsgrequiretraining"
+            use abyssal_sim::sim::weapons::hold::attach::Bounds as B;
+            let key = match bounds {
+                None => "itemmsgcannotattachotherteam",
+                Some(B::Talent) if *limit == 0 => "itemmsgrequiretraining",
+                Some(B::Talent | B::Submarine) => "itemmsgtotalnumberlimited",
+                Some(B::Outpost) => "itemmsgtotalnumberlimitedoutpost",
+                Some(B::Module) => "toomanyattachedinmodule",
+                Some(B::Hull) => "toomanyattachedinhull",
             };
             let mut line = self.text_or_raw(key);
-            if *limit > 0 {
+            let counts = !key.ends_with("training") && bounds.is_some();
+            if counts {
                 line.push_str(&format!(" ({attached}/{limit})"));
             }
             sounds.extend(self.hud.message(&line, PURE_RED));
@@ -1011,6 +1024,59 @@ impl HudView {
         let last = last.map(|(id, _)| id);
         self.plant = super::plant_info::target(sim, controlled, prefabs, last, on_panel)
             .and_then(|id| Some((id, super::plant_info::read(sim, id, prefabs, &self.texts)?)));
+    }
+
+    /// What an item is called; a blueprint after what it is for.
+    fn name_of(
+        &self,
+        sim: &Simulation,
+        id: EntityId,
+        p: &ItemPrefab,
+        prefabs: &MapPrefabs,
+    ) -> String {
+        let plan = crate::view::inventory::blueprint(sim, id, prefabs, &self.texts);
+        plan.map_or_else(
+            || crate::view::inventory::item_name(p, &self.texts),
+            |(name, _)| name,
+        )
+    }
+
+    /// A red message: something does not work.
+    pub fn refuse(&mut self, key: &str) -> Option<UiSound> {
+        let line = self.text_or_raw(key);
+        self.hud.message(&line, PURE_RED)
+    }
+
+    /// What the controlled character aims to put up, after
+    /// [`Self::update`].
+    pub fn update_placing(&mut self, sim: &Simulation, controlled: Option<EntityId>) {
+        let bindings = &self.bindings;
+        let key = |k: &str| bindings.get(&k.to_ascii_lowercase()).cloned();
+        self.placing = controlled.and_then(|c| sim.placement(c)).map(|v| {
+            let hint = super::placing::hint(&v, &self.texts, &key);
+            (v, hint)
+        });
+    }
+
+    /// The link tool in the hands of the controlled character
+    /// (`home-harbor/08-devices.md` §9), after [`Self::update`].
+    pub fn update_link_tool(
+        &mut self,
+        sim: &mut Simulation,
+        controlled: Option<EntityId>,
+        prefabs: &MapPrefabs,
+        mouse_on_ui: bool,
+        dt: f32,
+    ) -> Option<UiSound> {
+        let bindings = &self.bindings;
+        let key = |k: &str| bindings.get(&k.to_ascii_lowercase()).cloned();
+        let texts = (&self.texts as &dyn HudTexts, &key as &dyn Fn(&str) -> _);
+        let tool = &mut self.link_tool;
+        let (sound, problem) = tool.update(sim, controlled, prefabs, texts, mouse_on_ui, dt);
+        if let Some(text) = problem {
+            self.hud.line(&text, super::link_tool::RED, Some(5.0));
+        }
+        sound
     }
 
     fn on_plant_panel(&mut self, info: &abyssal_ui::hud::character::plant_info::PlantInfo) -> bool {
@@ -1256,6 +1322,21 @@ impl HudView {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn layout(&self) -> &abyssal_ui::hud::character::layout::HudLayout {
+        self.hud.layout()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ui(&mut self) -> &mut Ui {
+        &mut self.ui
+    }
+
+    /// A line at the top of the screen, without a sound (§10.5).
+    pub fn top_line(&mut self, line: &super::round_lines::Line) {
+        self.hud.line(&line.text, line.color, line.lifetime);
+    }
+
     /// A message floating above a character (`character-hud.md` §10.7),
     /// `None`: above the controlled one. Returns the sound to play now.
     pub fn message_above(
@@ -1346,10 +1427,69 @@ impl HudView {
             .draw_health(&mut self.ui, list, &self.model, &self.texts);
     }
 
+    /// The links the link tool shows, drawn with the items of the world.
+    pub fn add_links(
+        &self,
+        items: &mut super::items::ItemViews,
+        prefabs: &MapPrefabs,
+        place: &dyn Fn([f32; 2]) -> [f32; 2],
+        frame: &mut super::items::ItemFrame,
+        register: &mut dyn FnMut(&Path) -> u32,
+    ) {
+        let colors = [
+            ("Green", Color::rgba(154, 213, 163, 255)),
+            ("Blue", Color::rgba(126, 211, 224, 255)),
+            ("Red", Color::rgba(245, 105, 105, 255)),
+        ]
+        .map(|(name, d)| self.ui.resources().styles.color(name).unwrap_or(d));
+        let square = (10.0 * self.ui.scale().scale).trunc();
+        let look = (square, colors);
+        self.link_tool
+            .add_to(items, prefabs, look, place, frame, register);
+    }
+
+    /// Adds what the player aims to put up to the drawn items.
+    pub fn add_placing(
+        &self,
+        items: &mut super::items::ItemViews,
+        prefabs: &MapPrefabs,
+        place: &dyn Fn([f32; 2]) -> [f32; 2],
+        frame: &mut super::items::ItemFrame,
+        register: &mut dyn FnMut(&Path) -> u32,
+    ) {
+        if let Some((v, _)) = &self.placing {
+            super::placing::add_to(v, items, prefabs, place, frame, register);
+        }
+    }
+
+    /// The keys below what the player aims to put up.
+    pub(super) fn draw_placing(&mut self, list: &mut UiDrawList, camera: &HudCamera) {
+        if let Some((v, hint)) = &self.placing {
+            let below = 30.0 * self.ui.scale().y_scale;
+            let at = camera.to_screen([v.at[0] - 2.0, v.at[1] - below]);
+            abyssal_ui::hud::character::placing::draw(&mut self.ui, list, at, hint);
+        }
+    }
+
+    /// The link the link tool is making; returns the hint beside the mouse.
+    pub(super) fn draw_link_tool(
+        &mut self,
+        list: &mut UiDrawList,
+        camera: &HudCamera,
+        mouse: [f32; 2],
+    ) -> Option<String> {
+        let links = self.link_tool.hud(camera, mouse)?;
+        abyssal_ui::hud::character::link_tool::draw(&mut self.ui, list, &links);
+        Some(links.hint)
+    }
+
     /// After the inventory front layer: messages and tooltips.
     /// `menu_over` = the pause menu covers the HUD: no tooltips
     /// (`pause-menu.md` §10).
     pub fn draw_front(&mut self, list: &mut UiDrawList, menu_over: bool) {
+        let camera = self.model.camera;
+        self.draw_link_tool(list, &camera, self.input.mouse);
+        self.draw_placing(list, &camera);
         if let Some((_, info)) = &self.plant {
             abyssal_ui::hud::character::plant_info::draw(&mut self.ui, list, info, &self.texts);
         }
@@ -1501,7 +1641,7 @@ impl HudView {
                 position: draw(rect_center(rect)),
                 size: [rect[2], rect[3]],
                 has_sprite: p.sprite.is_some(),
-                name: crate::view::inventory::item_name(p, &self.texts),
+                name: self.name_of(sim, item, p, prefabs),
                 lines,
             });
         }
@@ -1521,7 +1661,7 @@ impl HudView {
                 can_play: sim.can_play_with(f, c),
                 can_grab: sim.can_drag_character(c, f),
                 can_heal: sim.can_heal_character(c, f),
-                title: self.npc_title(npc.as_ref(), s),
+                title: self.npc_title(npc.as_ref(), s, sim),
                 hint: npc
                     .as_ref()
                     .and_then(|n| crate::view::npcs::hover_hint(n, &self.texts, &name_of)),
@@ -1551,7 +1691,7 @@ impl HudView {
                         item: id.0,
                         prefab: pi,
                         position: draw(rect_center(rect)),
-                        name: crate::view::inventory::item_name(p, &self.texts),
+                        name: self.name_of(sim, id, p, prefabs),
                     });
                 }
             }
@@ -1607,7 +1747,7 @@ impl HudView {
                 alive: s.alive,
                 health: if show_bar { ratio } else { None },
                 focused: view.focused_character == Some(s.id),
-                title: self.npc_title(npc.as_ref(), s),
+                title: self.npc_title(npc.as_ref(), s, sim),
                 interaction: npc
                     .as_ref()
                     .is_some_and(|n| n.kind != abyssal_sim::sim::npcs::InteractionType::None),
@@ -1714,9 +1854,14 @@ impl HudView {
         &self,
         npc: Option<&abyssal_sim::sim::npcs::NpcView>,
         s: &CharacterSnapshot,
+        sim: &Simulation,
     ) -> Option<String> {
         if s.info.as_ref().is_some_and(|i| i.team == Team::Team1) {
             return None;
+        }
+        // Who lives in the player's outpost is called after their work.
+        if npc?.resident {
+            return self.texts.text(sim.work_title(s.id)?);
         }
         crate::view::npcs::title(npc?, &self.texts)
     }

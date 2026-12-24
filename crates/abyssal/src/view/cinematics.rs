@@ -282,9 +282,33 @@ pub struct Closing {
     picture: Option<SpriteDef>,
 }
 
+/// The end of the story of the Home & Harbor DLC: the camera goes to what
+/// ends it, the picture gets dark; the world goes on meanwhile
+/// (`docs/specs/home-harbor/07-events.md` §6).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Story {
+    from: Shot,
+    to: [f32; 2],
+    zoom: f32,
+    time: f32,
+    action: ViewAction,
+}
+
+// Matches original behaviour: seconds of the pan, until it is dark, and
+// until the end screen.
+const STORY_PAN: f32 = 6.0;
+const STORY_DARK: f32 = 10.0;
+const STORY_END: f32 = 14.0;
+/// Its music, which goes on in the end screen.
+pub const STORY_MUSIC: &str = "dlcending";
+/// Items with this tag are what it looks at.
+const STORY_FOCUS: &str = "endingfocus";
+
 /// A running moment.
 #[derive(Debug)]
 pub enum Cinematic {
+    /// The end of the DLC's story.
+    Story(Story),
     /// Round start.
     Opening(Box<Opening>),
     /// Round end.
@@ -352,6 +376,7 @@ impl Cinematic {
         match self {
             Self::Opening(o) => o.pan.is_none(),
             Self::Closing(_) => true,
+            Self::Story(_) => false,
         }
     }
 
@@ -392,6 +417,15 @@ impl Cinematic {
                 c.pan.time += dt;
                 c.pan.shot(target, end)
             }
+            Self::Story(s) => {
+                s.time += dt;
+                let p = (s.time / STORY_PAN).clamp(0.0, 1.0);
+                let at = |i: usize| smooth(s.from.position[i], s.to[i], p);
+                Shot {
+                    position: [at(0), at(1)],
+                    zoom: smooth(s.from.zoom, s.zoom, p),
+                }
+            }
         }
     }
 
@@ -403,6 +437,7 @@ impl Cinematic {
                     && o.slides.as_ref().is_none_or(SlidePlayer::finished)
             }
             Self::Closing(c) => c.pan.done(),
+            Self::Story(s) => s.time >= STORY_END,
         }
     }
 
@@ -411,6 +446,7 @@ impl Cinematic {
         match self {
             Self::Opening(_) => None,
             Self::Closing(c) => Some(c.action),
+            Self::Story(s) => Some(s.action),
         }
     }
 
@@ -419,6 +455,7 @@ impl Cinematic {
         match self {
             Self::Opening(o) => o.pan.as_ref().map_or(0.0, Pan::sight),
             Self::Closing(_) => 0.0,
+            Self::Story(s) => 1.0 - (s.time / STORY_PAN).clamp(0.0, 1.0),
         }
     }
 
@@ -430,6 +467,11 @@ impl Cinematic {
                 if let Some(s) = &mut o.slides {
                     s.draw(list, time, unit);
                 }
+            }
+            Self::Story(s) => {
+                let a = (s.time / STORY_DARK).clamp(0.0, 1.0);
+                let (w, h) = (list.screen.0 as f32, list.screen.1 as f32);
+                list.rect([0.0, 0.0, w, h], [0.0, 0.0, 0.0, a]);
             }
             Self::Closing(c) => {
                 let a = c.pan.progress();
@@ -602,6 +644,37 @@ impl Director {
         None
     }
 
+    /// The story of the DLC ends with the slideshow `slides` (its place in
+    /// the content).
+    pub fn end_story(
+        &mut self,
+        slides: usize,
+        round: &RoundView<'_>,
+        camera: &GameCamera,
+        sound: &mut SoundSystem,
+        drift: [f32; 2],
+        zoom: f32,
+    ) {
+        if self.leave.is_some() || matches!(self.now, Some(Cinematic::Story(_))) {
+            return;
+        }
+        sound.force_music(STORY_MUSIC, None);
+        sound.refresh_music();
+        let focus = round.sim.items_with_tag(STORY_FOCUS);
+        let to = { focus.first() }.and_then(|i| round.sim.item_world_position(*i));
+        let to = to.map(|p| [p[0] - drift[0], p[1] - drift[1]]);
+        self.now = Some(Cinematic::Story(Story {
+            from: Shot {
+                position: camera.position,
+                zoom: camera.zoom,
+            },
+            to: to.unwrap_or(camera.position),
+            zoom,
+            time: 0.0,
+            action: ViewAction::StoryEnding(slides),
+        }));
+    }
+
     /// Moves the camera; call after the ticks of a frame.
     pub fn frame(
         &mut self,
@@ -638,6 +711,7 @@ impl Director {
                 };
                 (t, [t[0], t[1] - below])
             }
+            Cinematic::Story(_) => ([0.0; 2], [0.0; 2]),
         };
         let shot = now.update(dt, key, escape, target, end);
         camera.place(shot.position, shot.zoom);

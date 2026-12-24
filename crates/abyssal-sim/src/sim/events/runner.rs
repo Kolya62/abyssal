@@ -155,6 +155,8 @@ pub(crate) enum St {
     },
     /// `TriggerAction`.
     Trigger(Box<super::actions::Trig>),
+    /// A talk of the Home & Harbor DLC: its box, and how it stands.
+    Talk(u16, super::residents::Stage),
     /// `MissionAction`: done, its generator (kept across resets).
     Mission(bool, Box<abyssal_core::random::MtRandom>),
     /// NPC actions: done, affected NPCs, chosen targets, random pool.
@@ -199,6 +201,7 @@ impl Node {
                 recheck: false,
             },
             ActionKind::Trigger(_) => St::Trigger(Box::default()),
+            ActionKind::Service(_) => St::Talk(sh.conversation_id(), Default::default()),
             ActionKind::Mission(_) => St::Mission(
                 false,
                 Box::new(
@@ -281,7 +284,7 @@ impl Node {
                 },
             ) => {
                 if result.is_none() {
-                    *result = super::actions::evaluate(&def, check, cx);
+                    *result = super::actions::evaluate(&def, check, self.key, cx);
                 }
                 if let Some(r) = *result {
                     let g = if r { success } else { failure };

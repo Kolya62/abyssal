@@ -49,6 +49,9 @@ const ONLY: &[&str] = &[
     "sprayer",
     "repairtool",
     "projectile",
+    "propelledprojectile",
+    "linedrawer",
+    "outpostmanagementcomponent",
     "propulsion",
     "rope",
     "scanner",
@@ -76,6 +79,7 @@ const STEERING_OWN: &[&str] = &["velocity_in"];
 
 const REPLACED: &[&str] = &[
     "reactor",
+    "singularityreactor",
     "pump",
     "door",
     "turret",

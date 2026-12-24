@@ -272,9 +272,15 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
         .iter()
         .map(|s| {
             let t = s.sub_type.to_ascii_lowercase();
+            let outpost = t == "outpost" || t == "outpostmodule";
             SubInfo {
-                team: Team::None,
-                outpost: t == "outpost" || t == "outpostmodule",
+                // Until it is known whose it is.
+                team: if outpost {
+                    Team::FriendlyNpc
+                } else {
+                    Team::None
+                },
+                outpost,
                 respawn_shuttle: false,
                 specific_id: string_to_int(&s.name),
                 require_specific_cards: false,

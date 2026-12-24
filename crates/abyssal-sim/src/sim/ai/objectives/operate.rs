@@ -29,6 +29,7 @@ use crate::sim::docking::DockedSubs;
 use crate::sim::interaction::{Force, act};
 use crate::sim::machines::devices;
 use crate::sim::machines::reactor::ReactorJob;
+use crate::sim::makers::stations::station_of;
 use crate::sim::power::{PowerNet, Role};
 use crate::sim::walls::{BreachGap, WallState};
 use crate::sim::water::GapState;
@@ -44,6 +45,8 @@ const WELD_TIMEOUT: f32 = 5.0;
 pub const CHARGE_RATIO: f32 = 0.5;
 /// The reactor refuel skill limit (§5.3).
 const REFUEL_SKILL: f32 = 0.3;
+/// A singularity reactor in a worse condition (%) is repaired first.
+const SINGULAR_REPAIR: f32 = 10.0;
 /// Repair first when the mean repairable degree of success exceeds this.
 const REPAIR_FIRST: f32 = 0.4;
 /// With fewer fuel rods aboard the bot says so (§5.3).
@@ -78,6 +81,10 @@ pub struct Operate {
     pub done: bool,
     /// What loading a turret needs to remember.
     pub(super) loading: super::gunnery::Loading,
+    /// It is a workstation (Home & Harbor), whose work may lead outside.
+    pub workplace: Option<bool>,
+    /// The clocks of that work.
+    shift: crate::sim::makers::stations::Shift,
     timer: f32,
     weld_timer: f32,
     sweep: f32,
@@ -138,6 +145,8 @@ impl Operate {
             require_ready: false,
             done: false,
             loading: super::gunnery::Loading::default(),
+            workplace: None,
+            shift: Default::default(),
             timer: 0.0,
             weld_timer: 0.0,
             sweep: 0.0,
@@ -171,6 +180,7 @@ impl Operate {
             || world.get::<ReactorState>(self.item).is_some()
             || world.get::<SteeringState>(self.item).is_some()
             || world.get::<PumpState>(self.item).is_some()
+            || station_of(world, self.item).is_some()
     }
 
     fn operated_by_another(&self, cx: &Cx<'_>) -> bool {
@@ -290,6 +300,9 @@ impl Operate {
         {
             return 0.0;
         }
+        if let Some(s) = station_of(cx.world, self.item) {
+            return s.priority;
+        }
         if o.is_order {
             let most = o.rank(self.goes_first(cx.world));
             (o.devotion + most * o.modifier).clamp(0.0, most)
@@ -324,6 +337,10 @@ impl Operate {
                     face(cx.world, me, cx.body.world[0], p[0]);
                 }
                 cx.brain.steering.reset();
+                if station_of(cx.world, station).is_some() {
+                    crate::sim::makers::stations::work(&mut self.shift, o, cx, station);
+                    return;
+                }
                 if cx.body.selected != Some(station) && cx.body.secondary != Some(station) {
                     act::try_interact(cx.world, me, station, Force::Select);
                 }
@@ -448,8 +465,11 @@ impl Operate {
     /// fuel, else drop spent rods. True when this tick's work ends here.
     fn reactor_upkeep(&mut self, o: &mut Objective, cx: &mut Cx<'_>, s: f32) -> bool {
         let me = cx.me();
-        // Repair first (the vanilla reactor's AI repair threshold is 0).
-        if items::condition_pct(cx.world, self.item) <= 0.0 {
+        // Repair first: a singularity should not get away while they do.
+        let singular = cx.world.get::<ReactorState>(self.item);
+        let singular = singular.is_some_and(|r| r.singular.is_some());
+        let worst = if singular { SINGULAR_REPAIR } else { 0.0 };
+        if items::condition_pct(cx.world, self.item) <= worst {
             if super::tasks::repair_success(cx.world, me, self.item) > REPAIR_FIRST {
                 let item = self.item;
                 let uid = cx.uid();
@@ -463,7 +483,9 @@ impl Operate {
                 );
                 return true;
             }
-            cx.say("DialogReactorIsBroken", &[], 0.0, 30.0);
+            if items::condition_pct(cx.world, self.item) <= 0.0 {
+                cx.say("DialogReactorIsBroken", &[], 0.0, 30.0);
+            }
         }
         let Some(r) = cx.world.get::<ReactorState>(self.item).cloned() else {
             return false;
@@ -820,7 +842,8 @@ impl Operate {
             }
             return true;
         }
-        false
+        // What cannot be found for the work does not end it.
+        self.workplace.is_some()
     }
 }
 
@@ -929,6 +952,9 @@ pub fn need_more_fuel(r: &ReactorState, load: f32, conditions: f32, m: f32, c: f
     if conditions <= c && load > 0.0 {
         return true;
     }
+    if r.singular.is_some() {
+        return false;
+    }
     let fmax = r.available_fuel.min(100.0);
     if fmax >= 100.0 {
         return false;
@@ -939,7 +965,9 @@ pub fn need_more_fuel(r: &ReactorState, load: f32, conditions: f32, m: f32, c: f
 
 /// "Too much fuel" (`reactor.md` §11).
 pub fn too_much_fuel(r: &ReactorState, items: usize) -> bool {
-    items > 1 && r.heat(r.ranges.optimal_fission.0) > (r.correct_turbine_output * 1.5).min(90.0)
+    r.singular.is_none()
+        && items > 1
+        && r.heat(r.ranges.optimal_fission.0) > (r.correct_turbine_output * 1.5).min(90.0)
 }
 
 /// The identifiers the reactor's container accepts.

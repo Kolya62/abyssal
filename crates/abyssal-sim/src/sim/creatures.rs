@@ -408,6 +408,24 @@ impl Simulation {
         }
     }
 
+    /// The creatures that live in these submarines, an outpost and what
+    /// belongs to it: alive, not human, not gone with the round.
+    pub fn creatures_of(&self, subs: &[usize]) -> Vec<EntityId> {
+        let world = self.world();
+        let order = world.resource::<EntityOrder>();
+        let kept = |e: Entity| {
+            let c = world.get::<Character>(e)?;
+            let part = super::effects::Target::Character(e);
+            let unsaved = super::effects::props::read(world, part, "disablecreaturesaving");
+            let unsaved = matches!(unsaved, Some(super::effects::Value::Bool(true)))
+                || world.get::<Unsaved>(e).is_some();
+            let sub = world.get::<super::characters::Ragdoll>(e)?.sub?;
+            let here = subs.contains(&sub) && c.alive && !c.removed && !unsaved;
+            (here && !c.species.eq_ignore_ascii_case("human")).then_some(c.id)
+        };
+        order.characters.iter().filter_map(|&e| kept(e)).collect()
+    }
+
     /// The creatures the campaign keeps (`save-format.md` §5.8): alive, not
     /// human, in a player submarine; the pets of outpost people stay there.
     pub fn creatures_to_save(&self) -> Vec<EntityId> {

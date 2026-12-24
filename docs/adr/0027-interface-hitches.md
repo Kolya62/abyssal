@@ -80,6 +80,10 @@ the causes were:
   frame (and stops after 4 MiB in a frame). A texture drawn before it arrives is
   loaded on the spot as before, and the late arrival is skipped, so the image never
   depends on timing. GUI textures stay RGBA8 (ADR 0023 §4).
+- **What a list no longer names is dropped** (added 2026-12-23): 600 frames after a new list came, pictures of files that
+  it does not name and that were not drawn since leave the card, so the main menu's art is not kept in a round. Drawn
+  again, they load again. Between two rounds pictures over 4 MiB stay (the campaign map would stop a frame anew). A
+  round's list leaves out pictures that only the main menu's styles draw.
 - `ABYSSAL_WARM=0` turns the warm-up (textures, fonts) off.
 
 ### 3. Fonts
@@ -105,6 +109,13 @@ the causes were:
   filtering of scaled text samples the same empty neighbours wherever a glyph
   lands. A dynamic face warmed in a different order than on-demand use then draws
   the same image.
+
+- **Main memory keeps only the row of glyphs that is being filled** (added 2026-12-24). A page grows by rows, and once its rows are on the
+  card, those that no glyph can be added to are let go (`AtlasPage::forget_uploaded`): 47 MB for the faces of one language. Who
+  needs whole pages (labels, tests) does not call it.
+- **Glyph pages take two bytes a pixel on the card** (added 2026-12-23), not four: the coverage and whether a glyph is
+  there. The shader makes the white pixel with the coverage in alpha from them (`GLYPHS`, a mark in the sprite's blend
+  mode), so filtering gives the same colours.
 
 ### 4. The blueprint is baked in the background (changed 2026-12-23)
 

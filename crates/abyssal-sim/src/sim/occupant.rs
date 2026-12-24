@@ -115,7 +115,7 @@ struct Occupants {
 /// Reads the components and prepares the loaded items.
 pub(crate) fn build(world: &mut World, prefabs: &MapPrefabs) {
     world.insert_resource(Occupants {
-        defs: prefabs.items.iter().map(Def::of).collect(),
+        defs: prefabs.items.iter().map(|p| Def::of(p)).collect(),
         ..Occupants::default()
     });
     for e in world.resource::<EntityOrder>().items.clone() {

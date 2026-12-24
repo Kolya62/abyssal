@@ -198,6 +198,7 @@ fn create(
     };
     let mut spawned = world.spawn((
         GameId(id),
+        crate::sim::components::MadeLater,
         LocalRect(rect),
         ItemRef { prefab },
         ItemCondition { value, max },
@@ -236,9 +237,10 @@ fn create(
     if let Some(defs) = weapons {
         let w = {
             let mut counter = world.resource_mut::<SpreadCounter>();
-            Weapon::new(prefab, defs, &mut counter)
+            Weapon::new(prefab, Arc::clone(&defs), &mut counter)
         };
         world.entity_mut(e).insert(w);
+        super::guide::mark(world, e, &defs.defs);
     }
     world.resource_mut::<EntityOrder>().items.push(e);
     world.resource_mut::<EntityIndex>().0.insert(id, e);
@@ -276,6 +278,7 @@ fn create(
     // Power net, item-loop parts, repair state: what a loaded item has.
     crate::sim::items::register_runtime(world, e, prefab, saved.map(|s| s.record));
     projectile::created(world, e);
+    crate::sim::makers::created(world, e, prefab, saved.map(|s| s.record));
     crate::sim::difficulty::scale_item(world, e);
     crate::sim::wiring::register_created(world, e, prefab);
     if world
@@ -418,6 +421,7 @@ pub fn remove_item(world: &mut World, e: Entity) {
     if let Some(mut q) = world.get_resource_mut::<SpawnQueue>() {
         q.removals.retain(|(x, _)| *x != e);
     }
+    crate::sim::misc_items::forget(world, e);
     world.despawn(e);
 }
 

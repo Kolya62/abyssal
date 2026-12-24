@@ -144,6 +144,11 @@ impl MessageBox {
         }
     }
 
+    /// The frame of the box, for components of the caller's own.
+    pub(crate) fn inner(&self) -> NodeId {
+        self.inner
+    }
+
     /// Parts that stick out of the box, its texts out of their places, or
     /// the box out of the screen (`AGENTS.md` §5): the layout tests expect
     /// none.

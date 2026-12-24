@@ -53,6 +53,8 @@ pub struct Candidate {
 pub struct Offer {
     /// The location type they were made for: another type discards them.
     location_type: String,
+    /// Likewise the second faction.
+    second_faction: Option<String>,
     /// Everybody on offer, the pending ones too.
     pub available: Vec<Candidate>,
     /// Info ids of the pending hires, in the order they were added.
@@ -128,17 +130,16 @@ pub fn prepare(view: &mut RoundView<'_>, content: &RoundContent) {
     {
         o.pending.clear();
     }
-    if session
-        .services
-        .hiring
-        .offers
-        .get(&here)
-        .is_some_and(|o| o.location_type.eq_ignore_ascii_case(kind) && !o.available.is_empty())
-    {
+    if session.services.hiring.offers.get(&here).is_some_and(|o| {
+        o.location_type.eq_ignore_ascii_case(kind)
+            && o.second_faction == location.secondary_faction
+            && !o.available.is_empty()
+    }) {
         return;
     }
     let mut offer = Offer {
         location_type: kind.clone(),
+        second_faction: location.secondary_faction.clone(),
         ..Offer::default()
     };
     let mut rng = view
@@ -414,7 +415,7 @@ pub fn validate(view: &mut RoundView<'_>, content: &RoundContent) -> usize {
     let mut hired = 0;
     for c in wanted {
         let cost = price(view, &c.info);
-        if !enough_reputation(view, content, &c) || !super::pay(view, cost) {
+        if !enough_reputation(view, content, &c) || !super::pay(view, content, cost) {
             break;
         }
         if let Some(o) = offer_mut(view) {

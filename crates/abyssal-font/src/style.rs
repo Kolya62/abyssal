@@ -167,6 +167,8 @@ pub struct FontDef {
     pub force_uppercase: bool,
     /// `<override language="A,B">` children, in document order.
     pub overrides: Vec<(Vec<String>, FontVariant)>,
+    /// The font of icons in texts (`<Icons>`, the last one).
+    pub icons: Option<FontVariant>,
 }
 
 impl FontDef {
@@ -181,6 +183,10 @@ impl FontDef {
             force_uppercase: element
                 .attr("forceuppercase")
                 .is_some_and(|v| values::parse_bool(v).unwrap_or(false)),
+            icons: element
+                .children_named("icons")
+                .last()
+                .map(|e| FontVariant::parse(e, resolve)),
             overrides: element
                 .children_named("override")
                 .map(|o| {

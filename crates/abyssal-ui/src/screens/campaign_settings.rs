@@ -212,7 +212,11 @@ impl SettingsWindow {
             font,
             TickField::Radiation,
             "CampaignOption.EnableRadiation",
-            "campaignoption.enableradiation.tooltip",
+            if window.presets.no_radiation {
+                "campaignoption.enableradiation.dlcdisabledtooltip"
+            } else {
+                "campaignoption.enableradiation.tooltip"
+            },
         );
         header(ui, "campaignsettingcategories.resources");
         let set_labels: Vec<String> = window
@@ -396,6 +400,8 @@ impl SettingsWindow {
         );
         ui.set_ignore_layout(tick, true);
         ui.set_tooltip(tick, Some(t.game(tooltip)));
+        let fixed = field == TickField::Radiation && self.presets.no_radiation;
+        ui.set_enabled(tick, !fixed);
         self.controls.push(Control::Tick { field, tick });
     }
 
@@ -513,7 +519,7 @@ impl SettingsWindow {
                     *tick,
                     match field {
                         TickField::Tutorial => s.tutorial_enabled,
-                        TickField::Radiation => s.radiation_enabled,
+                        TickField::Radiation => s.radiation_enabled && !self.presets.no_radiation,
                         TickField::HuskWarning => s.show_husk_warning,
                     },
                 ),

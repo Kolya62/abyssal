@@ -178,7 +178,6 @@ fn light_things_float_and_heavy_ones_sink() {
     assert_eq!((sub_of(&sim, cork), sub_of(&sim, ingot)), (0, 0));
 }
 
-/// §6.9.1: water that rises over a thing at rest lifts it.
 #[test]
 fn items_read_in_parts_are_all_items() {
     let prefabs = map_prefabs_with(THINGS);
@@ -192,11 +191,15 @@ fn items_read_in_parts_are_all_items() {
     // The last part reaches beyond the end; there may be too many parts.
     for parts in 1..=9 {
         let part = sim.item_count().div_ceil(parts);
-        let read = (0..parts).flat_map(|k| sim.item_draw_states_of(k * part..(k + 1) * part));
+        let read = (0..parts).flat_map(|k| sim.item_draw_states_of(k * part..(k + 1) * part, &[]));
         assert_eq!(read.collect::<Vec<_>>(), all, "{parts} parts");
     }
+    // A submarine nobody sees is left out.
+    assert_eq!(sim.item_draw_states_of(0..usize::MAX, &[false]), all);
+    assert!(sim.item_draw_states_of(0..usize::MAX, &[true]).is_empty());
 }
 
+/// §6.9.1: water that rises over a thing at rest lifts it.
 #[test]
 fn rising_water_lifts_what_lies_on_the_floor() {
     let prefabs = map_prefabs_with(THINGS);

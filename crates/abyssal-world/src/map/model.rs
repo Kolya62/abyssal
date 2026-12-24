@@ -236,6 +236,8 @@ pub struct Location {
     pub missions: super::missions::LocationMissions,
     /// Stores, store keys and lifetime supply (`store.md` §3).
     pub stores: crate::store::LocationStores,
+    /// What the Home & Harbor DLC keeps of it.
+    pub outpost: Option<Box<crate::home_harbor::Outpost>>,
     /// The element this was loaded from: unknown attributes and children.
     pub source: Option<RawElement>,
 }
@@ -278,6 +280,7 @@ impl Location {
             initial_missions: Vec::new(),
             missions: super::missions::LocationMissions::default(),
             stores: crate::store::LocationStores::default(),
+            outpost: None,
             source: None,
         }
     }

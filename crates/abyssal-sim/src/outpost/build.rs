@@ -50,8 +50,8 @@ pub(crate) struct Meta {
 /// One placed module during the build.
 #[derive(Debug, Clone)]
 pub(crate) struct ModBuild {
-    /// Arena id of the selection record.
-    pub rec: usize,
+    /// Arena id of the selection record; none when it was not selected.
+    pub rec: Option<usize>,
     /// Record index (stored on items as the original module index).
     pub index: usize,
     /// Module file.
@@ -82,12 +82,19 @@ pub(crate) struct ModBuild {
     pub prev_gap_center: [f32; 2],
     /// Hallway entities (§12.2 step 15).
     pub hallway: Vec<usize>,
+    /// Wires between the junction boxes at both ends; they count as part of
+    /// the hallway even where there is none.
+    pub wires: Vec<usize>,
     /// Fulfils an entry that needs downward visibility.
     pub downward: bool,
+    /// Bounds of what can be seen of it, in file coordinates.
+    pub visible: BRect,
+    /// The gaps with the rects they have in the file.
+    pub file_gaps: Vec<(EntityId, Rect)>,
 }
 
 impl ModBuild {
-    fn position(&self) -> [f32; 2] {
+    pub(super) fn position(&self) -> [f32; 2] {
         [self.offset[0] + self.temp[0], self.offset[1] + self.temp[1]]
     }
 }
@@ -120,6 +127,8 @@ pub(crate) struct Builder<'a> {
     pub max_moves: i32,
     /// Gap → its door.
     pub door_map: HashMap<usize, usize>,
+    /// The element of each entity: module file and child of its root.
+    pub elements: HashMap<EntityId, (u32, u32)>,
 }
 
 /// Does the item prefab have a component of that name?
@@ -131,14 +140,14 @@ pub(crate) fn has_component(prefab: &ItemPrefab, name: &str) -> bool {
 }
 
 /// A gap's horizontal flag and rect centre.
-fn gap_center(e: &MapEntity) -> [f32; 2] {
+pub(super) fn gap_center(e: &MapEntity) -> [f32; 2] {
     e.rect.center()
 }
 
 impl<'a> Builder<'a> {
     pub(crate) fn item_prefab(&self, i: usize) -> Option<&'a ItemPrefab> {
         match &self.entities[i].kind {
-            EntityKind::Item(item) => self.prefabs.items.get(item.prefab),
+            EntityKind::Item(item) => self.prefabs.items.get(item.prefab).map(|p| &**p),
             _ => None,
         }
     }
@@ -195,7 +204,7 @@ impl<'a> Builder<'a> {
 
     /// Records the doors of entities `from..` (§6.2: a door's first linked
     /// gap).
-    fn map_doors(&mut self, from: usize) {
+    pub(crate) fn map_doors(&mut self, from: usize) {
         for d in from..self.entities.len() {
             if !self.is_door(d) {
                 continue;
@@ -213,7 +222,7 @@ impl<'a> Builder<'a> {
     }
 
     /// `UseBetweenOutpostModules` of a door (default true).
-    fn door_usable_between_modules(&self, door: usize) -> bool {
+    pub(super) fn door_usable_between_modules(&self, door: usize) -> bool {
         let EntityKind::Item(item) = &self.entities[door].kind else {
             return true;
         };
@@ -247,17 +256,15 @@ impl<'a> Builder<'a> {
 
     // ---- §10.2 loading ----
 
-    /// Loads module `k` of the placed list at the running offset; returns
-    /// the next running offset.
-    pub(crate) fn load_module(
+    /// Loads the entities of a module file at the running offset, where the
+    /// file has them; returns the module and the next running offset.
+    pub(crate) fn read_module(
         &mut self,
-        layout: &Layout,
-        entries: &Entries,
-        k: usize,
+        module: usize,
+        index: usize,
         running: u16,
-    ) -> Result<u16, BuildError> {
-        let rec = &layout.recs[layout.placed[k]];
-        let file = &self.modules[rec.module];
+    ) -> Result<(ModBuild, u16), BuildError> {
+        let file = &self.modules[module];
         let root: &Element = &file.root();
         let fail = |m: String| BuildError::Module(file.name.clone(), m);
         let version: Version = match root.attr("gameversion") {
@@ -306,8 +313,9 @@ impl<'a> Builder<'a> {
                 .and_then(|v| abyssal_xml::values::parse_bool(v).ok())
                 .unwrap_or(true);
             if matches!(e.kind, EntityKind::Item(_)) {
-                self.module_index.insert(e.id, rec.index);
+                self.module_index.insert(e.id, index);
             }
+            self.elements.insert(e.id, (module as u32, src as u32));
             if matches!(e.kind, EntityKind::Hull(_)) {
                 self.module_tags.push((e.id, file.info.flags.clone()));
             }
@@ -344,19 +352,28 @@ impl<'a> Builder<'a> {
                 })
                 .map(|&i| BRect::from_rect(&self.entities[i].rect)),
         );
-        let prev = rec
-            .previous
-            .and_then(|p| self.mods.iter().position(|m| m.rec == p));
-        let downward = rec
-            .fulfilled
+        let visible = BRect::bounds(
+            list_idx
+                .iter()
+                .filter(|&&i| match &self.entities[i].kind {
+                    EntityKind::Structure(_) | EntityKind::Hull(_) => true,
+                    EntityKind::Item(item) => {
+                        item.container.is_none() && !self.is_item_with(i, "wire")
+                    }
+                    _ => false,
+                })
+                .map(|&i| BRect::from_rect(&self.entities[i].rect)),
+        );
+        let file_gaps = gaps
             .iter()
-            .any(|&e| entries.list[e].require_downwards_visibility);
-        let mut mb = ModBuild {
-            rec: layout.placed[k],
-            index: rec.index,
-            module: rec.module,
-            prev,
-            own_side: rec.own_side,
+            .map(|&g: &usize| (self.entities[g].id, self.entities[g].rect))
+            .collect();
+        let mb = ModBuild {
+            rec: None,
+            index,
+            module,
+            prev: None,
+            own_side: Sides::NONE,
             entities: list_idx,
             gaps,
             offset: [0.0; 2],
@@ -368,8 +385,36 @@ impl<'a> Builder<'a> {
             this_gap_center: [0.0; 2],
             prev_gap_center: [0.0; 2],
             hallway: Vec::new(),
-            downward,
+            wires: Vec::new(),
+            downward: false,
+            visible,
+            file_gaps,
         };
+        Ok((mb, next))
+    }
+
+    /// Loads module `k` of the placed list at the running offset; returns
+    /// the next running offset.
+    pub(crate) fn load_module(
+        &mut self,
+        layout: &Layout,
+        entries: &Entries,
+        k: usize,
+        running: u16,
+    ) -> Result<u16, BuildError> {
+        let rec = &layout.recs[layout.placed[k]];
+        let file = &self.modules[rec.module];
+        let (mut mb, next) = self.read_module(rec.module, rec.index, running)?;
+        let prev = rec
+            .previous
+            .and_then(|p| self.mods.iter().position(|m| m.rec == Some(p)));
+        mb.rec = Some(layout.placed[k]);
+        mb.prev = prev;
+        mb.own_side = rec.own_side;
+        mb.downward = rec
+            .fulfilled
+            .iter()
+            .any(|&e| entries.list[e].require_downwards_visibility);
         // Step 9: joining (§10.3–§10.4).
         if let Some(p) = prev {
             let prev_side = rec.own_side.opposite();
@@ -406,7 +451,7 @@ impl<'a> Builder<'a> {
     }
 
     /// §10.3: the gap on a side of a module's entity list.
-    fn gap_on_side(&self, list: &[usize], gaps: &[usize], side: Sides) -> Option<usize> {
+    pub(super) fn gap_on_side(&self, list: &[usize], gaps: &[usize], side: Sides) -> Option<usize> {
         let hulls: Vec<Rect> = list
             .iter()
             .filter(|&&i| matches!(self.entities[i].kind, EntityKind::Hull(_)))
@@ -458,7 +503,7 @@ impl<'a> Builder<'a> {
 
     // ---- §11 overlaps ----
 
-    fn wall_at(&self, m: usize) -> BRect {
+    pub(super) fn wall_at(&self, m: usize) -> BRect {
         self.mods[m].wall_bounds.moved(self.mods[m].position())
     }
 
@@ -507,7 +552,7 @@ impl<'a> Builder<'a> {
     }
 
     /// §11.2 hallway crossing test of module `x` against `set`.
-    fn crosses_hallway(&self, x: usize, set: &[usize]) -> bool {
+    pub(super) fn crosses_hallway(&self, x: usize, set: &[usize]) -> bool {
         let rect = self.wall_at(x);
         let own = self.joining_segment(x, 0.0);
         for &y in set {
@@ -813,6 +858,21 @@ impl<'a> Builder<'a> {
     }
 
     // ---- §12.3 ----
+
+    /// No oxygen generator knows its vents any more.
+    pub(crate) fn unlink_oxygen(&mut self) {
+        for g in 0..self.entities.len() {
+            if !self.is_item_with(g, "oxygengenerator") {
+                continue;
+            }
+            let mut links = std::mem::take(&mut self.entities[g].links);
+            links.retain(|l| {
+                self.index_of(*l)
+                    .is_none_or(|v| !self.is_item_with(v, "vent"))
+            });
+            self.entities[g].links = links;
+        }
+    }
 
     pub(crate) fn link_oxygen(&mut self) {
         let order: Vec<usize> = self.ordered_entities();
@@ -1311,6 +1371,49 @@ impl<'a> Builder<'a> {
     }
 
     // ---- §14 ----
+
+    /// What is known of each module afterwards.
+    pub(crate) fn placed_modules(&self, files: &[SubFile]) -> Vec<super::PlacedModuleInfo> {
+        let alive = |list: &[usize]| list.iter().filter(|&&i| self.alive(i)).count();
+        let id = |i: Option<usize>| i.map(|i| self.entities[i].id);
+        self.mods
+            .iter()
+            .enumerate()
+            .map(|(k, m)| {
+                let joined = self.mods.iter().filter(|o| o.prev == Some(k));
+                let used = joined.fold(m.own_side.0, |s, o| s | o.own_side.opposite().0);
+                super::PlacedModuleInfo {
+                    file: files[m.module].name.clone(),
+                    index: m.index,
+                    previous: m.prev.map(|p| self.mods[p].index),
+                    own_side: m.own_side,
+                    offset: m.offset,
+                    entities: alive(&m.entities),
+                    hallway: alive(&m.hallway) + alive(&m.wires),
+                    used_sides: Sides(used),
+                    this_gap: id(m.this_gap),
+                    previous_gap: id(m.prev_gap),
+                    moved: [m.offset[0] + self.hidden[0], m.offset[1] + self.hidden[1]],
+                    walls: m.wall_bounds,
+                    hulls: m.hull_bounds,
+                    visible: m.visible,
+                    gaps: m.file_gaps.clone(),
+                    category: String::new(),
+                }
+            })
+            .collect()
+    }
+
+    /// The entities of each module, those of its hallway last.
+    pub(crate) fn record_entities(&self) -> Vec<Vec<EntityId>> {
+        let of = |m: &ModBuild| {
+            let all = m.entities.iter().chain(&m.hallway).chain(&m.wires);
+            all.filter(|&&i| self.alive(i))
+                .map(|&i| self.entities[i].id)
+                .collect()
+        };
+        self.mods.iter().map(of).collect()
+    }
 
     /// Recentres on the hull box (snapped to 16, in the hidden frame) and
     /// returns the live entities in sub-local coordinates (§12.5 order,

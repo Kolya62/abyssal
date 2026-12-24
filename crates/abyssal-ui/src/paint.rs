@@ -129,11 +129,11 @@ pub fn draw_ui_sprite(
     }
 }
 
-/// Like [`draw_ui_sprite`], mirrored horizontally when `flip` is set.
+/// Like [`draw_ui_sprite`], mirrored across and down as `flip` says.
 /// Sliced sprites ignore the flip (`gui-layout.md` §9.3–9.4).
 #[allow(clippy::too_many_arguments)]
 pub fn draw_ui_sprite_flipped(
-    flip: bool,
+    flip: [bool; 2],
     list: &mut UiDrawList,
     sprite: &UiSprite,
     rect: Rect,
@@ -144,18 +144,22 @@ pub fn draw_ui_sprite_flipped(
 ) {
     let start = list.cmds.len();
     draw_ui_sprite(list, sprite, rect, color, language, slice_scale, sizes);
-    if !flip || sprite.slice.is_some() {
+    if flip == [false; 2] || sprite.slice.is_some() {
         return;
     }
     for cmd in &mut list.cmds[start..] {
         if let DrawCmd::Quad {
-            src: Some([x, _, w, _]),
+            src: Some([x, y, w, h]),
             ..
         } = cmd
         {
-            // A negative width samples the source right to left.
-            *x += *w;
-            *w = -*w;
+            // A negative size samples the source from the other end.
+            if flip[0] {
+                (*x, *w) = (*x + *w, -*w);
+            }
+            if flip[1] {
+                (*y, *h) = (*y + *h, -*h);
+            }
         }
     }
 }

@@ -135,6 +135,22 @@ pub fn use_service(sim: &mut Simulation, npc: EntityId, player: EntityId) -> Opt
     })
 }
 
+/// The window of a service an event offers in the name of an NPC.
+pub fn offered_service(
+    sim: &Simulation,
+    npc: EntityId,
+    kind: InteractionType,
+) -> Option<ServiceWindow> {
+    let view = sim.npc_view(npc)?;
+    Some(match kind {
+        InteractionType::Store => ServiceWindow::Store {
+            key: view.merchant,
+            faction: view.faction,
+        },
+        other => ServiceWindow::Service(other),
+    })
+}
+
 /// Opens the window a service NPC asked for and closes the store when the
 /// merchant's wait routine ended (§4.1, §5.3). Called once per frame.
 #[allow(clippy::too_many_arguments)]
@@ -204,6 +220,7 @@ mod tests {
             merchant: String::new(),
             faction: String::new(),
             health_window_disabled: true,
+            resident: false,
         }
     }
 

@@ -227,7 +227,8 @@ pub(super) fn tick(
                 ..
             } => {
                 // §6.7 projectile: OnSuccess, then OnImpact, at the hit.
-                if let Some(k) = component_named(prefabs, *prefab, "projectile") {
+                let of = |name| component_named(prefabs, *prefab, name);
+                if let Some(k) = of("projectile").or_else(|| of("propelledprojectile")) {
                     for kind in [ActionType::OnSuccess, ActionType::OnImpact] {
                         one_shot_group(prefabs, *prefab, k, kind, *position, p);
                     }
@@ -550,9 +551,8 @@ fn turret_move(
     let world = sim.world();
     let order = world.resource::<abyssal_sim::sim::EntityOrder>();
     let mut seen = HashSet::default();
-    for e in
-        abyssal_sim::sim::having::having::<abyssal_sim::sim::weapons::Weapon>(world, &order.items)
-    {
+    use abyssal_sim::sim::weapons::guide::TurretOrCharged;
+    for e in abyssal_sim::sim::having::having::<TurretOrCharged>(world, &order.items) {
         let Some(w) = world.get::<abyssal_sim::sim::weapons::Weapon>(e) else {
             continue;
         };

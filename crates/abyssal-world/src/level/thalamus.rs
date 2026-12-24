@@ -41,7 +41,7 @@ pub struct Thalamus {
 
 /// The `subcategory` of an item prefab.
 pub(super) fn item_subcategory(prefabs: &MapPrefabs, prefab: usize) -> &str {
-    prefabs.items.get(prefab).map_or("", subcategory)
+    prefabs.items.get(prefab).map_or("", |p| subcategory(p))
 }
 
 fn subcategory(p: &ItemPrefab) -> &str {

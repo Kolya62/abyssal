@@ -11,16 +11,21 @@ use crate::hud::inventory::Icon;
 use crate::hud::tab_menu::rules::{ReputationTier, format_reputation};
 use crate::hud::tab_menu::tier_color;
 use crate::rect::{Anchor, Rect, scale_i};
+use crate::screens::harbor::LogLine;
 use crate::screens::main_menu::MenuTexts;
 use crate::text::Alignment;
-use crate::ui::{Layout, NodeId, StyleRef, Ui};
+use crate::ui::{Layout, NodeId, StyleRef, Ui, UiEvent};
 
 use super::Custom;
 use super::column::Column;
 use super::model::LocationModel;
+use super::outpost::{Log, OutpostModel};
 
 /// Content size relative to the box.
 const CONTENT: [f32; 2] = [0.9, 0.95];
+
+/// Parts that are drawn by hand.
+type Drawn = Vec<(NodeId, Custom)>;
 
 /// The box and the parts the screen draws itself.
 #[derive(Debug, Clone)]
@@ -32,11 +37,21 @@ pub(super) struct Overlay {
     /// Texts, for layout checks.
     pub texts: Vec<NodeId>,
     pivot: Anchor,
+    /// The button of the log, its lines, and the open log.
+    log_button: Option<NodeId>,
+    lines: Vec<LogLine>,
+    log: Option<Log>,
 }
 
 impl Overlay {
     /// Builds the box of a location.
-    pub fn build(ui: &mut Ui, index: usize, l: &LocationModel, t: &dyn MenuTexts) -> Self {
+    pub fn build(
+        ui: &mut Ui,
+        index: usize,
+        l: &LocationModel,
+        outpost: Option<&OutpostModel>,
+        t: &dyn MenuTexts,
+    ) -> Self {
         let g = ui.scale().scale;
         // The widest unwrapped text decides the width.
         let mut width = scale_i(450, g).max(scale_i(350, g)) as f32;
@@ -68,8 +83,18 @@ impl Overlay {
         ui.set_focusable(content, false);
         ui.set_fixed_size(content, true);
         let mut custom = Vec::new();
+        let log_button = outpost.map(|_| super::outpost::log_button(ui, content, width, t));
         let mut col = Column::new(ui, content, width);
-        col.text(&l.name, "LargeFont", None);
+        if outpost.is_some_and(|o| o.owned) {
+            super::outpost::plate(&mut col, t);
+        }
+        // Not under the button of the log.
+        let room = if outpost.is_some() {
+            scale_i(width, 0.16)
+        } else {
+            0
+        };
+        col.padded(&l.name, "LargeFont", None, [0, room], 0);
         if !l.type_name.is_empty() {
             col.text(&l.type_name, "SubHeadingFont", None);
         }
@@ -136,6 +161,10 @@ impl Overlay {
             col.y += h;
             col.space(20);
         }
+        if let Some(o) = outpost {
+            super::outpost::status(&mut col, &mut custom, o, t);
+            col.space(8);
+        }
         let Column { y, texts, .. } = col;
         // Room for the bar's numbers, which hang below it.
         let size = [
@@ -164,7 +193,47 @@ impl Overlay {
             custom,
             texts,
             pivot: Anchor::TopLeft,
+            log_button,
+            lines: outpost.map(|o| o.log.clone()).unwrap_or_default(),
+            log: None,
         }
+    }
+
+    /// The mouse is on the box or on the log.
+    pub fn under_mouse(&self, ui: &Ui) -> bool {
+        ui.mouse_is_on(self.frame) || self.log.as_ref().is_some_and(|l| ui.mouse_is_on(l.frame))
+    }
+
+    /// Opens and closes the log; returns what is drawn anew and what no
+    /// longer.
+    pub fn clicked(
+        &mut self,
+        ui: &mut Ui,
+        events: &[UiEvent],
+        t: &dyn MenuTexts,
+    ) -> (Drawn, Drawn) {
+        let hit = |id: Option<NodeId>| id.is_some_and(|id| events.contains(&UiEvent::Clicked(id)));
+        if !hit(self.log_button) && !hit(self.log.as_ref().map(|l| l.close)) {
+            return (Vec::new(), Vec::new());
+        }
+        if let Some(old) = self.log.take() {
+            ui.remove(old.frame);
+            self.custom.retain(|c| !old.custom.contains(c));
+            self.texts.retain(|x| !old.texts.contains(x));
+            return (Vec::new(), old.custom);
+        }
+        let beside = ui.rect(self.frame);
+        let log = Log::build(ui, self.canvas, beside, &self.lines, t);
+        let new = log.custom.clone();
+        self.custom.extend(new.iter().cloned());
+        self.texts.extend(&log.texts);
+        self.log = Some(log);
+        (new, Vec::new())
+    }
+
+    /// The button of the log and the open log (tests).
+    pub fn log(&self) -> (Option<NodeId>, Option<NodeId>) {
+        (self.log_button, self.log.as_ref().map(|l| l.frame))
     }
 
     /// Puts the box beside the location (§6.2 "Placement"). The side it

@@ -667,3 +667,55 @@ fn a_choice_confirms_either_answer() {
     let at = button(&s, 0);
     assert!(click(&mut s, &m, at).actions.is_empty() && !s.asking());
 }
+
+/// The list of the shortcuts: nothing to take until a place is chosen, and
+/// it gives way to a destination's panel.
+#[test]
+fn a_shortcut_is_chosen_from_the_list() {
+    let way = |to: usize, own: bool| WayRow {
+        to,
+        name: format!("Place {to}"),
+        distance: "1.5 km".into(),
+        color: own.then_some(Color::WHITE),
+        ..WayRow::default()
+    };
+    let m = MapModel {
+        shortcuts: Some(vec![way(3, true), way(1, false)]),
+        ..model()
+    };
+    let mut s = opened(&m);
+    s.open_shortcuts(&m, None, &Keys);
+    frame(&mut s, &m);
+    let middle = |r: Option<Rect>| r.expect("a part").center().map(|v| v as f32);
+    let [row, go, leave] = s.shortcut_list(1).expect("the list");
+    assert!(click(&mut s, &m, middle(go)).actions.is_empty());
+    click(&mut s, &m, middle(row));
+    let done = click(&mut s, &m, middle(go)).actions;
+    assert_eq!(done, [MapAction::Shortcut(1)]);
+    click(&mut s, &m, middle(leave));
+    assert!(s.shortcut_list(1).is_none());
+    // Chosen on the map: it can be taken at once.
+    s.open_shortcuts(&m, Some(3), &Keys);
+    frame(&mut s, &m);
+    let done = click(&mut s, &m, middle(go)).actions;
+    assert_eq!(done, [MapAction::Shortcut(3)]);
+    let other = MapModel {
+        shortcuts: m.shortcuts.clone(),
+        ..chosen()
+    };
+    frame(&mut s, &other);
+    assert!(s.shortcut_list(1).is_none());
+    // The first shortcut the crew has found leads nowhere yet.
+    let m = MapModel {
+        revision: 9,
+        shortcuts: Some(Vec::new()),
+        ..model()
+    };
+    frame(&mut s, &m);
+    s.open_shortcuts(&m, None, &Keys);
+    let [row, go, leave] = s.shortcut_list(1).expect("the list");
+    assert!(row.is_none() && go.is_none());
+    frame(&mut s, &m);
+    click(&mut s, &m, middle(leave));
+    assert!(s.shortcut_list(1).is_none());
+}

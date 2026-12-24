@@ -232,8 +232,31 @@ struct CharacterState {
 /// Resolves a content path (`raw`) of a package (by name) to a file.
 pub type PackageResolve = dyn Fn(&str, &str) -> Option<PathBuf> + Send;
 
+/// What could be heard in a tick and nobody else asks for.
+#[derive(Debug, Default)]
+pub struct TickSounds {
+    enemies: Vec<EnemyEvent>,
+    ropes: Vec<abyssal_sim::sim::ropes::RopeEvent>,
+    level: Vec<abyssal_sim::sim::sub_level::LevelSound>,
+}
+
+impl TickSounds {
+    /// Takes the events of the last tick.
+    pub fn take(sim: &mut Simulation) -> Self {
+        Self {
+            enemies: sim.take_enemy_events(),
+            ropes: sim.take_rope_events(),
+            level: sim.drain_level_sounds(),
+        }
+    }
+}
+
 /// What the view tells the world sounds each tick.
 pub struct TickInputs<'a> {
+    /// The rooms and openings as the tick left them.
+    pub flow: &'a abyssal_sim::sim::FlowView,
+    /// Every character as the tick left it.
+    pub people: &'a [CharacterSnapshot],
     /// The controlled character.
     pub controlled: Option<EntityId>,
     /// Camera view centre in simulation world space.
@@ -286,6 +309,8 @@ pub struct WorldAudio {
     rewire: Option<VoiceId>,
     /// Item repair loops (`repair.md` §9).
     repair: repair::RepairLoops,
+    /// The line of the player's turret, while torpedoes follow it.
+    line: repair::RepairLoops,
     /// Level objects and level flashes.
     level: level_objects::LevelObjectVoices,
     impacts: characters::ImpactTimes,
@@ -332,6 +357,7 @@ impl WorldAudio {
             time: 0.0,
             rewire: None,
             repair: repair::RepairLoops::default(),
+            line: repair::RepairLoops::default(),
             level: level_objects::LevelObjectVoices::default(),
             impacts: characters::ImpactTimes::default(),
         };
@@ -498,22 +524,23 @@ impl WorldAudio {
     /// 2b), right after `Simulation::tick`.
     pub fn tick(
         &mut self,
-        sim: &mut Simulation,
+        sim: &Simulation,
+        heard: TickSounds,
         inputs: &TickInputs<'_>,
         engine: Option<&AudioEngine>,
     ) {
         let dt = abyssal_sim::sim::STEP as f32;
         self.time += f64::from(dt);
         let (character_events, health_events) = (inputs.bodies.characters, inputs.bodies.health);
-        let enemy_events = sim.take_enemy_events();
-        let rope_events = sim.take_rope_events();
-
-        let level_sounds = sim.drain_level_sounds();
-        let sim: &Simulation = sim;
+        let TickSounds {
+            enemies: enemy_events,
+            ropes: rope_events,
+            level: level_sounds,
+        } = heard;
         self.refresh_items(sim, inputs.prefabs, engine);
-        let flow = abyssal_sim::sim::water::flow_view(sim.world());
-        let (graph, hull_index) = self.graph(sim, &flow);
-        let snapshots = abyssal_sim::sim::characters::snapshot(sim.world());
+        let flow = inputs.flow;
+        let (graph, hull_index) = self.graph(sim, flow);
+        let snapshots = inputs.people;
         let controlled = inputs
             .controlled
             .and_then(|id| snapshots.iter().find(|c| c.id == id));
@@ -762,7 +789,7 @@ impl WorldAudio {
                 open: g.open,
                 force: g.smoothed_force,
                 outside: g.links.len() < 2,
-                linked_rooms: linked_rooms(&flow, &g.links),
+                linked_rooms: linked_rooms(flow, &g.links),
             })
             .collect();
         let mut targets =
@@ -988,7 +1015,7 @@ impl WorldAudio {
         // Characters (§8).
         self.characters
             .retain(|id, _| snapshots.iter().any(|c| c.id == *id));
-        for c in &snapshots {
+        for c in snapshots {
             let sounds_of = species_sounds(
                 &mut self.species,
                 inputs.characters,
@@ -1061,7 +1088,7 @@ impl WorldAudio {
                         c,
                         step,
                         state,
-                        &flow,
+                        flow,
                         &hull_index,
                         inputs,
                         &cx,
@@ -1589,6 +1616,34 @@ impl WorldAudio {
         self.repair.update(fixing, &mut out, &mut start);
     }
 
+    /// The sound of the line that the torpedoes of the player follow
+    /// (`docs/specs/home-harbor/08-devices.md` §1): it loops at the turret.
+    pub fn line_loop(
+        &mut self,
+        line: Option<(EntityId, [f32; 2], &RoundSound)>,
+        engine: Option<&AudioEngine>,
+    ) {
+        let graph = HullGraph::default();
+        let cx = Cx {
+            listener: self.listener,
+            graph: &graph,
+            hearing: None,
+            controlled: None,
+            dt: abyssal_sim::sim::STEP as f32,
+        };
+        let mut out = EngineOut {
+            engine,
+            voices: &mut self.voices,
+        };
+        let (decoder, rng) = (&mut self.decoder, &mut self.rng);
+        let mut start = |out: &mut dyn Output, at: [f32; 2]| {
+            let (_, _, sound) = line?;
+            play_round(sound, None, at, None, &cx, out, decoder, rng)
+        };
+        let wanted = line.map(|(item, at, _)| (item, at));
+        self.line.update(wanted.as_slice(), &mut out, &mut start);
+    }
+
     /// The level's sounds (`level-objects.md` §6.2, `level-rendering.md`
     /// §10): the running sounds of the visible level objects, and `flash`,
     /// the sound of a flash that began this tick.
@@ -1763,11 +1818,12 @@ fn linked_rooms(flow: &abyssal_sim::sim::FlowView, links: &[usize]) -> bool {
 /// The component plays `OnUse` for a use event; the others have events of
 /// their own (shots, swings, door states, pings, discharges).
 fn sounds_on_use(component: &str) -> bool {
-    const OWN_EVENTS: [&str; 8] = [
+    const OWN_EVENTS: [&str; 9] = [
         "rangedweapon",
         "meleeweapon",
         "throwable",
         "projectile",
+        "propelledprojectile",
         "turret",
         "door",
         "sonar",

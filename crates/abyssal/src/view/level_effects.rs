@@ -18,7 +18,7 @@ const ABERRATION_FADE: f32 = 10.0;
 const MAX_ABERRATION: f32 = 100.0;
 
 /// The noise `M(x, y)` of `perlin-noise.md` §3.2 (the shared noise map).
-pub type Noise<'a> = dyn Fn(f32, f32) -> f32 + 'a;
+pub type Noise<'a> = dyn Fn(f32, f32) -> f32 + Sync + 'a;
 
 /// The lightning of a parameter set with a flash interval (§10).
 #[derive(Debug, Clone, PartialEq)]

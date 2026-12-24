@@ -8,6 +8,7 @@
 
 use abyssal_core::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use abyssal_config::{ControlSettings, GameplaySettings, Settings};
 use abyssal_content::hints::HintFile;
@@ -34,6 +35,9 @@ const CHECKPOINT_RANGE: f32 = 2000.0;
 /// Matches original behaviour: the hint about aiming waits this long after
 /// an interaction ended (hints.md §3).
 const AFTER_INTERACTION: f32 = 1.0;
+/// How long vermin nest before the player is told (s), and a tick.
+const NESTS_AFTER: f32 = 10.0;
+const TICK: f32 = 1.0 / 60.0;
 
 /// When an open hint closes by itself (§3, last column).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,6 +223,8 @@ pub struct HintView {
     whose: Option<EntityId>,
     last: Option<Seen>,
     since_interaction: f32,
+    /// How long vermin nest in the player's outpost (s).
+    nests: f32,
     /// The prosthesis panel was opened for the player since the last frame.
     panel_opened: bool,
 }
@@ -290,9 +296,9 @@ impl HintView {
         let texts = content.texts.store(&language);
         let g = &settings.graphics;
         let resources = UiResources {
-            styles: std::sync::Arc::new(content.styles.clone()),
-            fonts: std::sync::Arc::new(content.fonts.clone()),
-            install_root: std::sync::Arc::from(content.install_root.as_path()),
+            styles: Arc::clone(&content.styles),
+            fonts: Arc::clone(&content.fonts),
+            install_root: Arc::from(content.install_root.as_path()),
             language,
             hud_scale: g.hud_scale,
             inventory_scale: g.inventory_scale,
@@ -326,6 +332,7 @@ impl HintView {
             whose: None,
             last: None,
             since_interaction: f32::MAX,
+            nests: 0.0,
             panel_opened: false,
         })
     }
@@ -357,7 +364,7 @@ impl HintView {
         &mut self,
         sim: &Simulation,
         controlled: Option<EntityId>,
-        items: &[ItemPrefab],
+        items: &[Arc<ItemPrefab>],
         events: &HintEvents<'_>,
     ) {
         let Some(me) = controlled.filter(|_| self.enabled) else {
@@ -418,6 +425,12 @@ impl HintView {
                 _ => {}
             }
         }
+        // Vermin nest in the player's own outpost, for a while already.
+        let nests = !sim.player_outposts().is_empty() && !sim.nests().is_empty();
+        self.nests = if nests { self.nests + TICK } else { 0.0 };
+        if nests && self.nests >= NESTS_AFTER && self.nests - TICK < NESTS_AFTER {
+            self.wants.push(want("ventinfestation", Until::Dismissed));
+        }
         for e in events.repairs {
             if let RepairEvent::StartFailed { character, .. } = e
                 && *character == me
@@ -428,7 +441,13 @@ impl HintView {
     }
 
     /// The character selected an item (§3, `onstartedinteracting`).
-    fn selected(&mut self, sim: &Simulation, me: EntityId, item: EntityId, items: &[ItemPrefab]) {
+    fn selected(
+        &mut self,
+        sim: &Simulation,
+        me: EntityId,
+        item: EntityId,
+        items: &[Arc<ItemPrefab>],
+    ) {
         let repairs = sim.repair_interfaces(me, item);
         if repairs.iter().any(|r| r.needs_repair) {
             self.wants
@@ -543,7 +562,7 @@ impl HintView {
     }
 
     /// Looks at the character's situation now and then.
-    fn look(&mut self, sim: &Simulation, items: &[ItemPrefab], f: &HintFrame<'_>) {
+    fn look(&mut self, sim: &Simulation, items: &[Arc<ItemPrefab>], f: &HintFrame<'_>) {
         self.look -= f.dt;
         let Some(me) = f.controlled else { return };
         if self.look > 0.0 && self.whose == Some(me) {
@@ -586,7 +605,7 @@ impl HintView {
     }
 
     /// An item came into the inventory or was put on.
-    fn got(&mut self, how: &str, sim: &Simulation, item: EntityId, items: &[ItemPrefab]) {
+    fn got(&mut self, how: &str, sim: &Simulation, item: EntityId, items: &[Arc<ItemPrefab>]) {
         let Some(tags) = tags_of(sim, item, items) else {
             return;
         };
@@ -849,7 +868,7 @@ impl HintView {
         let (order, option) = self.rules.file.hints[at].order.take()?;
         let prefabs = sim.order_prefabs();
         let prefab = prefabs.get(&order)?;
-        let mut out = Order::new(std::sync::Arc::clone(prefab));
+        let mut out = Order::new(Arc::clone(prefab));
         out.option = option;
         out.giver = Some(me);
         if out.prefab.must_set_target {
@@ -864,17 +883,18 @@ impl HintView {
 fn prefab_of<'a>(
     sim: &Simulation,
     id: EntityId,
-    items: &'a [ItemPrefab],
+    items: &'a [Arc<ItemPrefab>],
 ) -> Option<&'a ItemPrefab> {
     let world = sim.world();
     let e = world
         .get_resource::<abyssal_sim::sim::EntityIndex>()?
         .get(id)?;
-    items.get(world.get::<abyssal_sim::sim::ItemRef>(e)?.prefab)
+    let prefab = world.get::<abyssal_sim::sim::ItemRef>(e)?.prefab;
+    items.get(prefab).map(|p| &**p)
 }
 
 /// The item's identifier, then its tags, lower case.
-fn tags_of(sim: &Simulation, id: EntityId, items: &[ItemPrefab]) -> Option<Vec<String>> {
+fn tags_of(sim: &Simulation, id: EntityId, items: &[Arc<ItemPrefab>]) -> Option<Vec<String>> {
     let p = prefab_of(sim, id, items)?;
     Some(
         std::iter::once(&p.identifier)

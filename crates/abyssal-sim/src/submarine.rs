@@ -148,6 +148,19 @@ fn make_whole(sub: &mut Submarine) {
     }
 }
 
+/// The attributes of a component that belong to the item whatever prefab it
+/// has now ([`instance_values_only`]).
+pub fn instance_values(component: &str) -> &'static [&'static str] {
+    match component.to_ascii_lowercase().as_str() {
+        "turret" => &["baserotation", "rotationlimits"],
+        "lightcomponent" => &["ison", "lightcolor", "castshadows", "drawbehindsubs"],
+        "holdable" => &["attached"],
+        "itemcontainer" => &["contained"],
+        "wire" => &["nodes"],
+        _ => &[],
+    }
+}
+
 /// A component element reduced to what "use prefab values" still reads
 /// (§3.3 step 9): the "always use instance values" properties (turret
 /// `BaseRotation`, `RotationLimits`; light `IsOn`, `LightColor`,
@@ -155,14 +168,7 @@ fn make_whole(sub: &mut Submarine) {
 /// (§3.3.3) and the load-time state that is not a property (container
 /// contents, wire nodes); child elements (connections) are kept.
 fn instance_values_only(el: &Element) -> Element {
-    let keep: &[&str] = match el.name.to_ascii_lowercase().as_str() {
-        "turret" => &["baserotation", "rotationlimits"],
-        "lightcomponent" => &["ison", "lightcolor", "castshadows", "drawbehindsubs"],
-        "holdable" => &["attached"],
-        "itemcontainer" => &["contained"],
-        "wire" => &["nodes"],
-        _ => &[],
-    };
+    let keep = instance_values(&el.name);
     let mut out = el.clone();
     out.attributes
         .retain(|(n, _)| keep.iter().any(|k| n.eq_ignore_ascii_case(k)));

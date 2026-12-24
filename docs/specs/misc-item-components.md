@@ -1315,6 +1315,18 @@ components, required items, highest `hudpriority`), updated and drawn like those
    on Typhon, damage a `pipeweakpoint2_water` below 20 (console `damageitem`), and look at the
    trigger bodies drawn around it: expected two 37.5-px circles and two dots at the centre.
 
+## 16. `SelectiveColliderComponent`
+
+Source: `SharedSource/Items/Components/SelectiveColliderComponent.cs`. A barrier: a box of its `<Body>` size (not scaled with the
+item) at the item, which stops characters and projectiles.
+
+- It stands unless the item is broken (`DisableColliderIfBroken`) or is not fixed in its place (`DisableColliderIfNotAttached`,
+  default true).
+- Characters whose species is in `SpeciesAllowedToPass` walk through, and with `AllowPassingIfSelectedByAnotherCharacter` whoever is
+  dragged by somebody.
+- `BlockClosestWayPoint`: it stands in the way at the nearest waypoint within `ClosestWayPointDistance` (300 px). Paths still lead there;
+  creatures that break doors attack it when they come to that waypoint, before any door.
+
 ## Decisions for the user
 
 None.

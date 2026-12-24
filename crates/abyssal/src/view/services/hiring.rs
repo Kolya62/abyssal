@@ -162,12 +162,12 @@ impl HiringView {
     }
 }
 
-fn rgba(c: [u8; 4]) -> Color {
+pub(super) fn rgba(c: [u8; 4]) -> Color {
     Color::rgba(c[0], c[1], c[2], c[3])
 }
 
 /// The job whose icon stands for a skill (`character-info.md` §4.3).
-fn icon_job(skill: &str) -> Option<&'static str> {
+pub(super) fn icon_job(skill: &str) -> Option<&'static str> {
     [
         ("electrical", "engineer"),
         ("helm", "captain"),
@@ -181,7 +181,12 @@ fn icon_job(skill: &str) -> Option<&'static str> {
 }
 
 /// What a row and its preview show of a character.
-fn person(id: usize, info: &CharacterInfo, content: &RoundContent, sh: &mut Shared) -> Person {
+pub(super) fn person(
+    id: usize,
+    info: &CharacterInfo,
+    content: &RoundContent,
+    sh: &mut Shared,
+) -> Person {
     let job = info.job.as_ref();
     let mut skills: Vec<_> = job.map(|j| j.skills.clone()).unwrap_or_default();
     skills.sort_by(|a, b| b.level.total_cmp(&a.level));
@@ -194,12 +199,8 @@ fn person(id: usize, info: &CharacterInfo, content: &RoundContent, sh: &mut Shar
         })
         .or(skills.first());
     let job_color = job.map(|j| rgba(j.prefab.ui_color));
-    let skill_icon = primary.and_then(|s| {
-        let job = icon_job(&s.identifier)?;
-        let el = content.crew.jobs.get(job)?.icon.clone()?;
-        let icon = sh.icon(&format!("job {job}"), &el)?;
-        Some((icon, job_color.unwrap_or(Color::WHITE)))
-    });
+    let color = job_color.or(Some(Color::WHITE));
+    let skill_icon = primary.and_then(|s| sh.skill_icon(content, &s.identifier, color));
     let t = &sh.texts;
     let category = sh.art.as_ref().and_then(|a| {
         let (_, tags) = a

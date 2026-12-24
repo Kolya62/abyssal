@@ -397,9 +397,12 @@ fn parse_flag(a: Option<&String>) -> Option<bool> {
 
 /// Debug toggles (`debugdraw` draws; the others only print their state so
 /// far).
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 struct Toggles {
     los: bool,
+    lighting: bool,
+    crew_ai: bool,
+    enemy_ai: bool,
     debug_draw: bool,
     debug_draw_los: bool,
     debug_wiring: bool,
@@ -411,6 +414,23 @@ struct Toggles {
     edit_fire: bool,
     god_mainsub: bool,
 }
+
+impl Toggles {
+    /// Nothing was switched yet.
+    fn new() -> Self {
+        Self {
+            los: true,
+            lighting: true,
+            crew_ai: true,
+            enemy_ai: true,
+            ..Self::default()
+        }
+    }
+}
+
+/// The switches as a round left them; `None`: untouched.
+#[derive(Debug, Default)]
+pub struct KeptSwitches(Option<Toggles>);
 
 /// The submarine view's console: the window, the overlay and the state
 /// its commands keep.
@@ -505,10 +525,7 @@ impl ViewConsole {
             window,
             overlay,
             items: crate::play::console::item_list(content, texts),
-            toggles: Toggles {
-                los: true,
-                ..Toggles::default()
-            },
+            toggles: Toggles::new(),
             hud_hidden: false,
             ragdolled: HashSet::default(),
             frozen: HashSet::default(),
@@ -526,6 +543,36 @@ impl ViewConsole {
     /// Line of sight on (`los`)?
     pub fn los(&self) -> bool {
         self.toggles.los
+    }
+
+    /// Lighting on (`lighting`)?
+    pub fn lighting(&self) -> bool {
+        self.toggles.lighting
+    }
+
+    /// `lighting` was switched.
+    pub fn set_lighting(&mut self, on: bool) {
+        self.toggles.lighting = on;
+    }
+
+    /// The switches the next round goes on with.
+    pub fn switches(&self) -> KeptSwitches {
+        KeptSwitches(Some(self.toggles.clone()))
+    }
+
+    /// Goes on with the switches of the last round. Matches original
+    /// behaviour: the end of a round switches the line of sight and the HUD
+    /// on again (the first not in dev mode), and what was done to a
+    /// character or submarine goes with it.
+    pub fn recall(&mut self, kept: &KeptSwitches, sim: &mut Simulation) {
+        let Some(t) = &kept.0 else { return };
+        self.toggles = Toggles {
+            los: t.los || !t.dev_mode,
+            god_mainsub: false,
+            ..t.clone()
+        };
+        sim.set_crew_ai_enabled(t.crew_ai);
+        sim.set_enemy_ai_enabled(t.enemy_ai);
     }
 
     /// Global debug drawing (`debugdraw`)?
@@ -644,6 +691,7 @@ impl ViewConsole {
             "disablecrewai" | "enablecrewai" => {
                 let on = inv.command == "enablecrewai";
                 cx.sim.set_crew_ai_enabled(on);
+                self.toggles.crew_ai = on;
                 let (key, color) = if on {
                     ("console-crewai-enabled", colors::LIME_GREEN)
                 } else {
@@ -654,6 +702,7 @@ impl ViewConsole {
             "disableenemyai" | "enableenemyai" => {
                 let on = inv.command == "enableenemyai";
                 cx.sim.set_enemy_ai_enabled(on);
+                self.toggles.enemy_ai = on;
                 let (key, color) = if on {
                     ("console-enemyai-enabled", colors::LIME_GREEN)
                 } else {

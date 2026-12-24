@@ -11,6 +11,7 @@
 use abyssal_core::random::MtRandom;
 use abyssal_formats::save::session::Campaign;
 
+use crate::home_harbor::spreading::Settlers;
 use crate::map::type_change::{LocationFacts, TypeChangeInput, TypeChangeNotice, process_location};
 use crate::map::{CampaignMap, Location, MapContent, MapTexts};
 use crate::round::npcs::Population;
@@ -30,6 +31,8 @@ pub struct WorldStepReport {
     pub type_changes: Vec<TypeChangeNotice>,
     /// Reputation changes from recovery.
     pub reputation: Vec<super::reputation::Change>,
+    /// Research points of the player's outposts (Home & Harbor).
+    pub research_points: i32,
 }
 
 /// Inputs of the world steps.
@@ -87,6 +90,7 @@ fn with_stores<R>(
         faction,
         secondary_faction,
         world_steps_since_visited,
+        outpost,
         ..
     } = loc;
     let view = LocationView {
@@ -97,8 +101,17 @@ fn with_stores<R>(
         secondary_faction: secondary_faction.as_deref(),
         steps_since_visited: *world_steps_since_visited,
         extra_specials: content.extra_specials,
+        own_outpost: outpost.as_ref().is_some_and(|o| o.player_owned),
     };
     f(stores, &view)
+}
+
+/// The stores of a location sell what its factions allow now; none are
+/// made.
+pub(super) fn refresh_stores(loc: &mut Location, content: &StoreContent, rng: &mut MtRandom) {
+    with_stores(loc, content, |stores, view| {
+        crate::store::update_stores(stores, view, content, false, rng);
+    });
 }
 
 /// A location's pending store rebuild (after a type change) is carried
@@ -126,6 +139,7 @@ fn step(
     map: &mut CampaignMap,
     campaign: &mut Campaign,
     input: &WorldStepInput<'_>,
+    settlers: Option<&mut Settlers>,
     unsynced: &mut MtRandom,
     report: &mut WorldStepReport,
 ) {
@@ -230,6 +244,25 @@ fn step(
         });
         loc.world_steps_since_visited = 0;
     }
+    // The DLC's outposts, before the step is counted.
+    let hostile = |f: Option<&str>| {
+        let faction = f.and_then(|f| content.faction(f));
+        faction.is_some_and(|f| super::reputation::is_hostile(campaign, f))
+    };
+    if let Some(s) = settlers {
+        s.world_step(map, &type_input, unsynced, &mut report.type_changes);
+    }
+    let points = crate::home_harbor::outpost::world_step(map, content, &hostile, unsynced);
+    report.research_points += points;
+    // Finished modules bring a faction, and with it goods.
+    for loc in &mut map.locations {
+        let owned = loc.outpost.as_ref().filter(|o| o.player_owned);
+        let data = &content.home_harbor;
+        let new = owned.and_then(|o| crate::home_harbor::orders::brought_faction(data, &o.orders));
+        if new.is_some() && crate::home_harbor::orders::set_second_faction(content, loc, new) {
+            refresh_stores(loc, input.stores, unsynced);
+        }
+    }
     // 7.
     map.world_step_count = map.world_step_count.saturating_add(1);
 }
@@ -240,6 +273,7 @@ pub fn progress_world(
     map: &mut CampaignMap,
     campaign: &mut Campaign,
     input: &WorldStepInput<'_>,
+    mut settlers: Option<&mut Settlers>,
     steps: i32,
     unsynced: &mut MtRandom,
 ) -> WorldStepReport {
@@ -248,7 +282,8 @@ pub fn progress_world(
         ..WorldStepReport::default()
     };
     for _ in 0..steps.max(0) {
-        step(map, campaign, input, unsynced, &mut report);
+        let settlers = settlers.as_deref_mut();
+        step(map, campaign, input, settlers, unsynced, &mut report);
     }
     for _ in 0..steps.max(1) {
         for i in 0..map.locations.len() {

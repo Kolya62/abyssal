@@ -98,18 +98,15 @@ impl PauseView {
         };
         let g = &settings.graphics;
         let resources = UiResources {
-            styles: Arc::new(content.styles.clone()),
-            fonts: Arc::new(content.fonts.clone()),
+            styles: Arc::clone(&content.styles),
+            fonts: Arc::clone(&content.fonts),
             install_root: Arc::from(content.install_root.as_path()),
             language,
             hud_scale: g.hud_scale,
             inventory_scale: g.inventory_scale,
             text_scale: g.text_scale,
         };
-        let languages = abyssal_l10n::languages(&content.texts.files)
-            .into_iter()
-            .map(|(id, info)| (id, info.translated_name))
-            .collect();
+        let languages = content.texts.languages();
         Ok(Self {
             menu: PauseMenu::new(
                 resources,

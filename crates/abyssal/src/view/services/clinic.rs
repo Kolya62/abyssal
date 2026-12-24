@@ -97,7 +97,7 @@ impl ClinicView {
         };
         match action {
             ClinicAction::TreatEveryone => clinic::add_everybody(view, &content),
-            ClinicAction::Heal => match clinic::heal(view) {
+            ClinicAction::Heal => match clinic::heal(view, &content) {
                 Healed::Done => {}
                 Healed::Refused => self.screen.notify("medicalclinic.healrefused", &sh.texts),
                 Healed::TooExpensive => {

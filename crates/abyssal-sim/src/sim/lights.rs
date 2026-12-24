@@ -62,6 +62,10 @@ pub struct LightState {
     pub zapped: bool,
     /// Range (saved with the item, §3.1).
     pub range: f32,
+    /// Its colour is that much of itself (1: all of it).
+    pub dim: f32,
+    /// An opacity of its own instead of the colour's.
+    pub alpha: Option<f32>,
     /// It casts shadows (saved).
     pub cast_shadows: bool,
     /// It lies behind the submarines (saved).
@@ -70,6 +74,8 @@ pub struct LightState {
     wearable: Option<usize>,
     /// That wearable was worn at the last update.
     worn: bool,
+    /// Its identifier, when ammunition of its turret may colour it.
+    id: Option<String>,
 }
 
 /// The light components of an item, in component order.
@@ -172,7 +178,13 @@ pub(crate) fn build(
             wearable: def
                 .parent
                 .filter(|&p| inherits && prefab.wearables.iter().any(|w| w.component == p)),
+            dim: 1.0,
+            alpha: None,
             worn: false,
+            id: element
+                .and_then(|e| e.attr("identifier"))
+                .filter(|id| turret.is_some() && !id.trim().is_empty())
+                .map(str::to_owned),
         });
     }
     world.entity_mut(entity).insert(lights);
@@ -253,6 +265,14 @@ fn parent_active(
     });
     match name.as_deref() {
         Some("holdable" | "meleeweapon" | "throwable") => return Some(false),
+        // The line of a turret (`home-harbor/08-devices.md` §1).
+        Some("linedrawer") => {
+            let at_load = || {
+                let line = &prefab?.components.get(parent)?.element;
+                Some(abyssal_content::prefabs::weapons::LineDef::starts_on(line))
+            };
+            return super::weapons::guide::shines(world, e, "isactive").or_else(at_load);
+        }
         // A wearable is active while it is worn (§6.5).
         Some("wearable") => return Some(worn(world, e, parent)),
         _ => {}
@@ -509,6 +529,15 @@ pub(crate) fn update(world: &mut World, e: Entity, k: usize) {
     }
 }
 
+/// The light of component `k` shines with that part of its colour.
+pub(crate) fn dim(world: &mut World, e: Entity, k: usize, by: f32) {
+    if let Some(mut lights) = world.get_mut::<ItemLights>(e)
+        && let Some(l) = lights.0.iter_mut().find(|l| l.component == k)
+    {
+        l.dim = by.clamp(0.0, 1.0);
+    }
+}
+
 /// An EMP reached the item (§12): its first light flickers.
 pub(crate) fn emp(world: &mut World, e: Entity, strength_factor: f32) {
     if let Some(mut l) = world.get_mut::<ItemLights>(e)
@@ -613,6 +642,15 @@ impl super::Simulation {
                         _ => None,
                     })
                     .unwrap_or([255; 4]);
+                let ammo = || super::weapons::turret::active_ammo(world, e);
+                let other = s.id.as_ref().and_then(|id| ammo()?.light(id));
+                let mut color = other.unwrap_or(color);
+                if s.dim < 1.0 {
+                    color = color.map(|c| (f32::from(c) * s.dim) as u8);
+                }
+                if let Some(a) = s.alpha {
+                    color[3] = (a.clamp(0.0, 1.0) * 255.0) as u8;
+                }
                 out.push(LightView {
                     item: id.0,
                     component: s.component,

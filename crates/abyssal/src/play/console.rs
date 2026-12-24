@@ -7,6 +7,7 @@
 //! Rules: docs/specs/debug-console.md §3, §6, §7, §10, §13.
 
 use abyssal_core::collections::HashMap;
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,7 +19,7 @@ use abyssal_font::{FontDef, ResolvedFont};
 use abyssal_l10n::TextStore;
 use abyssal_l10n::fluent::Localizer;
 use abyssal_ui::console::window::{ConsoleWindow, WindowTexts};
-use abyssal_ui::console::{ConsoleConfig, ConsoleCore, Invocation, Stamp, colors};
+use abyssal_ui::console::{ConsoleConfig, ConsoleCore, Invocation, Memory, Stamp, colors};
 use abyssal_ui::{UiDrawList, UiResources};
 
 use super::Content;
@@ -52,6 +53,40 @@ pub fn version_text(own: &Localizer) -> String {
     )
 }
 
+/// What the console's switches stay at from round to round.
+#[derive(Debug, Default)]
+pub struct Kept {
+    core: Option<Memory>,
+    fps: bool,
+    perf: bool,
+    /// The switches of the game screen.
+    pub view: crate::view::console::KeptSwitches,
+}
+
+/// The console's feed of log lines, and what it remembers between screens.
+#[derive(Debug, Default)]
+pub struct ConsoleFeed {
+    /// The `tracing` feed.
+    pub log: Option<ConsoleLog>,
+    /// What the last console left.
+    pub kept: RefCell<Kept>,
+}
+
+impl ConsoleFeed {
+    /// A console is about to go: the next one goes on with this.
+    pub fn keep(&self, core: &ConsoleCore, overlay: &Overlay) {
+        let mut kept = self.kept.borrow_mut();
+        kept.core = Some(core.memory());
+        (kept.fps, kept.perf) = (overlay.fps, overlay.perf);
+    }
+
+    /// Switches the readouts on that were on.
+    pub fn recall_overlay(&self, overlay: &mut Overlay) {
+        let kept = self.kept.borrow();
+        (overlay.fps, overlay.perf) = (kept.fps, kept.perf);
+    }
+}
+
 /// Builds the console for a screen. `cheat_context` = the sub editor's
 /// test mode, where cheats need no `enablecheats` (§13). Messages already
 /// logged (content loading) are added inside an error catcher, so they do
@@ -62,7 +97,7 @@ pub fn build(
     language: &str,
     size: (u32, u32),
     cheat_context: bool,
-    log: Option<&ConsoleLog>,
+    feed: &ConsoleFeed,
 ) -> anyhow::Result<ConsoleWindow> {
     let d = &settings.diagnostics;
     let own = Localizer::new(settings.language.as_deref());
@@ -87,6 +122,9 @@ pub fn build(
         .iter()
         .map(|(action, key)| (action.clone(), key.clone()))
         .collect();
+    if let Some(memory) = feed.kept.borrow_mut().core.take() {
+        core.recall(memory);
+    }
     let texts = content.texts.store(language);
     let get = |key: &str| {
         texts
@@ -100,8 +138,8 @@ pub fn build(
     };
     let g = &settings.graphics;
     let resources = UiResources {
-        styles: Arc::new(content.styles.clone()),
-        fonts: Arc::new(content.fonts.clone()),
+        styles: Arc::clone(&content.styles),
+        fonts: Arc::clone(&content.fonts),
         install_root: Arc::from(content.install_root.as_path()),
         language: language.to_owned(),
         hud_scale: g.hud_scale,
@@ -109,7 +147,7 @@ pub fn build(
         text_scale: g.text_scale,
     };
     let mut console = ConsoleWindow::new(core, resources, size, window_texts)?;
-    if let Some(log) = log {
+    if let Some(log) = &feed.log {
         log.verbose.store(console.core.verbose(), Ordering::Relaxed);
         console.core.begin_catch();
         drain(&mut console, Some(log));

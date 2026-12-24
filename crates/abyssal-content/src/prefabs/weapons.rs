@@ -615,6 +615,101 @@ pub struct ProjectileDef {
     pub character_usable: bool,
     /// The projectile's `<Attack>` (the last one wins).
     pub attack: Option<AttackDef>,
+    /// It has an engine (`PropelledProjectile`, Home & Harbor).
+    pub propulsion: Option<Propulsion>,
+}
+
+/// How a torpedo flies (`docs/specs/home-harbor/08-devices.md` §1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Propulsion {
+    /// `TrackingSpeed`: how fast it turns to where the launcher points
+    /// (rad/s); 0: not at all.
+    pub tracking: f32,
+    /// `Oscillation`.
+    pub oscillation: f32,
+    /// `OscillationFrequency` (Hz).
+    pub frequency: f32,
+    /// `Acceleration` (m/s²).
+    pub acceleration: f32,
+    /// `MaxSpeed` (m/s).
+    pub max_speed: f32,
+}
+
+/// Matches original behaviour: no body is faster (m/s).
+const MAX_BODY_SPEED: f32 = 64.0;
+
+impl Propulsion {
+    fn parse(el: &Element) -> Self {
+        Self {
+            tracking: f32_or(el, "trackingspeed", 0.0).to_radians().max(0.0),
+            oscillation: f32_or(el, "oscillation", 0.0),
+            frequency: f32_or(el, "oscillationfrequency", 1.0).max(0.0),
+            acceleration: f32_or(el, "acceleration", 0.0).clamp(0.0, MAX_BODY_SPEED * 60.0),
+            max_speed: f32_or(el, "maxspeed", MAX_BODY_SPEED).clamp(0.0, MAX_BODY_SPEED),
+        }
+    }
+}
+
+/// Whether a component is a projectile, with an engine or without.
+pub fn is_projectile(component: &str) -> bool {
+    ["projectile", "propelledprojectile"]
+        .iter()
+        .any(|n| component.eq_ignore_ascii_case(n))
+}
+
+/// The line a turret points with (`LineDrawer`, Home & Harbor;
+/// `docs/specs/home-harbor/08-devices.md` §2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LineDef {
+    /// Component index.
+    pub component: usize,
+    /// The component it is inside, if any.
+    pub parent: Option<usize>,
+    /// It is on from the start.
+    pub on: bool,
+    /// Characters stop it.
+    pub blocked_by_characters: bool,
+    /// Walls, the level and doors stop it.
+    pub blocked_by_walls: bool,
+    /// How far it reaches (px).
+    pub range: f32,
+    /// It ends at the gunner's cursor.
+    pub stops_at_cursor: bool,
+    /// Nobody sees it when nobody uses the turret.
+    pub hidden_unused: bool,
+    /// Its width (px).
+    pub width: f32,
+    /// Where it starts, from the muzzle.
+    pub offset: [f32; 2],
+    /// How far it is turned from the barrel (rad).
+    pub rotation: f32,
+    /// Its colour.
+    pub color: [u8; 4],
+}
+
+impl LineDef {
+    /// The line of this element is on from the start.
+    pub fn starts_on(el: &Element) -> bool {
+        bool_or(el, "ison", bool_or(el, "isactive", true))
+    }
+
+    /// Reads a `LineDrawer`.
+    pub fn parse(el: &Element, component: usize, parent: Option<usize>) -> Self {
+        Self {
+            component,
+            parent,
+            on: Self::starts_on(el),
+            blocked_by_characters: bool_or(el, "blockedbycharacters", false),
+            blocked_by_walls: bool_or(el, "blockedbywalls", true),
+            range: f32_or(el, "range", 100.0).clamp(0.0, HITSCAN_MAX_RANGE),
+            stops_at_cursor: bool_or(el, "stopatcursor", false),
+            hidden_unused: bool_or(el, "hidewhennotused", false),
+            width: f32_or(el, "width", 3.0).clamp(0.0, 100.0),
+            offset: vec2_or(el, "offset", [0.0; 2]),
+            rotation: f32_or(el, "rotation", 0.0).to_radians(),
+            color: color_or(el, "color", [255; 4]),
+        }
+    }
 }
 
 /// Hitscan rays never reach further than this (px).
@@ -745,24 +840,119 @@ pub struct TurretParams {
     pub child_lights: Vec<usize>,
 }
 
-/// `<TurretAmmo>` (turrets §2.2).
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// `<TurretAmmo>` (turrets §2.2, `docs/specs/home-harbor/08-devices.md`
+/// §3): what the ammunition changes about its turret.
+#[derive(Debug, Clone, PartialEq)]
 pub struct TurretAmmoDef {
+    /// Component index.
+    pub component: usize,
     /// `ReloadMultiplier`.
     pub reload_multiplier: f32,
     /// `MaxChargeTimeMultiplier`.
     pub max_charge_time_multiplier: f32,
     /// `PowerConsumptionMultiplier`.
     pub power_consumption_multiplier: f32,
+    /// How much more the turret's cutter does to walls.
+    pub structure_multiplier: f32,
+    /// What it changes about the turret's discharger.
+    pub arcs: ArcTuning,
+    /// How the turret's line looks.
+    pub line: LineLook,
+    /// Colours of the turret's lights by light identifier (lower case).
+    pub lights: Vec<(String, [u8; 4])>,
 }
 
 impl Default for TurretAmmoDef {
     fn default() -> Self {
+        Self::parse(&Element::default(), 0)
+    }
+}
+
+/// What ammunition changes about a discharger.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ArcTuning {
+    /// Factors: branches, main arc, duration, range along walls.
+    pub range: f32,
+    /// Of the main arc's length.
+    pub raycast: f32,
+    /// Of the time it lasts.
+    pub duration: f32,
+    /// Of the range across walls.
+    pub walls: f32,
+    /// Variance of the main arc and of its branches.
+    pub variance: [Option<f32>; 2],
+    /// The two colours of the arcs.
+    pub colors: [Option<[u8; 4]>; 2],
+    /// Colour of the sparks.
+    pub sparks: Option<[u8; 4]>,
+    /// Size of the arcs.
+    pub scale: Option<[f32; 2]>,
+}
+
+/// What ammunition changes about a line.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LineLook {
+    /// Another colour.
+    pub color: Option<[u8; 4]>,
+    /// Factor of the width.
+    pub width: f32,
+    /// The particle whose picture is drawn instead.
+    pub particle: Option<String>,
+}
+
+fn color_of(el: &Element, name: &str) -> Option<[u8; 4]> {
+    el.attr(name).map(abyssal_xml::color::parse_color_or_white)
+}
+
+impl TurretAmmoDef {
+    fn parse(el: &Element, component: usize) -> Self {
+        let factor = |name: &str| f32_or(el, name, 1.0);
+        let last = |name: &str| el.children.iter().rfind(|c| c.is(name));
+        let (line, arcs) = (last("line"), last("discharge"));
+        let of_arcs = |name: &str| arcs.and_then(|a| color_of(a, name));
+        let number = |name: &str| {
+            arcs.filter(|a| a.attr(name).is_some())
+                .map(|a| f32_or(a, name, 0.0))
+        };
+        let lights = el.children.iter().filter(|c| c.is("lightcolor"));
         Self {
-            reload_multiplier: 1.0,
-            max_charge_time_multiplier: 1.0,
-            power_consumption_multiplier: 1.0,
+            component,
+            reload_multiplier: factor("reloadmultiplier"),
+            max_charge_time_multiplier: factor("maxchargetimemultiplier"),
+            power_consumption_multiplier: factor("powerconsumptionmultiplier"),
+            structure_multiplier: factor("structurefixamountmultiplier"),
+            arcs: ArcTuning {
+                range: factor("dischargerangemultiplier"),
+                raycast: factor("dischargeraycastrangemultiplier"),
+                duration: factor("dischargedurationmultiplier"),
+                walls: factor("dischargewallrangemultiplier"),
+                variance: [number("mainarcvariance"), number("childarcvariance")],
+                colors: [of_arcs("color1"), of_arcs("color2")],
+                sparks: of_arcs("sparkcolor"),
+                scale: arcs
+                    .filter(|a| a.attr("electricityscale").is_some())
+                    .map(|a| vec2_or(a, "electricityscale", [1.0; 2])),
+            },
+            line: LineLook {
+                color: line.and_then(|l| color_of(l, "color")),
+                width: line.map_or(1.0, |l| f32_or(l, "widthmultiplier", 1.0)),
+                particle: line
+                    .map(|l| str_or(l, "lineparticle").trim().to_lowercase())
+                    .filter(|p| !p.is_empty()),
+            },
+            lights: lights
+                .map(|c| (str_or(c, "id").trim().to_lowercase(), c))
+                .filter(|(id, _)| !id.is_empty())
+                .map(|(id, c)| (id, color_of(c, "color").unwrap_or([255; 4])))
+                .collect(),
         }
+    }
+
+    /// The colour of the light with this identifier.
+    pub fn light(&self, id: &str) -> Option<[u8; 4]> {
+        let mut all = self.lights.iter().rev();
+        all.find(|(l, _)| l.eq_ignore_ascii_case(id.trim()))
+            .map(|(_, c)| *c)
     }
 }
 
@@ -782,6 +972,8 @@ pub struct WeaponDefs {
     pub projectile: Option<ProjectileDef>,
     /// The first `Turret`.
     pub turret: Option<TurretParams>,
+    /// The first `LineDrawer`.
+    pub line: Option<LineDef>,
     /// `TurretAmmo`.
     pub turret_ammo: Option<TurretAmmoDef>,
     /// Content errors (reported, never fatal).
@@ -836,7 +1028,12 @@ impl WeaponDefs {
                         character_usable: bool_or(el, "characterusable", true),
                     });
                 }
-                "projectile" if defs.projectile.is_none() => {
+                "linedrawer" if defs.line.is_none() => {
+                    let mut all = prefab.components.iter();
+                    let parent = all.position(|o| o.element.children.contains(el));
+                    defs.line = Some(LineDef::parse(el, k, parent));
+                }
+                "projectile" | "propelledprojectile" if defs.projectile.is_none() => {
                     if !prefab.has_body {
                         defs.errors.push(
                             "projectile component on an item without a body: never launched"
@@ -844,7 +1041,10 @@ impl WeaponDefs {
                         );
                     }
                     let attack = last_attack(el, &mut defs.errors);
-                    defs.projectile = Some(parse_projectile(el, k, attack));
+                    defs.projectile = Some(ProjectileDef {
+                        propulsion: (name == "propelledprojectile").then(|| Propulsion::parse(el)),
+                        ..parse_projectile(el, k, attack)
+                    });
                 }
                 "turret" if defs.turret.is_none() => {
                     defs.turret = Some(TurretParams {
@@ -866,11 +1066,7 @@ impl WeaponDefs {
                                 .push(format!("turret ammo: <{}> without an id", child.name));
                         }
                     }
-                    defs.turret_ammo = Some(TurretAmmoDef {
-                        reload_multiplier: f32_or(el, "reloadmultiplier", 1.0),
-                        max_charge_time_multiplier: f32_or(el, "maxchargetimemultiplier", 1.0),
-                        power_consumption_multiplier: f32_or(el, "powerconsumptionmultiplier", 1.0),
-                    });
+                    defs.turret_ammo = Some(TurretAmmoDef::parse(el, k));
                 }
                 _ => {}
             }
@@ -978,6 +1174,7 @@ fn parse_projectile(el: &Element, component: usize, attack: Option<AttackDef>) -
         ignore_same_type_while_active: bool_or(el, "ignoreprojectilesofsametypewhileactive", false),
         character_usable: bool_or(el, "characterusable", false),
         attack,
+        propulsion: None,
     }
 }
 

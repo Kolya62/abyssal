@@ -392,6 +392,18 @@ pub(crate) fn item_loaded_spawns(
     out
 }
 
+/// The containers of an item have had their usual contents already.
+pub(crate) fn contents_came(world: &mut World, item: EntityId) {
+    let mut store = world.resource_mut::<Inventories>();
+    for inv in store.owned_by(item).to_vec() {
+        if let Some(c) = store.inv_mut(inv).container_mut()
+            && c.def.spawn_with_id_once
+        {
+            c.spawned = true;
+        }
+    }
+}
+
 /// Spawning contents (§9.2): one request per listed identifier the
 /// inventory can probably take; the item creation itself belongs to the
 /// entity spawner (hook).
@@ -1517,6 +1529,18 @@ impl Simulation {
         .unwrap_or(false)
     }
 
+    /// Puts what a character wears into their general slots.
+    pub fn take_off_item(&mut self, character: EntityId, item: EntityId) -> bool {
+        self.with_inventories(|s, f| {
+            let Some(inv) = s.character_inventory(character) else {
+                return false;
+            };
+            let any = [abyssal_content::prefabs::inventory::slot::ANY];
+            s.put_auto(f, item, inv, None, Some(&any), PutOptions::default())
+        })
+        .unwrap_or(false)
+    }
+
     /// Takes an item into the character's hands the way a player does:
     /// an item that is not directly in the character's inventory is first
     /// put there automatically (§6.4 with its allowed slots), then the
@@ -1545,6 +1569,38 @@ impl Simulation {
             s.held_items(character).contains(&item)
         })
         .unwrap_or(false)
+    }
+
+    /// [`Simulation::carried_item`], but not one in a container.
+    pub fn item_in_slots(&self, character: EntityId, identifier: &str) -> Option<EntityId> {
+        let store = self.inventories()?;
+        let own = store.character_inventory(character)?;
+        let found = self.carried_item(character, identifier);
+        found.filter(|i| store.parent(*i) == Some(own))
+    }
+
+    /// Whether a character can get an item of this prefab into the hands:
+    /// what they hold can be put away and there is room for it, unless they
+    /// carry such an item already.
+    pub fn has_hands_for(&self, character: EntityId, identifier: &str) -> bool {
+        let world = self.world();
+        let Some((store, f)) = world
+            .get_resource::<Inventories>()
+            .zip(EcsFacts::new(world))
+        else {
+            return false;
+        };
+        let held = store.held_items(character);
+        if held.is_empty() {
+            return true;
+        }
+        let own = store.character_inventory(character);
+        let room = own.and_then(|i| store.get(i)).is_some_and(|i| {
+            let mut slots = i.slots.iter().enumerate();
+            slots.any(|(k, s)| s.is_empty() && i.slot_type(k) == Some(super::slot::ANY))
+        });
+        !held.iter().any(|i| store.stuck_in_hand(&f, *i))
+            && (room || self.item_in_slots(character, identifier).is_some())
     }
 
     /// Hooks of the current tick (status effects, spawn requests, equip

@@ -1029,7 +1029,10 @@ fn decide(world: &mut World, e: Entity, en: &mut Enemy) {
             en.target_timer = 0.0;
             select(en, None);
         }
-        if en.target_timer > 0.0 {
+        let quiet = world.get::<crate::sim::makers::animals::Quiet>(e);
+        if quiet.is_some_and(|q| q.0 > 0.0) {
+            // A beast in a pen looks for nobody.
+        } else if en.target_timer > 0.0 {
             en.target_timer -= dt;
         } else if en.avoid_timer <= 0.0 || (!en.triggers.is_empty() && en.return_timer <= 0.0) {
             perception::update_targets(world, e, &body, en);

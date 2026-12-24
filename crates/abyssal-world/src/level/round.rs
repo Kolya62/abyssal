@@ -76,6 +76,11 @@ pub struct LevelLocation {
     pub critically_irradiated: bool,
     /// The location type has an outpost.
     pub has_outpost: bool,
+    /// The outpost as the player built it (Home & Harbor); it is loaded
+    /// instead of generating one.
+    pub built: Option<crate::home_harbor::building::Building>,
+    /// What is changed about it at once.
+    pub changes: abyssal_sim::outpost::extend::Changes,
 }
 
 /// How the main submarine is placed after generation

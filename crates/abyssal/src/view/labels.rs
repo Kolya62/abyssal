@@ -24,7 +24,7 @@ use abyssal_sim::sim::item_view::ItemPlace;
 use abyssal_sim::{EntityId, EntityKind, Rect, Simulation, World};
 use abyssal_xml::Element;
 
-use super::items::ItemFrame;
+use super::items::{ItemFrame, area::Area};
 
 /// Matches original behaviour: the nominal em of label text (px), the
 /// real scale clamp, the minimum rect width for text writes and the depth
@@ -313,6 +313,8 @@ struct Label {
     text: String,
     scroll: Scroll,
     prepared: bool,
+    /// It stays where it was loaded.
+    fixed: bool,
     /// The simulation label's version this text was made from.
     version: u64,
 }
@@ -330,9 +332,13 @@ struct Page {
 struct DrawnLabels {
     back: Vec<CharacterSprite>,
     front: Vec<CharacterSprite>,
+    /// The textures the sprites' numbers mean.
+    keys: Vec<Arc<Path>>,
     textures: Vec<GeneratedTexture>,
     /// Where the submarines were then.
     sub_offsets: Vec<[f32; 2]>,
+    /// The labels near this were drawn; `None`: all.
+    area: Option<Area>,
 }
 
 /// The labels of the view.
@@ -345,6 +351,8 @@ pub struct LabelViews {
     sub_positions: Vec<[f32; 2]>,
     /// This frame's submarine offsets (`WorldFrame::sub_offsets`).
     sub_offsets: Vec<[f32; 2]>,
+    /// What the frame shows (left, top, width, height, drawn frame).
+    view: Option<[f32; 4]>,
     /// The labels as last drawn, for the other frames of the tick.
     drawn: Option<DrawnLabels>,
     /// Submarine names (`[CurrentSubName]`).
@@ -420,6 +428,7 @@ impl LabelViews {
                     text,
                     scroll: Scroll::default(),
                     prepared: false,
+                    fixed: false,
                     version: 0,
                 });
             }
@@ -438,6 +447,7 @@ impl LabelViews {
             pages: HashMap::default(),
             sub_positions: world.submarines.iter().map(|s| s.position).collect(),
             sub_offsets: Vec::new(),
+            view: None,
             drawn: None,
             sub_names: world.submarines.iter().map(|s| s.name.clone()).collect(),
             texts: None,
@@ -496,6 +506,11 @@ impl LabelViews {
         Some((spec, px))
     }
 
+    /// What the next frames show (left, top, width, height, drawn frame).
+    pub fn set_view(&mut self, view: [f32; 4]) {
+        self.view = Some(view);
+    }
+
     /// Draws each submarine's labels where that sub is drawn this frame
     /// (`offsets[k]`: how far sub `k` is drawn from where it was loaded).
     pub fn set_sub_offsets(&mut self, offsets: &[[f32; 2]]) {
@@ -536,43 +551,66 @@ impl LabelViews {
         l.prepared = true;
     }
 
-    /// Adds the visible labels' glyphs to the item frame (`register`
-    /// gives frame texture ids) and returns the generated atlas textures
-    /// they use.
-    pub fn draw(
-        &mut self,
-        sim: &Simulation,
+    /// Makes the sprites of the labels near the view, if they are not still
+    /// right from the last frame. Asks nobody but the simulation, so that it
+    /// can run beside the items (ADR 0031).
+    pub fn prepare_frame(&mut self, sim: &Simulation, fresh: bool) {
+        // The labels change with the ticks and move with the submarines.
+        let right = self.drawn.as_ref().is_some_and(|d| {
+            let near = |a: Area| self.view.is_some_and(|v| a.covers(v));
+            !fresh && d.sub_offsets == self.sub_offsets && d.area.is_none_or(near)
+        });
+        if right {
+            return;
+        }
+        let mut own = ItemFrame::default();
+        let mut keys: Vec<Arc<Path>> = Vec::new();
+        let textures = self.draw_all(sim, &mut own, &mut |p| {
+            let known = keys.iter().position(|k| **k == *p);
+            known.unwrap_or_else(|| {
+                keys.push(Arc::from(p));
+                keys.len() - 1
+            }) as u32
+        });
+        self.drawn = Some(DrawnLabels {
+            back: own.back,
+            front: own.front,
+            keys,
+            textures,
+            sub_offsets: self.sub_offsets.clone(),
+            area: self.view.map(Area::around),
+        });
+    }
+
+    /// Adds the prepared labels to the item frame (`register` gives frame
+    /// texture ids) and returns the generated atlas textures they use.
+    pub fn add_to(
+        &self,
         frame: &mut ItemFrame,
-        fresh: bool,
         register: &mut dyn FnMut(&Path) -> u32,
     ) -> Vec<GeneratedTexture> {
-        // The labels change with the ticks and move with the submarines.
-        let last = self.drawn.take();
-        let drawn = match last {
-            Some(d) if !fresh && d.sub_offsets == self.sub_offsets => d,
-            _ => {
-                let mut own = ItemFrame::default();
-                let textures = self.draw_all(sim, &mut own, register);
-                DrawnLabels {
-                    back: own.back,
-                    front: own.front,
-                    textures,
-                    sub_offsets: self.sub_offsets.clone(),
-                }
-            }
+        let Some(drawn) = &self.drawn else {
+            return Vec::new();
         };
-        for (list, own) in [
-            (&mut frame.back, &drawn.back),
-            (&mut frame.front, &drawn.front),
-        ] {
-            if !own.is_empty() {
-                list.extend_from_slice(own);
-                list.sort_by(|a, b| b.depth.total_cmp(&a.depth));
-            }
+        let ids: Vec<u32> = drawn.keys.iter().map(|k| register(k)).collect();
+        let placed = |s: &CharacterSprite| CharacterSprite {
+            texture: ids[s.texture as usize],
+            ..*s
+        };
+        // The back joins the characters, and all of it is sorted then.
+        frame.back.extend(drawn.back.iter().map(placed));
+        if !drawn.front.is_empty() {
+            frame.front.extend(drawn.front.iter().map(placed));
+            frame.front.sort_by(|a, b| b.depth.total_cmp(&a.depth));
         }
-        let textures = drawn.textures.clone();
-        self.drawn = Some(drawn);
-        textures
+        drawn.textures.clone()
+    }
+
+    /// Where a submarine is drawn.
+    fn sub_place(&self, sub: usize) -> [f32; 2] {
+        let p = self.sub_positions.get(sub).copied().unwrap_or([0.0; 2]);
+        let o = self.sub_offsets.get(sub).copied().unwrap_or([0.0; 2]);
+        [p[0] + o[0], p[1] + o[1]]
     }
 
     fn draw_all(
@@ -586,25 +624,32 @@ impl LabelViews {
             return Vec::new();
         };
         let mut used: Vec<(FaceSpec, usize)> = Vec::new();
+        let area = self.view.map(Area::around);
         for i in 0..self.labels.len() {
             if self.labels[i].text.is_empty() {
                 continue;
+            }
+            // Most are on walls and stay where they are.
+            if let (Some(area), true) = (area, self.labels[i].fixed) {
+                let l = &self.labels[i];
+                let (o, c) = (self.sub_place(l.sub), l.rect.center());
+                let size = (l.rect.w.abs() + l.rect.h.abs()) as f32;
+                if !area.meets([o[0] + c[0], o[1] + c[1]], size) {
+                    continue;
+                }
             }
             // Drawn with the item only, never inside an inventory.
             let Some(st) = sim.item_draw_state(self.labels[i].id) else {
                 continue;
             };
+            self.labels[i].fixed = !st.has_body && st.sub == self.labels[i].sub;
             if st.place != ItemPlace::Free || (st.has_body && st.body.is_none()) {
                 continue;
             }
             if self.labels[i].def.scrollable && !self.labels[i].prepared {
                 self.prepare(i);
             }
-            let origin = {
-                let p = self.sub_positions.get(st.sub).copied().unwrap_or([0.0; 2]);
-                let o = self.sub_offsets.get(st.sub).copied().unwrap_or([0.0; 2]);
-                [p[0] + o[0], p[1] + o[1]]
-            };
+            let origin = self.sub_place(st.sub);
             let l = &self.labels[i];
             let centre = match &st.body {
                 Some(b) => [origin[0] + b.position[0], origin[1] + b.position[1]],
@@ -613,7 +658,6 @@ impl LabelViews {
                     [origin[0] + c[0], origin[1] + c[1]]
                 }
             };
-            let _ = l.sub;
             let shown = if l.def.scrollable {
                 TextRenderer::prepare(&font, &l.scroll.visible)
             } else {
@@ -716,8 +760,7 @@ impl LabelViews {
                     version: 0,
                     rgba: Arc::new(Vec::new()),
                 });
-            if p.dirty || entry.rgba.is_empty() {
-                p.dirty = false;
+            if p.take_dirty() || entry.rgba.is_empty() {
                 entry.rgba = Arc::new(p.rgba());
                 entry.version += 1;
             }

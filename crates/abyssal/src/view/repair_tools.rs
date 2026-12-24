@@ -20,6 +20,7 @@ use abyssal_xml::values;
 
 use super::particles::emitter::{EmitCall, EmitterState, emit};
 use super::particles::{Env, ParticleSystem};
+use super::weapons::{AmmoColors, ammo_colors, color_of};
 
 /// The emitters of one tool component.
 #[derive(Debug, Default)]
@@ -61,6 +62,8 @@ pub struct RepairToolVisuals {
     emitters: HashMap<(usize, usize), Arc<ToolEmitters>>,
     tools: HashMap<usize, Option<Arc<RepairToolDefs>>>,
     states: HashMap<(EntityId, usize, Slot, usize), EmitterState>,
+    /// Emitter colours of turret ammunition by prefab.
+    ammo: HashMap<usize, Arc<AmmoColors>>,
 }
 
 fn list(value: Option<&str>) -> Vec<String> {
@@ -89,6 +92,17 @@ fn drawn_pose(a: &ActiveRepairTool, alpha: f32) -> ([f32; 2], f32) {
 }
 
 impl RepairToolVisuals {
+    fn colors(&mut self, prefabs: &MapPrefabs, ammo: Option<usize>) -> Arc<AmmoColors> {
+        let of = |p| {
+            Arc::clone(
+                self.ammo
+                    .entry(p)
+                    .or_insert_with(|| Arc::new(ammo_colors(prefabs, p))),
+            )
+        };
+        ammo.map(of).unwrap_or_default()
+    }
+
     fn emitters(&mut self, prefabs: &MapPrefabs, prefab: usize, k: usize) -> Arc<ToolEmitters> {
         self.emitters
             .entry((prefab, k))
@@ -225,13 +239,16 @@ impl RepairToolVisuals {
                     position,
                     angle,
                     tracer,
+                    ammo,
                 } => {
                     let ems = self.emitters(prefabs, *prefab, *component);
+                    let colors = self.colors(prefabs, *ammo);
                     for (i, em) in ems.barrel.iter().enumerate() {
                         let call = EmitCall {
                             angle: *angle,
                             particle_rotation: if em.copy_entity_angle { -*angle } else { 0.0 },
                             tracer: Some(*tracer),
+                            color_multiplier: color_of(&colors, em),
                             ..EmitCall::new(dt, *position)
                         };
                         self.emit_list(
@@ -252,24 +269,44 @@ impl RepairToolVisuals {
                     position,
                     angle,
                     tracer,
+                    ammo,
                 } => {
                     let ems = self.emitters(prefabs, *prefab, *component);
+                    let colors = self.colors(prefabs, *ammo);
                     let call = EmitCall {
                         angle: *angle,
                         particle_rotation: -*angle + std::f32::consts::PI,
                         tracer: Some(*tracer),
                         ..EmitCall::new(dt, *position)
                     };
+                    let colored = |em: &EmitterPrefab| EmitCall {
+                        color_multiplier: color_of(&colors, em),
+                        ..call
+                    };
                     let key = |slot| (*item, *component, slot);
                     match target {
                         HitTarget::Structure => {
                             for (i, em) in ems.structure.iter().enumerate() {
-                                self.emit_list(particles, env, key(Slot::Structure), i, em, &call);
+                                self.emit_list(
+                                    particles,
+                                    env,
+                                    key(Slot::Structure),
+                                    i,
+                                    em,
+                                    &colored(em),
+                                );
                             }
                         }
                         HitTarget::Character => {
                             for (i, em) in ems.character.iter().enumerate() {
-                                self.emit_list(particles, env, key(Slot::Character), i, em, &call);
+                                self.emit_list(
+                                    particles,
+                                    env,
+                                    key(Slot::Character),
+                                    i,
+                                    em,
+                                    &colored(em),
+                                );
                             }
                         }
                         HitTarget::Item(hit) => {
@@ -284,7 +321,14 @@ impl RepairToolVisuals {
                             };
                             for (i, (em, ids, excluded)) in ems.item.iter().enumerate() {
                                 if matches(ids) && !matches(excluded) {
-                                    self.emit_list(particles, env, key(Slot::Item), i, em, &call);
+                                    self.emit_list(
+                                        particles,
+                                        env,
+                                        key(Slot::Item),
+                                        i,
+                                        em,
+                                        &colored(em),
+                                    );
                                 }
                             }
                         }

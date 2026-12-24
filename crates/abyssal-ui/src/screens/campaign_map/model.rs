@@ -74,6 +74,10 @@ pub struct LocationModel {
     pub sub_tiers: Vec<String>,
     /// The type's portrait.
     pub portrait: Option<Icon>,
+    /// It is known that a shortcut ends here (Home & Harbor).
+    pub shortcut: bool,
+    /// Its outpost is the player's.
+    pub owned: bool,
 }
 
 /// Why a connection warns about the depth.
@@ -239,6 +243,26 @@ pub struct MapModel {
     pub can_start: bool,
     /// A console command lets the party jump about the map (§3.3 step 13).
     pub teleport: bool,
+    /// Where the shortcut at the current location leads (Home & Harbor);
+    /// `None`: there is none here.
+    pub shortcuts: Option<Vec<WayRow>>,
+}
+
+/// A place a shortcut leads to.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct WayRow {
+    /// The location.
+    pub to: usize,
+    /// Its name.
+    pub name: String,
+    /// What it is.
+    pub kind: String,
+    /// How far away it is.
+    pub distance: String,
+    /// Its picture.
+    pub icon: Option<(Icon, Color)>,
+    /// The colour of its name; `None`: the ordinary one.
+    pub color: Option<Color>,
 }
 
 /// What the player asks for.
@@ -259,6 +283,8 @@ pub enum MapAction {
         /// Alt was held.
         load: bool,
     },
+    /// The party takes the shortcut to this location.
+    Shortcut(usize),
     /// A prompt was confirmed (the caller's identifier).
     Confirmed(u32),
     /// The screen was closed.

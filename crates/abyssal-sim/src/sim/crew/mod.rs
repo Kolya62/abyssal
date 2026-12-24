@@ -1263,6 +1263,15 @@ impl Simulation {
         true
     }
 
+    /// Takes every order from a character.
+    pub fn clear_orders(&mut self, character: EntityId) {
+        for o in self.character_orders(character) {
+            if let Some(dismissal) = self.dismissal_of(&o) {
+                self.set_character_order(character, dismissal, true);
+            }
+        }
+    }
+
     fn dismissal_of(&self, order: &Order) -> Option<Order> {
         let prefab = self.order_prefabs().dismissal()?.clone();
         Some(Order {

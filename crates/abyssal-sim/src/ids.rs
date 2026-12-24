@@ -152,6 +152,7 @@ pub struct IdRemap {
     map: HashMap<i64, u16>,
     max: u16,
     discard: bool,
+    same: bool,
 }
 
 impl IdRemap {
@@ -190,6 +191,7 @@ impl IdRemap {
             map,
             max,
             discard: false,
+            same: false,
         })
     }
 
@@ -200,6 +202,17 @@ impl IdRemap {
             map: HashMap::default(),
             max: 0,
             discard: true,
+            same: false,
+        }
+    }
+
+    /// For a list whose ids are the runtime ids already.
+    pub fn same() -> Self {
+        Self {
+            map: HashMap::default(),
+            max: 0,
+            discard: false,
+            same: true,
         }
     }
 
@@ -207,6 +220,9 @@ impl IdRemap {
     pub fn get(&self, file_id: i64) -> EntityId {
         if self.discard {
             return EntityId::NULL;
+        }
+        if self.same {
+            return u16::try_from(file_id).map_or(EntityId::NULL, EntityId);
         }
         self.map
             .get(&file_id)

@@ -214,6 +214,7 @@ mod tests {
             file: f.into(),
             px,
             dynamic: false,
+            icons: None,
         };
         let a = ResolvedFont {
             main: Some(spec("b.ttf", 14)),
@@ -248,6 +249,7 @@ mod tests {
             file: root.join("Content/Fonts/Exo2-SemiBold.otf"),
             px: 17,
             dynamic: false,
+            icons: None,
         };
         let library = freetype::Library::init().expect("freetype");
         let first_use = RasterFont::open(&library, &spec).expect("open");
@@ -267,6 +269,7 @@ mod tests {
             file: root.join("Content/Fonts/NotoSans/NotoSansCJKsc-Medium.otf"),
             px: 14,
             dynamic: true,
+            icons: None,
         };
         let p = prepare(&library, &dynamic, &FontWarmup::charset(["漢字テスト"])).expect("cjk");
         for c in "漢字テストAz".chars() {

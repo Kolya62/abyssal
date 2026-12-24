@@ -460,6 +460,180 @@ fn mission_generators_follow_the_event_and_the_top_level_action() {
     assert_eq!(firsts[3], ("a".to_owned(), g.next_int()));
 }
 
+/// The DLC's questions wait for the campaign, its deeds go there.
+#[test]
+fn questions_of_the_dlc_wait_for_their_answer() {
+    let mut s = sim(r#"<ScriptedEvent identifier="e">
+        <Label name="top"/>
+        <CheckResourceAction resource="food" condition="gt 5" targetlocation="endlocation">
+          <Success><ModifyResourceAction resource="wealth" operation="add" value="2"/></Success>
+          <Failure><UnlockTechnologyAction technologyidentifier="farm"/></Failure>
+        </CheckResourceAction>
+        <GoTo name="top" maxtimes="1"/></ScriptedEvent>"#);
+    s.set_event_campaign(true);
+    s.start_event("e").unwrap();
+    let mut answers = [true, false].into_iter();
+    let mut deeds = Vec::new();
+    for _ in 0..60 {
+        s.tick();
+        for r in requests(&mut s) {
+            match r {
+                CampaignRequest::Question { action, .. } => {
+                    // Asked once, however long the answer takes.
+                    for _ in 0..3 {
+                        s.tick();
+                        assert!(requests(&mut s).is_empty());
+                    }
+                    let answer = answers.next().expect("asked twice");
+                    s.answer_event_question(action, answer);
+                }
+                CampaignRequest::HomeHarbor { deed, .. } => deeds.push(*deed),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+    assert!(answers.next().is_none());
+    use abyssal_content::home_harbor::events::Deed;
+    assert!(matches!(&deeds[0], Deed::Resource(d) if d.resource == "wealth" && d.value == 2.0));
+    assert_eq!(deeds[1..], [Deed::Technology("farm".into())]);
+}
+
+/// Somebody of the player's outpost says what the campaign tells them; the
+/// event goes on when the box is closed.
+#[test]
+fn services_of_the_outpost_talk() {
+    use abyssal_content::home_harbor::events::Service;
+    let mut s = sim(r#"<ScriptedEvent identifier="e">
+        <CollectOutpostMoneyAction speakertag="nobody"/>
+        <CleanupSubmarineItemsAction itemidentifiers="can,bottle" text="done"/>
+        <OpenOutpostManagementUIAction/></ScriptedEvent>"#);
+    s.set_event_campaign(true);
+    s.start_event("e").unwrap();
+    let mut seen = Vec::new();
+    for _ in 0..80 {
+        s.tick();
+        for r in requests(&mut s) {
+            match r {
+                CampaignRequest::Service { action, what } => {
+                    let words = match *what {
+                        Service::Money => Some("Here is your money".to_owned()),
+                        // It could not be done: no box.
+                        _ => None,
+                    };
+                    seen.push(format!("{}", words.is_some()));
+                    s.answer_event_talk(action, words);
+                }
+                CampaignRequest::HomeHarbor { .. } => seen.push("window".to_owned()),
+                other => panic!("{other:?}"),
+            }
+        }
+        for u in s.take_event_ui() {
+            if let EventUi::Conversation {
+                id, text, ending, ..
+            } = u
+            {
+                assert_eq!(
+                    (text.as_str(), &ending[..]),
+                    ("Here is your money", &[0, -1][..])
+                );
+                seen.push("box".to_owned());
+                // It waits for the player.
+                for _ in 0..5 {
+                    s.tick();
+                    assert!(requests(&mut s).is_empty());
+                }
+                s.event_conversation_response(id, 0);
+                s.event_conversation_closed();
+            }
+        }
+    }
+    assert_eq!(seen, ["true", "box", "false", "window"]);
+    assert!(finished(&s, "e"));
+}
+
+/// Away from an outpost of the player nobody lives anywhere: such actions
+/// wait, the question is answered with no.
+#[test]
+fn people_of_the_outpost_are_waited_for() {
+    let xml = |first: &str| {
+        format!(
+            r#"<ScriptedEvent identifier="e">{first}
+              <SetDataAction identifier="r" value="yes"/></ScriptedEvent>"#
+        )
+    };
+    for (first, goes_on) in [
+        (
+            r#"<DwellerTagAction criteria="speciesname:human" tag="a" ContinueIfNoTargetsFound="true"/>"#,
+            false,
+        ),
+        (r#"<ConvertNPCToDwellerAction targettag="a"/>"#, false),
+        (
+            r#"<SetDwellerUnavailableAction targettag="a" workshifts="5"/>"#,
+            false,
+        ),
+        (
+            r#"<CheckWorkstationAction npctag="a" workstationidentifier="b"/>"#,
+            true,
+        ),
+        (r#"<OutpostCeasefireAction/>"#, true),
+    ] {
+        let mut s = sim(&xml(first));
+        s.set_event_campaign(true);
+        s.start_event("e").unwrap();
+        for _ in 0..90 {
+            s.tick();
+        }
+        assert_eq!(finished(&s, "e"), goes_on, "{first}");
+    }
+}
+
+/// A mission's result has no ticks: its actions stop at a question and go
+/// on when it is answered, in their order.
+#[test]
+fn results_of_missions_go_on_after_an_answer() {
+    use abyssal_content::events::prefab::EventKind;
+    let xml = r#"<ScriptedEvent identifier="e">
+        <ModifyResourceAction resource="a"/>
+        <CheckResourceAction resource="security" condition="gte 70" probabilitybased="true">
+          <Success><ModifyResourceAction resource="b"/></Success>
+          <Failure><ModifyResourceAction resource="c"/></Failure>
+        </CheckResourceAction>
+        <ModifyResourceAction resource="d"/></ScriptedEvent>"#;
+    for (answer, expected) in [(true, ["a", "b", "d"]), (false, ["a", "c", "d"])] {
+        let mut s = sim(xml);
+        s.set_event_campaign(true);
+        let events = content(xml);
+        let prefab = events.prefabs.iter().find(|p| p.identifier == "e").unwrap();
+        let EventKind::Scripted(def) = &prefab.kind else {
+            panic!("scripted");
+        };
+        let mut run = s.mission_actions("m", &def.actions).unwrap();
+        let mut changed = Vec::new();
+        for round in 0.. {
+            let waits = s.run_mission_actions(&mut run);
+            assert_eq!(waits, round == 0);
+            for r in requests(&mut s) {
+                match r {
+                    CampaignRequest::Question { action, .. } => {
+                        s.answer_event_question(action, answer);
+                    }
+                    CampaignRequest::HomeHarbor { deed, .. } => {
+                        let abyssal_content::home_harbor::events::Deed::Resource(d) = *deed else {
+                            panic!("a resource");
+                        };
+                        changed.push(d.resource);
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+            if !waits {
+                break;
+            }
+        }
+        assert_eq!(changed, expected);
+    }
+}
+
 #[test]
 fn reputation_checks_read_the_factions() {
     let xml = |attrs: &str| {

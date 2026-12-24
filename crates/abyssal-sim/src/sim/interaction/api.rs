@@ -304,6 +304,14 @@ impl Simulation {
                 visible,
             });
         }
+        // The catalog in hand can take it back.
+        if let Some((component, msg)) = crate::sim::misc_items::furnishing::message(world, c, i) {
+            out.push(Prompt {
+                component,
+                msg,
+                visible: true,
+            });
+        }
         out
     }
 

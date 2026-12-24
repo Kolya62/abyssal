@@ -14,6 +14,7 @@
 pub mod campaign;
 mod content;
 mod model;
+pub mod own_shop;
 mod price;
 mod save;
 mod sellable;

@@ -403,7 +403,10 @@ impl Bc7Cache {
         bytes.extend_from_slice(&width.to_le_bytes());
         bytes.extend_from_slice(&height.to_le_bytes());
         bytes.extend_from_slice(blocks);
-        let temp = path.with_extension(format!("tmp{}", std::process::id()));
+        // Two threads can make the same entry at the same time.
+        let thread = format!("{:?}", std::thread::current().id());
+        let thread: String = thread.chars().filter(char::is_ascii_digit).collect();
+        let temp = path.with_extension(format!("tmp{}-{thread}", std::process::id()));
         std::fs::write(&temp, &bytes)?;
         std::fs::rename(&temp, &path)
     }
@@ -620,6 +623,23 @@ mod tests {
                 levels: 1
             })
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn many_can_store_the_same_entry_at_once() {
+        let dir = temp_dir("together");
+        let cache = Bc7Cache::new(dir.clone());
+        let blocks = vec![7u8; 64 * 64 * BLOCK_BYTES];
+        for round in 0..20u8 {
+            let key = Bc7Cache::key(&[round]);
+            std::thread::scope(|s| {
+                for _ in 0..6 {
+                    s.spawn(|| cache.put(&key, 256, 256, &blocks).expect("put"));
+                }
+            });
+            assert!(cache.get(&key).is_some_and(|t| *t.bytes() == blocks[..]));
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

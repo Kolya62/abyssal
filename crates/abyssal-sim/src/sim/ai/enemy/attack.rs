@@ -1159,6 +1159,16 @@ pub fn break_doors_on_path(
     let Some(path) = en.steering.path.clone() else {
         return false;
     };
+    // A fence at the node comes before any door.
+    let here = path.current().and_then(|n| graph.nodes.get(n));
+    let fence = here.and_then(|n| crate::sim::misc_items::fence::in_the_way(world, n.id));
+    if let Some(fence) = fence.filter(|f| en.selected != Some(*f)) {
+        let priority = en.memory_of(t).map(|m| m.priority);
+        super::select_target(world, e, en, fence, priority);
+        super::set_state(world, e, en, AiState::Attack);
+        en.attack_limb = None;
+        return true;
+    }
     let nodes = [path.current(), path.next()];
     for n in nodes.into_iter().flatten() {
         let Some(door) = graph.nodes.get(n).and_then(|n| n.door) else {

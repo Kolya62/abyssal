@@ -731,6 +731,7 @@ pub fn order_objective(cx: &mut Cx<'_>, order: &Order, modifier: f32) -> Option<
                 None => Kind::Loop(Box::new(LoopObj::new(LoopKind::Gardening))),
             }
         }
+        "ranching" => super::objectives::ranching::Ranch::kind(cx)?,
         "findthieves" => Kind::Loop(Box::new(LoopObj::new(LoopKind::FindThieves { look: 0.0 }))),
         "inspectnoises" => {
             let delay = cx.rand(0.0, 1.0);
@@ -798,6 +799,14 @@ pub fn order_objective(cx: &mut Cx<'_>, order: &Order, modifier: f32) -> Option<
                 super::objectives::gunnery::man(cx, turret, &order.prefab.controller_tags)?;
             op.option.clone_from(&order.option);
             op.override_control = order.giver.is_some_and(|g| Some(g) != Some(cx.id()));
+            Kind::Operate(Box::new(op))
+        }
+        crate::sim::makers::stations::ORDER => {
+            let item = target?;
+            let outside = crate::sim::makers::stations::station_of(cx.world, item)?.outside;
+            let mut op = Operate::new(item, "");
+            op.workplace = Some(outside);
+            op.repeat = true;
             Kind::Operate(Box::new(op))
         }
         "escapehandcuffs" => Kind::Escape(Box::new(Escape::new(true, false))),

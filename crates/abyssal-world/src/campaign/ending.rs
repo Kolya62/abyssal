@@ -179,6 +179,8 @@ pub(super) fn end_campaign(
         };
         let (mut synced, mut unsynced) = (session.synced.clone(), session.unsynced.clone());
         let from = session.map.current_location;
+        crate::home_harbor::ownership::reset(&mut session.map, &content.map, &texts, &mut unsynced);
+        crate::home_harbor::events::start_over(session);
         reset_map(
             &mut session.map,
             &content.map,
@@ -193,8 +195,11 @@ pub(super) fn end_campaign(
         session.map_memory.news.clear();
         session.map_memory.mission_icons.clear();
         session.map_memory.moved(from, session.map.current_location);
-        if let Some(c) = session.campaign_mut() {
+        if let Some(c) = session.archive.session.campaign.as_mut() {
             reset_story(c);
+            if let Some(progress) = &mut session.home_harbor {
+                progress.reset_story(&content.map.home_harbor, c);
+            }
         }
         session.next_round = None;
     }

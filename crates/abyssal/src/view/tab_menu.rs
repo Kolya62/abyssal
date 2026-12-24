@@ -113,8 +113,8 @@ impl TabMenuView {
         let texts = Texts(content.texts.store(&language));
         let g = &settings.graphics;
         let resources = UiResources {
-            styles: Arc::new(content.styles.clone()),
-            fonts: Arc::new(content.fonts.clone()),
+            styles: Arc::clone(&content.styles),
+            fonts: Arc::clone(&content.fonts),
             install_root: Arc::from(content.install_root.as_path()),
             language: language.clone(),
             hud_scale: g.hud_scale,

@@ -128,6 +128,8 @@ impl Decoder {
                 self.ready.len(),
                 bytes as f64 / (1024.0 * 1024.0)
             );
+            // The files and what the decoder needed for them.
+            crate::memory::workers_hand_back();
         }
     }
 

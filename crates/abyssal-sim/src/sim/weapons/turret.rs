@@ -17,7 +17,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use abyssal_content::prefabs::weapons::{TurretParams, mirrored_barrel};
+use abyssal_content::prefabs::weapons::{TurretAmmoDef, TurretParams, mirrored_barrel};
 use abyssal_content::status_effects::ActionType;
 use abyssal_content::talents::stats::StatType;
 use abyssal_core::random::range_f32;
@@ -95,6 +95,8 @@ pub struct TurretState {
     pub(crate) shots: Vec<ShotAnchor>,
     /// It finds its targets and fires by itself (§12).
     pub auto_operate: bool,
+    /// The line it points with (Home & Harbor).
+    pub line: Option<super::guide::Line>,
     /// `OffsetOnSelectedMultiplier` of its item (upgrades): gunners see and
     /// shoot this much farther.
     pub sight: f32,
@@ -138,6 +140,7 @@ impl TurretState {
             instance: None,
             shots: Vec::new(),
             auto_operate: p.auto_operate,
+            line: None,
             sight: 1.0,
         }
     }
@@ -370,6 +373,11 @@ fn set_user(st: &mut TurretState, user: Option<Entity>) {
 }
 
 /// A bot at the periscope is the turret's user.
+/// Nobody is at the turret any more.
+pub(crate) fn leave(world: &mut World, e: Entity) {
+    with_turret(world, e, |t| set_user(t, None));
+}
+
 pub(crate) fn take_seat(world: &mut World, e: Entity, user: Entity) {
     with_turret(world, e, |st| set_user(st, Some(user)));
 }
@@ -515,6 +523,7 @@ pub(crate) fn update(world: &mut World, e: Entity) {
         })
         .collect();
     with_turret(world, e, |st| st.active_projectiles = active);
+    super::guide::point(world, e);
     // §11: position_out in whole degrees.
     if let Some(id) = gid(world, e)
         && let Some(net) = world.get_resource::<PowerNet>()
@@ -619,12 +628,51 @@ pub(crate) fn signal(
 }
 
 /// The turret's `TurretAmmo` of the ammunition it would fire next (§9.2).
-fn active_ammo(
-    world: &World,
-    e: Entity,
-) -> Option<abyssal_content::prefabs::weapons::TurretAmmoDef> {
+pub(crate) fn active_ammo(world: &World, e: Entity) -> Option<&TurretAmmoDef> {
     let item = active_ammo_item(world, e)?;
-    world.get::<Weapon>(item)?.defs.defs.turret_ammo
+    world.get::<Weapon>(item)?.defs.defs.turret_ammo.as_ref()
+}
+
+/// What a tool that is part of a turret has to know about it
+/// (`docs/specs/home-harbor/08-devices.md` §3).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Mount {
+    /// The muzzle (world px).
+    pub muzzle: [f32; 2],
+    /// Direction of the barrel (rad, counter-clockwise).
+    pub angle: f32,
+    /// Direction of the shots (rad, counter-clockwise).
+    pub aim: f32,
+    /// The gunner.
+    pub user: Option<Entity>,
+    /// The ammunition in use.
+    pub ammo: Option<Entity>,
+}
+
+/// The turret a tool or a discharger is part of.
+pub(crate) fn mount(world: &World, e: Entity) -> Option<Mount> {
+    let t = world.get::<Weapon>(e)?.turret.as_ref()?;
+    let (angle, user) = (-t.rotation, t.user);
+    let pose = firing_pose(world, e, &params(world, e)?)?;
+    Some(Mount {
+        muzzle: pose.position,
+        angle,
+        aim: -pose.rotation,
+        user,
+        ammo: active_ammo_item(world, e),
+    })
+}
+
+/// The prefab of the ammunition of a turret's last shot.
+pub(crate) fn last_ammo_prefab(world: &World, e: Entity) -> Option<usize> {
+    world.get::<Weapon>(e)?.turret.as_ref()?.last_ammo
+}
+
+/// What the ammunition of a turret's last shot was (`TurretAmmo`).
+pub(crate) fn last_ammo(world: &World, e: Entity) -> Option<&TurretAmmoDef> {
+    let prefab = last_ammo_prefab(world, e)?;
+    let library = world.get_resource::<super::WeaponLibrary>()?;
+    library.weapons(prefab)?.defs.turret_ammo.as_ref()
 }
 
 /// The item that is the active ammunition (§9.2).
@@ -1286,7 +1334,7 @@ pub(super) struct FiringPose {
     /// Firing position (world px).
     pub(super) position: [f32; 2],
     /// Firing rotation (rad, clockwise).
-    rotation: f32,
+    pub(super) rotation: f32,
     /// Barrel pivot (world px).
     pivot: [f32; 2],
 }
@@ -1414,7 +1462,7 @@ impl crate::sim::Simulation {
     /// Every weapon that is charging after the last tick.
     pub fn charging_weapons(&self) -> Vec<ChargeView> {
         let world = self.world();
-        crate::sim::having::having::<Weapon>(
+        crate::sim::having::having::<super::guide::TurretOrCharged>(
             world,
             &world.resource::<crate::sim::EntityOrder>().items,
         )
@@ -1456,13 +1504,13 @@ fn launch_one(
     projectile: Option<Entity>,
 ) {
     // 2. Reload.
-    let ammo = active_ammo(world, e).unwrap_or_default();
+    let reload_factor = active_ammo(world, e).map_or(1.0, |a| a.reload_multiplier);
     let ammo_prefab = active_ammo_item(world, e)
         .and_then(|x| world.get::<crate::sim::ItemRef>(x))
         .map(|r| r.prefab);
     let faster = 1.0 + user_stat(world, user, StatType::TurretAttackSpeed);
     let reload = with_turret(world, e, |st| {
-        let mut r = p.reload * ammo.reload_multiplier;
+        let mut r = p.reload * reload_factor;
         if p.shots_per_burst > 1 {
             st.burst += 1;
             if st.burst >= p.shots_per_burst {

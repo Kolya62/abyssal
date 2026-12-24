@@ -374,7 +374,7 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
         if !(wire || component || wired) {
             continue;
         }
-        library.prefabs.insert(i, Arc::new(p.clone()));
+        library.prefabs.insert(i, Arc::clone(p));
         library
             .by_identifier
             .entry(p.identifier.to_lowercase())

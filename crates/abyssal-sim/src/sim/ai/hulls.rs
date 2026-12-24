@@ -318,6 +318,10 @@ pub fn friendly(world: &World, a: Entity, b: Entity) -> bool {
         let teams = [a, b].map(|e| team_of(world, e));
         return teams_friendly(teams[0], teams[1]) && same_kind(world, a, b);
     }
+    // A quiet beast in a pen, unless it means `a`.
+    if crate::sim::makers::animals::is_quiet(world, b, a) {
+        return true;
+    }
     // 3.
     if is_husk(world, b) {
         return disguised_as_husk(world, a);
@@ -537,7 +541,7 @@ impl DangerousRooms {
             })
         };
         Self {
-            prefabs: prefabs.items.iter().map(dangerous).collect(),
+            prefabs: prefabs.items.iter().map(|p| dangerous(p)).collect(),
             rooms: Vec::new(),
         }
     }

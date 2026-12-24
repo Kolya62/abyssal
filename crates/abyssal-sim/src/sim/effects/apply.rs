@@ -1372,33 +1372,48 @@ fn spawn_items(
 }
 
 fn edit_tags(world: &mut World, e: Entity, def: &StatusEffectDef) {
-    let Some(id) = target::game_id(world, e) else {
-        return;
-    };
     let prefab = props::prefab_tags(world, e);
-    let current = item_tags(world, e);
-    let Some(mut placements) = world.get_resource_mut::<Placements>() else {
+    let Some(p) = placement_with_tags(world, e) else {
         return;
     };
-    let p = placements
-        .0
-        .entry(id)
-        .or_insert_with(|| crate::sim::inventory::Placement {
-            scale: 1.0,
-            flipped: [false; 2],
-            rotation: 0.0,
-            tags: current,
-        });
     for t in &def.add_tags {
-        if !p.tags.iter().any(|x| x.eq_ignore_ascii_case(t)) {
-            p.tags.push(t.clone());
-        }
+        add_to(p, t);
     }
     for t in &def.remove_tags {
         if prefab.iter().any(|x| x.eq_ignore_ascii_case(t)) {
             continue;
         }
         p.tags.retain(|x| !x.eq_ignore_ascii_case(t));
+    }
+}
+
+/// Where an item keeps the tags of its own.
+fn placement_with_tags(
+    world: &mut World,
+    e: Entity,
+) -> Option<&mut crate::sim::inventory::Placement> {
+    let id = target::game_id(world, e)?;
+    let current = item_tags(world, e);
+    let placements = world.get_resource_mut::<Placements>()?.into_inner();
+    let new = || crate::sim::inventory::Placement {
+        scale: 1.0,
+        flipped: [false; 2],
+        rotation: 0.0,
+        tags: current,
+    };
+    Some(placements.0.entry(id).or_insert_with(new))
+}
+
+fn add_to(p: &mut crate::sim::inventory::Placement, tag: &str) {
+    if !p.tags.iter().any(|x| x.eq_ignore_ascii_case(tag)) {
+        p.tags.push(tag.to_owned());
+    }
+}
+
+/// An item gets another tag.
+pub(crate) fn add_item_tag(world: &mut World, e: Entity, tag: &str) {
+    if let Some(p) = placement_with_tags(world, e) {
+        add_to(p, tag);
     }
 }
 

@@ -235,10 +235,11 @@ pub fn is_material(prefabs: &MapPrefabs, cost: &ResourceCost, item: &str) -> boo
 }
 
 /// What the crew can pay materials with: what the player carries, and what
-/// lies loose in the player's submarines.
+/// lies loose in the player's submarines and outpost.
 pub fn materials(view: &RoundView<'_>) -> Vec<TradeItem> {
     let me = view.sim.controlled();
-    let subs = view.sim.player_subs();
+    let mut subs = view.sim.player_subs();
+    subs.extend(view.sim.player_outposts());
     let (mut own, rest): (Vec<_>, Vec<_>) = view
         .sim
         .trade_items()
@@ -250,7 +251,7 @@ pub fn materials(view: &RoundView<'_>) -> Vec<TradeItem> {
             && !t.attached
             && !t.connected_wire
             && t.interactable
-            && t.containers.iter().all(|c| c.interactable)
+            && t.containers.iter().all(|c| c.interactable && !c.dont_sell)
     }));
     own
 }
@@ -262,8 +263,17 @@ fn payment(
     level: i32,
     have: &[TradeItem],
 ) -> Option<Vec<EntityId>> {
+    payment_for(prefabs, costs(m, level), have)
+}
+
+/// The items to hand over for some materials; `None`: not enough.
+pub(crate) fn payment_for<'a>(
+    prefabs: &MapPrefabs,
+    costs: impl Iterator<Item = &'a ResourceCost>,
+    have: &[TradeItem],
+) -> Option<Vec<EntityId>> {
     let mut out: Vec<EntityId> = Vec::new();
-    for cost in costs(m, level) {
+    for cost in costs {
         let mut missing = cost.amount;
         for t in have {
             if missing <= 0 {
@@ -332,7 +342,7 @@ pub fn buy(view: &mut RoundView<'_>, content: &RoundContent, offer: Offer) -> bo
     for id in parts {
         view.sim.remove_item(id);
     }
-    if !super::pay(view, cost) {
+    if !super::pay(view, content, cost) {
         tracing::error!("not enough money for \"{}\"", m.identifier);
         return false;
     }
@@ -582,7 +592,7 @@ pub fn repair_bought(view: &RoundView<'_>, what: Repair) -> bool {
 /// Pays for a repair; it is done when the next round starts.
 pub fn buy_repair(view: &mut RoundView<'_>, content: &RoundContent, what: Repair) -> bool {
     let cost = repair_price(view, content, what);
-    if repair_bought(view, what) || cost <= 0 || !super::pay(view, cost) {
+    if repair_bought(view, what) || cost <= 0 || !super::pay(view, content, cost) {
         return false;
     }
     if let Some(c) = view.session.as_deref_mut().and_then(|s| s.campaign_mut()) {

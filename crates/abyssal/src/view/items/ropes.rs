@@ -42,7 +42,13 @@ pub struct RopeViews {
 }
 
 /// One quad from `a` to `b` (world, Y up), `t` thick, centred on the line.
-fn quad(a: [f32; 2], b: [f32; 2], t: f32, src: [f32; 4], color: [f32; 4]) -> Option<WorldSprite> {
+pub(in crate::view) fn quad(
+    a: [f32; 2],
+    b: [f32; 2],
+    t: f32,
+    src: [f32; 4],
+    color: [f32; 4],
+) -> Option<WorldSprite> {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let length = dx.hypot(dy).trunc();
     if length < 1.0 || t <= 0.0 {

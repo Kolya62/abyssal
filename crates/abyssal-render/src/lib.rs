@@ -20,7 +20,7 @@ pub mod world;
 pub use capture::{CaptureError, read_rgba};
 pub use gpu::{GpuContext, GpuInfo, GpuOptions, RenderError, list_gpus};
 pub use shared::{SharedTextures, TextureKind};
-pub use sprite::{BlendMode, ClipRect, Sprite, SpriteBatch, SpriteRenderer, TextureId};
+pub use sprite::{BlendMode, ClipRect, GLYPHS, Sprite, SpriteBatch, SpriteRenderer, TextureId};
 pub use surface::WindowSurface;
 pub use texture::{Texture, TextureMemory};
 pub use texture_load::{

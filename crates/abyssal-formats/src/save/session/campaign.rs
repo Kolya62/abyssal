@@ -614,6 +614,17 @@ impl Creatures {
 }
 
 impl Creature {
+    /// A creature kept somewhere else than with the crew; none without a
+    /// species.
+    pub fn from_element(el: RawElement) -> Result<Option<Self>, SessionError> {
+        Self::parse(&mut Ctx::default(), el, 0)
+    }
+
+    /// The element of [`Self::from_element`].
+    pub fn to_element(&self) -> RawElement {
+        self.write()
+    }
+
     fn parse(ctx: &mut Ctx, el: RawElement, slot: usize) -> Result<Option<Self>, SessionError> {
         let species_name = record::string(&el, "speciesname");
         if species_name.is_empty() {

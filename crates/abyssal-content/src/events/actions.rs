@@ -16,6 +16,7 @@ use abyssal_xml::{Element, values};
 
 use super::Issues;
 use super::prefab::ScriptedDef;
+use crate::home_harbor::events as harbor;
 use crate::prefabs::attrs::{bool_or, f32_or, i32_or, str_or, vec2_or};
 use crate::status_effects::{
     AcceptAll, Comparison, LogicOp, StatusEffectDef, parse_conditional, parse_status_effect,
@@ -306,6 +307,8 @@ pub struct TagDef {
     pub continue_if_none: bool,
     /// `ChoosePercentage`.
     pub choose_percentage: f32,
+    /// Only people who live in the player's outpost (`DwellerTagAction`).
+    pub residents: Option<harbor::Residents>,
 }
 
 /// `TriggerAction` (§7.1).
@@ -525,6 +528,10 @@ pub enum Check {
         /// `Identifier`.
         identifier: String,
     },
+    /// A question of the Home & Harbor DLC.
+    HomeHarbor(Box<harbor::Question>),
+    /// Whether somebody of the outpost works there (Home & Harbor).
+    Workstation(harbor::Post),
     /// `CheckMoneyAction` (§9.12).
     Money {
         /// `Amount`.
@@ -754,6 +761,8 @@ pub struct MissionActionDef {
     pub in_level_leading_there: bool,
     /// `ExpireAfter`.
     pub expire_after: i32,
+    /// What the Home & Harbor DLC asks of the place.
+    pub place: harbor::MissionPlace,
 }
 
 /// `MissionStateAction` attributes (§10.27). `None` = the attribute is
@@ -909,6 +918,12 @@ pub enum ActionKind {
     Mission(Box<MissionActionDef>),
     /// `MissionStateAction` (§10.27).
     MissionState(Box<MissionStateDef>),
+    /// An action of the Home & Harbor DLC.
+    HomeHarbor(Box<harbor::Deed>),
+    /// Something happens to people of the player's outpost.
+    Residents(harbor::PeopleDeed),
+    /// Somebody of the outpost talks and does something.
+    Service(Box<harbor::Talk>),
     /// `ModifyLocationAction` (§10.12).
     ModifyLocation(Box<ModifyLocationDef>),
     /// `SetPriceMultiplierAction` (§10.20).
@@ -1286,41 +1301,6 @@ const UNSUPPORTED: [(&str, bool); 8] = [
     ("checktraitoreventstateaction", true),
     ("checktraitorvoteaction", true),
     ("checktalentaction", true),
-];
-
-/// Home & Harbor plugin action names (exact case, `event-actions.md` §12.0
-/// registration list) and whether they are binary options. None of them
-/// runs yet. `CheckResourceAction` and `CheckWorkstationAction` are not
-/// described by the spec; they are taken as binary options by their name.
-const PLUGIN: [(&str, bool); 28] = [
-    ("SetOutpostOwnershipAction", false),
-    ("OutpostCeasefireAction", false),
-    ("CreateShortcutAction", false),
-    ("EnableShortcutNetworkAction", false),
-    ("EnableDescendantsSpreadingAction", false),
-    ("MissionActionExtended", false),
-    ("ModifyResourceAction", false),
-    ("CheckResourceAction", true),
-    ("ConvertNPCToDwellerAction", false),
-    ("RemoveNPCDwellerAction", false),
-    ("DwellerTagAction", false),
-    ("SetDwellerUnavailableAction", false),
-    ("CheckWorkstationAction", true),
-    ("WaitForPlayerOwnedOutpostAction", false),
-    ("OpenOutpostManagementUIAction", false),
-    ("OpenCampaignInteractionAction", false),
-    ("OutpostStatusConversationAction", false),
-    ("CollectOutpostMoneyAction", false),
-    ("CleanupSubmarineItemsAction", false),
-    ("CheckModuleConstructionAction", true),
-    ("UnlockTechnologyAction", false),
-    ("CheckTechnologyAction", true),
-    ("DlcEndingAction", false),
-    ("TryTriggerResourceMissionAction", true),
-    ("DiscoverLocationAction", false),
-    ("UnlockMissionToUnvisitedLocationAction", true),
-    ("SetOutpostConqueredAction", false),
-    ("CheckOutpostConqueredAction", true),
 ];
 
 /// Clamps an NPC objective priority (§10.14–§10.16).
@@ -1859,7 +1839,9 @@ fn parse_action(
         "tutorialcompleteaction" => ActionKind::TutorialComplete,
         "eventlogaction" => ActionKind::EventLog(Box::new(parse_log(el, issues))),
         _ => {
-            if let Some(check) = parse_check(el, &lower, issues) {
+            if let Some(check) =
+                parse_check(el, &lower, issues).or_else(|| parse_harbor(el, issues))
+            {
                 let (success, failure) = binary_groups(issues);
                 ActionKind::Binary {
                     check,
@@ -1868,8 +1850,10 @@ fn parse_action(
                 }
             } else if let Some((_, binary)) = UNSUPPORTED.iter().find(|(n, _)| *n == lower) {
                 unsupported(*binary, binary_groups(issues))
-            } else if let Some((_, binary)) = PLUGIN.iter().find(|(n, _)| *n == el.name) {
-                unsupported(*binary, binary_groups(issues))
+            } else if let Some(deed) = harbor::deed(el) {
+                ActionKind::HomeHarbor(Box::new(deed))
+            } else if let Some(kind) = parse_people(el, issues) {
+                kind
             } else {
                 issues.error(format!(
                     "line {}: could not find an event action class \"{}\"",
@@ -1888,6 +1872,45 @@ fn parse_action(
             .unwrap_or(0),
         kind,
     })
+}
+
+/// What the Home & Harbor DLC does with people of the outpost, and its
+/// mission action.
+fn parse_people(el: &Element, issues: &mut Issues) -> Option<ActionKind> {
+    if el.is("MissionActionExtended") {
+        let mut m = parse_mission(el, issues);
+        m.place = harbor::MissionPlace::read(el);
+        return Some(ActionKind::Mission(Box::new(m)));
+    }
+    let mut errors = Vec::new();
+    let kind = if let Some(p) = harbor::people(el, &mut errors) {
+        Some(ActionKind::Residents(p))
+    } else if let Some(t) = harbor::talk(el, &mut errors) {
+        Some(ActionKind::Service(Box::new(t)))
+    } else {
+        el.is("DwellerTagAction").then(|| {
+            // Matches original behaviour: they are always of this team.
+            let mut t = parse_tag(el, issues);
+            t.team = 8;
+            t.residents = harbor::residents(el);
+            ActionKind::Tag(Box::new(t))
+        })
+    };
+    for e in errors {
+        issues.error(format!("line {}: {}: {e}", el.line, el.name));
+    }
+    kind
+}
+
+/// A question of the Home & Harbor DLC.
+fn parse_harbor(el: &Element, issues: &mut Issues) -> Option<Check> {
+    let mut errors = Vec::new();
+    let post = harbor::post(el, &mut errors).map(Check::Workstation);
+    let question = harbor::question(el, &mut errors);
+    for e in errors {
+        issues.error(format!("line {}: {}: {e}", el.line, el.name));
+    }
+    post.or_else(|| question.map(|q| Check::HomeHarbor(Box::new(q))))
 }
 
 fn unsupported(binary: bool, (success, failure): (Option<Group>, Option<Group>)) -> ActionKind {
@@ -1947,6 +1970,7 @@ fn parse_mission(el: &Element, issues: &mut Issues) -> MissionActionDef {
         ],
         in_level_leading_there: bool_or(el, "unlockinlevelleadingtolocation", false),
         expire_after: i32_or(el, "expireafter", -1),
+        place: harbor::MissionPlace::default(),
     };
     let problem = if def.identifier.is_empty() && def.tag.is_empty() {
         Some("neither MissionIdentifier nor MissionTag")
@@ -2265,6 +2289,7 @@ fn parse_tag(el: &Element, issues: &mut Issues) -> TagDef {
         exclude_tag: id(el, "chooserandomexcludingtag"),
         continue_if_none: bool_or(el, "continueifnotargetsfound", false),
         choose_percentage: f32_or(el, "choosepercentage", 0.0),
+        residents: None,
     }
 }
 

@@ -1258,3 +1258,66 @@ fn loose_two_handed_gun_is_picked_into_both_hands() {
         "the lamp went to a general slot: {lamp_slots:?}"
     );
 }
+
+/// A torpedo flies faster and faster to where the line of its turret ends
+/// (`docs/specs/home-harbor/08-devices.md` §1, §2).
+#[test]
+fn a_torpedo_follows_the_line_of_its_turret() {
+    let chars = characters();
+    // Far above the room, in the water.
+    let mut sim = build(
+        r#"<Item ID="10" name="" identifier="torpedoturret" rect="-100,3150,100,100" linked="11">
+             <ConnectionPanel><input name="power_in"/><input name="position_in"/><input name="trigger_in"/></ConnectionPanel></Item>
+           <Item ID="11" name="" identifier="loader" rect="-300,3000,60,60" linked="10"/>"#,
+    );
+    let gunner = walker(&mut sim, &chars, 0.0, true);
+    let turret = item_id(&sim, "torpedoturret");
+    let loader = item_id(&sim, "loader");
+    let torpedo = { sim.spawn_item_in_container(loader, 0, "torpedo") }.expect("a torpedo");
+    let ends = |sim: &Simulation| {
+        let all = sim.turret_lines();
+        all.iter().find(|l| l.item == turret).map(|l| l.ends)
+    };
+    sim.tick();
+    assert_eq!(ends(&sim), None, "nobody is there");
+    let cursor = [-2050.0, 3100.0];
+    let aim = |sim: &mut Simulation| {
+        assert!(sim.seat_gunner(turret, gunner));
+        sim.set_character_cursor(gunner, Some(cursor));
+        sim.tick();
+    };
+    aim(&mut sim);
+    // To the left at first, as far as the cursor.
+    let [from, to] = ends(&sim).expect("a line");
+    assert!(
+        (to[1] - from[1]).abs() < 1.0 && (to[0] - cursor[0]).abs() < 70.0,
+        "{from:?} {to:?}"
+    );
+    assert!(sim.deliver_signal(turret, "trigger_in", "1"));
+    let place = |sim: &Simulation| {
+        let all = sim.projectiles();
+        all.iter().find(|p| p.0 == torpedo).map(|p| p.2)
+    };
+    let mut last = place(&sim).expect("it flies");
+    let mut speeds = Vec::new();
+    let mut nearest = f32::MAX;
+    for t in 0..240 {
+        if t == 20 {
+            // The turret turns up.
+            assert!(sim.deliver_signal(turret, "position_in", "270"));
+        }
+        aim(&mut sim);
+        let now = place(&sim).expect("it flies");
+        speeds.push((now[0] - last[0]).hypot(now[1] - last[1]) * 60.0 / 100.0);
+        let [_, to] = ends(&sim).expect("a line");
+        let far = (to[0] - now[0]).hypot(to[1] - now[1]);
+        nearest = nearest.min(far);
+        last = now;
+    }
+    assert!(speeds[2] < 7.0 && speeds[60] > 10.0, "{speeds:?}");
+    assert!(speeds.iter().all(|s| *s < 12.6), "{speeds:?}");
+    assert!(
+        nearest < 200.0,
+        "it passes the end of the line at {nearest}"
+    );
+}

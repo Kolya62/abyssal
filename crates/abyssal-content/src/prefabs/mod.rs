@@ -11,6 +11,7 @@ pub(crate) mod attrs;
 pub mod ballast_flora;
 pub mod decals;
 pub mod decorative;
+pub mod extensions;
 pub mod gardening;
 pub mod genetics;
 pub mod interaction;
@@ -30,6 +31,8 @@ pub mod swap;
 pub mod upgrades;
 pub mod weapons;
 pub mod wearable;
+
+use std::sync::Arc;
 
 use abyssal_core::collections::HashMap;
 
@@ -82,8 +85,9 @@ struct Candidate<'a> {
 pub struct MapPrefabs {
     /// Structure prefabs in load order.
     pub structures: Vec<StructurePrefab>,
-    /// Item prefabs in load order.
-    pub items: Vec<ItemPrefab>,
+    /// Item prefabs in load order. Shared: rounds and views keep the ones
+    /// they need without a copy.
+    pub items: Vec<Arc<ItemPrefab>>,
     structure_ids: HashMap<String, usize>,
     item_ids: HashMap<String, usize>,
     /// Errors, with the package index they belong to.
@@ -228,6 +232,11 @@ fn rewrite_variant_textures(el: &mut Element, folder: &str, resolve: &Resolve<'_
 impl MapPrefabs {
     /// Builds the registries from the prefab files of the enabled packages.
     pub fn build(files: &[PrefabFile<'_>]) -> Self {
+        Self::build_with(files, &extensions::Extensions::default())
+    }
+
+    /// [`Self::build`] with components that packages add to items.
+    pub fn build_with(files: &[PrefabFile<'_>], extensions: &extensions::Extensions) -> Self {
         let mut out = Self::default();
         for kind in [PrefabKind::Structure, PrefabKind::Item] {
             let mut candidates = Vec::new();
@@ -253,7 +262,7 @@ impl MapPrefabs {
             let active = resolve_active(files, candidates, clear_floor, &mut out.errors);
             match kind {
                 PrefabKind::Structure => out.build_structures(files, &active),
-                PrefabKind::Item => out.build_items(files, &active),
+                PrefabKind::Item => out.build_items(files, &active, extensions),
             }
         }
         out
@@ -277,7 +286,14 @@ impl MapPrefabs {
         }
     }
 
-    fn build_items(&mut self, files: &[PrefabFile<'_>], active: &[Candidate<'_>]) {
+    /// Every item with the components other packages add to it: in the
+    /// original they follow its own.
+    fn build_items(
+        &mut self,
+        files: &[PrefabFile<'_>],
+        active: &[Candidate<'_>],
+        extensions: &extensions::Extensions,
+    ) {
         let by_id: HashMap<String, usize> = active
             .iter()
             .enumerate()
@@ -300,6 +316,13 @@ impl MapPrefabs {
                 folder: &files[*folder_file].folder,
                 resolve: file.resolve,
             };
+            let added = extensions.of(&c.identifier, element);
+            let extended = (!added.is_empty()).then(|| {
+                let mut all = element.clone();
+                all.children.extend(added);
+                all
+            });
+            let element = extended.as_ref().unwrap_or(element);
             let mut prefab = item::parse_item(element, c.identifier.clone(), ctx);
             prefab.from_override = c.is_override;
             for e in prefab
@@ -321,7 +344,7 @@ impl MapPrefabs {
             }
             self.item_ids
                 .insert(c.identifier.to_ascii_lowercase(), self.items.len());
-            self.items.push(prefab);
+            self.items.push(Arc::new(prefab));
         }
         self.assign_item_numeric_ids();
     }
@@ -341,7 +364,7 @@ impl MapPrefabs {
                 );
                 id = id.wrapping_add(1);
             }
-            prefab.uint_id = id;
+            Arc::make_mut(prefab).uint_id = id;
         }
     }
 
@@ -489,7 +512,9 @@ pub fn build_from_reports(
             });
         }
     }
-    let mut out = MapPrefabs::build(&files);
+    let extensions = extensions::Extensions::from_reports(reports);
+    let mut out = MapPrefabs::build_with(&files, &extensions);
+    out.errors.extend(extensions.errors.iter().cloned());
     out.decals = decals::build_from_reports(selected, reports, installed, install_root, resolver);
     out.upgrades =
         upgrades::build_from_reports(selected, reports, installed, install_root, resolver);

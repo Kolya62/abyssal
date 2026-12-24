@@ -87,7 +87,7 @@ impl ItemTargets {
                     range: num("aiturrettargetingmaxdistance", f32::INFINITY),
                 })
         };
-        Self(prefabs.items.iter().map(read).collect())
+        Self(prefabs.items.iter().map(|p| read(p)).collect())
     }
 
     /// Some item kind is a target.

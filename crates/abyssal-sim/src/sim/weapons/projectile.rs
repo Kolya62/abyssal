@@ -147,6 +147,10 @@ pub struct ProjectileState {
     pub collisions: bool,
     /// Max joint translation in sim units, once computed.
     pub max_translation: Option<f32>,
+    /// Where a torpedo flies to (world px), and the time of its sway.
+    pub tracked: Option<[f32; 2]>,
+    /// The time of its sway (s).
+    pub phase: f32,
 }
 
 impl ProjectileState {
@@ -172,6 +176,8 @@ impl ProjectileState {
             rotation: 0.0,
             collisions: false,
             max_translation: None,
+            tracked: None,
+            phase: 0.0,
         }
     }
 
@@ -215,7 +221,7 @@ fn state(world: &World, e: Entity) -> Option<&ProjectileState> {
     world.get::<Weapon>(e)?.projectile.as_ref()
 }
 
-fn with_state<R>(
+pub(super) fn with_state<R>(
     world: &mut World,
     e: Entity,
     f: impl FnOnce(&mut ProjectileState) -> R,
@@ -800,6 +806,7 @@ fn physical_launch(
     set_active(world, e, true);
     let deactivation = (def.deactivation_time > 0.0).then_some(def.deactivation_time);
     with_state(world, e, |s| s.deactivation = deactivation);
+    super::guide::launched(world, e, def);
     let had_stick = state(world, e).and_then(|s| s.stick);
     if let Some(st) = had_stick {
         unstick_joint(world, st.joint);
@@ -1060,6 +1067,14 @@ pub(crate) fn update(world: &mut World, e: Entity) {
         }
     }
     update_stick(world, e);
+    // The engine runs until the time is over or it is stuck somewhere.
+    let runs = state(world, e).is_some_and(|s| {
+        let over = def.deactivation_time > 0.0 && s.deactivation.is_none();
+        s.active && s.stick.is_none() && !over
+    });
+    if let Some(p) = def.propulsion.as_ref().filter(|_| runs && !def.hitscan) {
+        super::guide::fly(world, e, p);
+    }
 }
 
 /// `physics.md` §6.5: a flying item whose position leaves every hull of
@@ -1720,17 +1735,17 @@ fn handle_impact_at(
 }
 
 #[derive(Debug, Clone, Copy)]
-struct RayHit {
+pub(super) struct RayHit {
     body: BodyHandle,
     fixture: FixtureHandle,
-    target: Contacted,
+    pub(super) target: Contacted,
     point: Vec2,
-    fraction: f32,
+    pub(super) fraction: f32,
     space: Option<usize>,
 }
 
 /// One hitscan ray cast in one space (§9 step 4).
-fn cast_space(
+pub(super) fn cast_space(
     world: &World,
     e: Entity,
     space: Option<usize>,

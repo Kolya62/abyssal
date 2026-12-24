@@ -1167,6 +1167,14 @@ After `heal`, `godmode`, `fixwalls` were entered, Up shows `fixwalls`, Up `godmo
 `heal`, Up `fixwalls` again (wrap). If a message arrives in between (e.g. a warning), the
 navigation restarts from the newest line.
 
+### 15.5 What stays from round to round
+
+The original's console lives as long as the program. From screen to screen and round to round stay: the messages, the input history,
+the key bindings, the cheats flag, verbose logging, the FPS and performance readouts, lighting, debug drawing and the other debug
+switches, water and fire editing, crew and enemy AI. Not: the line of sight (the camera move at the end of a round switches it on
+again, except in dev mode) and the hidden HUD (shown again after that move). What was done to a character or a submarine (`godmode`,
+`freeze`, `godmode_mainsub`) goes with it: the next round makes new ones. The window is closed when a screen starts.
+
 ## 16. Test plan
 
 Unit (hand-written fixtures, no install):

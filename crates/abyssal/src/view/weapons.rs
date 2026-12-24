@@ -64,11 +64,11 @@ pub struct WeaponVisuals {
 }
 
 /// Emitter colours by emitter id (lower-case).
-type AmmoColors = Vec<(String, [f32; 4])>;
+pub(super) type AmmoColors = Vec<(String, [f32; 4])>;
 
 /// The `<ParticleEmitterColor>` children of an ammunition's `<TurretAmmo>`;
 /// a later one with the same id wins.
-fn ammo_colors(prefabs: &MapPrefabs, prefab: usize) -> AmmoColors {
+pub(super) fn ammo_colors(prefabs: &MapPrefabs, prefab: usize) -> AmmoColors {
     let mut out = AmmoColors::new();
     let Some(ammo) = prefabs.items.get(prefab).and_then(|p| {
         p.components
@@ -93,7 +93,7 @@ fn ammo_colors(prefabs: &MapPrefabs, prefab: usize) -> AmmoColors {
 }
 
 /// The colour an ammunition gives the emitter `em`.
-fn color_of(colors: &AmmoColors, em: &EmitterPrefab) -> Option<[f32; 4]> {
+pub(super) fn color_of(colors: &AmmoColors, em: &EmitterPrefab) -> Option<[f32; 4]> {
     colors
         .iter()
         .find(|(id, _)| em.id.eq_ignore_ascii_case(id))
@@ -195,7 +195,7 @@ impl WeaponVisuals {
             .get(prefab)?
             .components
             .iter()
-            .position(|c| c.name.eq_ignore_ascii_case("projectile"))
+            .position(|c| abyssal_content::prefabs::weapons::is_projectile(&c.name))
     }
 
     fn random(&mut self) -> f32 {

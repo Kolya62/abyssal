@@ -3,11 +3,16 @@
 Read `AGENTS.md` first, then this file, then `docs/ARCHITECTURE.md`.
 Update this file at the end of every session (rules in `AGENTS.md` §8).
 
-_Last updated: 2026-12-23 (phases 0–5 and the optimization pass 0-v done in code; next: the Home & Harbor DLC 0-t, small fixes, then phase 6)._
+_Last updated: 2026-12-24 (phases 0–5, the Home & Harbor DLC 0-t and the optimization passes done in code; next: play-testing the DLC, small fixes, then phase 6)._
 
 ---
 
 ## State
+
+**The Home & Harbor DLC is done in code (2026-12-24)**: a player's own outpost (found or taken over, built from modules, furnished from
+catalogs), its resources, people, workstations, research, animals, shop and world steps, the singularity reactor and the other devices, travel
+by shortcuts, the DLC's event actions and ending, saves in both directions. Accepted by tests and test pictures, **not yet played**: 0-t has
+the list of what to watch.
 
 **Phase 5 is done in code (2026-12-22)**: a single-player campaign from the new-campaign screen to its end and the next run:
 map, outposts with services and NPCs, missions of every single-player class, events, monsters, enemy crews, talents, gardening,
@@ -946,6 +951,26 @@ Phase 2 so far:
    39. The texture compression setting says "(recommended)" in the game and the launcher, with a tooltip of ours (user,
       2026-12-23: BC7 saves much and nothing can be seen; the original's text warns of artifacts, which its DXT5 has). Keys
       `settings-recommended`, `settings-texture-compression-tooltip`; layout: `the_graphics_page_fits_in_every_language`.
+   40. The effect "Вдохновитель" disappears and an empty circle takes its place (user, 2026-12-23, build `2330ef3`). The circle
+      is the original's "+N" button: `hideiconafterdelay` effects move under it after 5 s. Its text was black on black (colour
+      of the button instead of the `GUITextBlock` inside its style), and the hidden icons closed while the mouse crossed the
+      gap to them. **Fix written, not compiled and not tested** (the user stopped the build): `hud/character/health.rs`
+      `button_text_color`, `hover_area`, two new tests; `hud/character/mod.rs`; spec `character-hud.md` §6.5.
+      Asked: the talent reaches the captain too (`allowself="true"`; `friendly_crew` includes the owner), read in the code.
+   41. The original shows a blue message with the location at the start of a round, ours does not (user, 2026-12-23). True: the
+      lines of `round-flow.md` §6.1 steps 1–2 (outpost: "Location: X"; journey: biome, "Destination: X", "Mission: Y") were in the
+      spec only. Written: `view/round_lines.rs`, shown once per round by `CampaignHud::notices` through the message queue that was
+      there already. Not seen in the game yet.
+   42. Found by a test (2026-12-23): two threads that compress the same picture at once wrote one temporary file; an entry of the
+      texture cache could fail or be damaged. Fixed (`texture_load.rs` `put`), test `many_can_store_the_same_entry_at_once`.
+   43. The original's console remembers the commands that were typed, and what they switched on stays on in the next mission; ours
+      forgot both with every round (user, 2026-12-23): ours was made anew with every screen. Fixed: `ConsoleCore::memory`/`recall`,
+      `play/console.rs` `ConsoleFeed`, `view/console.rs` `KeptSwitches`; rules: `debug-console.md` §15.5. The line of sight and the HUD
+      come back with a new round in the original too. Not seen in the game yet.
+   44. The original seems to give more experience for a finished mission than ours (user, 2026-12-23). Compared with the user's
+      saves of the original (`Harbor2.save` and its backups): **equal**. One journey: 5300 mk and 490 experience for each, ours computes
+      252 + 148 + 90 for the same three missions (test `missions_pay_what_the_original_pays`); the first mission brought 144 in both
+      games. Levels (450, then 500 more each) and the other sources of experience are the same too. Nothing changed.
 0-w. **Final gate of phase 5, passed 2026-12-22 19:19**: fmt, clippy `-D warnings`, i18n-check, license-check; all ordinary tests
    (2864); every ignored install and graphics card test of the workspace in release, except
    `mods_hash_to_their_expected_hash` (needs a folder of mods, `ABYSSAL_TEST_MODS_DIR`). Parts that later edits did not touch
@@ -1041,17 +1066,30 @@ Phase 2 so far:
    - Finishing the command buffers on a second thread: 353 against 350 frames/s, more processor time.
    - Smaller GUI atlases: not made smaller; point 19 saves more.
    Already there: BC7 on by default, saves written on their own thread.
-   **Planned (user, 2026-12-23): less graphics memory for the interface.** Measured at an outpost before point 19: textures of
-   the world about 1290 MiB as RGBA8 with mipmaps, 290 as BC7; pictures of the interface 281; glyph pages 75; the rest about
-   415-440 (targets, driver, upload memory; only the difference, not measured by part). No picture may change:
-   1. Pictures only the main menu shows (about 30 MiB: `MainMenuVignette`, `MainMenu1`, `UI_MainMenu`, `titleText`) are
-      neither preloaded nor kept during a round (`play/warm.rs` `gui_textures`, `abyssal-ui/gpu.rs`); the map's `MapHUD`
-      (16 MiB) only in a campaign.
-   2. Glyph pages with two bytes a pixel instead of four (coverage, and "part of a glyph"): about 37 MiB less.
-   3. Share with the world also when it has mipmaps: now only exactly the same kind is shared, and mipmaps are the user's
-      setting (109 MiB of the interface's pictures are the world's too). The interface must then read level 0 only.
-   4. Measure the rest by part (targets, upload memory).
-   Checked on this state (2026-12-23): fmt, clippy, licence, i18n, 2898 ordinary tests, all 370 tests with the game's files, 28
+   **Second pass (user, 2026-12-23: graphics memory of the interface, heavy scenes, the card by pass, compressed pictures of
+   the interface if it does not catch the eye; then the DLC, 0-t).** The user works in another session at
+   the same time: build with 4 threads at `nice 19`.
+   21. The card's memory is taken in blocks of 32 MiB, not 128-256: at an outpost with compression 1061 to 789 MiB on the card,
+       main memory about 900 to 770 (ADR 0023 §2).
+   22. Glyph pages take two bytes a pixel; the menu's large pictures leave the card in a round (ADR 0027 §2-3); the interface
+       shares the world's textures also when these have mipmaps, and is compressed with the same setting (ADR 0023 §4).
+   23. Heavy scenes, scratch `bench/heavy.py` (console commands through `--step`), Berilia in a level with two outposts and two
+       wrecks at difficulty 80: with 7-13 crew only 10-30 frames/s, with 32 monsters 7. Every bot looked for broken devices in
+       every hull it sees by asking each of all items for its hull (13 % of the thread): now the broken ones first
+       (`broken_devices`). `item_hull` uses the kept rectangles; `having.rs` keeps the items sorted by kind while the list of
+       items stays (`ItemKinds`; compared with a full look in debug builds); level objects are read into last tick's lists.
+       Longest tick 49 to 16 ms; frames with the crew about 22 to 38, with monsters 7 to 20-40.
+       What is left is flat: a tick there is 8-10 ms, more than half the walk over all items (signals 15 %, effects 12 %,
+       lights 7 %, conditionals 6 % of it), plus 2-3 ms of sounds and views, plus 4-6 ms for the frame after a tick. More would
+       need the simulation on a thread of its own beside the frame's (now both on `client`): a large change, the user decides.
+   24. The card by pass, usual scene 1.2 ms a frame: light map 0.26, final 0.25, background 0.17, scene 0.16, post 0.14, back
+       structures 0.11, the rest under 0.05 each. Nothing stands out. (In heavy scenes it shows 6-8 ms: with so few frames it
+       probably lowers its clock; not checked.)
+   25. Result in the usual scene, the user's settings (compression, mipmaps), before to after the second pass: card 1061 to
+       565 MiB, main memory 920 to about 790 MiB, frames the same. The compressed copies are made at the first start.
+   Checked after the second pass (2026-12-23): fmt, clippy, licence, i18n, 2903 ordinary tests, all 381 with the game's files (with
+   `abyssal-sim` checking `ItemKinds` against a full look), 31 on the graphics card.
+   Checked before the second pass (2026-12-23): fmt, clippy, licence, i18n, 2898 ordinary tests, all 370 tests with the game's files, 28
    on the graphics card.
    Longest ticks in levels with monsters: first tick 94 to 39 ms and 214 to 83 ms, a crash 60 to 31 ms.
    Tools, scratch `bench/`: `run.py` (frames), `mem.py`, `memline.py` (memory by kind, over time), `spikes.py` (what long ticks
@@ -1082,6 +1120,33 @@ Phase 2 so far:
    from the save (they were those of the 1.13.4.0 one). Wanted (user: "later", do not ask again
    before phase 5 is committed): 2 or 3 fresh campaigns with other seeds, and one after a finished round. Network
    messages byte for byte: phase 6. Physics is compared with tolerances, not bit for bit.
+0-u1. **Needless copies in memory (user, 2026-12-23): DONE 2026-12-24.** Measured with the save `Harbor` (DLC on), private
+   and shared memory with what is swapped out: 709 to **580 MB**; what our code holds: about 420 to 276 MB (of the difference some 30 MB
+   were pictures being compressed in the first run only). Found with a watching allocator that remembers a call stack every 128 KiB (scratch
+   `bench/heap/`: `mkheap.sh NAME`, `heap.py`, `sum.py`; `regions.py` for the whole process: **count swap too**, else the numbers
+   depend on what else runs).
+   - Item definitions were copied for the simulation (all) and the wiring in every round: `MapPrefabs::items` is a list of `Arc`s.
+   - GUI styles and fonts were copied for each of 17 windows: `Content::styles` and `fonts` are shared.
+   - Letters stayed in memory after they were on the card (47 MB): `AtlasPage::forget_uploaded` (ADR 0027 §2).
+   - Music files were read whole (49 MB, up to 30 MB on the client thread at once): read while they play (`spawn_stream`).
+   - All 13 languages lay unpacked, English twice: `PackedTexts`, `Language` (`abyssal-l10n`).
+   - Saved DLC resources kept their XML: only what we do not know (`Held::unread`).
+   Left as they are: 275 decoded sounds of a round (104 MB, no copies), XML of definitions (27 MB, read by many parts).
+0-u3. **All results are written down for the comparison with the original (user, 2026-12-24): `docs/MEASUREMENTS.md`**, with conditions, how
+   the scenes are started and empty columns for the user's numbers of the original (saves `Harbor` and `Abyssal-test`). In short, commit
+   `2330ef3` to now: 32 monsters 14 to 41-59 frames/s, crew of 13 15-50 to 54-118, `Harbor` 409 to 422-476; memory about a quarter less, the
+   card 1061 to 597 MiB. **Next to look at**: Berilia at an outpost got no faster (about 110): the renderer waits for the shapes of the
+   lights, computed anew for every frame (`light_polygons`); and the 1100 MB while loading. Measure while the computer is quiet, and
+   only one game at a time (`pgrep abyssal`, the measuring builds have names of their own).
+0-u2. **Spread the load over all cores (user, 2026-12-23): DONE 2026-12-24 (ADR 0031).** In heavy scenes the ticks fill 60 % of
+   the `client` thread, what is left makes the frames. Now beside each other: sounds and reading the items after a tick, particles;
+   in a frame the items, and the interface with labels. Drawn only near the view; submarines more than 6000 px away are not read. Twelve
+   more kinds of items in `having.rs`, marked turrets, only level objects that can change. Numbers: 0-u3.
+   Not done, with reasons in the ADR: the tick on several threads, the simulation on a thread of its own. Already tried without gain: a
+   second recording thread, physics islands, level generation.
+   What is left on the client thread is flat (profile with `hprof.py`, `heap/tickdeep.py`): it still waits about 6 % for the reading.
+   **Checked 2026-12-24**: fmt, clippy, licence, i18n, 2982 ordinary tests, all 472 with the game's files (`abyssal-sim` with debug
+   assertions; the speed test of the DLC's video only on a quiet computer).
 0-t. **Home & Harbor DLC (user asked 2026-12-22)**: its data loads as a package (items, creatures, outpost modules, events,
    missions, talents); plants work. Its **own mechanics do not**: they live in its C# plugin. Nothing in our code for the
    outpost building and management screens, resources and economy, technologies, dwellers, item catalogs, singularity
@@ -1102,6 +1167,132 @@ Phase 2 so far:
    6. Windows: management, overview, resources, builder, dwellers, technologies, item swap, map tooltip and shortcuts.
    7. Item components: singularity reactor, item catalog and blueprints, link tool, turret control panel, infestable vent,
       launch button; the ending.
+   **State 2026-12-23**: step 1, spec `docs/specs/home-harbor/01-data-and-saves.md`; code `abyssal-content/src/home_harbor/`:
+   all nine content types (resources only their common fields), research state with saving, a module file's openings, the storage
+   of exchanged items. 11 tests, and `home_harbor_install` on the DLC's files (120 resources, 34 technologies, 165 modules of
+   which 45 are sold). **Not connected yet**: nothing in the game reads `HomeHarbor`; campaign and locations do not take their
+   part of the save (they keep it unchanged as unknown data).
+   **User 2026-12-23**: read the public source directly and write the code from it (own structure, nothing copied); only short
+   notes in `docs/specs/home-harbor/` instead of long specs.
+   Step 2 begun, notes `02-resources.md`: definitions `home_harbor/economy.rs`, behaviour `abyssal-world/src/home_harbor/`
+   (amounts of all kinds, conditions, changes, indicators, prices, tax, temporary effects, log, save; which items an amount
+   stands for; generators and recipes in a world step); 16 tests, and `home_harbor_install`: 100 world steps at six kinds of
+   outposts, all 35 generators and 68 recipes of the DLC. New for all packages: `ItemExtensions` files are read
+   (`prefabs/extensions.rs`), their components stand in `ItemPrefab::added` and are not made by the simulation yet.
+   Missing in step 2: placing and counting items in the live outpost (second half of `ItemResource.cs`), workstations and
+   inhabitants (`WorkstationComponent.cs`, `OutpostDwellerManager.cs`), sending the missions (`Stock::world_step` only reports the
+   triggers), the event actions `ModifyResourceAction`, `CheckResourceAction`, `TryTriggerResourceMissionAction`.
+   **Connected (2026-12-23)**: `MapContent::with_home_harbor`; every `Location` has an `outpost` (`home_harbor/outpost.rs`: whose it
+   is, wallet, resources, devices, generators, log), made with the map, read from and written to `PersistentOutpostData`, moved on by
+   `campaign/world_step.rs`; what is not known yet (dwellers, creatures, pending modules, the built outpost) stays as it was.
+   Connected too (2026-12-23, second part): prices and stock of the stores (`LocationStores::set_market`), wealth from money spent
+   (`outpost::money_spent`, called by `services::pay` and the store window), research in the campaign and its save
+   (`home_harbor/progress.rs`, `GameSession::home_harbor`), events `ModifyResourceAction`, `CheckResourceAction`,
+   `CheckTechnologyAction`, `UnlockTechnologyAction` (`home_harbor/events.rs` in content and world; a question waits one tick for the
+   campaign's answer). A new campaign equals the original's: all 128 locations and every amount that is not left to chance.
+   Missions outposts send (`home_harbor/sending.rs`), by the world step and by `TryTriggerResourceMissionAction`.
+   The live outpost is counted when a round starts there and when it is left: people, light, furniture, devices
+   (`abyssal-sim` `sim/census.rs`, `home_harbor/counting.rs`; test `home_harbor_round_install`). `Harbor.save` was made before the
+   original counted anything; `Harbor2.save` (standing in a city) has counts of three outposts: all fixed devices of the city equal ours
+   (`the_devices_are_the_originals`), what differs can be carried. `ABYSSAL_DLC_JOURNEY` = a folder with copies: `before.save` (backup 0),
+   `after.save` (backup 1), `there.save` (the save itself).
+   The goods lie in the outpost's cabinets while the player is there, and what is taken or brought changes the stock
+   (`abyssal-sim` `sim/supplies/stock.rs`, `home_harbor/stocking.rs`, `counting.rs` `arrive`/`depart`): 963 things against 967 in the save
+   of the original. Not seen in the game yet.
+   Events that resources start (`counting.rs` `start_events`; the DLC has three, all for outposts of the player).
+   **Outposts of the player** (`docs/specs/home-harbor/03-ownership.md`, `ownership.rs`): an event makes one the player's and gives it back;
+   try it with the console: `triggerevent testoutpostownership`. Shortcuts of a new map (`shortcuts.rs`) equal the original's, all 54.
+   11 of the DLC's 28 event actions run now.
+   **The outpost stays as it was built** (`03-ownership.md` §5–§6, `home_harbor/building.rs`, `abyssal-sim` `outpost/saved.rs`; test
+   `the_players_outpost_stays_as_it_was_built`). The crew may rewire, take off and use everything there.
+   **Devices that make resources, dwellers, workstations** (`04-makers.md`; `sim/makers/`, `dwellers.rs`, `neglect.rs`, `claims.rs`): ids and
+   generators equal the original's (24 of 24 in the city of `there.save`); people keep their places over a save, work there, learn, produce
+   while the player is away. Components of `ItemExtensions` are now parsed with the item (`ItemPrefab::added` is gone).
+   Found on the way, for every campaign: an item made during a round could be written over the element of one that was gone when it got its
+   id (`ItemSave::made_later`); items of an `<Override>` prefab were saved without `isoverride`, so mods' items lost their settings.
+   **Building** (`05-building.md`; `abyssal-sim` `outpost/extend.rs`, `home_harbor/{orders,plan,moving,shop}.rs`): modules are bought,
+   given up, joined, moved and taken down, devices exchanged, a module's faction changes shops and hires. Devices are exchanged when the
+   outpost is saved and loaded again (the original: at once). Tests `a_module_is_built_and_taken_down`, `modules_are_moved`,
+   `modules_and_devices_are_bought` in `home_harbor_round_install`.
+   **Windows** (`06-windows.md`; `abyssal-ui` `screens/harbor/`, `screens/campaign_map/outpost.rs`; the client fills them:
+   `view/services/harbor*.rs`): management with overview, modules, resources, people, research; the box on the map. Letters are now made
+   at their size (ADR 0029). Tests `view/services/tests/harbor.rs` (en/ru/de, pictures with `ABYSSAL_SHOTS`).
+   **Events** (`07-events.md`): every event action of the DLC, the services in talks, expeditions, the Descendants' spreading over the map,
+   the DLC's ending.
+   **Devices** (`08-devices.md`): turret lines, torpedoes with engines, cutting laser, Thales cannon, control panel of turrets, launch
+   button, nests in vents, the shop at a workstation of one's own outpost (`store/own_shop.rs`).
+   **Animals** (`09-animals.md`; `sim/makers/animals.rs`, `home_harbor/animals.rs` in content and world): pens, fences, growing, young,
+   starving; creatures left in an outpost are there again. New for all: `SelectiveColliderComponent` (`misc_items/fence.rs`).
+   **Link tool** (`08-devices.md` §9; `misc_items/link_tool.rs`, `view/link_tool.rs`) and **singularity reactor** (`10-singularity.md`;
+   `machines/singular.rs`, `misc_items/singularity.rs`, window `hud/machines/singularity.rs`, picture bent around it
+   `abyssal-render/src/world/pulls.rs`): tests `tests/singularity.rs`, `view/device_tests.rs` (install, pictures).
+   Catalogs of furniture and devices (notes `11-catalogs.md`): buttons in the builder tab, window `hud/machines/catalog.rs` filled by
+   `view/machines_catalog.rs`, buying in `home_harbor/catalogs.rs` (world), blueprints and taking back in `misc_items/furnishing.rs`, the
+   preview while aiming in `view/placing.rs` (for every attachable thing, the client had none before). **Found on the way**: an outpost now
+   belongs to the team its location type names (`outpostteam`: the player's own `Team1`, abandoned ones none); before, every outpost
+   counted as `FriendlyNpc`, so the crew could put nothing up in its own outpost and its bots saw it as a stranger's. The team changes at
+   once when the outpost is taken over, with the rules for theft and the crew's orders (`Simulation::set_outpost_team`). Materials in the
+   player's own outpost now count for upgrades, modules and catalogs. **To watch in play**: how bots behave in owned and in abandoned outposts.
+   Since then also (each with a test): ranchers feed animals and play with pets (`ai/objectives/ranching.rs`), the alert about too many
+   animals, titles and talks of people at workstations (`makers/talks.rs`), travel by shortcuts (map marks, list
+   `campaign_map/shortcuts.rs`, `home_harbor/shortcuts.rs`), the placing rules of `MissionActionExtended`, `forceteam1spawninsidesub`, no
+   radiation with the DLC (setting greyed out), the hint about nests, creatures break fences in their way, and who joins or leaves by
+   `NPCChangeTeamAction` gets or loses the crew record (this was wrong in the base game too: they were not saved).
+   **Left of the DLC**: nothing known. The catalog opens in ~0.2 s in a debug build; to be measured in a release build.
+   Nothing of this has been seen in the running game yet.
+   **User report 2026-12-23**: the text in the box for the outpost's new name ("Port Abyssal", picture at 1280x720) is not in the
+   middle of its height. Measured: 3 px above the letters, 6 below (1920x1080: 6 and 7). The original's own formula gives the same
+   there (box 25 px, line 16.2 px, each cut to whole pixels), so it stays; not compared with a picture of the original. Found on the way
+   and fixed for every window: a block's middle and half the line height were cut to whole pixels together instead of one by one
+   (`abyssal-ui/src/text.rs` `first_line`), which put other labels a pixel too high.
+   **User report 2026-12-23 (second), pictures of the management window at 1280x720, all three fixed (seen on new test pictures)**: (1) the heading "Пища" of a shelf in the
+   resources tab lights up only between its icon and its arrow, its number "20" is small and off the line of the name; (2) the box with
+   the balance: "1,073,741,823 КРЕД." is squeezed into it; (3) text is smeared at 1280x720, in every window: text that is made smaller
+   to fit stretches ready letters (`abyssal-font/src/gpu.rs`, `scale`) instead of drawing them at the smaller size.
+   **User report 2026-12-23 (third), picture of the list of modules at 1280x720, fixed (seen on new test pictures; three equal names are the
+   game's own translation)**: the tick box "Показывать только изученное" lies on
+   the heading "Администрация"; the places for the modules' pictures are empty (the painter of test pictures could not draw made
+   pictures; to be checked on a new one); three modules in a row are called "Базовый модуль".
+   **User report 2026-12-23 (fourth), picture of the pen in the filter of the modules, fixed (seen on a new test picture)**: in the original a cross that clears the
+   text stands right of the pen (`createClearButton`); the ragged edge is the painter of test pictures (nearest texels).
+   **User report 2026-12-23 (fifth), picture of the control panel of turrets (window being written, not in any build yet), fixed (seen on new
+   test pictures in three languages)**: the
+   button "Огонь" lies over the panel's name, and the knob on the left is missing. The name's block had no height of its own; the knob's
+   picture was not found because `%ModDir%` in the kept elements of components was never expanded (`prefabs/item.rs`, now `with_paths`):
+   this hit every picture and sound that the client reads from a component of the DLC or of a mod.
+   **User report 2026-12-23 (sixth), test pictures of the link tool (not in any build yet)**: the lines look wrong. Compared with the
+   source: the original draws links and squares in the world (3 px at zoom 1, larger when the camera is nearer, lit like the room) and
+   tints the whole thing under the mouse; ours were 3 px on the screen, unlit, with a rectangle for the thing. The links of the test
+   room lay almost on each other. Fixed, seen on new test pictures at two zooms (`view/link_tool.rs` `add_to`, `items/mod.rs`
+   `tinted`; test `a_link_tool_joins_cabinets_and_machines`); not seen in the running game. Asked again (user, same night): why the
+   lines have stairs. The picture was made without anti-aliasing; the original has none either (`PreferMultiSampling = false`). Our
+   setting for it (off by default) works on the finished world, so now on these lines, too (seen on a picture with SMAA). Offered to
+   the user: soft edges for these lines in any case.
+   **User report 2026-12-24 (seventh), picture of the warning buttons of the singularity reactor's window (not in any build yet)**: at
+   1920x1080 "Стабилизатор" is torn in the middle of the word, three lines stick out of the button. Also seen there: the labels beside
+   the warning lights are far too small. Cause: the shrinking of wrapped labels counts the lines of the larger size. Fixed for this window
+   (`Ui::fit_words`: the largest size at which every word is whole); `text_problems` now reports torn words in every layout test.
+   **User report 2026-12-24 (eighth), picture of the same window at 1280x720, no words**: seen on it: labels beside the lamps cannot be
+   read; letters of small text stand unevenly ("Интенсивность подпитки"); the wanted curve in the right half of the field can hardly
+   be seen. Fixed: small letters stand on quarters of a pixel (ADR 0029, every window); lines and areas that are partly transparent
+   took their opacity twice (`widgets.rs` `line`), so the wanted curve, the docking strips of the sonar and the red zone of the
+   ordinary reactor's temperature were fainter than in the original. The tiny label of the power lamp is as small in the original.
+   **User report 2026-12-24 (ninth), the same window at 1280x720**: the lamps and switches look coarse (large pictures are shrunk to a
+   third with four texels a pixel, thin parts get lost), and the label "Энергия" over the power button cannot be read. The user wants
+   both better than in the original. Fixed: shrunk pictures count all their texels in every window (ADR 0030, `sprite.wgsl`, test
+   `shrunk_gpu`); the power lamp's label takes the width it needs (`reactor_parts.rs`, both reactors). Seen on new test pictures; what
+   the shader costs has not been measured in the running game.
+   **User report 2026-12-24 (tenth), picture of the power button after the ninth fix**: the label is wider than the button's frame and lies
+   on its upper line. Fixed: the frame is as wide as the label, lamp and label stand inside it over the button (both reactors, checked in
+   en/ru/de by `power_problems` and `drawn_over_the_row`; the frame's picture is cut for a square and is stretched as a whole here). Found on the way: small capitals differed in height by a pixel ("STEUERUNG", the R), because each
+   letter is hinted by itself and `Exo2-Bold.ttf` rounds the R up at some sizes; such a size now has its height from the nearest even one
+   (`RasterFont::even`, test `capitals_are_equally_high_at_every_size`).
+   **A save of the original with the DLC on**: the user's `Harbor.save` (2026-12-23, Heroic prefix, seed `rabCO3nB`, new campaign,
+   128 locations, 64 with resources). Read a copy only. `ABYSSAL_DLC_SAVE=<copy>` runs `a_new_campaign_is_the_originals`
+   (`home_harbor_map_install.rs`). `Home.save` (seed `bKUFE0lH`) is without the DLC: good for a fresh vanilla map (0-u). In the
+   original's settings the DLC button names what it will do ("Включить" = it is off), and needs "Apply" and a yes to the warning.
+   Gotcha: the original sorts identifiers in capital letters (invariant globalization), so `_` comes after `Z`; new outposts draw
+   their amounts in that order.
    Not read yet by the round builder: `forceteam1spawninsidesub` (11 missions, all of the DLC: the crew starts in the
    submarine also at a friendly outpost).
    **User decision 2026-12-22: after phase 5 and the optimization pass (0-v), before multiplayer** (`docs/ARCHITECTURE.md`,
@@ -1772,6 +1963,10 @@ P5. **Phase 5 started 2026-12-21** (user: "Этап 5 начинай без ме
   menu footer, analytics row hidden (ADR 0006).
 
 ## Gotchas
+
+- **`target` grows by 100 GB a day** (2026-12-24: 209 GB): each choice of packages and flags has its own set of 150 test programs, and
+  cargo never deletes one. Remove `target/debug/build/<our crate>/<hash>` and `target/debug/incremental/*` that nothing has touched for an
+  hour (not while cargo or a test runs). `profile.dev` keeps only line numbers since then, which makes the programs much smaller.
 
 - **Scripted campaign runs start with a dialog** (user report 2026-12-22): the round-start event opens a
   conversation box that disables the character's controls until closed (`event-actions.md` §5.6 step 8). Close

@@ -406,6 +406,9 @@ pub struct CampaignPresets {
     /// Presets in file order.
     pub presets: Vec<CampaignSettings>,
     definitions: Vec<Definition>,
+    /// The content does without radiation, whatever the settings say (Home &
+    /// Harbor).
+    pub no_radiation: bool,
 }
 
 impl CampaignPresets {

@@ -41,7 +41,9 @@ pub use ecs::{
     InventoryDefs, InventoryHooks, InventorySnapshot, Placement, Placements, SlotSnapshot,
     TakeAmount, build, flush_events, refresh_positions, update_container,
 };
-pub(crate) use ecs::{create_character_inventory, item_loaded_spawns, with_world_inventories};
+pub(crate) use ecs::{
+    contents_came, create_character_inventory, item_loaded_spawns, with_world_inventories,
+};
 pub use player::{QuickAction, QuickContext, QuickFlags, QuickOutcome, SlotDropOutcome};
 
 /// The inventory snapshot of a world (empty without inventories).

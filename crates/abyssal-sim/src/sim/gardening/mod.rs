@@ -137,6 +137,41 @@ pub fn planter_of(world: &World, seed: Entity) -> Option<Entity> {
     entity_of(world, item).filter(|&e| world.get::<Planter>(e).is_some())
 }
 
+/// Grows `steps` vines at once, whatever the soil; they are there in full.
+pub(crate) fn grow_at_once(world: &mut World, seed: Entity, steps: usize) {
+    let Some(planter) = planter_of(world, seed) else {
+        return;
+    };
+    let slot = world.get::<Planter>(planter).and_then(|p| {
+        let i = p.plants.iter().position(|s| *s == Some(seed))?;
+        Some(p.slot(i))
+    });
+    let before = world.get::<Plant>(seed).map_or(0, |p| p.vines.len());
+    let left = world.get::<Plant>(seed).map_or(0, |p| {
+        let most = usize::try_from(p.props.maximum_vines).unwrap_or(0);
+        if p.grown {
+            0
+        } else {
+            most.saturating_sub(p.vines.len())
+        }
+    });
+    // A step can fail to find a place: more steps than vines are missing.
+    for _ in 0..steps {
+        if world
+            .get::<Plant>(seed)
+            .is_none_or(|p| p.vines.len() >= before + left)
+        {
+            break;
+        }
+        planter::grow_steps(world, planter, seed, slot.unwrap_or_default(), 1);
+    }
+    if let Some(mut p) = world.get_mut::<Plant>(seed) {
+        for v in p.vines.iter_mut().skip(before) {
+            v.set_step(vines::GROWN);
+        }
+    }
+}
+
 /// Death, full growth, torn out (§6.4).
 fn check_plant(world: &mut World, seed: Entity) {
     let held = gid(world, seed)

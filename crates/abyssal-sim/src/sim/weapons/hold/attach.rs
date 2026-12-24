@@ -10,7 +10,8 @@
 //!
 //! Not modelled (no data yet): level cells (outside a submarine the point is
 //! only snapped), structures accepting attachments (`allowattachitems`),
-//! outpost modules, other teams, attach-as prefabs, multiplayer requests.
+//! multiplayer requests. Blueprints (`home-harbor/11-catalogs.md` §2, §3)
+//! become the item they are for.
 
 use bevy_ecs::prelude::{Entity, World};
 
@@ -20,6 +21,7 @@ use crate::sim::characters::Ragdoll;
 use crate::sim::effects::target::{HullRects, character_world_position, sub_origin};
 use crate::sim::interaction::{Interactor, ItemInteract};
 use crate::sim::inventory::with_world_inventories;
+use crate::sim::misc_items::furnishing::{Blueprint, Furnishing};
 use crate::sim::{EntityOrder, ItemRef, LocalRect, Physics, SubIndex};
 
 /// Max attach distance (px): 0.95 × the default interact distance 120.
@@ -160,8 +162,8 @@ pub fn position_inside(
     if snapping { snap(a, half, floor, s) } else { a }
 }
 
-/// The attach position (world px) of `item` aimed by `user` (§8.1; snap
-/// always on: free placement is a client input hook).
+/// The attach position (world px) of `item` aimed by `user` (§8.1); without
+/// the grid while they hold the key for interaction labels.
 pub fn attach_position(world: &World, user: Entity, item: Entity) -> Option<[f32; 2]> {
     let def = super::holdable_def(world, item)?;
     let rect = world.get::<LocalRect>(item)?.0;
@@ -172,6 +174,9 @@ pub fn attach_position(world: &World, user: Entity, item: Entity) -> Option<[f32
         .and_then(|c| c.cursor)
         .unwrap_or(u);
     let rd = world.get::<Ragdoll>(user)?;
+    let snapping = !world
+        .get::<Interactor>(user)
+        .is_some_and(|i| i.input.label_mode);
     let Some(sub) = rd.sub else {
         // Outside without a level: the clamped point, snapped.
         let mut m = [cursor[0] - u[0], cursor[1] - u[1]];
@@ -179,12 +184,13 @@ pub fn attach_position(world: &World, user: Entity, item: Entity) -> Option<[f32
         if len > MAX_ATTACH {
             m = [m[0] / len * MAX_ATTACH, m[1] / len * MAX_ATTACH];
         }
-        return Some(snap(
-            [u[0] + m[0], u[1] + m[1]],
-            half,
-            def.attach.attaches_to_floor,
-            [0.0; 2],
-        ));
+        let at = [u[0] + m[0], u[1] + m[1]];
+        let floor = def.attach.attaches_to_floor;
+        return Some(if snapping {
+            snap(at, half, floor, [0.0; 2])
+        } else {
+            at
+        });
     };
     let s = sub_origin(world, sub);
     let physics = world.get_resource::<Physics>()?;
@@ -222,7 +228,7 @@ pub fn attach_position(world: &World, user: Entity, item: Entity) -> Option<[f32
         cursor,
         s,
         half,
-        true,
+        snapping,
         def.attach.allow_inside_doors,
         def.attach.attaches_to_floor,
         rect.h as f32,
@@ -242,75 +248,171 @@ fn hull_rect_at(world: &World, p: [f32; 2]) -> Option<(Entity, [f32; 4])> {
     })
 }
 
-/// Can the item be attached at `p` (§8.2 steps 1–2, 4–7, with the
-/// limitations of the module docs)?
+/// Why an item cannot be attached somewhere (§8.2).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Refusal {
+    /// It is not made for that, or there is no place for it.
+    NoPlace,
+    /// These things are in the way.
+    InTheWay(Vec<Entity>),
+    /// The submarine or outpost belongs to another team.
+    OtherTeam,
+    /// There are as many as there may be: how many there are, how many there
+    /// may be, and where.
+    Enough(i32, i32, Bounds),
+}
+
+/// Where there are enough of an item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bounds {
+    /// In the submarine.
+    Submarine,
+    /// In the outpost.
+    Outpost,
+    /// In the module of the outpost.
+    Module,
+    /// In the room.
+    Hull,
+    /// By the talents of the user; none at all: they lack the training.
+    Talent,
+}
+
+/// The submarine is an outpost.
+pub(crate) fn is_outpost(world: &World, sub: usize) -> bool {
+    let all = world.get_resource::<crate::sim::info::SubAccess>();
+    all.and_then(|a| a.0.get(sub)).is_some_and(|s| s.outpost)
+}
+
+/// The items of a kind that are up, or stand somewhere.
+pub(crate) struct Standing<'w> {
+    world: &'w World,
+    all: Vec<Entity>,
+}
+
+impl<'w> Standing<'w> {
+    /// Those of an item prefab without `except`.
+    pub(crate) fn new(world: &'w World, prefab: usize, except: Option<Entity>) -> Self {
+        let items = &world.resource::<EntityOrder>().items;
+        let counts = |e: &Entity| {
+            Some(*e) != except
+                && world.get::<ItemRef>(*e).is_some_and(|r| r.prefab == prefab)
+                && crate::sim::misc_items::furnishing::stands(world, *e)
+        };
+        let all = items.iter().copied().filter(counts).collect();
+        Self { world, all }
+    }
+
+    pub(crate) fn in_sub(&self, sub: usize) -> i32 {
+        let here = |e: &&Entity| self.world.get::<SubIndex>(**e).is_some_and(|s| s.0 == sub);
+        self.all.iter().filter(here).count() as i32
+    }
+
+    fn in_rooms(&self, rooms: &dyn Fn(Entity) -> bool) -> i32 {
+        let here = |e: &&Entity| {
+            let p = super::super::item_world_position(self.world, **e);
+            hull_rect_at(self.world, p).is_some_and(|(h, _)| rooms(h))
+        };
+        self.all.iter().filter(here).count() as i32
+    }
+
+    /// In a room and those that belong to it.
+    pub(crate) fn in_hull(&self, hull: Entity) -> i32 {
+        let linked = crate::sim::minimap::linked_hulls(self.world, hull);
+        self.in_rooms(&|h| h == hull || linked.contains(&h))
+    }
+
+    pub(crate) fn in_module(&self, module: usize) -> i32 {
+        let known = self.world.get_resource::<Furnishing>();
+        self.in_rooms(&|h| known.and_then(|k| k.modules.get(&h)) == Some(&module))
+    }
+}
+
+/// Whether the item can be attached at `p` (§8.2, with the limitations of
+/// the module docs).
 pub fn can_attach(world: &World, user: Entity, item: Entity, p: [f32; 2]) -> bool {
-    let Some(def) = super::holdable_def(world, item) else {
-        return false;
-    };
+    check(world, user, item, p).is_ok()
+}
+
+/// [`can_attach`], and why not.
+pub fn check(world: &World, user: Entity, item: Entity, p: [f32; 2]) -> Result<(), Refusal> {
+    let def = super::holdable_def(world, item).ok_or(Refusal::NoPlace)?;
     let a = &def.attach;
     if !a.attachable || !a.reattachable {
-        return false;
+        return Err(Refusal::NoPlace);
     }
-    let Some(u) = character_world_position(world, user) else {
-        return false;
-    };
+    let u = character_world_position(world, user).ok_or(Refusal::NoPlace)?;
     // The item's current hull is the holder's.
     let hull = hull_rect_at(world, u);
-    if a.attaches_to_floor && hull.is_none() {
-        return false;
-    }
-    if p == [0.0, 0.0] && a.attaches_to_floor {
-        return false;
+    if a.attaches_to_floor && (hull.is_none() || p == [0.0, 0.0]) {
+        return Err(Refusal::NoPlace);
     }
     // 4. Overlap with disallowed items (and doors).
-    if (!a.disallow_over_tags.is_empty() || !a.allow_inside_doors) && overlaps(world, item, p) {
-        return false;
-    }
-    // 5.2–5.3. Per-sub and per-hull limits.
-    let prefab = world.get::<ItemRef>(item).map(|r| r.prefab);
-    if a.max_per_sub >= 0 || a.max_per_hull >= 0 {
-        let attached: Vec<Entity> = world
-            .resource::<EntityOrder>()
-            .items
-            .iter()
-            .copied()
-            .filter(|&e| e != item && world.get::<ItemRef>(e).map(|r| r.prefab) == prefab)
-            .filter(|&e| world.get::<ItemInteract>(e).is_some_and(|i| i.attached))
-            .collect();
-        if a.max_per_sub >= 0 && attached.len() as i32 >= a.max_per_sub {
-            return false;
+    if !a.disallow_over_tags.is_empty() || !a.allow_inside_doors {
+        let found = overlaps(world, item, p);
+        if !found.is_empty() {
+            return Err(Refusal::InTheWay(found));
         }
-        if a.max_per_hull >= 0 {
-            let Some((h, _)) = hull_rect_at(world, p) else {
-                return false;
-            };
-            let in_hull = attached
-                .iter()
-                .filter(|&&e| {
-                    super::super::item_world_position(world, e)
-                        .pipe(|q| hull_rect_at(world, q).map(|x| x.0))
-                        == Some(h)
-                })
-                .count();
-            if in_hull as i32 >= a.max_per_hull {
-                return false;
+    }
+    let sub = world.get::<Ragdoll>(user).and_then(|r| r.sub);
+    // 5.1. Submarines of other teams.
+    if let Some(s) = sub.filter(|_| !a.allow_in_other_teams_subs)
+        && crate::sim::ai::conduct::sub_team(world, s) != crate::sim::info::team_of(world, user)
+    {
+        return Err(Refusal::OtherTeam);
+    }
+    // 5.2–5.4. How many there may be, by the item it becomes.
+    let own = world.get::<ItemRef>(item).map(|r| r.prefab);
+    let becomes = world.get::<Blueprint>(item).map(|b| b.places.0);
+    let most = [
+        a.max_per_sub,
+        a.max_per_hull,
+        a.max_per_outpost,
+        a.max_per_outpost_module,
+    ];
+    if let Some(prefab) = becomes.or(own).filter(|_| most.iter().any(|m| *m >= 0)) {
+        let there = Standing::new(world, prefab, Some(item));
+        let within = |now: i32, most: i32, what: Bounds| {
+            if most >= 0 && now >= most {
+                Err(Refusal::Enough(now, most, what))
+            } else {
+                Ok(())
             }
+        };
+        if let Some(s) = sub {
+            let (most, what) = if is_outpost(world, s) {
+                (a.max_per_outpost, Bounds::Outpost)
+            } else {
+                (a.max_per_sub, Bounds::Submarine)
+            };
+            within(there.in_sub(s), most, what)?;
+        }
+        let room = hull_rect_at(world, p).or(hull).map(|(h, _)| h);
+        if a.max_per_hull >= 0 {
+            let room = room.ok_or(Refusal::NoPlace)?;
+            within(there.in_hull(room), a.max_per_hull, Bounds::Hull)?;
+        }
+        let known = world.get_resource::<Furnishing>();
+        if let Some(&m) = room.and_then(|h| known?.modules.get(&h)) {
+            within(there.in_module(m), a.max_per_outpost_module, Bounds::Module)?;
         }
     }
     // 5.5. As many as the user's talents allow in this submarine.
     if a.limited_attachable {
         let (now, most) = attach_limit(world, user, item);
         if now >= most {
-            return false;
+            return Err(Refusal::Enough(now, most, Bounds::Talent));
         }
     }
-    // 6. Strictly inside the current hull.
-    if let Some((_, r)) = hull {
-        return r[0] < p[0] && p[0] < r[0] + r[2] && r[1] - r[3] < p[1] && p[1] < r[1];
+    // 6. Strictly inside the current hull. 7. No structures accept
+    // attachments and no level cells: no.
+    let inside = hull.is_some_and(|(_, r)| {
+        r[0] < p[0] && p[0] < r[0] + r[2] && r[1] - r[3] < p[1] && p[1] < r[1]
+    });
+    if inside {
+        Ok(())
+    } else {
+        Err(Refusal::NoPlace)
     }
-    // 7. No structures accept attachments and no level cells: no.
-    false
 }
 
 /// How many items of this kind are attached in the user's submarine, and
@@ -339,22 +441,14 @@ fn attached_here(world: &World, user: Entity, item: Entity) -> i32 {
         .count() as i32
 }
 
-/// A small pipe helper for readable chains.
-trait Pipe: Sized {
-    fn pipe<R>(self, f: impl FnOnce(Self) -> R) -> R {
-        f(self)
-    }
-}
-impl<T> Pipe for T {}
-
 /// §8.2 step 4: any other item with a disallowed tag or identifier (or a
 /// door when doors block) overlaps the item placed at `p`.
-fn overlaps(world: &World, item: Entity, p: [f32; 2]) -> bool {
+fn overlaps(world: &World, item: Entity, p: [f32; 2]) -> Vec<Entity> {
     let Some(def) = super::holdable_def(world, item) else {
-        return false;
+        return Vec::new();
     };
     let Some(rect) = world.get::<LocalRect>(item).map(|r| r.0) else {
-        return false;
+        return Vec::new();
     };
     let scale = super::super::item_scale(world, item);
     let size = if def.attach.disallow_over_size != [0.0; 2] {
@@ -370,7 +464,7 @@ fn overlaps(world: &World, item: Entity, p: [f32; 2]) -> bool {
         (size[1] / 2.0 - OVERLAP_TOLERANCE).max(0.0),
     ];
     let Some(lib) = world.get_resource::<WeaponLibrary>() else {
-        return false;
+        return Vec::new();
     };
     let tags = &def.attach.disallow_over_tags;
     world
@@ -379,7 +473,7 @@ fn overlaps(world: &World, item: Entity, p: [f32; 2]) -> bool {
         .iter()
         .copied()
         .filter(|&e| e != item)
-        .any(|e| {
+        .filter(|&e| {
             let Some(f) = world
                 .get::<ItemRef>(e)
                 .and_then(|r| lib.facts.get(r.prefab))
@@ -414,6 +508,7 @@ fn overlaps(world: &World, item: Entity, p: [f32; 2]) -> bool {
                 || p[1] + half[1] < y0
                 || p[1] - half[1] > y1)
         })
+        .collect()
 }
 
 /// The use of an attachable holdable (§7.1 step 3, single player): with Aim
@@ -430,20 +525,20 @@ pub(crate) fn use_attachable(world: &mut World, user: Entity, item: Entity) -> b
     let Some(p) = attach_position(world, user, item) else {
         return false;
     };
-    if !can_attach(world, user, item, p) {
-        let limited = super::holdable_def(world, item).is_some_and(|d| d.attach.limited_attachable);
-        if let Some(uid) = gid(world, user).filter(|_| limited) {
-            let (attached, limit) = attach_limit(world, user, item);
-            if attached >= limit {
-                super::super::event(
-                    world,
-                    super::super::WeaponEvent::AttachRefused {
-                        user: uid,
-                        attached,
-                        limit,
-                    },
-                );
-            }
+    if let Err(why) = check(world, user, item, p) {
+        let said = match why {
+            Refusal::OtherTeam => Some((0, 0, None)),
+            Refusal::Enough(now, most, what) => Some((now, most, Some(what))),
+            Refusal::NoPlace | Refusal::InTheWay(_) => None,
+        };
+        if let Some((user, (attached, limit, bounds))) = gid(world, user).zip(said) {
+            let e = super::super::WeaponEvent::AttachRefused {
+                user,
+                attached,
+                limit,
+                bounds,
+            };
+            super::super::event(world, e);
         }
         return false;
     }
@@ -451,17 +546,33 @@ pub(crate) fn use_attachable(world: &mut World, user: Entity, item: Entity) -> b
         return false;
     };
     with_world_inventories(world, |s, f| s.drop_item(f, iid, uid, false, true));
+    if world.get::<Blueprint>(item).is_some() {
+        let sub = sub_at(world, item, p);
+        let Some(new) = crate::sim::misc_items::furnishing::put_up(world, item, p, sub) else {
+            return false;
+        };
+        if super::holdable_def(world, new).is_some_and(|d| d.attach.attachable) {
+            attach_at(world, new, p);
+        } else {
+            place_at(world, new, p, sub);
+        }
+        return true;
+    }
     attach_at(world, item, p);
     true
 }
 
-/// Moves the item's rect to `p` (world px) in the hull's submarine and
-/// attaches it (§8.3): no body, `attached` set, pose cleared.
-pub(crate) fn attach_at(world: &mut World, item: Entity, p: [f32; 2]) {
-    let sub = hull_rect_at(world, p)
+/// The submarine whose room is at `p`, else the item's.
+fn sub_at(world: &World, item: Entity, p: [f32; 2]) -> usize {
+    hull_rect_at(world, p)
         .and_then(|(h, _)| world.get::<SubIndex>(h).map(|s| s.0))
         .or_else(|| world.get::<SubIndex>(item).map(|s| s.0))
-        .unwrap_or(0);
+        .unwrap_or(0)
+}
+
+/// Moves the item's rect to `p` (world px) in submarine `sub`; it has no
+/// body there.
+fn place_at(world: &mut World, item: Entity, p: [f32; 2], sub: usize) {
     let o = sub_origin(world, sub);
     if let Some(mut r) = world.get_mut::<LocalRect>(item) {
         let (w, h) = (r.0.w, r.0.h);
@@ -472,6 +583,13 @@ pub(crate) fn attach_at(world: &mut World, item: Entity, p: [f32; 2]) {
     if let Some(id) = gid(world, item) {
         crate::sim::item_bodies::remove_body(world, id);
     }
+}
+
+/// Moves the item's rect to `p` (world px) in the hull's submarine and
+/// attaches it (§8.3): no body, `attached` set, pose cleared.
+pub(crate) fn attach_at(world: &mut World, item: Entity, p: [f32; 2]) {
+    let sub = sub_at(world, item, p);
+    place_at(world, item, p, sub);
     if let Some(mut ii) = world.get_mut::<ItemInteract>(item) {
         ii.attached = true;
     }

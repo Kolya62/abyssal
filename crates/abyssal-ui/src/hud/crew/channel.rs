@@ -298,7 +298,7 @@ impl ChannelPanel {
                 let language = ui.resources().language.clone();
                 let slice = ui.scale().slice_scale;
                 crate::paint::draw_ui_sprite_flipped(
-                    flip,
+                    [flip, false],
                     list,
                     &sprite,
                     ir,

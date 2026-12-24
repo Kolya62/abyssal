@@ -397,6 +397,7 @@ fn view_of<'a>(
         secondary_faction: None,
         steps_since_visited: 0,
         extra_specials: 0,
+        own_outpost: false,
     }
 }
 
@@ -1161,4 +1162,146 @@ fn cargo_round_trip() {
     assert_eq!(t.to_cargo(), cargo);
     assert_eq!(t.take_cargo(), vec![("fuelrod".to_owned(), 3, 4)]);
     assert!(t.to_cargo().items.is_empty());
+}
+
+/// What the outpost lacks costs more, of what it has plenty the store has
+/// as much as it can (Home & Harbor).
+#[test]
+fn the_state_of_the_outpost_changes_prices_and_stock() {
+    use abyssal_content::home_harbor::economy::PriceChange;
+    let c = content();
+    let rod = c.item("fuelrod").unwrap();
+    let change = |multiplier, plenty| PriceChange {
+        tags: rod.tags.clone(),
+        multiplier,
+        plenty,
+    };
+    assert!(!rod.tags.is_empty());
+    let mut s = store("merchantoutpost", 0);
+    s.market = vec![change(2.0, false)].into();
+    assert_eq!(prices(&c, "fuelrod", 0.0, &s), (300, 90));
+    s.market = vec![change(2.0, false), change(0.25, false)].into();
+    assert_eq!(prices(&c, "fuelrod", 0.0, &s).0, 75);
+    let tank = prices(&c, "oxygentank", 0.0, &store("merchantoutpost", 0));
+    assert_eq!(prices(&c, "oxygentank", 0.0, &s), tank);
+
+    let settings = outpost_settings();
+    let keys = ["merchantoutpost".to_owned()];
+    let view = LocationView {
+        settings: &settings,
+        type_keys: &keys,
+        difficulty: 100.0,
+        faction: Some("coalition"),
+        secondary_faction: None,
+        steps_since_visited: 0,
+        extra_specials: 0,
+        own_outpost: false,
+    };
+    let most = rod.price_info("merchantoutpost").unwrap().max;
+    let mut stores = LocationStores::default();
+    stores.set_market(vec![change(1.0, true)]);
+    for seed in 0..20 {
+        let mut rng = MtRandom::from_u32(seed);
+        create_stores(&mut stores, &view, &c, true, &mut rng);
+        let s = stores.get("merchantoutpost").unwrap();
+        assert_eq!(s.quantity("fuelrod"), most);
+        assert_eq!(s.market.len(), 1);
+    }
+}
+
+/// The shop at a workstation of one's own outpost: its own price first,
+/// then the lowest of the other merchants, and always the best of friends
+/// (`docs/specs/home-harbor/08-devices.md` §8).
+#[test]
+fn a_shop_of_ones_own_takes_the_best_prices() {
+    let mut goods = items();
+    goods.push(item(
+        "bandage",
+        "",
+        1 << 5,
+        r#"<Price baseprice="100"><Price storeidentifier="mine" multiplier="3"/>
+             <Price storeidentifier="merchantcity" multiplier="0.5"/></Price>"#,
+    ));
+    let c = StoreContent::from_parts(goods, vec![], vec![]);
+    let s = settings_default();
+    let mut rng = MtRandom::new(5).unwrap();
+    let key = "mine;merchantoutpost;merchantcity;merchantmilitary";
+    let v = LocationView {
+        own_outpost: true,
+        ..view_of(&s, &[], 0.0)
+    };
+    let mut stores = LocationStores::default();
+    own_shop::open(&mut stores, key, &v, &c, &mut rng);
+    let shop = stores.get(key).expect("a shop").clone();
+    assert!(own_shop::is(&shop));
+    let from = |i: &str| shop.price_key(i).to_owned();
+    // The city has it cheaper; its harpoon guns are not for sale.
+    assert_eq!(from("oxygentank"), "merchantcity");
+    assert_eq!(from("harpoongun"), "merchantoutpost");
+    // Its own price wins, however high.
+    assert_eq!(from("bandage"), key);
+    let pay = |rep: f32| {
+        let f = factions(rep);
+        let crew = CrewStats::default();
+        let pricing = Pricing {
+            settings: &s,
+            factions: &f,
+            location_faction: Some("coalition"),
+            shop_multiplier: 1.0,
+            crew: &crew,
+        };
+        let tank = c.item("oxygentank").unwrap();
+        let buys = pricing.reputation_modifier(&shop, true);
+        (pricing.buy_price(&shop, tank, false), buys)
+    };
+    assert_eq!(pay(-80.0), pay(80.0), "a friend whatever others think");
+    assert!((pay(0.0).1 - (1.0 - s.max_reputation_modifier)).abs() < 1e-6);
+    // The military sells here only where it is dangerous enough.
+    assert_eq!(shop.quantity("smg"), 0);
+    let there = LocationView {
+        difficulty: 20.0,
+        ..v
+    };
+    update_stores(&mut stores, &there, &c, false, &mut rng);
+    assert_eq!(
+        stores.get(key).unwrap().price_key("smg"),
+        "merchantmilitary"
+    );
+    assert!(stores.get(key).unwrap().stock_of("smg").is_some());
+    // It stays when the shops are made anew, unless the outpost is lost.
+    create_stores(&mut stores, &there, &c, true, &mut rng);
+    assert!(stores.get(key).is_some());
+    let lost = LocationView {
+        own_outpost: false,
+        ..there
+    };
+    create_stores(&mut stores, &lost, &c, true, &mut rng);
+    assert!(stores.get(key).is_none());
+}
+
+/// A shop that was there before keeps its goods and money.
+#[test]
+fn an_old_shop_becomes_ones_own() {
+    let c = content();
+    let s = settings_default();
+    let mut rng = MtRandom::new(6).unwrap();
+    let v = LocationView {
+        own_outpost: true,
+        ..view_of(&s, &[], 0.0)
+    };
+    let mut stores = LocationStores::default();
+    let mut old = StoreRecord::new("merchantoutpost", 77);
+    old.stock.push(StockEntry {
+        item: "oxygentank".into(),
+        quantity: 3,
+    });
+    stores.records = Some(vec![old]);
+    own_shop::open(&mut stores, "merchantoutpost", &v, &c, &mut rng);
+    let shop = stores.get("merchantoutpost").expect("a shop");
+    assert!(own_shop::is(shop) && shop.balance == 77);
+    assert_eq!(shop.quantity("oxygentank"), 3);
+    assert!(shop.stock.len() > 1, "and has more now");
+    // The kind is saved.
+    let saved = write_location_stores(&stores);
+    assert_eq!(saved[0].attr("CustomStoreType"), Some("workstation"));
 }

@@ -3,14 +3,14 @@
 
 //! Render-thread side: turns a [`UiDrawList`] into GPU draws.
 
-use abyssal_core::collections::HashMap;
+use abyssal_core::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, mpsc};
 
 use abyssal_font::{FontError, TextItem, TextRenderer};
 use abyssal_render::{
-    BlendMode, ClipRect, GpuContext, Sprite, SpriteBatch, SpriteRenderer, Texture, TextureId,
-    TextureKind, wgpu,
+    BlendMode, ClipRect, GpuContext, Sprite, SpriteBatch, SpriteRenderer, Texels, Texture,
+    TextureId, TextureLoader, wgpu,
 };
 
 use rayon::prelude::*;
@@ -26,19 +26,29 @@ const PRELOAD_BYTES_PER_FRAME: usize = 4 << 20;
 /// Warmed-up font faces taken over per frame at most.
 const FONTS_PER_FRAME: usize = 1;
 
-/// One decoded GUI texture file: RGBA8 pixels or the error text.
-type Decoded = Result<image::RgbaImage, String>;
+/// Frames after a change of the preload list until pictures nobody drew
+/// since are dropped.
+const TRIM_FRAMES: u64 = 600;
+/// Frames between two looks for pictures the world has loaded meanwhile.
+const SHARE_FRAMES: u64 = 120;
+
+/// A picture on the card.
+#[derive(Debug, Clone, Copy)]
+struct Loaded {
+    slot: TextureId,
+    /// In texels.
+    size: [f32; 2],
+    /// The frame it was last drawn in.
+    drawn: u64,
+}
+
+/// One GUI texture file read: its texels or the error text.
+type Decoded = Result<Texels, String>;
 
 /// Reads and decodes a GUI texture file. The only decoder of GUI files, so
 /// a preloaded texture is the same texture a first use would load.
-fn decode(path: &Path) -> Decoded {
-    std::fs::read(path)
-        .map_err(|e| e.to_string())
-        .and_then(|bytes| {
-            image::load_from_memory(&bytes)
-                .map(image::DynamicImage::into_rgba8)
-                .map_err(|e| e.to_string())
-        })
+fn decode(loader: &TextureLoader, path: &Path) -> Decoded {
+    loader.read(path).map_err(|e| e.to_string())
 }
 
 /// The background loader of a GUI preload list: a thread that decodes the
@@ -50,7 +60,7 @@ struct Preload {
 }
 
 impl Preload {
-    fn start(warm: GuiWarm) -> Self {
+    fn start(warm: GuiWarm, loader: TextureLoader) -> Self {
         let (send, receive) = mpsc::sync_channel(PRELOAD_PER_FRAME);
         let files = Arc::clone(&warm.textures);
         let spawned = std::thread::Builder::new()
@@ -58,7 +68,8 @@ impl Preload {
             .spawn(move || {
                 for path in files.iter() {
                     // Stops when the renderer dropped the receiver.
-                    if send.send((Arc::clone(path), decode(path))).is_err() {
+                    let decoded = decode(&loader, path);
+                    if send.send((Arc::clone(path), decoded)).is_err() {
                         return;
                     }
                 }
@@ -79,12 +90,19 @@ impl Preload {
 pub struct UiRenderer {
     sprites: SpriteRenderer,
     text: TextRenderer,
-    textures: HashMap<TextureKey, Option<(TextureId, [f32; 2])>>,
+    textures: HashMap<TextureKey, Option<Loaded>>,
     batch: SpriteBatch,
-    /// Sprite slots of finished videos, reused by the next video.
-    free_video_slots: Vec<TextureId>,
+    /// Sprite slots of finished videos and dropped pictures, reused.
+    free_slots: Vec<TextureId>,
+    frame: u64,
+    /// When to drop what the last preload list left unused, and whether
+    /// large pictures too.
+    trim: Option<(u64, bool)>,
+    /// [`abyssal_render::SharedTextures::count`] at the last look.
+    shared: u64,
     /// The current background preload.
     preload: Option<Preload>,
+    loader: TextureLoader,
 }
 
 impl UiRenderer {
@@ -95,15 +113,32 @@ impl UiRenderer {
         let white = Texture::from_rgba(gpu, 1, 1, &[255; 4], "white");
         let white = sprites.add_texture(gpu, white);
         let mut textures = HashMap::default();
-        textures.insert(TextureKey::White, Some((white, [1.0, 1.0])));
+        let white = Loaded {
+            slot: white,
+            size: [1.0, 1.0],
+            drawn: 0,
+        };
+        textures.insert(TextureKey::White, Some(white));
         Ok(Self {
             sprites,
             text: TextRenderer::new()?,
             textures,
             batch: SpriteBatch::default(),
-            free_video_slots: Vec::new(),
+            free_slots: Vec::new(),
+            frame: 0,
+            trim: None,
+            shared: 0,
             preload: None,
+            loader: TextureLoader::uncompressed(),
         })
+    }
+
+    /// Loads files with the compression of `loader` from now on (the
+    /// `compresstextures` setting; `docs/adr/0023-texture-pipeline.md` §4).
+    /// Without this the interface draws their exact pixels.
+    pub fn set_texture_loader(&mut self, loader: TextureLoader) {
+        // Drawn at about their own size.
+        self.loader = loader.with_mipmaps(false);
     }
 
     /// Starts a new background preload when `warm` is new, then takes a few
@@ -124,7 +159,12 @@ impl UiRenderer {
                 }
             );
             self.text.set_warmup(warm.fonts.clone());
-            self.preload = Some(Preload::start(warm.clone()));
+            let large = self
+                .preload
+                .as_ref()
+                .is_some_and(|p| p.warm.round != warm.round);
+            self.trim = Some((self.frame + TRIM_FRAMES, large));
+            self.preload = Some(Preload::start(warm.clone(), self.loader.clone()));
         }
         if self.text.warmup().is_some() {
             self.text
@@ -138,7 +178,7 @@ impl UiRenderer {
         while ready.len() < PRELOAD_PER_FRAME && bytes < PRELOAD_BYTES_PER_FRAME {
             match receiver.try_recv() {
                 Ok((path, decoded)) => {
-                    bytes += decoded.as_ref().map_or(0, |i| i.as_raw().len());
+                    bytes += decoded.as_ref().map_or(0, |t| t.bytes().len());
                     ready.push((path, decoded));
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
@@ -178,18 +218,13 @@ impl UiRenderer {
             return;
         };
         let loaded = match decoded {
-            Ok(image) => {
-                let (w, h) = image.dimensions();
+            Ok(texels) => {
                 // The world may have it: an item's icon is often its sheet.
                 let texture = gpu
                     .textures
-                    .find(path, TextureKind::PLAIN)
-                    .unwrap_or_else(|| {
-                        let label = path.display().to_string();
-                        let texture = Texture::from_rgba(gpu, w, h, image.as_raw(), &label);
-                        gpu.textures.share(path, texture)
-                    });
-                Some((self.sprites.add_texture(gpu, texture), [w as f32, h as f32]))
+                    .find_full_size(path, self.loader.compresses())
+                    .unwrap_or_else(|| TextureLoader::upload(gpu, path, &texels));
+                Some(self.add(gpu, texture))
             }
             Err(e) => {
                 tracing::warn!("{}: {e}", path.display());
@@ -213,7 +248,96 @@ impl UiRenderer {
         if !self.textures.contains_key(key) {
             self.load(gpu, std::slice::from_ref(key));
         }
-        self.textures.get(key).copied().flatten()
+        let loaded = self.textures.get_mut(key)?.as_mut()?;
+        loaded.drawn = self.frame;
+        Some((loaded.slot, loaded.size))
+    }
+
+    /// Registers a texture, in a free slot if there is one.
+    fn add(&mut self, gpu: &GpuContext, texture: Texture) -> Loaded {
+        let size = [texture.width as f32, texture.height as f32];
+        let slot = match self.free_slots.pop() {
+            Some(slot) => {
+                self.sprites.replace_texture(gpu, slot, texture);
+                slot
+            }
+            None => self.sprites.add_texture(gpu, texture),
+        };
+        Loaded {
+            slot,
+            size,
+            drawn: self.frame,
+        }
+    }
+
+    /// Frees a slot: it keeps a 1 × 1 texture.
+    fn free(&mut self, gpu: &GpuContext, slot: TextureId) {
+        let empty = Texture::from_rgba(gpu, 1, 1, &[0, 0, 0, 255], "free slot");
+        self.sprites.replace_texture(gpu, slot, empty);
+        self.free_slots.push(slot);
+    }
+
+    /// Drops the pictures of files that the current preload list does not
+    /// name and that were not drawn since it came: the menu's art in a
+    /// round, icons of the last round. Drawn again, they load again. Large
+    /// pictures stay between two rounds (the map would stop a frame anew).
+    fn trim(&mut self, gpu: &GpuContext) {
+        let Some((at, large)) = self.trim else {
+            return;
+        };
+        if self.frame < at {
+            return;
+        }
+        self.trim = None;
+        let Some(warm) = self.preload.as_ref().map(|p| p.warm.clone()) else {
+            return;
+        };
+        let listed: HashSet<&Path> = warm.textures.iter().map(AsRef::as_ref).collect();
+        let since = at.saturating_sub(TRIM_FRAMES);
+        let mut freed = Vec::new();
+        self.textures.retain(|key, loaded| {
+            let (TextureKey::File(path), Some(l)) = (key, loaded) else {
+                return true;
+            };
+            let small =
+                f64::from(l.size[0]) * f64::from(l.size[1]) * 4.0 <= PRELOAD_BYTES_PER_FRAME as f64;
+            let keep = l.drawn > since || listed.contains(path.as_ref()) || !(large || small);
+            if !keep {
+                freed.push(l.slot);
+            }
+            keep
+        });
+        tracing::debug!("{} pictures of the interface dropped", freed.len());
+        for slot in freed {
+            self.free(gpu, slot);
+        }
+    }
+
+    /// Takes the world's texture of a file, when the world loaded it with
+    /// smaller levels after the interface loaded it without: one copy is
+    /// enough.
+    fn share_later(&mut self, gpu: &GpuContext) {
+        let count = gpu.textures.count();
+        if !self.frame.is_multiple_of(SHARE_FRAMES) || count == self.shared {
+            return;
+        }
+        self.shared = count;
+        for (key, loaded) in &self.textures {
+            let (TextureKey::File(path), Some(l)) = (key, loaded) else {
+                continue;
+            };
+            let own = self
+                .sprites
+                .texture(l.slot)
+                .is_some_and(|t| t.texture.mip_level_count() == 1);
+            if own
+                && let Some(texture) = gpu
+                    .textures
+                    .find_with_levels(path, self.loader.compresses())
+            {
+                self.sprites.replace_texture(gpu, l.slot, texture);
+            }
+        }
     }
 
     /// Loads textures that are not loaded yet. Files are read and decoded in
@@ -230,7 +354,7 @@ impl UiRenderer {
                     && h > 0)
                     .then(|| {
                         let texture = Texture::from_rgba(gpu, w, h, &image.rgba, "ui image");
-                        (self.sprites.add_texture(gpu, texture), [w as f32, h as f32])
+                        self.add(gpu, texture)
                     });
                 // Keyed by id only (see `UiImage`'s `Eq`): the map keeps no
                 // copy of the pixels once they are on the GPU.
@@ -262,18 +386,18 @@ impl UiRenderer {
         }
         let mut missing = Vec::new();
         for path in wanted {
-            let Some(texture) = gpu.textures.find(path, TextureKind::PLAIN) else {
+            let Some(texture) = gpu.textures.find_full_size(path, self.loader.compresses()) else {
                 missing.push(path);
                 continue;
             };
-            let size = [texture.width as f32, texture.height as f32];
-            let slot = self.sprites.add_texture(gpu, texture);
+            let loaded = self.add(gpu, texture);
             let key = TextureKey::File(Arc::clone(path));
-            self.textures.insert(key, Some((slot, size)));
+            self.textures.insert(key, Some(loaded));
         }
+        let loader = &self.loader;
         let decoded: Vec<_> = missing
             .par_iter()
-            .map(|path| (Arc::clone(path), decode(path)))
+            .map(|path| (Arc::clone(path), decode(loader, path)))
             .collect();
         for (path, image) in decoded {
             self.store_file(gpu, TextureKey::File(path), image);
@@ -283,38 +407,29 @@ impl UiRenderer {
     /// Registers (or replaces) a video's picture texture for
     /// [`TextureKey::Video`] (`docs/adr/0022-video-playback.md`).
     pub fn set_video_texture(&mut self, gpu: &GpuContext, id: u64, texture: Texture) {
-        let size = [texture.width as f32, texture.height as f32];
         let key = TextureKey::Video(id);
-        let slot = match self.textures.get(&key).copied().flatten() {
-            Some((slot, _)) => {
-                self.sprites.replace_texture(gpu, slot, texture);
-                slot
-            }
-            None => match self.free_video_slots.pop() {
-                Some(slot) => {
-                    self.sprites.replace_texture(gpu, slot, texture);
-                    slot
-                }
-                None => self.sprites.add_texture(gpu, texture),
-            },
-        };
-        self.textures.insert(key, Some((slot, size)));
+        if let Some(Some(old)) = self.textures.remove(&key) {
+            self.free_slots.push(old.slot);
+        }
+        let loaded = self.add(gpu, texture);
+        self.textures.insert(key, Some(loaded));
     }
 
     /// Forgets a finished video: its slot keeps a 1 × 1 texture, so the
     /// picture's memory is freed, and its key draws nothing.
     pub fn remove_video_texture(&mut self, gpu: &GpuContext, id: u64) {
-        if let Some(Some((slot, _))) = self.textures.remove(&TextureKey::Video(id)) {
-            let empty = Texture::from_rgba(gpu, 1, 1, &[0, 0, 0, 255], "finished video");
-            self.sprites.replace_texture(gpu, slot, empty);
-            self.free_video_slots.push(slot);
+        if let Some(Some(l)) = self.textures.remove(&TextureKey::Video(id)) {
+            self.free(gpu, l.slot);
         }
     }
 
     /// Prepares `list` for drawing: loads textures, rasterises glyphs and
     /// fills the sprite batch. Call before [`UiRenderer::draw`].
     pub fn prepare(&mut self, gpu: &GpuContext, list: &UiDrawList) {
+        self.frame += 1;
         self.warm_up(gpu, list.warm.as_ref());
+        self.trim(gpu);
+        self.share_later(gpu);
         let missing: Vec<TextureKey> = list
             .cmds
             .iter()
@@ -509,14 +624,20 @@ mod tests {
         let warm = GuiWarm {
             textures: files.clone().into(),
             fonts: None,
+            round: false,
         };
-        let preload = Preload::start(warm);
+        let loader = TextureLoader::uncompressed();
+        let preload = Preload::start(warm, loader.clone());
         let receiver = preload.receiver.as_ref().expect("thread");
         let got: Vec<(Arc<Path>, Decoded)> = receiver.iter().collect();
         let order: Vec<&Arc<Path>> = got.iter().map(|(p, _)| p).collect();
         assert_eq!(order, files.iter().collect::<Vec<_>>(), "list order");
         for (path, decoded) in &got {
-            assert_eq!(decoded, &decode(path), "same pixels as a first use");
+            assert_eq!(
+                decoded,
+                &decode(&loader, path),
+                "same pixels as a first use"
+            );
         }
         assert!(
             got[3].1.is_err(),

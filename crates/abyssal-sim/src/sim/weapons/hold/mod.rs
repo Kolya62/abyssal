@@ -194,7 +194,12 @@ fn wearer_of(world: &World, item: Entity) -> Option<(Entity, LimbType)> {
 
 /// The item's holdable (`holdable.md` §2.2).
 pub(crate) fn holdable_def(world: &World, item: Entity) -> Option<HoldableDef> {
-    holdable_ref(world, item).cloned()
+    let mut def = holdable_ref(world, item)?.clone();
+    // A blueprint is put up by the rules of what it is for.
+    if let Some(b) = world.get::<crate::sim::misc_items::furnishing::Blueprint>(item) {
+        def.attach = b.attach(&def.attach);
+    }
+    Some(def)
 }
 
 /// [`holdable_def`] without a copy, for what is asked of every item in

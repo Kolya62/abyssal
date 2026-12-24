@@ -267,6 +267,11 @@ impl RoundBuilder for RoundBuilderImpl {
         {
             npcs::register_killed(&mut round.sim, loc);
         }
+        if round.level.start_outpost.is_some() {
+            crate::home_harbor::counting::depart(&mut round.view(), &self.content.map);
+            crate::home_harbor::dwellers::leave(&mut round.view(), &self.content);
+            crate::home_harbor::animals::leave(&mut round.view(), &self.content);
+        }
         // §14.1 steps 3 and 5: the regenerated submarine and the crew.
         crate::campaign::round_end::capture_round(&self.content, round);
         let Some(session) = round.session.as_mut() else {
@@ -534,6 +539,29 @@ pub fn start_campaign_round(
         }
         None => level::level_less(None),
     };
+    for o in &mut session.map.locations {
+        if let Some(o) = &mut o.outpost {
+            o.just_left = false;
+        }
+    }
+    for (place, sub) in [
+        (level.start, round_level.start_outpost),
+        (level.end, round_level.end_outpost),
+    ] {
+        let made = round_level
+            .generated_outposts
+            .iter()
+            .find(|o| Some(o.submarine) == sub && !o.modules.is_empty());
+        if let (Some(place), Some(made)) = (place, made) {
+            crate::home_harbor::ownership::seen(&mut session.map, place, made.loaded);
+            if made.loaded
+                && outpost_level
+                && let Some(o) = &mut session.map.locations[place].outpost
+            {
+                crate::home_harbor::orders::done(o, &made.gaps);
+            }
+        }
+    }
     // A station that found no place is gone from the level data
     // (`level-ruins-wrecks.md` §7.1 step 7).
     if round_level
@@ -596,7 +624,29 @@ pub fn start_campaign_round(
             report.items
         );
     }
-    secure_outposts(&mut sim, &content.outposts, &round_level);
+    let team1_outpost =
+        location_type.is_some_and(|t| t.outpost_team == crate::map::content::OutpostTeam::Team1);
+    if let Some(p) = &session.home_harbor {
+        sim.start_makers(p.last_id, session.map.world_step_count, team1_outpost);
+    }
+    // Whose the outposts are comes from the types of their locations; what
+    // else was generated belongs to the one of the start.
+    let end_type =
+        { end_location.as_ref() }.and_then(|l| content.map.location_type(&l.location_type));
+    for sub in outpost_subs(&round_level) {
+        let ty = if Some(sub) == round_level.end_outpost {
+            end_type
+        } else {
+            location_type
+        };
+        if let Some(t) = ty {
+            sim.set_outpost_team(sub, t.outpost_team.into());
+        }
+    }
+    match round_level.start_outpost.filter(|_| team1_outpost) {
+        Some(own) if outpost_level => sim.hand_over_outpost(own, &content.prefabs),
+        _ => secure_outposts(&mut sim, &content.outposts, &round_level),
+    }
     if !matches!(round_level.placement, Some(Placement::Docked(..))) {
         for sub in 0..world.submarines.len() {
             sim.neutralize_ballast(sub);
@@ -680,12 +730,17 @@ pub fn start_campaign_round(
     // Step 3e: the crew (§5.3).
     cx.stage(BuildStage::Crew)?;
     let docked = matches!(round_level.placement, Some(Placement::Docked(..)));
+    // Some missions begin on board (Home & Harbor).
+    let in_the_sub = missions
+        .iter()
+        .any(|m| m.prefab.level.force_team_spawn_inside_sub[0]);
     let outpost_points = start_record
         .as_ref()
         .filter(|r| {
             outpost_level
                 && docked
                 && !hostile
+                && !in_the_sub
                 && content
                     .outposts
                     .params_by_id(&r.params)
@@ -749,8 +804,7 @@ pub fn start_campaign_round(
             .as_ref()
             .and_then(|d| content.map.level.biome(&d.biome))
             .is_some_and(|b| b.is_end_biome),
-        team1_outpost: location_type
-            .is_some_and(|t| t.outpost_team == crate::map::content::OutpostTeam::Team1),
+        team1_outpost,
         reputation_start: session
             .campaign()
             .map(|c| crate::campaign::reputation::snapshot(c, &content.map))
@@ -842,23 +896,72 @@ pub fn start_campaign_round(
         .iter()
         .all(|m| m.mission.prefab.level.allow_outpost_npcs);
     let mut npcs = Vec::new();
+    let saved_version = session.saved_version();
     if outpost_level
         && mission_npcs
         && let (Some(record), Some(d), Some(start)) = (&start_record, &level_data, level.start)
         && let Some(loc) = session.map.locations.get_mut(start)
     {
-        let report = npcs::spawn_outpost_npcs(
-            content,
+        let known = { loc.outpost.as_ref() }.is_some_and(|o| o.player_owned && !o.dwellers.unknown);
+        if known {
+            let mut sources = std::mem::take(&mut campaign.item_sources);
+            campaign.dwellers = crate::home_harbor::dwellers::spawn(
+                content,
+                &mut sim,
+                &world,
+                record.submarine,
+                &record.module_tags,
+                loc,
+                &mut session.info_ids,
+                crew::SavedFrom {
+                    prefabs: &content.prefabs,
+                    version: saved_version,
+                },
+                &mut sources,
+                &mut issues,
+            );
+            campaign.item_sources = sources;
+            let named = campaign.dwellers.iter();
+            npcs = named.map(|d| (d.character, String::new())).collect();
+        } else {
+            let report = npcs::spawn_outpost_npcs(
+                content,
+                &mut sim,
+                &world,
+                record,
+                &d.seed,
+                loc,
+                &mut session.info_ids,
+                true,
+            );
+            issues.extend(report.issues);
+            npcs = report.spawned;
+        }
+    }
+    // The player's outpost has been left to itself.
+    if outpost_level
+        && team1_outpost
+        && let Some(sub) = round_level.start_outpost
+        && let Some(o) = { level.start.and_then(|i| session.map.locations.get(i)) }
+            .and_then(|l| l.outpost.as_ref())
+    {
+        let parts = crate::home_harbor::counting::parts_of(&sim, &round_level, sub);
+        let mut rng = sim.unsynced();
+        let settings = &content.map.home_harbor.outposts;
+        crate::home_harbor::neglect::soil(
             &mut sim,
             &world,
-            record,
-            &d.seed,
-            loc,
-            &mut session.info_ids,
-            true,
+            &content.prefabs,
+            settings,
+            (sub, &parts),
+            o.steps_away,
+            &mut rng,
         );
-        issues.extend(report.issues);
-        npcs = report.spawned;
+        let modules = round_level
+            .start_outpost_record()
+            .map_or(0, |r| r.modules.len());
+        crate::home_harbor::neglect::infest(&mut sim, &parts, modules, o.steps_away, &mut rng);
+        sim.set_unsynced(rng);
     }
     level::populate(content, &mut sim, &world, &round_level);
     cx.stage(BuildStage::Supplies)?;
@@ -871,7 +974,10 @@ pub fn start_campaign_round(
             l.start_outpost_name.clone_from(&loc.display_name);
             l.friendly_outpost = location_type
                 .is_some_and(|t| t.outpost_team == crate::map::content::OutpostTeam::FriendlyNpc);
-            l.taken_items = Some(
+            // What is gone from the player's outpost is gone from its save.
+            let loaded = round_level.start_outpost_record();
+            let loaded = loaded.is_some_and(|o| o.loaded);
+            l.taken_items = (!loaded).then(|| {
                 loc.taken_items
                     .iter()
                     .map(|t| abyssal_sim::sim::supplies::TakenItem {
@@ -880,8 +986,8 @@ pub fn start_campaign_round(
                         container_index: t.container_index,
                         module_index: i32::from(t.module_index),
                     })
-                    .collect(),
-            );
+                    .collect()
+            });
         }
         l
     });
@@ -893,7 +999,23 @@ pub fn start_campaign_round(
         tracing::warn!("physics: {issue}");
     }
     let sub_name = world.submarines[main].name.clone();
-    campaign.origins = item_origins(content, &sim, &world, &round_level);
+    if let Some(d) = &level_data {
+        let outposts = &round_level.generated_outposts;
+        crate::home_harbor::catalogs::arrive(&mut sim, &d.seed, outposts, outpost_level);
+    }
+    // The goods of the DLC's outpost, before it is noted whose things are.
+    if outpost_level {
+        crate::home_harbor::counting::arrive(
+            &mut sim,
+            &round_level,
+            &mut session.map,
+            &content.map,
+            &mut session.unsynced,
+        );
+    }
+    if !team1_outpost {
+        campaign.origins = item_origins(content, &sim, &world, &round_level);
+    }
     if campaign
         .missions
         .list
@@ -916,7 +1038,7 @@ pub fn start_campaign_round(
     let (crew, controlled) = (spawned.crew, spawned.controlled);
     // The trees of the modules it was made of are not needed again.
     content.outposts.pack();
-    Ok(BuiltRound {
+    let mut round = BuiltRound {
         mode: RoundMode::Campaign,
         campaign,
         info: RoundInfo {
@@ -936,7 +1058,17 @@ pub fn start_campaign_round(
         records: world,
         sim,
         level: round_level,
-    })
+    };
+    // What the player finds at the outpost (Home & Harbor).
+    if outpost_level {
+        crate::home_harbor::animals::arrive(&mut round.view(), content);
+        if team1_outpost && round.campaign.dwellers.is_empty() {
+            crate::home_harbor::dwellers::convert(&mut round.view(), content);
+        }
+        crate::home_harbor::counting::settle(&mut round.view(), content);
+        crate::home_harbor::counting::start_events(&mut round.view(), &content.map);
+    }
+    Ok(round)
 }
 
 /// The missions of the coming round in session order (`missions.md` §5.2).
@@ -1118,6 +1250,15 @@ fn level_location(
             .map
             .location_type(&loc.location_type)
             .is_some_and(|t| t.has_outpost),
+        built: loc
+            .outpost
+            .as_ref()
+            .filter(|o| o.player_owned)
+            .and_then(|o| o.building.clone()),
+        changes: { loc.outpost.as_ref() }
+            .filter(|o| o.player_owned)
+            .map(|o| crate::home_harbor::orders::changes(content, o))
+            .unwrap_or_default(),
     }
 }
 

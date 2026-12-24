@@ -13,12 +13,15 @@
 use std::sync::Arc;
 
 use abyssal_content::events::actions::{MissionActionDef, MissionTarget};
+use abyssal_content::home_harbor::events::MissionPlace;
 use abyssal_content::missions::MissionPrefab;
 use abyssal_core::random::MtRandom;
 
+use crate::home_harbor::Outpost;
+use crate::home_harbor::outpost::settle;
 use crate::map::missions::{self, Mission, TagOptions};
 use crate::map::rules::{ChangeTypeOptions, change_type};
-use crate::map::{CampaignMap, MapContent, MapTexts};
+use crate::map::{CampaignMap, Location, MapContent, MapTexts};
 
 // Matches original behaviour: an empty location is only turned into a new
 // one from this distance on (event-actions.md §8.4).
@@ -31,6 +34,12 @@ pub struct Unlocked {
     pub location: usize,
     /// Its prefab.
     pub prefab: Arc<MissionPrefab>,
+}
+
+/// What the DLC's `MissionActionExtended` asks of the place.
+fn place_fits(l: &Location, place: MissionPlace) -> bool {
+    let has = |f: fn(&Outpost) -> bool| l.outpost.as_deref().is_some_and(f);
+    (!place.owned || has(|o| o.player_owned)) && (!place.shortcut || has(|o| o.has_shortcut))
 }
 
 /// One search for a location (§8.4).
@@ -85,6 +94,7 @@ impl Search<'_> {
                 || (has("anyoutpost") && l.has_outpost(self.content, self.map.radiation.as_ref())))
             && distance >= self.min_distance
             && !(self.further && l.position[0] < s.position[0])
+            && place_fits(l, def.place)
     }
 
     /// The breadth-first walk from `start`. A neighbour in the same ring
@@ -333,6 +343,12 @@ pub fn run(
     }
     let prefab = Arc::clone(&mission.prefab);
     let [from, to] = mission.locations;
+    if def.place.makes_shortcut {
+        settle(map, content);
+        if let Some(o) = &mut map.locations[target].outpost {
+            o.has_shortcut = true;
+        }
+    }
     if def.mark_discovered {
         map.discover(location);
     }

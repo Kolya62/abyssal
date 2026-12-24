@@ -12,6 +12,7 @@ use super::model::{HudAffliction, HudHealth};
 use super::paint::{gradient, gradient3, named};
 use crate::color::Color;
 use crate::rect::Rect;
+use crate::style::ComponentStyle;
 use crate::ui::Ui;
 
 // Matches original behaviour: §6 and §20 constants.
@@ -409,9 +410,63 @@ pub fn row_rects(row: Rect, plus: bool, icons: usize, spacing: i32) -> (Option<R
     (plus_rect, rects)
 }
 
+/// Where the mouse keeps the hidden row open (§6.5 step 6): one rectangle
+/// around the "+N" button and the hidden icons.
+pub fn hover_area(plus: Rect, hidden: &[Rect]) -> Rect {
+    hidden.iter().fold(plus, |a, r| {
+        let (x, y) = (a.x.min(r.x), a.y.min(r.y));
+        Rect::new(
+            x,
+            y,
+            a.right().max(r.right()) - x,
+            a.bottom().max(r.bottom()) - y,
+        )
+    })
+}
+
+/// The colour of a button's text: a style gives it to the text block inside
+/// the button; the button's own is black when nothing is said.
+pub fn button_text_color(style: Option<&ComponentStyle>) -> Color {
+    style.map_or(Color::WHITE, |s| {
+        s.child("GUITextBlock").unwrap_or(s).text_color
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mouse_can_cross_the_gap_to_the_hidden_icons() {
+        let plus = Rect::new(1849, 859, 50, 50);
+        let hidden = [Rect::new(1849, 799, 50, 50), Rect::new(1794, 799, 50, 50)];
+        let area = hover_area(plus, &hidden);
+        assert_eq!(area, Rect::new(1794, 799, 105, 110));
+        assert!(area.contains([1870.0, 854.0]), "between the two rows");
+        assert_eq!(hover_area(plus, &[]), plus);
+    }
+
+    #[test]
+    fn a_buttons_text_has_the_colour_of_its_text_block() {
+        let doc = abyssal_xml::Document::parse(
+            r#"<style>
+                 <GUIButtonCircular color="1,2,3,255">
+                   <GUITextBlock textcolor="228,217,167,255"/>
+                 </GUIButtonCircular>
+                 <Plain textcolor="9,8,7,255"/>
+               </style>"#,
+        )
+        .unwrap();
+        let styles = crate::style::StyleRegistry::build(&[crate::style::StyleSource {
+            root: &doc.root,
+            priority: 0,
+            resolve: &|p: &str| Some(p.into()),
+        }]);
+        let color = |name: &str| button_text_color(styles.style(name).map(AsRef::as_ref));
+        assert_eq!(color("GUIButtonCircular"), Color::rgba(228, 217, 167, 255));
+        assert_eq!(color("Plain"), Color::rgba(9, 8, 7, 255));
+        assert_eq!(color("Missing"), Color::WHITE);
+    }
 
     #[test]
     fn bar_sizes() {

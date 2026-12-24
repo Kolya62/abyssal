@@ -637,7 +637,9 @@ Background as §4.5, then text, then an outline.
   - position: x = pad L for `Left`, w − pad R for `Right`, otherwise the inner centre;
     y = pad T for `Top` (origin at the text top), h − pad B for `Bottom` (origin at the
     text bottom), otherwise inner centre (origin at half the text height); origin and
-    position truncated to whole pixels. Horizontal centring/right alignment is then done
+    position truncated to whole pixels, **each on its own** (truncating their difference
+    puts text up to a pixel too high); the origin is then multiplied by the text scale
+    and not rounded again. Horizontal centring/right alignment is then done
     per line by the font (`ui-style.md` §2.5).
   - an alignment with no horizontal flag (e.g. value 0 from a failed XML parse) starts
     the text at the inner centre (derived).

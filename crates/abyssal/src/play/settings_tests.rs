@@ -36,8 +36,8 @@ fn the_graphics_page_fits_in_every_language() {
         };
         for size in [(1920, 1080), (1280, 720)] {
             let resources = UiResources {
-                styles: Arc::new(content.styles.clone()),
-                fonts: Arc::new(content.fonts.clone()),
+                styles: Arc::clone(&content.styles),
+                fonts: Arc::clone(&content.fonts),
                 install_root: Arc::from(Path::new(&content.install_root)),
                 language: language.to_owned(),
                 hud_scale: 1.0,

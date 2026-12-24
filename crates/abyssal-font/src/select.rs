@@ -102,7 +102,22 @@ pub struct FaceSpec {
     pub px: u32,
     /// Rasterise on first use.
     pub dynamic: bool,
+    /// The font its icons come from and their size.
+    pub icons: Option<(PathBuf, u32)>,
 }
+
+/// The character that stands for an icon in a text. Fonts name their icons;
+/// the character is made of the name, so that texts need not know the font.
+pub fn icon_char(name: &str) -> char {
+    // FNV-1a into a plane for private use (0xF0000–0xFFFFD).
+    let hash = name.trim().bytes().fold(0x811C_9DC5_u32, |h, b| {
+        (h ^ u32::from(b.to_ascii_lowercase())).wrapping_mul(0x0100_0193)
+    });
+    char::from_u32(ICONS.start + hash % (ICONS.end - ICONS.start)).unwrap_or('?')
+}
+
+/// The characters of [`icon_char`].
+pub(crate) const ICONS: std::ops::Range<u32> = 0xF_0000..0xF_FFFD;
 
 /// A font slot resolved for a language and screen size.
 #[derive(Debug, Clone, PartialEq)]
@@ -155,6 +170,17 @@ impl ResolvedFont {
             },
         };
         let px = main_px.max(1) as u32;
+        // Matches original behaviour: the text scale counts twice here too.
+        let icons = def.icons.as_ref().and_then(|v| {
+            let size = match pick_size(&v.sizes, width, height) {
+                Some(raw) => {
+                    let once = round_half_even(f64::from(raw) * ts);
+                    round_half_even(f64::from(once) * ts)
+                }
+                None => main_px,
+            };
+            Some((v.file.clone()?, size.max(1) as u32))
+        });
         let claims = Categories::of(variant);
 
         let fallback = |want: fn(&FontVariant) -> bool, hard: Option<&str>| -> Option<FaceSpec> {
@@ -175,6 +201,7 @@ impl ResolvedFont {
                         file: file.clone(),
                         px: size.max(1) as u32,
                         dynamic: o.dynamic,
+                        icons: icons.clone(),
                     });
                 }
             }
@@ -182,6 +209,7 @@ impl ResolvedFont {
                 file: install_root.join(rel),
                 px,
                 dynamic: true,
+                icons: icons.clone(),
             })
         };
 
@@ -190,6 +218,7 @@ impl ResolvedFont {
                 file,
                 px,
                 dynamic: variant.dynamic,
+                icons: icons.clone(),
             }),
             claims,
             force_uppercase: def.force_uppercase,

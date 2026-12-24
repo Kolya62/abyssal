@@ -281,7 +281,7 @@ pub(crate) fn device_states(
     for (k, def) in prefab.components.iter().enumerate() {
         let saved = item.components.get(k).and_then(Option::as_ref);
         match def.name.to_ascii_lowercase().as_str() {
-            "reactor" if !spawned.contains::<ReactorState>() => {
+            "reactor" | "singularityreactor" if !spawned.contains::<ReactorState>() => {
                 let mut r = ReactorState::load(k, &def.element, saved);
                 r.container = prefab.container.as_ref().map(|c| c.component);
                 spawned.insert(r);
@@ -395,6 +395,7 @@ fn sync_power(
             p.turbine_output = r.turbine_output();
             p.optimal_turbine = r.ranges.optimal_turbine;
             p.optimal_temperature = r.ranges.optimal_temperature;
+            p.generated = r.generated_range();
         }
     }
     for (id, e) in &engines {
@@ -445,7 +446,7 @@ fn device_info(world: &EcsWorld, id: EntityId, component: usize) -> Option<Devic
     })
 }
 
-fn send(
+pub(super) fn send(
     world: &mut EcsWorld,
     item: Option<usize>,
     name: &str,
@@ -618,6 +619,10 @@ fn update_reactor_dt(world: &mut EcsWorld, e: Entity, item: Option<usize>, dt: f
         {
             d.curr_consumption = 0.0;
         }
+        if is_singular(world, e) {
+            super::singular::update_broken(world, e, dt);
+            return;
+        }
         send(
             world,
             item,
@@ -673,6 +678,10 @@ fn update_reactor_dt(world: &mut EcsWorld, e: Entity, item: Option<usize>, dt: f
     for (name, v) in values {
         send(world, item, name, v.to_string(), None);
     }
+    if is_singular(world, e) {
+        super::singular::update(world, e, item, dt, now);
+        return;
+    }
     // §4.2 steps 2–7, then 8.
     let temperature = {
         let Some(mut r) = world.get_mut::<ReactorState>(e) else {
@@ -725,6 +734,13 @@ fn update_reactor_dt(world: &mut EcsWorld, e: Entity, item: Option<usize>, dt: f
     if let Some(mut r) = world.get_mut::<ReactorState>(e) {
         r.available_fuel = 0.0;
     }
+}
+
+/// The reactor lives off a singularity.
+fn is_singular(world: &EcsWorld, e: Entity) -> bool {
+    world
+        .get::<ReactorState>(e)
+        .is_some_and(|r| r.singular.is_some())
 }
 
 /// §4.1 step 2: the bot at the controls turned to something else, though it
@@ -1268,6 +1284,13 @@ pub fn signal(world: &mut EcsWorld, e: Entity, part: DevicePart, name: &str, sig
                 "set_turbineoutput" => {
                     r.signal_target(false, parse_float(&signal.value), now);
                 }
+                "set_feedingrate" if r.singular.is_some() => {
+                    r.signal_target(true, parse_float(&signal.value), now);
+                }
+                "set_containmentrate" if r.singular.is_some() => {
+                    let rate = parse_float(&signal.value);
+                    r.signal_target(false, rate.map(|v| 100.0 - v), now);
+                }
                 "shutdown" => {
                     r.shutdown();
                 }
@@ -1781,6 +1804,6 @@ fn connected_to_friendly_outpost(world: &EcsWorld, e: Entity) -> bool {
         access
             .0
             .get(o)
-            .is_some_and(|i| i.outpost && matches!(i.team, Team::FriendlyNpc | Team::None))
+            .is_some_and(|i| i.outpost && i.team == Team::FriendlyNpc)
     })
 }

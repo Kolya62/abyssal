@@ -26,6 +26,11 @@ todo = "warn"
 print_stdout = "warn"
 print_stderr = "warn"
 
+# Backtraces keep their line numbers; with everything a debugger can use the
+# test programs alone take 50 GB.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 # Dependencies (XML, decompression) are much faster optimized; our code stays debuggable.
 opt-level = 2

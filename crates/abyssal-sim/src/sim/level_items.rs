@@ -75,7 +75,9 @@ pub struct LevelResource {
 /// Reads the components and prepares the loaded items (§2.4).
 pub fn build(world: &mut World, prefabs: &MapPrefabs) {
     world.insert_resource(LevelResourceDefs(
-        prefabs.items.iter().map(LevelResourceDef::of).collect(),
+        { prefabs.items.iter() }
+            .map(|p| LevelResourceDef::of(p))
+            .collect(),
     ));
     world.insert_resource(Watched::default());
     let items = world.resource::<EntityOrder>().items.clone();

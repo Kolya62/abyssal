@@ -131,7 +131,13 @@ fn vanilla_subs_run_misc_components() {
                     }
                     MiscKind::Trigger(_) => t += 1,
                     MiscKind::Label(_) => c.labels += 1,
-                    MiscKind::Spawner(_) => {}
+                    MiscKind::Spawner(_)
+                    | MiscKind::GunPanel(_)
+                    | MiscKind::Nest(_)
+                    | MiscKind::Fence(_)
+                    | MiscKind::Singularity(_)
+                    | MiscKind::Distortion(_)
+                    | MiscKind::Catalog(_) => {}
                     MiscKind::Propulsion(_) => prop = true,
                     MiscKind::Inherit(i) => {
                         c.inherit += 1;

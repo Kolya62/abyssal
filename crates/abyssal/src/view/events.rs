@@ -99,6 +99,8 @@ pub struct EventView {
     last_reactor: Option<EntityId>,
     /// Interfaces highlighted this frame (`UIHighlightAction`).
     ui_highlights: Vec<String>,
+    /// A service an event opens.
+    service: Option<super::npcs::ServiceWindow>,
     /// Inventory highlights waiting for the inventory HUD.
     slot_highlights: Vec<(u32, usize)>,
     reported: Vec<String>,
@@ -124,8 +126,8 @@ impl EventView {
         let texts = Texts(content.texts.store(&language));
         let g = &settings.graphics;
         let resources = UiResources {
-            styles: Arc::new(content.styles.clone()),
-            fonts: Arc::new(content.fonts.clone()),
+            styles: Arc::clone(&content.styles),
+            fonts: Arc::clone(&content.fonts),
             install_root: Arc::from(content.install_root.as_path()),
             language,
             hud_scale: g.hud_scale,
@@ -163,6 +165,7 @@ impl EventView {
             highlighted: Vec::new(),
             last_reactor: None,
             ui_highlights: Vec::new(),
+            service: None,
             slot_highlights: Vec::new(),
             reported: Vec::new(),
             mission_bars: Default::default(),
@@ -341,6 +344,7 @@ impl EventView {
         }
         // Using an NPC that offers an interaction (`npc-interactions.md` §3):
         // events take `Talk`/`Examine`, service types open their window.
+        out.service = self.service.take();
         if let Some(c) = controlled
             && hits.contains(&self.use_key)
             && let Some(view) = sim.interaction(c)
@@ -552,6 +556,9 @@ impl EventView {
                 tracing::info!("tutorial completed (the end sequence is the tutorial mode's)");
             }
             EventUi::LogEntry { .. } | EventUi::LogRemove { .. } => {}
+            EventUi::Service { npc, kind } => {
+                self.service = super::npcs::offered_service(sim, npc, kind);
+            }
             EventUi::InfoBox { video_file, .. } => {
                 // The info box (`tutorial-runtime.md` §4.6) is not built yet;
                 // its video panel exists (`abyssal_ui::hud::events::

@@ -515,6 +515,7 @@ fn report(m: &Manager, cx: &mut Cx<'_>) {
     let rescuing = active(&|k| matches!(k, Kind::Rescue(_)));
     let repairing = active(&|k| matches!(k, Kind::RepairItem(_)));
     let medic = super::objectives::rescue::is_medic(cx.world, me);
+    let mut broken: Option<Vec<(Entity, Option<Entity>)>> = None;
     for &h in &visible {
         // Intruders.
         for enemy in hulls::enemies_in(cx.world, me, h) {
@@ -599,16 +600,9 @@ fn report(m: &Manager, cx: &mut Cx<'_>) {
         }
         // Broken devices below the repair-icon threshold (half the repair
         // threshold).
-        let items: Vec<Entity> = cx.world.resource::<EntityOrder>().items.clone();
-        for i in items {
-            if super::objectives::item_hull(cx.world, i) != Some(h) {
-                continue;
-            }
-            let Some(r) = cx.world.get::<crate::sim::repair::ItemRepair>(i) else {
-                continue;
-            };
-            let pct = crate::sim::repair::percent_of_default_max(cx.world, i).unwrap_or(100.0);
-            if !r.units.iter().any(|u| pct < u.def.repair_threshold / 2.0) {
+        let broken = broken.get_or_insert_with(|| broken_devices(cx.world));
+        for &(i, hull) in &*broken {
+            if hull != Some(h) {
                 continue;
             }
             if add_targets(
@@ -659,6 +653,24 @@ fn report(m: &Manager, cx: &mut Cx<'_>) {
         };
         cx.say_at(&line, &[], Some(hull), 0.0, 0.0);
     }
+}
+
+/// The devices worn below half their repair threshold and the hulls they are
+/// in, in list order. Few of the thousands of items, so these are looked up
+/// first and their hulls after.
+fn broken_devices(world: &World) -> Vec<(Entity, Option<Entity>)> {
+    use crate::sim::repair::{ItemRepair, percent_of_default_max};
+    crate::sim::having::having::<ItemRepair>(world, &world.resource::<EntityOrder>().items)
+        .filter(|&i| {
+            let percent = percent_of_default_max(world, i).unwrap_or(100.0);
+            world.get::<ItemRepair>(i).is_some_and(|r| {
+                r.units
+                    .iter()
+                    .any(|u| percent < u.def.repair_threshold / 2.0)
+            })
+        })
+        .map(|i| (i, super::objectives::item_hull(world, i)))
+        .collect()
 }
 
 /// `AddTargets` (§5.3): the first crew bot (list order) whose loop of this
@@ -918,6 +930,78 @@ pub(crate) fn set_forced_order(
     }
     world.resource_mut::<HumanAis>().0.insert(character, c);
     ok
+}
+
+/// Lets `f` change what a character with a human AI is about to do; makes
+/// the controller when there is none yet.
+fn with_manager(world: &mut World, character: Entity, f: impl FnOnce(&mut Manager, &mut Cx<'_>)) {
+    let Some(graph) = world.get_resource::<WaypointGraph>().map(|g| g.0.clone()) else {
+        return;
+    };
+    if !world.contains_resource::<HumanAis>() || !wants_human_ai(world, character) {
+        return;
+    }
+    let known = world.resource_mut::<HumanAis>().0.remove(&character);
+    let mut c = known.unwrap_or_else(|| Controller::new(world, character));
+    let others = summaries(world);
+    with_cx(world, character, &mut c, &graph, &others, |m, cx| {
+        if !c_started(m) {
+            m.create_autonomous(cx);
+        }
+        f(m, cx);
+    });
+    world.resource_mut::<HumanAis>().0.insert(character, c);
+}
+
+/// The character has another job now: what it does by itself follows from
+/// that.
+pub(crate) fn begin_anew(world: &mut World, character: Entity) {
+    with_manager(world, character, |m, cx| {
+        m.clear_forced(cx);
+        m.create_autonomous(cx);
+    });
+}
+
+/// While idle the character stays in this room; `None`: it walks about
+/// again.
+pub(crate) fn stay_in(world: &mut World, character: Entity, hull: Option<Entity>) {
+    use super::objective::Kind;
+    use abyssal_content::jobs::IdleBehavior;
+    with_manager(world, character, |m, _| {
+        for o in &mut m.objectives {
+            if let Kind::Idle(i) = &mut o.kind {
+                i.behavior = match hull {
+                    Some(_) => IdleBehavior::StayInHull,
+                    None => IdleBehavior::Active,
+                };
+                i.stay_hull = hull;
+                i.reset();
+            }
+        }
+    });
+}
+
+/// The character puts these things away, and looks for something to wear
+/// that is none of them.
+pub(crate) fn put_back(world: &mut World, character: Entity, items: &[Entity]) {
+    use super::manager::LOWEST_ORDER;
+    use super::objective::{Kind, Objective};
+    use super::objectives::{get_item::GetItem, stowing::StowItem};
+    with_manager(world, character, |m, cx| {
+        for &i in items {
+            let uid = cx.uid();
+            let mut o = StowItem::objective(uid, i, true);
+            o.base_priority = LOWEST_ORDER + 1.0;
+            m.add(o);
+        }
+        let mut g = GetItem::tags(&["clothing"], true);
+        g.wear = true;
+        g.ignored = items.to_vec();
+        let uid = cx.uid();
+        let mut o = Objective::new(uid, "getitem", Kind::GetItem(Box::new(g)));
+        o.base_priority = LOWEST_ORDER;
+        m.add(o);
+    });
 }
 
 fn summaries(world: &World) -> Vec<Summary> {

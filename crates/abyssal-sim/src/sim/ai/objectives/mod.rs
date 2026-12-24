@@ -20,6 +20,7 @@ pub mod loading;
 pub mod loops;
 pub mod operate;
 pub mod prepare;
+pub mod ranching;
 pub mod rescue;
 pub mod safety;
 pub mod scrapping;
@@ -90,8 +91,26 @@ pub fn item_hull(world: &World, item: Entity) -> Option<Entity> {
     let sub = world.get::<SubIndex>(root)?.0;
     let r = world.get::<LocalRect>(root)?.0;
     let p = [r.x as f32 + r.w as f32 / 2.0, r.y as f32 - r.h as f32 / 2.0];
-    let hulls = world.resource::<crate::sim::EntityOrder>().hulls.clone();
-    super::graph::hull_at(world, &hulls, sub, p)
+    // The same hulls in the same order, side by side in memory.
+    if let Some(rects) = world.get_resource::<crate::sim::effects::target::HullRects>() {
+        let found = crate::sim::machines::hulls::find_item_hull(&rects.0, sub, p);
+        debug_assert_eq!(
+            found,
+            super::graph::hull_at(
+                world,
+                &world.resource::<crate::sim::EntityOrder>().hulls,
+                sub,
+                p
+            )
+        );
+        return found;
+    }
+    super::graph::hull_at(
+        world,
+        &world.resource::<crate::sim::EntityOrder>().hulls,
+        sub,
+        p,
+    )
 }
 
 /// A world point in the bot's host frame (m).

@@ -108,7 +108,7 @@ fn id_list(text: &str) -> Vec<String> {
 }
 
 /// Cuts the children `known` selects out of `el`, leaving holes; returns them.
-fn cut(el: &mut RawElement, known: impl Fn(&RawElement) -> bool) -> Vec<RawElement> {
+pub(crate) fn cut(el: &mut RawElement, known: impl Fn(&RawElement) -> bool) -> Vec<RawElement> {
     let slots: Vec<usize> = el
         .elements()
         .filter(|(_, e)| known(e))
@@ -263,7 +263,7 @@ fn read_changing(loc: &mut Location, el: &RawElement, content: &MapContent, issu
 }
 
 fn read_location(
-    el: &RawElement,
+    (index, el): (usize, &RawElement),
     content: &MapContent,
     texts: &dyn MapTexts,
     issues: &mut Issues,
@@ -403,6 +403,18 @@ fn read_location(
     }
     loc.missions = super::missions::LocationMissions::from_source(missions_el);
     loc.portrait_id = abyssal_core::random::string_to_int(&loc.name_identifier);
+    // Without the DLC its data stays an unknown child.
+    if !content.home_harbor.resources.is_empty() {
+        use crate::home_harbor::outpost::{ELEMENT, Outpost};
+        let mut errors = Vec::new();
+        if let Some(e) = cut(&mut source, |e| e.is(ELEMENT)).into_iter().next() {
+            let outpost = Outpost::read(content, &mut loc, index, e, &mut errors);
+            loc.outpost = Some(Box::new(outpost));
+        }
+        for e in errors {
+            issues.error(e);
+        }
+    }
     loc.source = Some(source);
     (loc, was_lair)
 }
@@ -463,7 +475,7 @@ pub fn load(
             if slots.len() <= i {
                 slots.resize(i + 1, None);
             }
-            let (loc, lair) = read_location(child, content, texts, &mut issues);
+            let (loc, lair) = read_location((i, child), content, texts, &mut issues);
             any_lair |= lair;
             slots[i] = Some(loc);
         } else if child.is("radiation") {
@@ -905,28 +917,29 @@ fn load_state(
         map.locations[b].forbid_type_changes = true;
     }
     super::missions::settle(map, content, unsynced);
+    crate::home_harbor::outpost::settle(map, content);
     Ok(())
 }
 
 // ---- writing ---------------------------------------------------------------------------------
 
 /// Attribute writer that keeps the source text of unchanged values.
-pub(super) struct Out {
-    pub(super) el: RawElement,
+pub(crate) struct Out {
+    pub(crate) el: RawElement,
 }
 
 impl Out {
-    pub(super) fn new(source: Option<&RawElement>, name: &str) -> Self {
+    pub(crate) fn new(source: Option<&RawElement>, name: &str) -> Self {
         Self {
             el: source.cloned().unwrap_or_else(|| RawElement::new(name)),
         }
     }
 
-    pub(super) fn str(&mut self, name: &str, v: &str) {
+    pub(crate) fn str(&mut self, name: &str, v: &str) {
         self.el.set_attr(name, v);
     }
 
-    pub(super) fn int(&mut self, name: &str, v: i64) {
+    pub(crate) fn int(&mut self, name: &str, v: i64) {
         let same = self
             .el
             .attr(name)
@@ -937,7 +950,7 @@ impl Out {
         }
     }
 
-    pub(super) fn float(&mut self, name: &str, v: f32, fmt: fn(f32) -> String) {
+    pub(crate) fn float(&mut self, name: &str, v: f32, fmt: fn(f32) -> String) {
         let same = self
             .el
             .attr(name)
@@ -948,7 +961,7 @@ impl Out {
         }
     }
 
-    pub(super) fn boolean(&mut self, name: &str, v: bool, fmt: fn(bool) -> &'static str) {
+    pub(crate) fn boolean(&mut self, name: &str, v: bool, fmt: fn(bool) -> &'static str) {
         let same = self
             .el
             .attr(name)
@@ -959,7 +972,7 @@ impl Out {
         }
     }
 
-    pub(super) fn ints(&mut self, name: &str, v: &[i64]) {
+    pub(crate) fn ints(&mut self, name: &str, v: &[i64]) {
         let same = self.el.attr(name).is_some_and(|s| {
             int_list(s)
                 .iter()
@@ -972,7 +985,7 @@ impl Out {
         }
     }
 
-    pub(super) fn vec2(&mut self, name: &str, v: [f32; 2]) {
+    pub(crate) fn vec2(&mut self, name: &str, v: [f32; 2]) {
         let same = self
             .el
             .attr(name)
@@ -984,7 +997,7 @@ impl Out {
         }
     }
 
-    pub(super) fn list(&mut self, name: &str, v: &[String]) {
+    pub(crate) fn list(&mut self, name: &str, v: &[String]) {
         let same = self
             .el
             .attr(name)
@@ -994,13 +1007,13 @@ impl Out {
         }
     }
 
-    pub(super) fn remove(&mut self, name: &str) {
+    pub(crate) fn remove(&mut self, name: &str) {
         self.el.remove_attr(name);
     }
 
     /// Fills the holes with `fresh` children in order; extra children go
     /// after the last filled hole, or at the start (`at_start`) or the end.
-    pub(super) fn children(&mut self, fresh: Vec<RawElement>, at_start: bool) {
+    pub(crate) fn children(&mut self, fresh: Vec<RawElement>, at_start: bool) {
         let holes: Vec<usize> = self
             .el
             .children()
@@ -1100,7 +1113,7 @@ fn write_level(level: &LevelData) -> RawElement {
     o.el
 }
 
-fn write_location(loc: &Location, index: usize) -> RawElement {
+fn write_location(loc: &Location, index: usize, content: &MapContent) -> RawElement {
     let mut o = Out::new(loc.source.as_ref(), "location");
     o.str("type", &loc.location_type);
     o.str("originaltype", &loc.original_type);
@@ -1231,6 +1244,7 @@ fn write_location(loc: &Location, index: usize) -> RawElement {
     }
     fresh.extend(crate::store::write_location_stores(&loc.stores));
     fresh.extend(super::missions::write(&loc.missions, index));
+    fresh.extend(loc.outpost.iter().map(|o| o.write(content)));
     o.children(fresh, true);
     o.el
 }
@@ -1265,7 +1279,7 @@ fn index_attr(v: Option<usize>) -> i64 {
 }
 
 /// Writes the `<map>` element (§13.1–§13.6).
-pub fn write(map: &CampaignMap, _content: &MapContent) -> RawElement {
+pub fn write(map: &CampaignMap, content: &MapContent) -> RawElement {
     let mut o = Out::new(map.source.as_ref(), "map");
     o.str("version", &version_text(map));
     o.int("currentlocation", index_attr(map.current_location));
@@ -1285,7 +1299,7 @@ pub fn write(map: &CampaignMap, _content: &MapContent) -> RawElement {
     o.remove("endlocation");
     let mut fresh: Vec<RawElement> = Vec::new();
     for (i, l) in map.locations.iter().enumerate() {
-        fresh.push(write_location(l, i));
+        fresh.push(write_location(l, i, content));
     }
     for (i, c) in map.connections.iter().enumerate() {
         fresh.push(write_connection(c, i));

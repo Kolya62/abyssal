@@ -1,0 +1,1130 @@
+# Port ledger: the Home & Harbor DLC's plugin. Kept by hand: `cargo xtask ledger sync` does not list these files.
+# status: todo | studying | implemented | parity | wontfix
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Campaign/CampaignSaveLoadHooks.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/progress.rs"
+notes = "docs/specs/home-harbor/01-data-and-saves.md §7; ids, stored items, research, whether an outpost was owned; Descendants stays as it was"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Campaign/ItemSwapStorage.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-content/src/home_harbor/"
+notes = "docs/specs/home-harbor/01-data-and-saves.md; read, not connected to the game yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/ContentFile/EconomySettingsFile.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-content/src/home_harbor/"
+notes = "docs/specs/home-harbor/01-data-and-saves.md; read, not connected to the game yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/ContentFile/OutpostCatalogFile.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-content/src/home_harbor/"
+notes = "docs/specs/home-harbor/01-data-and-saves.md; read, not connected to the game yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/ContentFile/OutpostResourcesFile.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-content/src/home_harbor/"
+notes = "docs/specs/home-harbor/01-data-and-saves.md; read, not connected to the game yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/ContentFile/OutpostSettingsFile.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-content/src/home_harbor/"
+notes = "docs/specs/home-harbor/01-data-and-saves.md; read, not connected to the game yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/ContentFile/OutpostSwappableInfoFile.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-content/src/home_harbor/"
+notes = "docs/specs/home-harbor/01-data-and-saves.md; read, not connected to the game yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/ContentFile/TechnologyPrefabFile.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-content/src/home_harbor/"
+notes = "docs/specs/home-harbor/01-data-and-saves.md; read, not connected to the game yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/ContentFile/TechnologyRecipeUnlockFile.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-content/src/home_harbor/"
+notes = "docs/specs/home-harbor/01-data-and-saves.md; read, not connected to the game yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/ContentFile/TechnologyTreePrefabFile.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-content/src/home_harbor/"
+notes = "docs/specs/home-harbor/01-data-and-saves.md; read, not connected to the game yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Economy/ResourcePrefab.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-content/src/home_harbor/"
+notes = "docs/specs/home-harbor/01-data-and-saves.md; read, not connected to the game yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/EconomySettingsPrefab.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-content/src/home_harbor/"
+notes = "docs/specs/home-harbor/01-data-and-saves.md; read, not connected to the game yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/OutpostCatalogPrefab.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-content/src/home_harbor/"
+notes = "docs/specs/home-harbor/01-data-and-saves.md; read, not connected to the game yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/OutpostSettings.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-content/src/home_harbor/"
+notes = "docs/specs/home-harbor/01-data-and-saves.md; read, not connected to the game yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/OutpostSwappableInfoPrefab.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-content/src/home_harbor/"
+notes = "docs/specs/home-harbor/01-data-and-saves.md; read, not connected to the game yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/PersistentOutpostData.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-content/src/home_harbor/"
+notes = "docs/specs/home-harbor/01-data-and-saves.md"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/PurchasableOutpostModulePrefab.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-content/src/home_harbor/"
+notes = "docs/specs/home-harbor/01-data-and-saves.md; read, not connected to the game yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/PurchasableOutpostModulesFile.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-content/src/home_harbor/"
+notes = "docs/specs/home-harbor/01-data-and-saves.md; read, not connected to the game yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Research/Research.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-content/src/home_harbor/"
+notes = "docs/specs/home-harbor/01-data-and-saves.md; read, not connected to the game yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Research/ResearchManager.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/progress.rs"
+notes = "docs/specs/home-harbor/01-data-and-saves.md §5; workstations of the loaded level do not open tiers yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Research/ResearchRecipeUnlockPrefab.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-content/src/home_harbor/"
+notes = "docs/specs/home-harbor/01-data-and-saves.md; read, not connected to the game yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Research/TechnologyPrefab.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-content/src/home_harbor/"
+notes = "docs/specs/home-harbor/01-data-and-saves.md; read, not connected to the game yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Research/TechnologyTreePrefab.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-content/src/home_harbor/"
+notes = "docs/specs/home-harbor/01-data-and-saves.md; read, not connected to the game yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Economy/Resource.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/"
+notes = "docs/specs/home-harbor/02-resources.md; not connected to the game yet; sending missions and starting events: only the triggers"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Economy/ResourceManager.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/"
+notes = "docs/specs/home-harbor/02-resources.md; not connected to the game yet; notifications not yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Economy/ResourceStatusIndicator.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/"
+notes = "docs/specs/home-harbor/02-resources.md; not connected to the game yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Economy/EconomyHooks.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/"
+notes = "docs/specs/home-harbor/02-resources.md §5; the world step with generators and tax"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Economy/ModifyResourceAction.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/events.rs"
+notes = "docs/specs/home-harbor/02-resources.md §11"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Economy/CheckResourceAction.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/events.rs"
+notes = "docs/specs/home-harbor/02-resources.md §11; the live outpost is not counted yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/EconomyLog/EconomyLogEntry.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/"
+notes = "docs/specs/home-harbor/02-resources.md; not connected to the game yet; the window's texts not yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/EconomyLog/EconomyLogEntryGeneric.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/"
+notes = "docs/specs/home-harbor/02-resources.md; not connected to the game yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/EconomyLog/EconomyLogEntrySpecial.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/"
+notes = "docs/specs/home-harbor/02-resources.md; not connected to the game yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Economy/Resources/VariableResource.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/"
+notes = "docs/specs/home-harbor/02-resources.md; not connected to the game yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Economy/Resources/SimpleResource.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/"
+notes = "docs/specs/home-harbor/02-resources.md; not connected to the game yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Economy/Resources/LinkedResource.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/"
+notes = "docs/specs/home-harbor/02-resources.md; not connected to the game yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Economy/Resources/CombinedResource.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/"
+notes = "docs/specs/home-harbor/02-resources.md; not connected to the game yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Economy/Resources/MissionResource.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/"
+notes = "docs/specs/home-harbor/02-resources.md; not connected to the game yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Economy/Resources/ResearchPointResource.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/"
+notes = "docs/specs/home-harbor/02-resources.md; not connected to the game yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Economy/Resources/FacilityResource.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/"
+notes = "docs/specs/home-harbor/02-resources.md; counted in the outpost"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Economy/Resources/NPCResource.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/counting.rs"
+notes = "docs/specs/home-harbor/02-resources.md §14"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Economy/Resources/LightingResource.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/counting.rs"
+notes = "docs/specs/home-harbor/02-resources.md §14"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Economy/Resources/FurnishedHullResource.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/counting.rs"
+notes = "docs/specs/home-harbor/02-resources.md §14"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Economy/Resources/ItemResource.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/"
+notes = "docs/specs/home-harbor/02-resources.md §8, §15; items.rs, stocking.rs"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Economy/ResourceGenerator.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/generators.rs"
+notes = "docs/specs/home-harbor/02-resources.md §9; not connected to the game yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Events/CheckTechnologyAction.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/events.rs"
+notes = "docs/specs/home-harbor/02-resources.md §11"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Events/UnlockTechnologyAction.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/events.rs"
+notes = "docs/specs/home-harbor/02-resources.md §11"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Events/TryTriggerResourceMissionAction.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/sending.rs"
+notes = "docs/specs/home-harbor/02-resources.md §13; the live outpost is not counted yet"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/OutpostFacilityManager.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/counting.rs"
+notes = "docs/specs/home-harbor/02-resources.md §14"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/LocationShortcutManager.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/shortcuts.rs"
+notes = "docs/specs/home-harbor/03-ownership.md §3"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Campaign/CampaignEndHooks.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/ownership.rs"
+notes = "docs/specs/home-harbor/03-ownership.md §1"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Events/SetOutpostOwnershipAction.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/ownership.rs"
+notes = "docs/specs/home-harbor/03-ownership.md §1"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Events/SetOutpostConqueredAction.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/events.rs"
+notes = "docs/specs/home-harbor/03-ownership.md §2"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Events/CheckOutpostConqueredAction.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/events.rs"
+notes = "docs/specs/home-harbor/03-ownership.md §2"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Events/CreateShortcutAction.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/events.rs"
+notes = "docs/specs/home-harbor/03-ownership.md §3"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Events/DiscoverLocationAction.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/events.rs"
+notes = "docs/specs/home-harbor/03-ownership.md §4"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/WaitForPlayerOwnedOutpostAction.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/events.rs"
+notes = "docs/specs/home-harbor/03-ownership.md §4"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/OutpostDwellerInfo.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/dwellers.rs"
+notes = "docs/specs/home-harbor/04-makers.md §5"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/OutpostDwellerManager.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/dwellers.rs"
+notes = "docs/specs/home-harbor/04-makers.md §5; 03-ownership.md §7; 06-windows.md §6 (people.rs)"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Items/ResourceGeneratorBaseComponent.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-sim/src/sim/makers/mod.rs"
+notes = "docs/specs/home-harbor/04-makers.md §1, §2; 24 of 24 as in a save of the original"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Items/ConditionalResourceGeneratorComponent.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-sim/src/sim/makers/mod.rs"
+notes = "docs/specs/home-harbor/04-makers.md §4"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Items/GrowableResourceGeneratorComponent.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-sim/src/sim/makers/plants.rs"
+notes = "docs/specs/home-harbor/04-makers.md §3"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Items/WorkstationComponent.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-sim/src/sim/makers/stations.rs"
+notes = "docs/specs/home-harbor/04-makers.md §6, §7. Not yet: conversations"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/OutpostBuilder.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-sim/src/outpost/saved.rs"
+notes = "docs/specs/home-harbor/03-ownership.md §5; 04-makers.md §8; 05-building.md (also extend.rs, abyssal-world home_harbor/{orders,plan,moving,shop}.rs)"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Campaign/ItemSwapStorage.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/shop.rs"
+notes = "docs/specs/home-harbor/05-building.md §7. Exchanged when the outpost is saved, not at once"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/Outposts/OutpostManagementUI.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/harbor/mod.rs"
+notes = "docs/specs/home-harbor/06-windows.md §1"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/Outposts/OutpostOverviewUI.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/harbor/overview.rs"
+notes = "docs/specs/home-harbor/06-windows.md §2"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/Technology/TechnologyUI.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/harbor/research.rs"
+notes = "docs/specs/home-harbor/06-windows.md §3"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/Outposts/OutpostResourcesUI.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/harbor/stores.rs"
+notes = "docs/specs/home-harbor/06-windows.md §4"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/Outposts/OutpostBuilderUI.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/harbor/yard.rs"
+notes = "docs/specs/home-harbor/06-windows.md §5 (also market.rs). Not yet: catalogs"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/Outposts/OutpostItemSwapUI.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/harbor/market.rs"
+notes = "docs/specs/home-harbor/06-windows.md §5"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/Outposts/OutpostDwellerManagementUI.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/harbor/dwellers.rs"
+notes = "docs/specs/home-harbor/06-windows.md §6"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/Outposts/OutpostMapTooltip.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/campaign_map/outpost.rs"
+notes = "docs/specs/home-harbor/06-windows.md §7"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/Outposts/OutpostResourceLogUI.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/campaign_map/outpost.rs"
+notes = "docs/specs/home-harbor/06-windows.md §7"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Events/OutpostCeasefireAction.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-sim/src/sim/events/residents.rs"
+notes = "docs/specs/home-harbor/07-events.md §1"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Events/EnableShortcutsAction.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/events.rs"
+notes = "docs/specs/home-harbor/07-events.md §4"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Events/EnableDescendantsSpreadingAction.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/spreading.rs"
+notes = "docs/specs/home-harbor/07-events.md §4. Not its debug commands"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Events/CheckModuleConstructionAction.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/events.rs"
+notes = "docs/specs/home-harbor/07-events.md §3"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Events/UnlockMissionToUnvisitedLocationAction.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/expedition.rs"
+notes = "docs/specs/home-harbor/07-events.md §5"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Events/DlcEndingAction.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal/src/view/cinematics.rs"
+notes = "docs/specs/home-harbor/07-events.md §6"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Campaign/DlcEndingManager.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal/src/play/ending.rs"
+notes = "docs/specs/home-harbor/07-events.md §6"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/DwellerActionBase.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-sim/src/sim/events/residents.rs"
+notes = "docs/specs/home-harbor/07-events.md §1"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/ConvertNPCToDwellerAction.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/people.rs"
+notes = "docs/specs/home-harbor/07-events.md §1"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/RemoveNPCDwellerAction.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/people.rs"
+notes = "docs/specs/home-harbor/07-events.md §1"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/SetDwellerUnavailableAction.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/people.rs"
+notes = "docs/specs/home-harbor/07-events.md §1"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/DwellerTagAction.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-sim/src/sim/events/residents.rs"
+notes = "docs/specs/home-harbor/07-events.md §1"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/CheckWorkstationAction.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-sim/src/sim/events/residents.rs"
+notes = "docs/specs/home-harbor/07-events.md §1"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/OutpostConversationActionBase.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-sim/src/sim/events/residents.rs"
+notes = "docs/specs/home-harbor/07-events.md §2"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/CollectOutpostMoneyAction.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/people.rs"
+notes = "docs/specs/home-harbor/07-events.md §2"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/CleanupSubmarineItemsAction.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-sim/src/sim/events/residents.rs"
+notes = "docs/specs/home-harbor/07-events.md §2"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/OutpostStatusConversationAction.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/people.rs"
+notes = "docs/specs/home-harbor/07-events.md §2"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/OpenOutpostManagementUIAction.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal/src/view/viewer.rs"
+notes = "docs/specs/home-harbor/07-events.md §3"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/OpenCampaignInteractionAction.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-sim/src/sim/events/residents.rs"
+notes = "docs/specs/home-harbor/07-events.md §3"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Events/MissionActionExtended.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/campaign/mission_action.rs"
+notes = "docs/specs/home-harbor/07-events.md §3"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/ItemComponents/LineDrawer.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-sim/src/sim/weapons/guide.rs"
+notes = "docs/specs/home-harbor/08-devices.md §1; drawing and sound: crates/abyssal/src/view/turret_lines.rs"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/ItemComponents/PropelledProjectile.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-sim/src/sim/weapons/guide.rs"
+notes = "docs/specs/home-harbor/08-devices.md §2"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Items/TurretControlPanel.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-sim/src/sim/misc_items/gun_panel.rs"
+notes = "docs/specs/home-harbor/08-devices.md §5; window: crates/abyssal-ui/src/hud/machines/gun_panel.rs"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/ItemComponents/LaunchButton.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/hud/machines/gun_panel.rs"
+notes = "docs/specs/home-harbor/08-devices.md §6"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/ItemComponents/InfestableVentComponent.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-sim/src/sim/misc_items/nest.rs"
+notes = "docs/specs/home-harbor/08-devices.md §7; who gets one: crates/abyssal-world/src/home_harbor/neglect.rs; drawing: view/nests.rs"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Items/CreatureResourceGeneratorComponent.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-sim/src/sim/makers/animals.rs"
+notes = "docs/specs/home-harbor/09-animals.md §1-§3; world steps: crates/abyssal-world/src/home_harbor/animals.rs"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/OutpostCreatureManager.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/animals.rs"
+notes = "docs/specs/home-harbor/09-animals.md §4"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Items/WorkstationStoreInfo.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/store/own_shop.rs"
+notes = "docs/specs/home-harbor/08-devices.md §8"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/ItemComponents/LinkToolComponent.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-sim/src/sim/misc_items/link_tool.rs"
+notes = "docs/specs/home-harbor/08-devices.md §9"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Items/SingularityReactor.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-sim/src/sim/machines/singular.rs"
+notes = "docs/specs/home-harbor/10-singularity.md §1"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Items/SingularityComponent.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-sim/src/sim/misc_items/singularity.rs"
+notes = "docs/specs/home-harbor/10-singularity.md §2"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Items/PositionalDistortionComponent.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-render/src/world/pulls.rs"
+notes = "docs/specs/home-harbor/10-singularity.md §2"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/ItemEntityEventHandler.cs"
+status = "todo"
+source = "reference"
+notes = "multiplayer: phase 6"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/LocationShortcutManager.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/campaign_map/shortcuts.rs"
+notes = "docs/specs/home-harbor/03-ownership.md §3"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/LocationShortcutManagerClient.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/campaign_map/shortcuts.rs"
+notes = "docs/specs/home-harbor/03-ownership.md §3"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/PluginClient.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal/src/view/services/harbor_yard.rs"
+notes = "the windows are part of the game"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/Campaign/ClientDlcEndingManager.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal/src/play/ending.rs"
+notes = "the ending video"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/Campaign/DlcEndingScreen.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal/src/play/ending.rs"
+notes = "the ending video"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/ItemComponents/InfestableVentComponent.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal/src/view/nests.rs"
+notes = "docs/specs/home-harbor/08-devices.md"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/ItemComponents/LaunchButton.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/hud/machines/"
+notes = "docs/specs/home-harbor/08-devices.md"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/ItemComponents/LineDrawer.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal/src/view/turrets.rs"
+notes = "docs/specs/home-harbor/08-devices.md; the line of a turret"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/ItemComponents/LinkToolComponent.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal/src/view/link_tool.rs"
+notes = "docs/specs/home-harbor/08-devices.md"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/ItemComponents/PropelledProjectile.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal/src/view/weapons.rs"
+notes = "docs/specs/home-harbor/08-devices.md; torpedoes"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/Items/SingularityComponent.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal/src/view/singularities.rs"
+notes = "docs/specs/home-harbor/08-devices.md"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/Items/SingularityReactor.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/hud/machines/singularity.rs"
+notes = "docs/specs/home-harbor/08-devices.md"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/Items/TurretControlPanel.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/hud/machines/"
+notes = "docs/specs/home-harbor/08-devices.md"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/Items/Components/ItemCatalog.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/hud/machines/catalog.rs"
+notes = "docs/specs/home-harbor/11-catalogs.md"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/Outposts/CollectOutpostMoneyAction.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal/src/view/services/harbor_yard.rs"
+notes = "docs/specs/home-harbor/07-events.md"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/Outposts/OpenCampaignInteractionAction.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal/src/view/events.rs"
+notes = "docs/specs/home-harbor/07-events.md"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/Outposts/OpenOutpostManagementUIAction.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal/src/view/events.rs"
+notes = "docs/specs/home-harbor/07-events.md"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/Outposts/OutpostBuilderClient.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/harbor/"
+notes = "docs/specs/home-harbor/05-building.md"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/Outposts/OutpostConversationActionBase.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal/src/view/events.rs"
+notes = "docs/specs/home-harbor/07-events.md"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/Outposts/OutpostDwellerManagerClient.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/harbor/"
+notes = "people window"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/Outposts/PersistentOutpostDataClient.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/harbor/"
+notes = "overview window"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/Research/ResearchManagerClient.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/harbor/"
+notes = "research window"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/Technology/TechUILineManager.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/harbor/"
+notes = "lines of the technology tree"
+
+[[entry]]
+original = "DLC/Home & Harbor/ClientSource/ClientSource/Technology/TechnologyUIPrefabLayout.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/harbor/"
+notes = "places of the technologies"
+
+[[entry]]
+original = "DLC/Home & Harbor/ServerSource/ServerSource/ItemEntityEventHandler.cs"
+status = "todo"
+source = "reference"
+notes = "multiplayer: phase 6"
+
+[[entry]]
+original = "DLC/Home & Harbor/ServerSource/ServerSource/LocationShortcutManagerServer.cs"
+status = "todo"
+source = "reference"
+notes = "multiplayer: phase 6"
+
+[[entry]]
+original = "DLC/Home & Harbor/ServerSource/ServerSource/OutpostBuilderServer.cs"
+status = "todo"
+source = "reference"
+notes = "multiplayer: phase 6"
+
+[[entry]]
+original = "DLC/Home & Harbor/ServerSource/ServerSource/PluginServer.cs"
+status = "todo"
+source = "reference"
+notes = "multiplayer: phase 6"
+
+[[entry]]
+original = "DLC/Home & Harbor/ServerSource/ServerSource/Campaign/ServerDlcEndingManager.cs"
+status = "todo"
+source = "reference"
+notes = "multiplayer: phase 6"
+
+[[entry]]
+original = "DLC/Home & Harbor/ServerSource/ServerSource/ItemComponents/InfestableVentComponent.cs"
+status = "todo"
+source = "reference"
+notes = "multiplayer: phase 6"
+
+[[entry]]
+original = "DLC/Home & Harbor/ServerSource/ServerSource/ItemComponents/LinkToolComponent.cs"
+status = "todo"
+source = "reference"
+notes = "multiplayer: phase 6"
+
+[[entry]]
+original = "DLC/Home & Harbor/ServerSource/ServerSource/ItemComponents/PropelledProjectile.cs"
+status = "todo"
+source = "reference"
+notes = "multiplayer: phase 6"
+
+[[entry]]
+original = "DLC/Home & Harbor/ServerSource/ServerSource/Items/SingularityComponent.cs"
+status = "todo"
+source = "reference"
+notes = "multiplayer: phase 6"
+
+[[entry]]
+original = "DLC/Home & Harbor/ServerSource/ServerSource/Items/SingularityReactor.cs"
+status = "todo"
+source = "reference"
+notes = "multiplayer: phase 6"
+
+[[entry]]
+original = "DLC/Home & Harbor/ServerSource/ServerSource/Items/TurretControlPanel.cs"
+status = "todo"
+source = "reference"
+notes = "multiplayer: phase 6"
+
+[[entry]]
+original = "DLC/Home & Harbor/ServerSource/ServerSource/Items/Components/ItemCatalog.cs"
+status = "todo"
+source = "reference"
+notes = "multiplayer: phase 6"
+
+[[entry]]
+original = "DLC/Home & Harbor/ServerSource/ServerSource/Items/Components/LineDrawer.cs"
+status = "todo"
+source = "reference"
+notes = "multiplayer: phase 6"
+
+[[entry]]
+original = "DLC/Home & Harbor/ServerSource/ServerSource/Outposts/CollectOutpostMoneyAction.cs"
+status = "todo"
+source = "reference"
+notes = "multiplayer: phase 6"
+
+[[entry]]
+original = "DLC/Home & Harbor/ServerSource/ServerSource/Outposts/OpenCampaignInteractionAction.cs"
+status = "todo"
+source = "reference"
+notes = "multiplayer: phase 6"
+
+[[entry]]
+original = "DLC/Home & Harbor/ServerSource/ServerSource/Outposts/OpenOutpostManagementUIAction.cs"
+status = "todo"
+source = "reference"
+notes = "multiplayer: phase 6"
+
+[[entry]]
+original = "DLC/Home & Harbor/ServerSource/ServerSource/Outposts/OutpostConversationActionBase.cs"
+status = "todo"
+source = "reference"
+notes = "multiplayer: phase 6"
+
+[[entry]]
+original = "DLC/Home & Harbor/ServerSource/ServerSource/Outposts/OutpostDwellerManagerServer.cs"
+status = "todo"
+source = "reference"
+notes = "multiplayer: phase 6"
+
+[[entry]]
+original = "DLC/Home & Harbor/ServerSource/ServerSource/Outposts/PersistentOutpostDataServer.cs"
+status = "todo"
+source = "reference"
+notes = "multiplayer: phase 6"
+
+[[entry]]
+original = "DLC/Home & Harbor/ServerSource/ServerSource/Research/ResearchManagerServer.cs"
+status = "todo"
+source = "reference"
+notes = "multiplayer: phase 6"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/ExamplePrefab.cs"
+status = "wontfix"
+source = "reference"
+notes = "an example for modders"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/NPCConversationsCustom.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-sim/src/sim/makers/talks.rs"
+notes = "docs/specs/home-harbor/04-makers.md"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Plugin.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-content/src/home_harbor/mod.rs"
+notes = "the DLC is on when a package has its content"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Services.cs"
+status = "wontfix"
+source = "reference"
+notes = "plumbing of the plugin"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/AIObjectives/AIObjectiveRanchingSpecificPen.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-sim/src/sim/ai/objectives/ranching.rs"
+notes = "docs/specs/home-harbor/09-animals.md §6"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Campaign/DisableJovianRadiation.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/session/mod.rs"
+notes = "no radiation while the DLC is on"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/ContentFile/ExampleContentFile.cs"
+status = "wontfix"
+source = "reference"
+notes = "an example for modders"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/ItemComponents/OutpostManagementComponent.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-sim/src/sim/misc_items/"
+notes = "docs/specs/home-harbor/08-devices.md"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Items/Components/ItemCatalog.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/catalogs.rs"
+notes = "docs/specs/home-harbor/11-catalogs.md"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Items/Components/ItemCatalogBlueprint.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-sim/src/sim/misc_items/furnishing.rs"
+notes = "docs/specs/home-harbor/11-catalogs.md"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/ConversationUIActionNetworkData.cs"
+status = "todo"
+source = "reference"
+notes = "multiplayer: phase 6"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/OutpostCreatureInfo.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/animals.rs"
+notes = "docs/specs/home-harbor/09-animals.md"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Outposts/PeriodicValidationTimer.cs"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-world/src/home_harbor/counting.rs"
+notes = "docs/specs/home-harbor/02-resources.md §14"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Utils/ConstructorHelper.cs"
+status = "wontfix"
+source = "reference"
+notes = "plumbing of the plugin"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Utils/RegularExpressions.cs"
+status = "wontfix"
+source = "reference"
+notes = "plumbing of the plugin"

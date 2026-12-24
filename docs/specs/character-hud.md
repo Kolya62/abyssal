@@ -456,6 +456,8 @@ window is open (otherwise both rows are hidden):
    the button and the hidden icons; its screen-space offset is −(row height) − int(10 g)
    vertically (it sits above the visible row). "+N" button: visible when the hidden row has
    children, text `+n`; it takes part in the layout only while visible.
+   Its text has the colour of the `GUITextBlock` inside the style (light; the button's own is unset, i.e. black).
+   The union is one rectangle, so the gap between the rows keeps the hidden row open.
 
 ### 6.6 Locked HUD and relayout
 

@@ -335,6 +335,7 @@ fn file_font(root: &Path, file: &str, px: u32) -> ResolvedFont {
         file: root.join(file),
         px,
         dynamic: true,
+        icons: None,
     };
     ResolvedFont {
         main: Some(face),

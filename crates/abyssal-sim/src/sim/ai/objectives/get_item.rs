@@ -18,6 +18,8 @@
 use bevy_ecs::prelude::{Entity, World};
 
 use super::distance_factor;
+use abyssal_content::status_effects::conditional::CompareOp;
+
 use super::goto::{EndFilter, GearRule, GoTo, GoToTarget};
 use crate::sim::ai::items;
 use crate::sim::ai::nav::{can_reach, interactable};
@@ -64,6 +66,17 @@ pub enum ItemPriority {
     Medicine(std::sync::Arc<Vec<(String, f32)>>),
     /// The best weapon lying about (`ai-objectives.md` §14, find weapon).
     Arms,
+    /// The best weapon that is better than any the bot has.
+    BetterArms,
+}
+
+/// How good a loaded weapon is in a fight (0…1).
+fn arms_value(world: &World, item: Entity) -> f32 {
+    crate::sim::ai::arms::Arm::of(world, item)
+        .iter()
+        .filter(|a| !a.is_empty(world))
+        .map(|a| a.def.priority / 100.0)
+        .fold(0.0, f32::max)
 }
 
 impl ItemPriority {
@@ -75,11 +88,17 @@ impl ItemPriority {
             Self::Medicine(worth) => items::identifier(world, item)
                 .and_then(|i| worth.iter().find(|(k, _)| k.eq_ignore_ascii_case(&i)))
                 .map_or(0.0, |(_, v)| *v),
-            Self::Arms => crate::sim::ai::arms::Arm::of(world, item)
-                .iter()
-                .filter(|a| !a.is_empty(world))
-                .map(|a| a.def.priority / 100.0)
-                .fold(0.0, f32::max),
+            Self::Arms => arms_value(world, item),
+            Self::BetterArms => {
+                let value = arms_value(world, item);
+                let own = items::inventory_items(world, cx.me());
+                let best = own.iter().map(|&i| arms_value(world, i));
+                if value > best.fold(0.0, f32::max) {
+                    value
+                } else {
+                    0.0
+                }
+            }
             Self::Weapon {
                 enemy,
                 mode,
@@ -147,6 +166,11 @@ pub struct GetItem {
     pub wear_if_possible: bool,
     /// Says when it cannot be had (the current order's own search).
     pub speak: bool,
+    /// Another line than the ordinary one, and how long until it is said
+    /// again (s).
+    pub missing_line: Option<(String, f32)>,
+    /// The condition (percent) an item must have.
+    pub condition: Option<(CompareOp, f32)>,
     /// Items the bot already carries do not count.
     pub new_items_only: bool,
     /// Gives up this close (px) to this character.
@@ -187,6 +211,8 @@ impl GetItem {
             count: 1,
             wear_if_possible: false,
             speak: false,
+            missing_line: None,
+            condition: None,
             new_items_only: false,
             give_up_near: None,
             spawn_if_missing: false,
@@ -237,6 +263,9 @@ impl GetItem {
                 .get::<ItemCondition>(item)
                 .is_none_or(|c| c.value >= self.min_condition)
             && items::condition_pct(world, item) >= self.min_pct
+            && self
+                .condition
+                .is_none_or(|(op, n)| op.numbers(items::condition_pct(world, item), n))
             && !items::ignored_by_ai(world, item)
             && !self.ignored.contains(&item)
             && self
@@ -576,7 +605,11 @@ impl GetItem {
 
     /// Nothing found: says so when this is the order's own search.
     fn say_missing(&self, cx: &mut Cx<'_>) {
-        if !self.speak || !cx.on_player_team() || cx.orders.current_order.is_none() {
+        if !self.speak || !cx.speaks() || cx.orders.current_order.is_none() {
+            return;
+        }
+        if let Some((line, again)) = &self.missing_line {
+            cx.say(line, &[], 0.0, *again);
             return;
         }
         cx.say("dialogcannotfinditem", &[], 0.0, 20.0);

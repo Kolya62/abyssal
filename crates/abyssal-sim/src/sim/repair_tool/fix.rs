@@ -144,12 +144,7 @@ pub(crate) fn fix_body(
         Owner::Item(e) => fix_item(world, ctx, e, picked_world),
         // §7.5: fire damage × dt to the branch from the user.
         Owner::FloraBranch(data) => {
-            crate::sim::ballast_flora::tool_hit(
-                world,
-                data,
-                ctx.def.fire_damage * ctx.dt,
-                ctx.user,
-            );
+            crate::sim::ballast_flora::tool_hit(world, data, ctx.fire_damage * ctx.dt, ctx.user);
             false
         }
         // §7.2: level walls and objects.
@@ -231,7 +226,7 @@ fn fix_wall(world: &mut World, ctx: &Ctx<'_>, wall: Entity, picked: [f32; 2]) ->
     }
     hit_event(world, ctx, HitTarget::Structure, picked);
     // §7.1 step 7.
-    let amount = ctx.def.structure_fix_amount;
+    let amount = ctx.def.structure_fix_amount * ctx.structure_factor(world);
     let fix = if let Some(user) = ctx.user {
         let stat = if amount >= 0.0 {
             StatType::RepairToolStructureRepairMultiplier
@@ -415,6 +410,9 @@ fn fix_item(world: &mut World, ctx: &Ctx<'_>, item: Entity, picked: [f32; 2]) ->
             hit_event(world, ctx, HitTarget::Item(p), picked);
         }
     }
+    // What nests in a vent burns (`home-harbor/08-devices.md` §7).
+    let heat = ctx.fire_damage * ctx.dt;
+    crate::sim::misc_items::nest::burn(world, item, heat, ctx.user);
     // Step 5: the door's reaction (crew AI hook).
     if let Some(d) = world.get::<DoorState>(item) {
         let condition_now = world.get::<ItemCondition>(item).map_or(0.0, |c| c.value);
@@ -551,10 +549,27 @@ pub(crate) fn bar_nearly_equal(a: f32, b: f32) -> bool {
 }
 
 /// A hit emitter event (§10.2).
+impl Ctx<'_> {
+    /// How much more the ammunition of the tool's turret does to walls.
+    fn structure_factor(&self, world: &World) -> f32 {
+        let ammo = self.mount.and_then(|m| m.ammo);
+        ammo.and_then(|a| world.get::<Weapon>(a))
+            .and_then(|w| w.defs.defs.turret_ammo.as_ref())
+            .map_or(1.0, |a| a.structure_multiplier)
+    }
+
+    /// The prefab of that ammunition.
+    pub(super) fn ammo_prefab(&self, world: &World) -> Option<usize> {
+        let ammo = self.mount.and_then(|m| m.ammo)?;
+        Some(world.get::<ItemRef>(ammo)?.prefab)
+    }
+}
+
 fn hit_event(world: &mut World, ctx: &Ctx<'_>, target: HitTarget, position: [f32; 2]) {
     let Some(id) = world.get::<GameId>(ctx.item).map(|g| g.0) else {
         return;
     };
+    let ammo = ctx.ammo_prefab(world);
     event(
         world,
         RepairToolEvent::Hit {
@@ -565,6 +580,7 @@ fn hit_event(world: &mut World, ctx: &Ctx<'_>, target: HitTarget, position: [f32
             position,
             angle: ctx.emit_angle + std::f32::consts::PI,
             tracer: [ctx.barrel_world, position],
+            ammo,
         },
     );
 }
@@ -572,23 +588,26 @@ fn hit_event(world: &mut World, ctx: &Ctx<'_>, target: HitTarget, position: [f32
 /// §8.1: the component's effects of `action` on one hit, each with exactly
 /// one target set; then the door bar of §9.4.
 fn apply_hit_effects(world: &mut World, ctx: &Ctx<'_>, action: ActionType, hit: Hit) {
-    let Some(fx) = world.get::<ItemFx>(ctx.item).map(|f| f.effects.clone()) else {
-        return;
-    };
-    let Some(comp) = fx.components.get(ctx.k) else {
-        return;
-    };
-    if !comp.mask.contains(action) {
-        return;
+    // The tool's own, then those of the ammunition of its turret.
+    let mut effects = Vec::new();
+    if let Some(fx) = world.get::<ItemFx>(ctx.item)
+        && let Some(c) = fx.effects.components.get(ctx.k)
+        && c.mask.contains(action)
+    {
+        let own = |&i: &u32| Some((ctx.item, i, fx.effects.effects.get(i as usize)?.clone()));
+        effects.extend(c.effects.iter().filter_map(own));
     }
-    let user_id = ctx.user.and_then(|u| weapons::gid(world, u));
-    for &i in &comp.effects {
-        let Some(def) = fx.effects.get(i as usize).cloned() else {
-            continue;
-        };
-        if def.action != action {
-            continue;
-        }
+    if let Some(ammo) = ctx.mount.and_then(|m| m.ammo)
+        && let Some(fx) = world.get::<ItemFx>(ammo)
+    {
+        let hits = fx.effects.components.iter().flat_map(|c| &c.hits);
+        let of = |&i: &u32| Some((ammo, i, fx.effects.effects.get(i as usize)?.clone()));
+        effects.extend(hits.filter_map(of));
+    }
+    effects.retain(|(_, _, def)| def.action == action);
+    let user = ctx.user.or(ctx.mount.and_then(|m| m.user));
+    let user_id = user.and_then(|u| weapons::gid(world, u));
+    for (source, i, def) in effects {
         let mut targets = Vec::new();
         if def.targets.any(F::USE_TARGET) {
             if let Some(item) = hit.item {
@@ -601,7 +620,7 @@ fn apply_hit_effects(world: &mut World, ctx: &Ctx<'_>, action: ActionType, hit: 
                 targets.push(Target::Character(c));
             }
         } else if def.targets.any(F::CHARACTER) {
-            match ctx.user {
+            match user {
                 Some(u) => targets.push(Target::Character(u)),
                 None => continue,
             }
@@ -613,7 +632,7 @@ fn apply_hit_effects(world: &mut World, ctx: &Ctx<'_>, action: ActionType, hit: 
         } else {
             continue;
         }
-        let key = StateKey::Item(ctx.item, i);
+        let key = StateKey::Item(source, i);
         if let Some(u) = user_id {
             let mut states = world.get_resource_or_insert_with(EffectStates::default);
             states.0.entry(key).or_default().user = Some(u);

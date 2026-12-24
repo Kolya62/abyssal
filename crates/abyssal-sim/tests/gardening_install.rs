@@ -110,6 +110,7 @@ fn every_plant_grows_from_seed_to_fruit_and_dies_without_care() {
     let mut kinds: Vec<&abyssal_content::prefabs::ItemPrefab> = prefabs
         .items
         .iter()
+        .map(|p| &**p)
         .filter(|p| p.growable.is_some())
         .collect();
     kinds.sort_by(|a, b| a.identifier.cmp(&b.identifier));

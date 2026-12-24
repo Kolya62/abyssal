@@ -248,6 +248,16 @@ pub const ITEMS: &str = r#"<Items>
   <Item identifier="turret"><Sprite texture="t.png" sourcerect="0,0,100,100"/>
     <Turret barrelpos="50,50" firingoffset="0,-60" reload="0.25" launchimpulse="40" rotationlimits="0,360" powerconsumption="1000"/>
     <ConnectionPanel><input name="power_in"/><input name="position_in"/><input name="trigger_in"/></ConnectionPanel></Item>
+  <Item identifier="torpedo" tags="bolt"><Sprite texture="b.png" sourcerect="0,0,170,10"/>
+    <Body width="170" height="10" density="20"/>
+    <Pickable slots="Any"/>
+    <PropelledProjectile characterusable="false" launchimpulse="5" trackingspeed="180" acceleration="10" maxspeed="12" deactivationtime="5">
+      <Attack structuredamage="20" itemdamage="10"/>
+    </PropelledProjectile></Item>
+  <Item identifier="torpedoturret"><Sprite texture="t.png" sourcerect="0,0,100,100"/>
+    <Turret barrelpos="50,50" firingoffset="0,-60" reload="0.25" launchimpulse="0" rotationlimits="0,360" powerconsumption="0">
+      <LineDrawer range="4000" stopatcursor="true" blockedbycharacters="true"/></Turret>
+    <ConnectionPanel><input name="power_in"/><input name="position_in"/><input name="trigger_in"/></ConnectionPanel></Item>
   <Item identifier="wire"><Sprite texture="w.png" sourcerect="0,0,4,4"/><Wire/></Item>
   <Item identifier="dartgun" tags="weapon" scale="0.5"><Sprite texture="g.png" sourcerect="0,0,100,40"/>
     <Body width="100" height="30" density="20"/>

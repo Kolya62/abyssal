@@ -631,7 +631,9 @@ fn visit<'a>(element: &'a Element, is_override: bool, f: &mut dyn FnMut(&'a Elem
 impl StyleRegistry {
     /// Every texture file the styles can draw in `language`, sorted and
     /// without repeats (the GUI preload list, `docs/adr/0027-interface-hitches.md`).
-    pub fn texture_files(&self, language: &str) -> Vec<Arc<Path>> {
+    /// Files that only the styles named in `without` draw are left out.
+    pub fn texture_files(&self, language: &str, without: &[&str]) -> Vec<Arc<Path>> {
+        let wanted = |name: &str| !without.iter().any(|w| w.eq_ignore_ascii_case(name));
         fn add(out: &mut Vec<Arc<Path>>, sprite: &SpriteDef, language: &str) {
             if let (Some(t), _) = sprite.for_language(language) {
                 out.push(Arc::clone(t));
@@ -646,10 +648,10 @@ impl StyleRegistry {
             }
         }
         let mut out = Vec::new();
-        for s in self.styles.values() {
+        for (_, s) in self.styles.iter().filter(|(name, _)| wanted(name)) {
             style(&mut out, s, language);
         }
-        for s in self.sprites.values() {
+        for (_, s) in self.sprites.iter().filter(|(name, _)| wanted(name)) {
             add(&mut out, &s.sprite, language);
         }
         for s in self.sheets.values() {

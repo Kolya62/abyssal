@@ -23,6 +23,7 @@ pub(crate) mod cargo;
 pub use cargo::CargoDelivery;
 mod placement;
 pub(crate) mod start_items;
+pub mod stock;
 pub(crate) mod suitable;
 mod transfer;
 

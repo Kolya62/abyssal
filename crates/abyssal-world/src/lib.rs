@@ -7,6 +7,7 @@
 
 pub mod campaign;
 pub mod flow;
+pub mod home_harbor;
 pub mod level;
 pub mod map;
 pub mod missions;

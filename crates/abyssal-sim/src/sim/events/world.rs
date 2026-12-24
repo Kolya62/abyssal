@@ -369,6 +369,12 @@ pub fn outpost_npcs(world: &World, key: &str) -> Vec<Entity> {
         .unwrap_or_default()
 }
 
+/// Every registered outpost NPC, some more than once.
+pub fn all_outpost_npcs(world: &World) -> Vec<Entity> {
+    let all = world.get_resource::<OutpostNpcs>();
+    all.map_or_else(Vec::new, |n| n.0.values().flatten().copied().collect())
+}
+
 /// Whether a character is a registered outpost NPC.
 pub fn is_outpost_npc(world: &World, e: Entity) -> bool {
     world
@@ -391,12 +397,19 @@ pub struct Requirements {
     pub allow_hidden: bool,
     /// `AllowNonPlayerInteractableItems`.
     pub allow_non_interactable: bool,
+    /// Only people of the player's outpost.
+    pub residents: Option<abyssal_content::home_harbor::events::Residents>,
 }
 
 impl Requirements {
     /// The character filter.
     pub fn character_filter(&self, world: &World, e: Entity) -> bool {
         if self.ignore_incapacitated && incapacitated(world, e) {
+            return false;
+        }
+        if let Some(r) = &self.residents
+            && !super::residents::meant(world, e, r)
+        {
             return false;
         }
         if self.team != 0 {

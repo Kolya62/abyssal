@@ -161,7 +161,7 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
 
 /// All hulls linked to `hull` (recursively), the hull itself included
 /// when it has a link (§3.3).
-fn linked_hulls(world: &World, hull: Entity) -> Vec<Entity> {
+pub(crate) fn linked_hulls(world: &World, hull: Entity) -> Vec<Entity> {
     let mut out: Vec<Entity> = Vec::new();
     let mut todo = vec![hull];
     while let Some(h) = todo.pop() {

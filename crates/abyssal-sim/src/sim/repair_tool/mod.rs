@@ -179,6 +179,8 @@ pub enum RepairToolEvent {
         angle: f32,
         /// Tracer: barrel → ray end at the last pass's picked fraction.
         tracer: [[f32; 2]; 2],
+        /// The prefab of its turret's ammunition: it colours particles.
+        ammo: Option<usize>,
     },
     /// Hit emitters at a picked point (§10.2).
     Hit {
@@ -196,6 +198,8 @@ pub enum RepairToolEvent {
         angle: f32,
         /// Tracer: barrel → the hit point.
         tracer: [[f32; 2]; 2],
+        /// The prefab of its turret's ammunition: it colours particles.
+        ammo: Option<usize>,
     },
     /// A door took repair-tool damage (§7.4 step 5): condition loss plus
     /// weld gain, for the crew AI's "structure damaged" reaction
@@ -342,6 +346,13 @@ pub(crate) fn use_without_character(world: &mut World, item: Entity, k: usize, d
     use_tool(world, None, item, k, dt)
 }
 
+/// The fire damage an effect has given the tool (`FireDamage`).
+fn fire_damage(world: &World, item: Entity, k: usize) -> Option<f32> {
+    let bags = world.get_resource::<super::effects::PropBags>()?;
+    let part = super::effects::Target::Component(item, k as u16);
+    bags.0.get(&(part, "firedamage".to_owned()))?.as_f32()
+}
+
 /// One use call of component `k` (§4.3).
 pub(crate) fn use_tool(
     world: &mut World,
@@ -419,7 +430,11 @@ pub(crate) fn use_tool(
         k,
         def,
         user,
+        mount: frame
+            .mount
+            .and_then(|_| super::weapons::turret::mount(world, item)),
         dos,
+        fire_damage: fire_damage(world, item, k).unwrap_or(def.fire_damage),
         dt,
         hull: frame.hull,
         barrel_world: r.barrel_world,
@@ -427,6 +442,7 @@ pub(crate) fn use_tool(
         tool_world: frame.world_position(world),
         frame_space: frame.space,
     };
+    let ammo = ctx.ammo_prefab(world);
     let fraction = pass::run(world, &ctx, &r);
     // §10.1: the barrel emitters.
     if let Some(id) = world.get::<GameId>(item).map(|g| g.0) {
@@ -449,6 +465,7 @@ pub(crate) fn use_tool(
                         r.world_start[1] + ray[1] * fraction,
                     ],
                 ],
+                ammo,
             },
         );
     }

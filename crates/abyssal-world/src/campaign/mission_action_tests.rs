@@ -16,9 +16,14 @@ use super::*;
 use crate::map::fixtures;
 use crate::map::missions::tests::{content, here, map, rng};
 
+/// An action with these attributes; `extended` before them: the DLC's.
 fn def(attrs: &str) -> MissionActionDef {
+    let (action, attrs) = match attrs.strip_prefix("extended ") {
+        Some(rest) => ("MissionActionExtended", rest),
+        None => ("MissionAction", attrs),
+    };
     let xml = format!(
-        r#"<RandomEvents><EventPrefabs><ScriptedEvent identifier="e"><MissionAction {attrs}/></ScriptedEvent></EventPrefabs></RandomEvents>"#
+        r#"<RandomEvents><EventPrefabs><ScriptedEvent identifier="e"><{action} {attrs}/></ScriptedEvent></EventPrefabs></RandomEvents>"#
     );
     let doc = Document::parse(&xml).unwrap();
     let c = EventContent::build(
@@ -170,6 +175,36 @@ fn creating_a_location() {
     assert_eq!(l.faction.as_deref(), Some("beta"));
     assert!(l.stores.rebuild_requested && m.discovered.contains(&6));
     assert_eq!(here(&m, 6), ["retry"]);
+}
+
+/// The DLC's own rules: only in an outpost of the player's, or where a
+/// shortcut ends, and the place can get one.
+#[test]
+fn a_place_of_the_players_or_with_a_shortcut() {
+    use crate::home_harbor::Outpost;
+    let c = content();
+    let mut m = map(&c);
+    let ask =
+        |more: &str| format!(r#"extended missionidentifier="retry" locationtype="City" {more}"#);
+    let city = at(&mut m.clone(), &ask("")).expect("a city");
+    for (rule, set) in [
+        (
+            r#"requireplayerowned="true""#,
+            (|o: &mut Outpost| o.player_owned = true) as fn(&mut Outpost),
+        ),
+        (r#"requireshortcut="true""#, |o| o.has_shortcut = true),
+    ] {
+        assert_eq!(at(&mut m.clone(), &ask(rule)), None, "{rule}");
+        let mut m = m.clone();
+        let mut o = Outpost::default();
+        set(&mut o);
+        m.locations[city].outpost = Some(Box::new(o));
+        assert_eq!(at(&mut m, &ask(rule)), Some(city), "{rule}");
+    }
+    m.locations[city].outpost = Some(Box::default());
+    let makes = ask(r#"createshortcut="true""#);
+    assert_eq!(at(&mut m, &makes), Some(city));
+    assert!(m.locations[city].outpost.as_ref().unwrap().has_shortcut);
 }
 
 #[test]

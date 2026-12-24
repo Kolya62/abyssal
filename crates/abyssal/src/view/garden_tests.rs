@@ -11,7 +11,7 @@
 use abyssal_l10n::TextStore;
 use abyssal_platform::GameInstall;
 use abyssal_render::world::characters::FRAME_TEXTURE_BASE;
-use abyssal_render::world::{TextureOptions, render_offscreen};
+use abyssal_render::world::{AntiAliasing, ImageQuality, TextureOptions, render_offscreen_as};
 use abyssal_sim::sim::inventory::PutOptions;
 use abyssal_ui::Rect;
 use abyssal_ui::hud::machines::PanelKind;
@@ -21,6 +21,9 @@ use super::super::inventory::InventoryView;
 use super::super::machines::MachineView;
 use super::install_tests::{build, setup};
 use super::*;
+
+/// Size of the pictures of a room.
+const SIZE: (u32, u32) = (1600, 800);
 
 /// Planter, seed and the vines it is grown to (0: all).
 const BEDS: [(&str, &str, usize); 5] = [
@@ -125,7 +128,7 @@ fn grow(sim: &mut Simulation) -> Vec<(EntityId, EntityId)> {
     beds
 }
 
-fn language(name: &str) -> Settings {
+pub(super) fn language(name: &str) -> Settings {
     Settings {
         language: Some(name.to_owned()),
         ..Settings::default()
@@ -133,7 +136,7 @@ fn language(name: &str) -> Settings {
 }
 
 /// The interface of the item the character has selected.
-fn picture(
+pub(super) fn picture(
     content: &Content,
     sim: &mut Simulation,
     me: EntityId,
@@ -255,8 +258,8 @@ fn goggles(
     let plant = info.plant.as_ref().expect("a plant");
     assert!(plant.grown && plant.rate > 0.0 && plant.products.len() == 2);
     let resources = abyssal_ui::UiResources {
-        styles: Arc::new(content.styles.clone()),
-        fonts: Arc::new(content.fonts.clone()),
+        styles: Arc::clone(&content.styles),
+        fonts: Arc::clone(&content.fonts),
         install_root: Arc::from(content.install_root.as_path()),
         language: lang.to_owned(),
         hud_scale: 1.0,
@@ -273,7 +276,6 @@ fn goggles(
 
 /// The room with its plants, through the real renderer.
 fn vines(content: &Content, loaded: &mut Loaded) {
-    const SIZE: (u32, u32) = (1600, 800);
     let sim = &loaded.sim;
     let root = content.install_root.clone();
     let resolver = CaseInsensitiveResolver::new();
@@ -322,6 +324,18 @@ fn vines(content: &Content, loaded: &mut Loaded) {
     let grown: usize = sim.plants().iter().map(|p| p.plant.vines.len()).sum();
     assert_eq!(of_plants("branches.png"), grown);
     assert_eq!(of_plants("branches_overlay.png"), grown);
+    room_picture(&loaded.scene, items, textures, camera, "garden");
+}
+
+/// With `ABYSSAL_SHOTS_GPU` and `ABYSSAL_SHOTS`: a picture of the scene with
+/// these items, unlit.
+pub(super) fn room_picture(
+    scene: &Arc<abyssal_render::world::WorldScene>,
+    items: super::super::items::ItemFrame,
+    textures: Vec<Arc<Path>>,
+    camera: abyssal_render::world::Camera,
+    name: &str,
+) {
     let gpu = std::env::var_os("ABYSSAL_SHOTS_GPU").is_some();
     let Some(folder) = std::env::var_os("ABYSSAL_SHOTS").filter(|_| gpu) else {
         return;
@@ -331,7 +345,6 @@ fn vines(content: &Content, loaded: &mut Loaded) {
         ..Default::default()
     };
     items.merge_into(&mut characters);
-    let scene = &loaded.scene;
     let frame = WorldFrame {
         scene: Arc::clone(scene),
         camera,
@@ -360,8 +373,17 @@ fn vines(content: &Content, loaded: &mut Loaded) {
     };
     let gpu = abyssal_render::GpuContext::headless().expect("Vulkan GPU");
     let format = abyssal_render::wgpu::TextureFormat::Rgba8Unorm;
-    let rgba = render_offscreen(&gpu, format, TextureOptions::default(), &frame, SIZE);
-    let path = PathBuf::from(folder).join("garden.png");
+    let quality = |anti_aliasing| ImageQuality {
+        anti_aliasing,
+        ..ImageQuality::default()
+    };
+    let folder = PathBuf::from(folder);
     let color = image::ExtendedColorType::Rgba8;
-    image::save_buffer(path, &rgba.expect("picture"), SIZE.0, SIZE.1, color).expect("png");
+    for (kind, end) in [(AntiAliasing::Off, ""), (AntiAliasing::Smaa, "_smaa")] {
+        let options = TextureOptions::default();
+        let images = render_offscreen_as(&gpu, format, options, quality(kind), &[&frame], SIZE);
+        let image = images.expect("pictures").pop().expect("a picture");
+        let path = folder.join(format!("{name}{end}.png"));
+        image::save_buffer(path, &image, SIZE.0, SIZE.1, color).expect("png");
+    }
 }

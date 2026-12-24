@@ -224,9 +224,7 @@ impl Job {
         max_gain: f32,
         settings: &SkillSettings,
     ) -> f32 {
-        let current = self.level(identifier);
-        let divider = current.max(GAIN_DIVIDER_FLOOR).powf(settings.exponent);
-        (g / divider).min(max_gain)
+        settings.increase(self.level(identifier), g, max_gain)
     }
 }
 

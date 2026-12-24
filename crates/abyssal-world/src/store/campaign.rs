@@ -41,6 +41,7 @@ pub fn view_of<'a>(
         secondary_faction: loc.secondary_faction.as_deref(),
         steps_since_visited: loc.world_steps_since_visited,
         extra_specials,
+        own_outpost: loc.outpost.as_ref().is_some_and(|o| o.player_owned),
     }
 }
 
@@ -84,6 +85,7 @@ pub fn after_load(map: &mut CampaignMap, content: &StoreContent, rng: &mut MtRan
             faction,
             secondary_faction,
             world_steps_since_visited,
+            outpost,
             ..
         } = loc;
         let view = LocationView {
@@ -94,6 +96,7 @@ pub fn after_load(map: &mut CampaignMap, content: &StoreContent, rng: &mut MtRan
             secondary_faction: secondary_faction.as_deref(),
             steps_since_visited: *world_steps_since_visited,
             extra_specials: content.extra_specials,
+            own_outpost: outpost.as_ref().is_some_and(|o| o.player_owned),
         };
         apply_loaded(stores, &view, content, rng);
     }
@@ -116,6 +119,7 @@ pub fn ensure_current(map: &mut CampaignMap, content: &StoreContent, rng: &mut M
         faction,
         secondary_faction,
         world_steps_since_visited,
+        outpost,
         ..
     } = loc;
     let view = LocationView {
@@ -126,6 +130,7 @@ pub fn ensure_current(map: &mut CampaignMap, content: &StoreContent, rng: &mut M
         secondary_faction: secondary_faction.as_deref(),
         steps_since_visited: *world_steps_since_visited,
         extra_specials: content.extra_specials,
+        own_outpost: outpost.as_ref().is_some_and(|o| o.player_owned),
     };
     create_stores(stores, &view, content, false, rng);
 }
@@ -197,6 +202,7 @@ pub fn save_and_quit(session: &mut GameSession, rc: &RoundContent, friendly_outp
             faction,
             secondary_faction,
             world_steps_since_visited,
+            outpost,
             ..
         } = loc;
         let view = LocationView {
@@ -207,6 +213,7 @@ pub fn save_and_quit(session: &mut GameSession, rc: &RoundContent, friendly_outp
             secondary_faction: secondary_faction.as_deref(),
             steps_since_visited: *world_steps_since_visited,
             extra_specials: content.extra_specials,
+            own_outpost: outpost.as_ref().is_some_and(|o| o.player_owned),
         };
         super::stock::round_end_rebuild(stores, &view, &content, &mut rng);
     }

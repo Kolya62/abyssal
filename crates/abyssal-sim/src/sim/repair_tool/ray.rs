@@ -44,6 +44,9 @@ pub struct Frame {
     pub rotation: Option<f32>,
     /// Facing (±1).
     pub dir: f32,
+    /// The muzzle (sim) and direction (rad) of the turret the tool is part
+    /// of (`docs/specs/home-harbor/08-devices.md` §3).
+    pub mount: Option<(Vec2, f32)>,
     /// The item's hull.
     pub hull: Option<Entity>,
     /// The item's submarine (`parentSub` falls back to it).
@@ -73,6 +76,7 @@ pub fn tool_frame(world: &World, item: Entity, user: Option<Entity>) -> Frame {
             aim_source: pose.aim_source,
             rotation: Some(pose.angle),
             dir: if pose.dir < 0.0 { -1.0 } else { 1.0 },
+            mount: None,
             hull: rd.and_then(|r| r.hull),
             sub: rd.and_then(|r| r.sub),
         };
@@ -85,12 +89,15 @@ pub fn tool_frame(world: &World, item: Entity, user: Option<Entity>) -> Frame {
         .and_then(|g| physics.and_then(|p| p.0.item_transform(g.0)))
         .map(|t| t.rotation);
     let position = weapons::to_space(world, sub, world_pos);
+    let mount = weapons::turret::mount(world, item)
+        .map(|m| (weapons::to_space(world, sub, m.muzzle), m.angle));
     Frame {
         space: sub,
         position,
         aim_source: position,
-        rotation,
+        rotation: mount.map(|(_, angle)| angle).or(rotation),
         dir: 1.0,
+        mount,
         hull: hull_at_world(world, world_pos, None),
         sub,
     }
@@ -222,7 +229,10 @@ pub fn setup(
 ) -> Ray {
     let space = frame.space;
     let b = barrel_offset(def, frame.rotation, frame.dir);
-    let barrel = frame.position + DISPLAY_TO_SIM * Vec2::new(b[0], b[1]);
+    let barrel = match frame.mount {
+        Some((muzzle, _)) => muzzle,
+        None => frame.position + DISPLAY_TO_SIM * Vec2::new(b[0], b[1]),
+    };
     // Obstacle between the shoulder and the barrel.
     let not_sub_body = |solver: &Solver, fx| not_submarine_body(world, solver, fx, space);
     let filter = PickFilter {

@@ -231,6 +231,20 @@ const KNOWN: &[(&str, &str, PropKind, f32, Clamp)] = &[
         Clamp::Range(0.0, 4096.0),
     ),
     (
+        "singularityreactor",
+        "maxpoweroutput",
+        PropKind::Float,
+        10_000.0,
+        Clamp::Min(0.0),
+    ),
+    (
+        "singularityreactor",
+        "fuelconsumptionrate",
+        PropKind::Float,
+        0.2,
+        Clamp::FiniteMin(0.0),
+    ),
+    (
         "reactor",
         "maxpoweroutput",
         PropKind::Float,

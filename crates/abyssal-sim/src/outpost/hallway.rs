@@ -38,7 +38,7 @@ impl Builder<'_> {
     }
 
     /// Step 1: wires between the junction boxes of the two gaps.
-    fn connect_junction_boxes(&mut self, g: usize, q: usize) {
+    fn connect_junction_boxes(&mut self, x: usize, g: usize, q: usize) {
         let boxes: Vec<usize> = (0..self.entities.len())
             .filter(|&i| self.alive(i) && self.is_item_with(i, "powertransfer"))
             .collect();
@@ -96,7 +96,7 @@ impl Builder<'_> {
                 }
             }
             record.wire_links = links;
-            self.push(
+            let wire = self.push(
                 MapEntity {
                     id,
                     rect: Rect {
@@ -118,19 +118,20 @@ impl Builder<'_> {
                     ..Meta::default()
                 },
             );
+            self.mods[x].wires.push(wire);
         }
     }
 
     /// One record's hallway; false stops all later hallways (no hallway
     /// module, step 9).
-    fn hallway(&mut self, x: usize, rng: &mut impl GameRng) -> bool {
+    pub(super) fn hallway(&mut self, x: usize, rng: &mut impl GameRng) -> bool {
         let Some(p) = self.mods[x].prev else {
             return true;
         };
         let (Some(g), Some(q)) = (self.mods[x].this_gap, self.mods[x].prev_gap) else {
             return true;
         };
-        self.connect_junction_boxes(g, q);
+        self.connect_junction_boxes(x, g, q);
         let horizontal = matches!(self.mods[x].own_side, Sides::LEFT | Sides::RIGHT);
         let module_name = self.modules[self.mods[x].module].name.clone();
         let (gh, qh) = (self.hulls_of(g).to_vec(), self.hulls_of(q).to_vec());
@@ -304,7 +305,8 @@ impl Builder<'_> {
             }
         };
         let mut hall = Vec::new();
-        for e in list.entities {
+        for (e, src) in list.entities.into_iter().zip(list.sources) {
+            self.elements.insert(e.id, (hm as u32, src as u32));
             let i = self.push(
                 e,
                 Meta {

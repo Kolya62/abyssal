@@ -15,7 +15,7 @@ fn prefab_of<'p>(
     id: EntityId,
     prefabs: &'p MapPrefabs,
 ) -> Option<&'p ItemPrefab> {
-    prefabs.items.get(sim.item_draw_state(id)?.prefab)
+    { prefabs.items.get(sim.item_draw_state(id)?.prefab) }.map(|p| &**p)
 }
 
 /// Does the character wear something that shows plant information?

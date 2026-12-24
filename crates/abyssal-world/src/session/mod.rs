@@ -122,6 +122,8 @@ pub struct GameSession {
     pub services: crate::services::Services,
     /// What the map screen keeps while the session lives.
     pub map_memory: MapMemory,
+    /// The campaign's part of Home & Harbor; `None` without the DLC.
+    pub home_harbor: Option<Box<crate::home_harbor::Progress>>,
 }
 
 /// The next round's level (round-flow §7.5 "Load a new level").
@@ -165,6 +167,11 @@ fn hostility(settings: &CampaignSettings, content: &RoundContent) -> (WorldHosti
     (w, m)
 }
 
+/// Whether radiation spreads over the map: never with Home & Harbor.
+fn radiation(settings: &CampaignSettings, content: &RoundContent) -> bool {
+    settings.radiation_enabled && !content.map.home_harbor.is_on()
+}
+
 impl GameSession {
     /// Loads a single-player campaign save (round-flow §3, `save-format.md`
     /// §7): `load` is read, later saves go to `save`.
@@ -174,7 +181,7 @@ impl GameSession {
         content: &RoundContent,
         unsynced_seed: u32,
     ) -> Result<Self, BuildError> {
-        let (archive, issues) = SaveArchive::read_file(load)
+        let (mut archive, issues) = SaveArchive::read_file(load)
             .map_err(|e| data(format!("loading save \"{}\" failed: {e}", load.display())))?;
         for issue in &issues {
             tracing::warn!("save: {issue}");
@@ -200,7 +207,7 @@ impl GameSession {
         let settings = &campaign.settings.settings;
         let (_, m) = hostility(settings, content);
         let opts = LoadOptions {
-            radiation_enabled: settings.radiation_enabled,
+            radiation_enabled: radiation(settings, content),
             mode: GenerationMode::Client,
             level_difficulty_multiplier: m,
         };
@@ -225,7 +232,12 @@ impl GameSession {
         let stores = crate::store::campaign::content_of(content);
         crate::store::campaign::ensure_current(&mut map, &stores, &mut unsynced);
         let trade = crate::store::Trade::from_cargo(&campaign.cargo);
+        let home_harbor = archive.session.campaign.as_mut().and_then(|c| {
+            let known = |id: &str| content.prefabs.item(id).is_some();
+            crate::home_harbor::Progress::load(&content.map.home_harbor, &known, c, &map)
+        });
         Ok(Self {
+            home_harbor: home_harbor.map(Box::new),
             load_path: load.to_path_buf(),
             save_path: save.to_path_buf(),
             trade,
@@ -287,7 +299,7 @@ impl GameSession {
             level_difficulty_multiplier: m,
             world_hostility,
             tutorial_enabled: setup.settings.tutorial_enabled,
-            radiation_enabled: setup.settings.radiation_enabled,
+            radiation_enabled: radiation(&setup.settings, content),
             campaign_endings: 0,
             single_player: true,
             mode: GenerationMode::Client,
@@ -362,7 +374,9 @@ impl GameSession {
                 }
             })
             .collect();
+        let has_dlc = !content.map.home_harbor.resources.is_empty();
         Ok(Self {
+            home_harbor: has_dlc.then(Box::default),
             load_path: setup.save_path.clone(),
             save_path: setup.save_path,
             archive,
@@ -482,6 +496,9 @@ impl GameSession {
         if let Some(c) = &mut s.campaign {
             c.map.element = map_el;
             c.cargo = self.trade.to_cargo();
+            if let Some(progress) = &self.home_harbor {
+                progress.write(c);
+            }
         }
     }
 

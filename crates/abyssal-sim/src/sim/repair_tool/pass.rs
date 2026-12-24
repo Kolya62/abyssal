@@ -24,7 +24,7 @@ use crate::sim::fire::{self, FireStart, Fires};
 use crate::sim::gardening::Tends;
 use crate::sim::gardening::planter::{self, Planter, Supply};
 use crate::sim::water::HullState;
-use crate::sim::weapons;
+use crate::sim::weapons::{self, turret::Mount};
 use crate::sim::{EntityOrder, ItemCondition, LocalRect, Physics, SubIndex, Unsynced, WallState};
 
 // Matches original behaviour: repair-tool.md §1.
@@ -43,11 +43,14 @@ pub(crate) struct Ctx<'a> {
     pub k: usize,
     /// The tool.
     pub def: &'a RepairToolDef,
-    /// Every tool of the prefab and its quality stats.
     /// The user.
     pub user: Option<Entity>,
+    /// The turret the tool is part of.
+    pub mount: Option<Mount>,
     /// Degree of success.
     pub dos: f32,
+    /// Its fire damage now: an effect of its fuel may have changed it.
+    pub fire_damage: f32,
     /// The use dt.
     pub dt: f32,
     /// The item's hull.
@@ -292,18 +295,24 @@ fn under_spray(world: &World, planter: Entity, sub: usize, r: &Ray, range: f32, 
 
 /// The tool's OnUse/OnSuccess effects can sever limbs (§6.2).
 fn severs(world: &World, ctx: &Ctx<'_>) -> bool {
-    let Some(fx) = world.get::<ItemFx>(ctx.item) else {
-        return false;
-    };
-    let Some(comp) = fx.effects.components.get(ctx.k) else {
-        return false;
-    };
-    comp.effects.iter().any(|&i| {
-        fx.effects.effects.get(i as usize).is_some_and(|d| {
-            matches!(d.action, ActionType::OnUse | ActionType::OnSuccess)
-                && d.sever_limbs_probability > 0.0
+    let any = |fx: &ItemFx, list: &[u32]| {
+        list.iter().any(|&i| {
+            fx.effects.effects.get(i as usize).is_some_and(|d| {
+                matches!(d.action, ActionType::OnUse | ActionType::OnSuccess)
+                    && d.sever_limbs_probability > 0.0
+            })
         })
-    })
+    };
+    let own = world.get::<ItemFx>(ctx.item);
+    if own.is_some_and(|fx| {
+        let c = fx.effects.components.get(ctx.k);
+        c.is_some_and(|c| any(fx, &c.effects))
+    }) {
+        return true;
+    }
+    let ammo = ctx.mount.and_then(|m| m.ammo);
+    ammo.and_then(|a| world.get::<ItemFx>(a))
+        .is_some_and(|fx| fx.effects.components.iter().any(|c| any(fx, &c.hits)))
 }
 
 /// §6.2: resting ragdolls near the tool with a limb ahead of the ray

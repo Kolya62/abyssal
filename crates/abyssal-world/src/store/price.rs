@@ -212,6 +212,12 @@ pub enum EffectColor {
     High,
 }
 
+/// How the state of the outpost changes a price (Home & Harbor).
+fn market(store: &StoreRecord, item: &StoreItem) -> f32 {
+    let changes = store.market.iter().filter(|m| m.concerns(&item.tags));
+    changes.map(|m| m.multiplier).product()
+}
+
 impl<'a> Pricing<'a> {
     /// The store's pricing faction (§3.8): its merchant faction, else the
     /// location's primary faction.
@@ -230,6 +236,11 @@ impl<'a> Pricing<'a> {
 
     /// The reputation modifier (§4.3).
     pub fn reputation_modifier(&self, store: &StoreRecord, buying: bool) -> f32 {
+        // The keeper is always a friend.
+        if super::own_shop::is(store) {
+            let most = self.settings.max_reputation_modifier;
+            return if buying { 1.0 - most } else { 1.0 + most };
+        }
         let Some(f) = self.pricing_faction(store).and_then(|id| self.standing(id)) else {
             return 1.0;
         };
@@ -261,7 +272,7 @@ impl<'a> Pricing<'a> {
     /// The per-unit buy price (§4.1). `deal` = apply the daily special
     /// discount (false gives the struck-through "undiscounted" price).
     pub fn buy_price(&self, store: &StoreRecord, item: &StoreItem, deal: bool) -> i32 {
-        let Some(info) = item.price_info(&store.key) else {
+        let Some(info) = item.price_info(store.price_key(&item.identifier)) else {
             return price_of(0.0);
         };
         let s = self.settings;
@@ -275,6 +286,7 @@ impl<'a> Pricing<'a> {
             x *= s.request_good_buy_price_modifier;
         }
         x *= self.reputation_modifier(store, true);
+        x *= market(store, item);
         x *= self.shop_multiplier;
         let crew = self.crew;
         if crew.has_crew() {
@@ -307,7 +319,8 @@ impl<'a> Pricing<'a> {
     /// The per-unit sell price (§4.2). `deal` = apply the requested-good
     /// factor.
     pub fn sell_price(&self, store: &StoreRecord, item: &StoreItem, deal: bool) -> i32 {
-        let base = item.price_info(&store.key).map_or(0, |i| i.price);
+        let info = item.price_info(store.price_key(&item.identifier));
+        let base = info.map_or(0, |i| i.price);
         let s = self.settings;
         let mut x = s.sell_price_modifier * base as f32;
         x *= (100.0 - store.price_modifier as f32) / 100.0;
@@ -315,6 +328,7 @@ impl<'a> Pricing<'a> {
             x *= s.request_good_price_modifier;
         }
         x *= self.reputation_modifier(store, false);
+        x *= market(store, item);
         let crew = self.crew;
         if crew.has_crew() {
             use StatType::StoreSellMultiplier as Sell;

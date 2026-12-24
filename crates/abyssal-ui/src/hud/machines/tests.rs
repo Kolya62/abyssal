@@ -3,6 +3,8 @@
 
 //! Layout and binding tests of the machine interfaces without install data.
 
+mod catalog;
+
 use abyssal_core::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -1395,6 +1397,166 @@ fn planter_panel_works() {
     );
 }
 
+const GUN_PANEL_FRAME: &str =
+    r#"<GuiFrame relativesize="0.18,0.15" minsize="250,130" anchor="Center" style="ItemUI" />"#;
+const LAUNCH_FRAME: &str = r#"<GuiFrame relativesize="0.25,0.52" minsize="360,420" maxsize="480,560" anchor="Center" draggable="false" />"#;
+
+/// The control panel of turrets: its button fires while it is held, its
+/// knob turns to where the mouse is.
+#[test]
+fn a_gun_panel_turns_and_fires() {
+    let mut h = hud();
+    let show = |ready: bool| {
+        let kind = PanelKind::GunPanel(Box::new(GunPanelModel {
+            label: "Panel".into(),
+            button: "Fire".into(),
+            shows_battery: true,
+            charge: Some((0.5, ready)),
+            ready,
+            ..GunPanelModel::default()
+        }));
+        model(kind, GUN_PANEL_FRAME, HudProps::default())
+    };
+    let m = show(true);
+    h.update(&MachineInput::default(), Some(&m), &NoTexts);
+    let r = rects(&h);
+    let (knob, button) = (r["knob"], r["button"]);
+    assert!(
+        knob.right() <= button.x && knob.w > 40 && button.w > 80,
+        "{r:?}"
+    );
+    let press = |h: &mut MachineHud, m: &MachineModel, at: [f32; 2]| {
+        let button = |pressed| InputEvent::Button {
+            button: crate::input::MouseButton::Left,
+            pressed,
+        };
+        h.event(&InputEvent::PointerMoved(at));
+        h.update(&MachineInput::default(), Some(m), &NoTexts);
+        h.event(&button(true));
+        let input = MachineInput {
+            mouse: at,
+            primary_held: true,
+            primary_down: true,
+            dt: 0.016,
+            ..MachineInput::default()
+        };
+        let out = h.update(&input, Some(m), &NoTexts);
+        h.event(&button(false));
+        h.update(&MachineInput::default(), Some(m), &NoTexts);
+        out.actions
+    };
+    let centre = |r: Rect| [r.x as f32 + r.w as f32 / 2.0, r.y as f32 + r.h as f32 / 2.0];
+    let fired = press(&mut h, &m, centre(button));
+    assert!(
+        fired.contains(&MachineAction::GunPanel(7, 0, true)),
+        "{fired:?}"
+    );
+    // To the right of the middle of the knob: a quarter of a turn.
+    let c = centre(knob);
+    let turned = press(&mut h, &m, [c[0] + 20.0, c[1]]);
+    let to = turned.iter().find_map(|a| match a {
+        MachineAction::GunPanelTurn(7, 0, to) => Some(*to),
+        _ => None,
+    });
+    assert!((to.expect("it turns") - 90.0).abs() < 1.0, "{turned:?}");
+    // Without power nobody fires.
+    let m = show(false);
+    h.update(&MachineInput::default(), Some(&m), &NoTexts);
+    let fired = press(&mut h, &m, centre(button));
+    assert!(
+        !fired.contains(&MachineAction::GunPanel(7, 0, true)),
+        "{fired:?}"
+    );
+}
+
+/// The panel's parts stay in its frame and apart from each other, with the
+/// install's fonts and a long name.
+#[test]
+#[ignore = "needs ABYSSAL_GAME_DIR"]
+fn a_gun_panel_fits_in_every_language() {
+    let install = Install::load();
+    let mut problems = Vec::new();
+    for language in ["English", "Russian", "German"] {
+        let texts = install.texts(language);
+        let t = |k: &str| texts.text(k).expect("a text");
+        let long = format!("{LONG_NAME} {LONG_NAME}");
+        for label in ["Прибор с длинным именем", LONG_NAME, &long] {
+            for size in [(1920, 1080), (1280, 720)] {
+                let kind = PanelKind::GunPanel(Box::new(GunPanelModel {
+                    label: label.to_owned(),
+                    button: t("tutorial.basics.fire"),
+                    shows_battery: true,
+                    charge: Some((0.5, true)),
+                    ready: true,
+                    ..GunPanelModel::default()
+                }));
+                let mut h = MachineHud::new(install.resources(language), size).expect("hud");
+                let m = model(kind, GUN_PANEL_FRAME, HudProps::default());
+                h.update(&MachineInput::default(), Some(&m), &texts);
+                let r = rects(&h);
+                let f = r["frame"];
+                for n in ["label", "knob", "button", "battery"] {
+                    let p = r[n];
+                    if p.intersect(f) != p || p.is_empty() {
+                        problems.push(format!("{language} {size:?}: {n} {p:?} not in {f:?}"));
+                    }
+                }
+                for (a, b) in [
+                    ("label", "knob"),
+                    ("label", "button"),
+                    ("button", "battery"),
+                ] {
+                    if r[a].bottom() > r[b].y {
+                        problems.push(format!("{language} {size:?}: {a} over {b}: {r:?}"));
+                    }
+                }
+                for (n, inside, [w, _]) in h.debug_texts() {
+                    if w > inside.w as f32 + 1.0 {
+                        problems.push(format!(
+                            "{language} {size:?}: {n} is {w} wide in {inside:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
+/// The rocket's button: the first click opens the lid, the second launches
+/// half a second later, and nothing more happens after that.
+#[test]
+fn the_rocket_launches_after_two_clicks() {
+    let mut h = hud();
+    let show = |launched| {
+        let tooltip = "Launch".into();
+        let kind = PanelKind::Launch(Box::new(LaunchModel { tooltip, launched }));
+        model(kind, LAUNCH_FRAME, HudProps::default())
+    };
+    let m = show(false);
+    h.update(&MachineInput::default(), Some(&m), &NoTexts);
+    let button = rects(&h)["button"];
+    let sound = |s| MachineAction::DeviceSound(7, 0, s);
+    assert_eq!(click(&mut h, &m, button), [sound(DeviceSound::Lid)]);
+    let down = [sound(DeviceSound::Press), sound(DeviceSound::Launch)];
+    assert_eq!(click(&mut h, &m, button), down);
+    let wait = |h: &mut MachineHud, m: &MachineModel, dt: f32| {
+        let input = MachineInput {
+            dt,
+            ..MachineInput::default()
+        };
+        h.update(&input, Some(m), &NoTexts).actions
+    };
+    assert_eq!(wait(&mut h, &m, 0.2), []);
+    assert_eq!(wait(&mut h, &m, 0.4), [MachineAction::Launch(7, 0)]);
+    assert_eq!(wait(&mut h, &m, 0.4), []);
+    // The lid stays open, and the button down.
+    h.update(&MachineInput::default(), None, &NoTexts);
+    let m = show(true);
+    h.update(&MachineInput::default(), Some(&m), &NoTexts);
+    assert_eq!(click(&mut h, &m, button), []);
+}
+
 #[test]
 fn a_planters_health_takes_a_while_to_judge() {
     let mut h = hud();
@@ -1428,6 +1590,9 @@ impl HudTexts for InstallTexts {
     }
 }
 
+/// The folder of Home & Harbor.
+const DLC: &str = "DLC/Home & Harbor";
+
 impl Install {
     fn load() -> Self {
         let root = std::env::var_os("ABYSSAL_GAME_DIR").expect("ABYSSAL_GAME_DIR");
@@ -1435,12 +1600,20 @@ impl Install {
         let bytes = std::fs::read(root.join("Content/UI/style.xml")).expect("style.xml");
         let doc = abyssal_xml::Document::parse_bytes(&bytes).expect("style.xml");
         let base = root.clone();
-        let resolve = move |p: &str| Some(base.join(p)).filter(|p| p.exists());
-        let styles = StyleRegistry::build(&[crate::StyleSource {
-            root: &doc.root,
+        let resolve = move |p: &str| {
+            let p = p.replace("%ModDir%", DLC);
+            Some(base.join(p)).filter(|p| p.exists())
+        };
+        let source = |root| crate::StyleSource {
+            root,
             priority: 0,
             resolve: &resolve,
-        }]);
+        };
+        let dlc = std::fs::read(root.join(DLC).join("Content/UI/style.xml"));
+        let dlc = dlc.map(|b| abyssal_xml::Document::parse_bytes(&b).expect("style.xml"));
+        let mut sources = vec![source(&doc.root)];
+        sources.extend(dlc.iter().map(|d| source(&d.root)));
+        let styles = StyleRegistry::build(&sources);
         let fonts = abyssal_font::collect_fonts(&[abyssal_font::StyleFile {
             root: &doc.root,
             priority: 0,
@@ -1455,8 +1628,11 @@ impl Install {
 
     fn texts(&self, language: &str) -> InstallTexts {
         let mut map = HashMap::default();
-        let dir = self.root.join("Content/Texts").join(language);
-        for f in std::fs::read_dir(&dir).expect("texts").flatten() {
+        let own = std::fs::read_dir(self.root.join("Content/Texts").join(language));
+        let dlc = std::fs::read_dir(self.root.join(DLC).join("Content/Texts").join(language));
+        // The DLC may be missing.
+        let dlc = dlc.into_iter().flatten().flatten();
+        for f in own.expect("texts").flatten().chain(dlc) {
             let bytes = std::fs::read(f.path()).expect("file");
             let Ok(d) = abyssal_xml::Document::parse_bytes(&bytes) else {
                 continue;
@@ -1735,4 +1911,212 @@ fn plant_information_fits_in_every_language() {
             }
         }
     }
+}
+
+const SINGULARITY_FRAME: &str = r#"<GuiFrame relativesize="0.55,0.50" minsize="700,350" maxsize="2688,1166" anchor="Center" relativeoffset="0.1,0" style="ItemUI"/>"#;
+
+fn singularity(automatic: bool) -> MachineModel {
+    let kind = PanelKind::Singularity(Box::new(SingularityModel {
+        feeding: [40.0, 100.0],
+        containment: [70.0, 30.0],
+        most: 65.0,
+        output: 123_456.0,
+        load: 123_456.0,
+        power_on: true,
+        automatic,
+        strength: 100.0,
+        instability: 1.43,
+        fuel_use: 9.0,
+        shape: [0.25, 0.5],
+        curves: [vec![100.0; 100], vec![80.0; 50]],
+        fuel_inventory: Some(InvKey(3)),
+        ..SingularityModel::default()
+    }));
+    model(kind, SINGULARITY_FRAME, HudProps::default())
+}
+
+/// The sliders show and set the right things; on automatic only the
+/// containment can be set.
+#[test]
+fn the_sliders_of_a_singularity_reactor() {
+    let act = |a| MachineAction::Reactor(7, a);
+    for automatic in [false, true] {
+        let mut h = hud();
+        let m = singularity(automatic);
+        h.update(&MachineInput::default(), Some(&m), &NoTexts);
+        assert_eq!(h.embedded().len(), 1);
+        let r = rects(&h);
+        let mut keyed = Vec::new();
+        for arrow in 0..4 {
+            let mut keys = MachineKeys::default();
+            keys.arrows[arrow] = true;
+            [keys.left, keys.right, keys.up, keys.down] = keys.arrows;
+            let p = r["padded"];
+            let input = MachineInput {
+                mouse: [p.x as f32 + 3.0, p.y as f32 + 3.0],
+                keys,
+                dt: 0.1,
+                ..MachineInput::default()
+            };
+            let out = h.update(&input, Some(&m), &NoTexts);
+            assert!(out.disable_controls);
+            keyed.extend(
+                out.actions
+                    .into_iter()
+                    .filter(|a| !matches!(a, MachineAction::Reactor(_, ReactorAction::KeepActive))),
+            );
+        }
+        if automatic {
+            assert_eq!(keyed, []);
+            continue;
+        }
+        // Left: more amplitude; right: less; up: more offset; down: less.
+        let want = [
+            ReactorAction::SetAmplitude(0.35),
+            ReactorAction::SetAmplitude(0.15),
+            ReactorAction::SetOffset(0.7),
+            ReactorAction::SetOffset(0.3),
+        ];
+        for (got, want) in keyed.iter().zip(want) {
+            let value = |a: &MachineAction| match a {
+                MachineAction::Reactor(_, ReactorAction::SetAmplitude(v)) => (0, *v),
+                MachineAction::Reactor(_, ReactorAction::SetOffset(v)) => (1, *v),
+                other => panic!("{other:?}"),
+            };
+            let (got, want) = (value(got), value(&act(want)));
+            assert!(
+                got.0 == want.0 && (got.1 - want.1).abs() < 1e-3,
+                "{got:?} {want:?}"
+            );
+        }
+        assert_eq!(keyed.len(), 4);
+    }
+}
+
+/// The lamp with its label and the power button stand inside their frame,
+/// one under the other.
+fn power_problems(at: &str, r: &HashMap<String, Rect>) -> Vec<String> {
+    let names = ["power_row", "power_frame", "power_light", "power_button"];
+    let [row, frame, light, button] = names.map(|n| r[n]);
+    let mut out = Vec::new();
+    let parts = [
+        ("frame", frame, row),
+        ("label", light, frame),
+        ("button", button, frame),
+    ];
+    for (n, p, of) in parts {
+        if p.intersect(of) != p || p.h < 10 {
+            out.push(format!("{at}: the power {n} {p:?} in {of:?}"));
+        }
+    }
+    if light.bottom() > button.y {
+        out.push(format!(
+            "{at}: the label {light:?} over the button {button:?}"
+        ));
+    }
+    out
+}
+
+/// Nothing that is drawn in the frame of the power button goes over the
+/// edge of its row.
+fn drawn_over_the_row(
+    at: &str,
+    h: &mut MachineHud,
+    m: &MachineModel,
+    r: &HashMap<String, Rect>,
+) -> Vec<String> {
+    let [row, frame] = ["power_row", "power_frame"].map(|n| r[n].to_f32());
+    let [right, bottom] = [0, 1].map(|k| row[k] + row[k + 2]);
+    let mut list = UiDrawList::default();
+    h.draw(&mut list, Some(m));
+    let mut seen = 0;
+    let mut out = Vec::new();
+    for c in &list.cmds {
+        let crate::draw::DrawCmd::Quad { dst: d, .. } = c else {
+            continue;
+        };
+        let inside = |k: usize| d[k] >= frame[k] && d[k] < frame[k] + frame[k + 2];
+        if !inside(0) || !inside(1) {
+            continue;
+        }
+        seen += 1;
+        if d[0] + d[2] > right + 1.0 || d[1] + d[3] > bottom + 1.0 {
+            out.push(format!("{at}: {d:?} is drawn over {row:?}"));
+        }
+    }
+    if seen < 3 {
+        out.push(format!("{at}: only {seen} pictures in the row"));
+    }
+    out
+}
+
+/// The same for the ordinary reactor.
+#[test]
+#[ignore = "needs ABYSSAL_GAME_DIR"]
+fn the_power_button_of_a_reactor_fits_in_every_language() {
+    let install = Install::load();
+    let mut problems = Vec::new();
+    for language in ["English", "Russian", "German"] {
+        let texts = install.texts(language);
+        for size in [(1920, 1080), (1280, 720)] {
+            let kind = PanelKind::Reactor(Box::default());
+            let m = model(kind, REACTOR_FRAME, HudProps::default());
+            let mut h = MachineHud::new(install.resources(language), size).expect("hud");
+            h.update(&MachineInput::default(), Some(&m), &texts);
+            let (at, r) = (format!("{language} {size:?}"), rects(&h));
+            problems.extend(power_problems(&at, &r));
+            problems.extend(drawn_over_the_row(&at, &mut h, &m, &r));
+        }
+    }
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
+/// Everything fits, also in the guide and under the infographic.
+#[test]
+#[ignore = "needs ABYSSAL_GAME_DIR"]
+fn a_singularity_reactor_fits_in_every_language() {
+    let install = Install::load();
+    let mut problems = Vec::new();
+    for language in ["English", "Russian", "German"] {
+        let texts = install.texts(language);
+        for size in [(1920, 1080), (1280, 720)] {
+            for press in ["", "dummies", "help"] {
+                let mut h = MachineHud::new(install.resources(language), size).expect("hud");
+                let mut m = singularity(false);
+                m.hud_area = Rect::new(0, 40, size.0 as i32, size.1 as i32 - 120);
+                h.update(&MachineInput::default(), Some(&m), &texts);
+                let r = rects(&h);
+                if !press.is_empty() {
+                    click(&mut h, &m, r[press]);
+                }
+                for _ in 0..3 {
+                    h.update(&MachineInput::default(), Some(&m), &texts);
+                }
+                assert_eq!(press == "help", rects(&h).contains_key("close"));
+                let at = format!("{language} {size:?} {press}");
+                problems.extend(h.ui().text_problems().iter().map(|p| format!("{at}: {p}")));
+                problems.extend(h.book_problems().iter().map(|p| format!("{at}: {p}")));
+                problems.extend(power_problems(&at, &r));
+                // The guide has arrows that go over it.
+                if !at.ends_with("help") {
+                    problems.extend(drawn_over_the_row(&at, &mut h, &m, &r));
+                }
+                let f = r["frame"];
+                for n in [
+                    "feeding",
+                    "containment",
+                    "amplitude",
+                    "offset",
+                    "field",
+                    "graph",
+                ] {
+                    let p = r[n];
+                    if p.intersect(f) != p || p.w < 10 || p.h < 10 {
+                        problems.push(format!("{at}: {n} {p:?} in {f:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{problems:#?}");
 }

@@ -181,6 +181,7 @@ pub fn generate(
     // The picks were made on their streams (§3.8); unlocking draws from the
     // unsynced one only.
     super::missions::settle(&mut map, content, unsynced);
+    crate::home_harbor::outpost::settle(&mut map, content);
     Ok(Generated {
         map,
         synced,
@@ -889,7 +890,12 @@ impl Gen<'_> {
 
     /// §4.19 "change type and rename".
     fn change_type_and_rename(&mut self, l: usize, ti: usize) {
+        let before = self.locs[l].location_type.clone();
         self.change_type(l, ti);
+        if self.locs[l].location_type != before {
+            // Its resources are drawn by the name it still has.
+            crate::home_harbor::outpost::renew(self.content, &mut self.locs[l], l);
+        }
         let ty = &self.content.location_types[ti];
         if let Some(forced) = &ty.forced_name {
             self.locs[l].name_identifier = forced.clone();
@@ -1796,6 +1802,7 @@ fn start_campaign(
             unsynced,
         );
     }
+    crate::home_harbor::shortcuts::generate(map, content, synced);
     // Step 8.
     map.discover(start);
     map.visit(start, true, true, false);

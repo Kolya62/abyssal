@@ -344,6 +344,7 @@ fn character_tag(world: &World, en: &Enemy, me: Entity, t: Entity) -> Option<Str
         let teams = [me, t].map(|c| crate::sim::info::team_of(world, c));
         let stranger = !crate::sim::ai::hulls::teams_friendly(teams[0], teams[1])
             && !world.get::<Ragdoll>(t).is_some_and(Ragdoll::hands_locked);
+        let stranger = stranger && !crate::sim::makers::animals::is_quiet(world, t, me);
         if stranger || crate::sim::pets::fights_owner(world, pet.owner, t) {
             return Some("hostile".to_owned());
         }

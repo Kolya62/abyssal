@@ -9,12 +9,16 @@
 //! Rules: `docs/specs/store.md` §3.3–§3.7, §7.1. Every draw is on the
 //! unsynced stream given by the caller.
 
+use std::sync::Arc;
+
+use abyssal_content::home_harbor::economy::PriceChange;
 use abyssal_content::prefabs::price::PriceInfo;
 use abyssal_core::random::{GameRng, random_index, range_i32, weighted_index};
 
 use super::content::{StoreContent, StoreItem, StoreSettings};
 use super::id_eq;
 use super::model::{LifetimeStock, LocationStores, StockEntry, StoreRecord};
+use super::own_shop;
 
 /// What the store logic reads of a location (§2.5).
 #[derive(Debug, Clone, Copy)]
@@ -33,6 +37,8 @@ pub struct LocationView<'a> {
     pub steps_since_visited: i32,
     /// Extra daily specials from the crew (`ExtraSpecialSalesCount`).
     pub extra_specials: i32,
+    /// The outpost is the player's: shops at workstations stay.
+    pub own_outpost: bool,
 }
 
 impl LocationView<'_> {
@@ -49,7 +55,7 @@ pub fn can_buy(item: &StoreItem, key: &str, view: &LocationView<'_>) -> bool {
         .is_some_and(|info| info.sold && meets_requirements(info, view))
 }
 
-fn meets_requirements(info: &PriceInfo, view: &LocationView<'_>) -> bool {
+pub(super) fn meets_requirements(info: &PriceInfo, view: &LocationView<'_>) -> bool {
     if view.difficulty < info.min_level_difficulty as f32 {
         return false;
     }
@@ -76,38 +82,45 @@ fn initial_quantity(
     info: &PriceInfo,
     key: &str,
     view: &LocationView<'_>,
-    lifetime: &LifetimeStock,
+    (lifetime, market): (&LifetimeStock, &[PriceChange]),
     rng: &mut impl GameRng,
 ) -> i32 {
-    if info.lifetime_limited() {
-        return info
-            .max
-            .min(lifetime_left(lifetime, key, &item.identifier, info));
+    let q = if info.lifetime_limited() {
+        info.max
+            .min(lifetime_left(lifetime, key, &item.identifier, info))
+    } else {
+        let q = range_i32(rng, info.min, info.max.wrapping_add(1));
+        q.saturating_add(view.steps_since_visited).min(info.max)
+    };
+    // The outpost has plenty: the last word, also over the lifetime.
+    if market.iter().any(|m| m.plenty && m.concerns(&item.tags)) {
+        info.max
+    } else {
+        q
     }
-    let q = range_i32(rng, info.min, info.max.wrapping_add(1));
-    q.saturating_add(view.steps_since_visited).min(info.max)
 }
 
 /// A fresh stock (§3.4 step 2): every item the store can sell, in content
 /// order, with its initial quantity.
-fn fresh_stock(
-    key: &str,
+pub(super) fn fresh_stock(
+    store: &StoreRecord,
     view: &LocationView<'_>,
     content: &StoreContent,
-    lifetime: &LifetimeStock,
+    supply: (&LifetimeStock, &[PriceChange]),
     rng: &mut impl GameRng,
 ) -> Vec<StockEntry> {
     let mut out = Vec::new();
     for item in &content.items {
-        if !can_buy(item, key, view) {
+        let price_key = store.price_key(&item.identifier);
+        if !can_buy(item, price_key, view) {
             continue;
         }
-        let Some(info) = item.price_info(key) else {
+        let Some(info) = item.price_info(price_key) else {
             continue;
         };
         out.push(StockEntry {
             item: item.identifier.clone(),
-            quantity: initial_quantity(item, info, key, view, lifetime, rng),
+            quantity: initial_quantity(item, info, &store.key, view, supply, rng),
         });
     }
     out
@@ -118,11 +131,27 @@ fn new_store(
     key: &str,
     view: &LocationView<'_>,
     content: &StoreContent,
-    lifetime: &LifetimeStock,
+    (lifetime, market): (&LifetimeStock, &Arc<[PriceChange]>),
+    rng: &mut impl GameRng,
+) -> StoreRecord {
+    let supply = (lifetime.clone(), Arc::clone(market));
+    new_shop(key, None, view, content, &supply, rng)
+}
+
+/// A new store record of a kind (`CustomStoreType`).
+pub(super) fn new_shop(
+    key: &str,
+    kind: Option<&str>,
+    view: &LocationView<'_>,
+    content: &StoreContent,
+    (lifetime, market): &(LifetimeStock, Arc<[PriceChange]>),
     rng: &mut impl GameRng,
 ) -> StoreRecord {
     let mut store = StoreRecord::new(key, view.settings.initial_balance);
-    store.stock = fresh_stock(key, view, content, lifetime, rng);
+    store.custom_store_type = kind.map(str::to_owned);
+    own_shop::choose(&mut store, view, content);
+    store.market = Arc::clone(market);
+    store.stock = fresh_stock(&store, view, content, (lifetime, market), rng);
     generate_specials(&mut store, view, content, rng);
     store.price_modifier = new_price_modifier(view.settings, rng);
     store
@@ -157,7 +186,8 @@ fn generate_specials(
         if e.quantity < 1 {
             continue;
         }
-        let info = content.item(&e.item).and_then(|i| i.price_info(&store.key));
+        let info = content.item(&e.item);
+        let info = info.and_then(|i| i.price_info(store.price_key(&e.item)));
         let weight = match info {
             None => 1.0,
             Some(i) if !i.can_be_special => continue,
@@ -189,7 +219,7 @@ fn generate_specials(
                     && !store.is_special(&item.identifier)
                     && !store.is_requested(&item.identifier)
                     && item
-                        .price_info(&store.key)
+                        .price_info(store.price_key(&item.identifier))
                         .is_some_and(|i| i.can_be_special)
             })
             .collect();
@@ -217,10 +247,14 @@ pub fn create_stores(
     stores.keys = view.type_keys.to_vec();
     let keys = stores.keys.clone();
     let lifetime = stores.lifetime.clone();
+    let market = Arc::clone(&stores.market);
     match &mut stores.records {
         Some(records) => {
-            records
-                .retain(|r| r.custom_store_type.is_some() || keys.iter().any(|k| id_eq(k, &r.key)));
+            records.retain(|r| match &r.custom_store_type {
+                Some(_) if own_shop::is(r) => view.own_outpost,
+                Some(_) => true,
+                None => keys.iter().any(|k| id_eq(k, &r.key)),
+            });
             for r in records.iter_mut() {
                 if stores
                     .added_after_type_change
@@ -230,7 +264,8 @@ pub fn create_stores(
                     continue;
                 }
                 r.balance = r.balance.max(view.settings.initial_balance);
-                let mut fresh = fresh_stock(&r.key, view, content, &lifetime, rng);
+                own_shop::choose(r, view, content);
+                let mut fresh = fresh_stock(r, view, content, (&lifetime, &market), rng);
                 for f in &mut fresh {
                     if let Some(old) = r.stock_of(&f.item) {
                         f.quantity = f.quantity.max(old.quantity);
@@ -242,7 +277,7 @@ pub fn create_stores(
             }
             for k in &keys {
                 if !records.iter().any(|r| id_eq(&r.key, k)) {
-                    let s = new_store(k, view, content, &lifetime, rng);
+                    let s = new_store(k, view, content, (&lifetime, &market), rng);
                     records.push(s);
                     note_added(
                         &mut stores.added_after_type_change,
@@ -261,7 +296,7 @@ pub fn create_stores(
             }
             let mut records = Vec::new();
             for k in &keys {
-                records.push(new_store(k, view, content, &lifetime, rng));
+                records.push(new_store(k, view, content, (&lifetime, &market), rng));
                 note_added(
                     &mut stores.added_after_type_change,
                     stores.rebuild_after_round,
@@ -298,10 +333,12 @@ pub fn update_stores(
     }
     let s = view.settings;
     let lifetime = stores.lifetime.clone();
+    let market = Arc::clone(&stores.market);
     let keys = stores.keys.clone();
     let flag = stores.rebuild_after_round;
     let records = stores.records.get_or_insert_with(Vec::new);
     for r in records.iter_mut() {
+        own_shop::choose(r, view, content);
         if r.balance < s.initial_balance {
             r.balance = r
                 .balance
@@ -309,15 +346,17 @@ pub fn update_stores(
                 .min(s.initial_balance);
         }
         for item in &content.items {
-            let buyable = can_buy(item, &r.key, view);
+            let price_key = r.price_key(&item.identifier).to_owned();
+            let buyable = can_buy(item, &price_key, view);
             let pos = r
                 .stock
                 .iter()
                 .position(|e| id_eq(&e.item, &item.identifier));
             match (buyable, pos) {
                 (true, None) => {
-                    if let Some(info) = item.price_info(&r.key) {
-                        let q = initial_quantity(item, info, &r.key, view, &lifetime, rng);
+                    if let Some(info) = item.price_info(&price_key) {
+                        let q =
+                            initial_quantity(item, info, &r.key, view, (&lifetime, &r.market), rng);
                         r.stock.push(StockEntry {
                             item: item.identifier.clone(),
                             quantity: q,
@@ -325,7 +364,7 @@ pub fn update_stores(
                     }
                 }
                 (true, Some(p)) => {
-                    if let Some(info) = item.price_info(&r.key) {
+                    if let Some(info) = item.price_info(&price_key) {
                         let cap = if info.lifetime_limited() {
                             info.max
                                 .min(lifetime_left(&lifetime, &r.key, &item.identifier, info))
@@ -351,7 +390,7 @@ pub fn update_stores(
         .cloned()
         .collect();
     for k in missing {
-        records.push(new_store(&k, view, content, &lifetime, rng));
+        records.push(new_store(&k, view, content, (&lifetime, &market), rng));
         note_added(&mut stores.added_after_type_change, flag, &k);
     }
 }
@@ -441,6 +480,7 @@ pub fn apply_loaded(
                 .collect();
             r.daily_specials = r.daily_specials.iter().filter_map(|i| canon(i)).collect();
             r.requested_goods = r.requested_goods.iter().filter_map(|i| canon(i)).collect();
+            own_shop::choose(r, view, content);
         }
     }
     if stores.loaded_from_save {
@@ -452,10 +492,11 @@ pub fn apply_loaded(
         }
         stores.keys = keys.clone();
         let lifetime = stores.lifetime.clone();
+        let market = Arc::clone(&stores.market);
         let records = stores.records.get_or_insert_with(Vec::new);
         for k in &keys {
             if !records.iter().any(|r| id_eq(&r.key, k)) {
-                records.push(new_store(k, view, content, &lifetime, rng));
+                records.push(new_store(k, view, content, (&lifetime, &market), rng));
             }
         }
         stores.loaded_from_save = false;
@@ -480,7 +521,8 @@ pub fn apply_round_trade(
             continue;
         };
         for item in items {
-            let info = content.item(item).and_then(|i| i.price_info(&store.key));
+            let info = content.item(item);
+            let info = info.and_then(|i| i.price_info(store.price_key(item)));
             let Some(e) = store.stock_of_mut(item) else {
                 continue;
             };
@@ -501,7 +543,7 @@ pub fn apply_round_trade(
         for (item, qty) in lines {
             let info = content
                 .item(item)
-                .and_then(|i| i.price_info(&store.key))
+                .and_then(|i| i.price_info(store.price_key(item)))
                 .cloned();
             let Some(e) = store.stock_of_mut(item) else {
                 continue;

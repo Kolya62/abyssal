@@ -82,7 +82,7 @@ impl ShipyardView {
             let item = view.sim.interaction(me)?.selected?;
             let content = view.campaign.content.as_ref()?;
             let friendly = view.info.friendly_outpost && view.session.is_some();
-            (friendly && is_terminal(view, content, item)).then_some(item)
+            (friendly && super::has_part(view, content, item, "OutpostTerminal")).then_some(item)
         });
         if used == self.terminal {
             return;
@@ -239,16 +239,4 @@ impl ShipyardView {
         }
         self.model = model;
     }
-}
-
-/// An item is a terminal for changing the submarine.
-fn is_terminal(view: &RoundView<'_>, content: &RoundContent, item: EntityId) -> bool {
-    view.sim
-        .item_draw_state(item)
-        .and_then(|d| content.prefabs.items.get(d.prefab))
-        .is_some_and(|p| {
-            p.components
-                .iter()
-                .any(|c| c.name.eq_ignore_ascii_case("OutpostTerminal"))
-        })
 }

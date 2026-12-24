@@ -17,7 +17,7 @@ use abyssal_formats::save::write::gzip;
 use abyssal_sim::legacy;
 use abyssal_sim::sim::campaign::{HealthSave, ItemSave};
 use abyssal_sim::sim::item_view::ItemPlace;
-use abyssal_sim::submarine::parse_version;
+use abyssal_sim::submarine::{Version, instance_values, parse_version};
 use abyssal_sim::{EntityId, EntityKind, IdRemap, Simulation, Submarine};
 use abyssal_xml::RawElement;
 use abyssal_xml::format::{float_s, parse_float_any};
@@ -316,6 +316,7 @@ pub fn fresh_item_element(
     rect: [i32; 4],
     ids: &IdMap,
     prefab_tags: &[String],
+    is_override: bool,
 ) -> RawElement {
     let mut el = RawElement::new("Item");
     el.set_attr("name", "");
@@ -340,6 +341,9 @@ pub fn fresh_item_element(
         el.push(c);
     }
     put_item_stats(&mut el, it);
+    if is_override {
+        el.set_attr("isoverride", "true");
+    }
     el.set_attr("conditionpercentage", float_s(condition_percentage(it)));
     el
 }
@@ -424,8 +428,12 @@ pub fn visit_docs(
     }
 }
 
-/// The remap the loader used for a document.
-fn remap_of(root: &RawElement, sub: &Submarine) -> Result<IdRemap, String> {
+/// The remap the loader used for a document; `same`: it was not loaded, its
+/// ids are those of the round.
+fn remap_of(root: &RawElement, sub: &Submarine, same: bool) -> Result<IdRemap, String> {
+    if same {
+        return Ok(IdRemap::same());
+    }
     let ids = root.elements().map(|(_, e)| element_file_id(e));
     IdRemap::new(ids, sub.id_offset).map_err(|e| e.to_string())
 }
@@ -434,15 +442,24 @@ fn remap_of(root: &RawElement, sub: &Submarine) -> Result<IdRemap, String> {
 struct Regeneration<'a> {
     subs: &'a [Submarine],
     items: &'a ItemIndex,
+    prefabs: Option<&'a MapPrefabs>,
     prefab_tags: &'a dyn Fn(&str) -> Vec<String>,
     /// Source elements of the items that are in none of the documents they
     /// were loaded from any more.
     sources: HashMap<EntityId, RawElement>,
     ids: HashMap<usize, IdMap>,
     elements: HashMap<EntityId, RawElement>,
+    /// The submarine whose document was not loaded.
+    fresh: Option<usize>,
 }
 
 impl Regeneration<'_> {
+    /// The item that was loaded with this id. One made later can have the id
+    /// of one that is gone.
+    fn loaded(&self, id: EntityId) -> Option<&ItemSave> {
+        self.items.get(id).filter(|i| !i.made_later)
+    }
+
     fn is_in(&self, id: EntityId, sub: usize) -> bool {
         self.items.holder(id).is_none() && self.items.root_sub(id) == Some(sub)
     }
@@ -457,9 +474,16 @@ impl Regeneration<'_> {
         let Some(record) = self.subs.get(sub) else {
             return Ok(());
         };
-        let remap = remap_of(root, record)?;
+        let remap = remap_of(root, record, self.fresh == Some(sub))?;
         let file_ids = root.elements().filter_map(|(_, e)| element_file_id(e));
         let max_file = file_ids.max().unwrap_or(0).max(0);
+        // Items that are switched off are nowhere in the round.
+        let off: HashSet<EntityId> = record
+            .entities
+            .iter()
+            .filter(|e| e.disabled && matches!(e.kind, EntityKind::Item(_)))
+            .map(|e| e.id)
+            .collect();
         // Sub-local → file offset from any entity with a rect.
         let mut offset: Option<[i32; 2]> = None;
         let mut ids = IdMap::default();
@@ -472,8 +496,11 @@ impl Regeneration<'_> {
             if r.is_null() {
                 continue;
             }
-            ids.0.insert(r, f);
-            if el.is("Item") {
+            let there = self.items.get(r).is_some();
+            if !el.is("Item") || (off.contains(&r) && !there) {
+                ids.0.insert(r, f);
+            } else if self.loaded(r).is_some() {
+                ids.0.insert(r, f);
                 own_items.insert(r);
             }
             if offset.is_none()
@@ -519,7 +546,7 @@ impl Regeneration<'_> {
                 continue;
             };
             let r = remap.get(f);
-            match self.items.get(r) {
+            match self.loaded(r) {
                 Some(it) => {
                     let rect = (it.body.is_some() && matches!(it.place, ItemPlace::Free))
                         .then(|| file_rect(it));
@@ -529,6 +556,7 @@ impl Regeneration<'_> {
                         drop_indices.push(i);
                     }
                 }
+                None if off.contains(&r) && self.items.get(r).is_none() => {}
                 None => drop_indices.push(i),
             }
         }
@@ -549,7 +577,13 @@ impl Regeneration<'_> {
                     update_item_element(&mut el, it, &ids, Some(rect), &tags);
                     el
                 }
-                None => fresh_item_element(it, written, rect, &ids, &tags),
+                None => {
+                    let prefab = self
+                        .prefabs
+                        .and_then(|p| p.items.get(p.item(&it.identifier)?));
+                    let is_override = prefab.is_some_and(|p| p.from_override);
+                    fresh_item_element(it, written, rect, &ids, &tags, is_override)
+                }
             };
             root.push(el);
         }
@@ -589,16 +623,21 @@ fn bring_up_to_date(root: &mut RawElement, prefabs: &MapPrefabs) {
         if el.is_hole() {
             continue;
         }
-        if el.is("Item") {
-            update_old_item(el, prefabs, version);
-        } else if el.is("Structure") {
-            let prefab = prefabs.structure(el.attr("identifier").unwrap_or("").trim());
-            let Some(p) = prefab.and_then(|i| prefabs.structures.get(i)) else {
-                continue;
-            };
-            for c in legacy::structure_changes(&el.to_element(), p, version) {
-                put_change(el, c);
-            }
+        update_old(el, prefabs, version);
+    }
+}
+
+/// The same for one item or structure of a document of that version.
+pub fn update_old(el: &mut RawElement, prefabs: &MapPrefabs, version: Version) {
+    if el.is("Item") {
+        update_old_item(el, prefabs, version);
+    } else if el.is("Structure") {
+        let prefab = prefabs.structure(el.attr("identifier").unwrap_or("").trim());
+        let Some(p) = prefab.and_then(|i| prefabs.structures.get(i)) else {
+            return;
+        };
+        for c in legacy::structure_changes(&el.to_element(), p, version) {
+            put_change(el, c);
         }
     }
 }
@@ -612,6 +651,35 @@ pub fn update_old_item(el: &mut RawElement, prefabs: &MapPrefabs, age: impl Into
     };
     for c in legacy::item_changes(&el.to_element(), p, age) {
         put_change(el, c);
+    }
+    adopt(el, p.from_override);
+}
+
+/// Whether the prefab of an item comes from an `<Override>` decides whether
+/// the values saved with it count (`submarine-format.md` §3.3 step 9). The
+/// round went by those of the prefab when that has changed: the others go.
+fn adopt(el: &mut RawElement, is_override: bool) {
+    let was = el.attr("isoverride");
+    let was = was.is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
+    if was == is_override {
+        return;
+    }
+    if is_override {
+        el.set_attr("isoverride", "true");
+    } else {
+        el.remove_attr("isoverride");
+    }
+    el.remove_attr("scale");
+    for child in el.children_mut() {
+        let RawNode::Element(c) = &mut child.node else {
+            continue;
+        };
+        let other = ["upgrade", "itemstats", "previousswapstate", "inventory"];
+        if c.is_hole() || other.iter().any(|n| c.is(n)) {
+            continue;
+        }
+        let keep = instance_values(c.name());
+        c.retain_attrs(|a| keep.iter().any(|k| a.name.eq_ignore_ascii_case(k)));
     }
 }
 
@@ -671,19 +739,66 @@ pub fn regenerate_sub(
 ) -> Result<RegeneratedSub, String> {
     let xml = abyssal_formats::save::inflate(&entry.data).map_err(|e| e.to_string())?;
     let mut doc = RawDocument::parse_bytes(&xml).map_err(|e| e.to_string())?;
+    let round = Written {
+        subs,
+        items,
+        sources,
+        prefabs,
+        prefab_tags,
+    };
+    let (ids, elements) = regenerate_root(&mut doc.root, main, false, &round, edit)?;
+    Ok(RegeneratedSub {
+        entry: SubEntry {
+            name: entry.name.clone(),
+            entry_name: entry.entry_name.clone(),
+            data: gzip(&doc.to_bytes()),
+        },
+        ids,
+        elements,
+    })
+}
+
+/// What a document is regenerated from ([`regenerate_sub`]).
+pub struct Written<'a> {
+    /// The loaded records.
+    pub subs: &'a [Submarine],
+    /// The items.
+    pub items: &'a ItemIndex,
+    /// Elements of items that came out of inventories.
+    pub sources: &'a HashMap<EntityId, RawElement>,
+    /// Brings old values up to date.
+    pub prefabs: Option<&'a MapPrefabs>,
+    /// A prefab's tags.
+    pub prefab_tags: &'a dyn Fn(&str) -> Vec<String>,
+}
+
+/// The ids each submarine is written with, and the elements of its items.
+pub type Ids = (HashMap<usize, IdMap>, HashMap<EntityId, RawElement>);
+
+/// [`regenerate_sub`] for an element. `fresh`: it was made for this and has
+/// the ids of the round.
+pub fn regenerate_root(
+    root: &mut RawElement,
+    main: usize,
+    fresh: bool,
+    round: &Written<'_>,
+    edit: &mut Edit<'_>,
+) -> Result<Ids, String> {
+    let (subs, items) = (round.subs, round.items);
+    let fresh = fresh.then_some(main);
     // Items that changed the submarine take their element along.
-    let mut sources = sources.clone();
+    let mut sources = round.sources.clone();
     let mut problem = None;
-    visit_docs(&mut doc.root, subs, main, &mut |root, sub| {
+    visit_docs(root, subs, main, &mut |root, sub| {
         let Some(record) = subs.get(sub) else { return };
-        let remap = match remap_of(root, record) {
+        let remap = match remap_of(root, record, fresh == Some(sub)) {
             Ok(r) => r,
             Err(e) => {
                 problem = Some(e);
                 return;
             }
         };
-        if let Some(p) = prefabs {
+        if let Some(p) = round.prefabs {
             bring_up_to_date(root, p);
         }
         for (_, el) in root.elements().filter(|(_, e)| e.is("Item")) {
@@ -691,8 +806,10 @@ pub fn regenerate_sub(
             let Some(id) = id.filter(|i| !i.is_null()) else {
                 continue;
             };
-            let moved = items.get(id).is_some_and(|_| {
-                items.holder(id).is_none() && items.root_sub(id).is_some_and(|s| s != sub)
+            let moved = items.get(id).is_some_and(|i| {
+                !i.made_later
+                    && items.holder(id).is_none()
+                    && items.root_sub(id).is_some_and(|s| s != sub)
             });
             if moved {
                 sources.insert(id, el.clone());
@@ -705,30 +822,23 @@ pub fn regenerate_sub(
     let mut work = Regeneration {
         subs,
         items,
-        prefab_tags,
+        prefabs: round.prefabs,
+        prefab_tags: round.prefab_tags,
         sources,
         ids: HashMap::default(),
         elements: HashMap::default(),
+        fresh,
     };
     let mut problem = None;
-    visit_docs(&mut doc.root, subs, main, &mut |root, sub| {
+    visit_docs(root, subs, main, &mut |root, sub| {
         if let Err(e) = work.document(root, sub, edit) {
             problem.get_or_insert(e);
         }
     });
-    if let Some(e) = problem {
-        return Err(e);
+    match problem {
+        Some(e) => Err(e),
+        None => Ok((work.ids, work.elements)),
     }
-    let bytes = doc.to_bytes();
-    Ok(RegeneratedSub {
-        entry: SubEntry {
-            name: entry.name.clone(),
-            entry_name: entry.entry_name.clone(),
-            data: gzip(&bytes),
-        },
-        ids: work.ids,
-        elements: work.elements,
-    })
 }
 
 fn version_less(a: &str, b: &str) -> bool {
@@ -803,7 +913,11 @@ fn item_record(
             update_item_element(&mut e, it, &ids, None, &tags);
             e
         }
-        None => fresh_item_element(it, written, [0, 0, it.rect.w, it.rect.h], &ids, &tags),
+        None => {
+            let is_override = records.live.is_override(&it.identifier);
+            let rect = [0, 0, it.rect.w, it.rect.h];
+            fresh_item_element(it, written, rect, &ids, &tags, is_override)
+        }
     };
     records.live.item(&mut el, id);
     records.origins.put(&mut el, id);
@@ -854,19 +968,16 @@ pub fn health_record(h: &HealthSave) -> saved::Health {
     }
 }
 
-/// Updates a crew record from its live character (`save-format.md` §5.9):
-/// what the info says, health, inventory, orders, whether it was the last
-/// one controlled.
-pub fn update_crew_record(
+/// Updates what a record says of the person: `info`, health and inventory.
+pub fn update_person(
     rec: &mut saved::CharacterInfo,
     sim: &Simulation,
     character: EntityId,
-    last_controlled: bool,
+    info: Option<&abyssal_content::jobs::CharacterInfo>,
     records: &Records<'_>,
-    orders: &OrderWriter<'_>,
     job_name: &dyn Fn(&str) -> String,
 ) {
-    if let Some(info) = sim.character_info(character) {
+    if let Some(info) = info {
         rec.name = info.name.clone();
         rec.experience_points = info.experience;
         rec.additional_talent_points = info.additional_talent_points;
@@ -892,11 +1003,6 @@ pub fn update_crew_record(
             }
         }
     }
-    rec.last_controlled = last_controlled;
-    rec.hull = orders.hull(character);
-    if let Some(m) = sim.member_state(character) {
-        rec.crew_list_index = m.list_index;
-    }
     if let Some(h) = sim.health_save(character) {
         let fresh = health_record(&h);
         match &mut rec.health {
@@ -913,6 +1019,27 @@ pub fn update_crew_record(
             }
             None => rec.inventory = Some(inv),
         }
+    }
+}
+
+/// Updates a crew record from its live character (`save-format.md` §5.9):
+/// what the info says, health, inventory, orders, whether it was the last
+/// one controlled.
+pub fn update_crew_record(
+    rec: &mut saved::CharacterInfo,
+    sim: &Simulation,
+    character: EntityId,
+    last_controlled: bool,
+    records: &Records<'_>,
+    orders: &OrderWriter<'_>,
+    job_name: &dyn Fn(&str) -> String,
+) {
+    let info = sim.character_info(character).cloned();
+    update_person(rec, sim, character, info.as_ref(), records, job_name);
+    rec.last_controlled = last_controlled;
+    rec.hull = orders.hull(character);
+    if let Some(m) = sim.member_state(character) {
+        rec.crew_list_index = m.list_index;
     }
     // Orders nobody could be given yet stay as they are: the ids in the
     // documents do not change.

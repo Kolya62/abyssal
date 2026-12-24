@@ -7,9 +7,9 @@ use abyssal_core::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
-use abyssal_render::{GpuContext, Sprite, SpriteBatch, SpriteRenderer, Texture, TextureId};
+use abyssal_render::{GLYPHS, GpuContext, Sprite, SpriteBatch, SpriteRenderer, Texture, TextureId};
 
-use crate::layout::{GlyphSource, LineAlign, layout_aligned, measure, wrap};
+use crate::layout::{LineAlign, layout_aligned, measure, wrap};
 use crate::raster::{ATLAS_SIZE, FontError, RasterFont};
 use crate::select::{FaceSpec, ResolvedFont};
 use crate::warm::FontWarmup;
@@ -25,7 +25,8 @@ pub struct TextItem<'a> {
     pub origin: [f32; 2],
     /// Straight RGBA colour.
     pub color: [f32; 4],
-    /// Text scale: glyph quads and advances are stretched, not re-rasterised.
+    /// Text scale: advances are stretched, letters are made at the size they
+    /// are drawn with ([`RasterFont::letter`]).
     pub scale: f32,
     /// Alignment of each line around the origin's x.
     pub align: LineAlign,
@@ -204,24 +205,22 @@ impl TextRenderer {
         };
         let face = self.face(&spec)?;
         let placed = layout_aligned(&text, face, align);
-        let baseline = face.baseline() as f32;
-        let line_height = face.line_height();
+        let origin = [origin[0].trunc(), origin[1].trunc()];
         let mut quads = Vec::with_capacity(placed.len());
         for (index, glyph) in placed.into_iter().enumerate() {
-            if let Some(info) = face.glyph(glyph.c)?
+            if let Some((info, dst)) = face.letter(&glyph, origin, scale)?
                 && info.rect[2] > 0
                 && info.rect[3] > 0
             {
                 let c = glyph_colors
                     .and_then(|g| g.get(index).copied())
                     .unwrap_or(color);
-                quads.push((glyph, info, c));
+                quads.push((info, dst, c));
             }
         }
         self.upload_pages(gpu, sprites, &spec);
-        let origin = [origin[0].trunc(), origin[1].trunc()];
         let size = ATLAS_SIZE as f32;
-        for (glyph, info, color) in quads {
+        for (info, dst, color) in quads {
             let Some(texture) = self.pages.get(&(spec.clone(), info.page)) else {
                 continue;
             };
@@ -229,18 +228,10 @@ impl TextRenderer {
             batch.push(
                 *texture,
                 Sprite {
-                    dst: [
-                        origin[0] + (glyph.x + info.left as f32) * scale,
-                        // Line n starts at ceil(n × line height × scale).
-                        origin[1]
-                            + (glyph.line as f32 * line_height * scale).ceil()
-                            + (baseline - info.top as f32) * scale,
-                        w * scale,
-                        h * scale,
-                    ],
+                    dst,
                     uv: [x / size, y / size, w / size, h / size],
                     color,
-                    rotation: [0.0; 4],
+                    rotation: [0.0, 0.0, 0.0, GLYPHS],
                 },
             );
         }
@@ -252,30 +243,27 @@ impl TextRenderer {
         let Some(face) = self.faces.get_mut(spec) else {
             return;
         };
+        let last = face.pages.len().saturating_sub(1);
         for (index, page) in face.pages.iter_mut().enumerate() {
-            if !page.dirty {
+            let known = self.pages.get(&(spec.clone(), index));
+            let Some((first, rows)) = page.take_changed() else {
                 continue;
-            }
+            };
             let _hitch = tracing::trace_span!(target: "abyssal::hitch", "glyphs").entered();
-            page.dirty = false;
-            match self.pages.get(&(spec.clone(), index)) {
+            match known {
                 Some(id) => {
                     if let Some(texture) = sprites.texture(*id) {
-                        texture.write_rgba(gpu, &page.rgba());
+                        texture.write_rows(gpu, first, &rows);
                     }
                 }
                 None => {
-                    let texture = Texture::from_rgba(
-                        gpu,
-                        ATLAS_SIZE,
-                        ATLAS_SIZE,
-                        &page.rgba(),
-                        "glyph atlas",
-                    );
+                    // A new page has changed as a whole.
+                    let texture = Texture::from_glyphs(gpu, ATLAS_SIZE, &rows, "glyph atlas");
                     let id = sprites.add_texture(gpu, texture);
                     self.pages.insert((spec.clone(), index), id);
                 }
             }
+            page.forget_uploaded(index < last);
         }
     }
 }

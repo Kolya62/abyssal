@@ -202,6 +202,7 @@ fn vanilla_store_keys_counts_and_prices() {
         secondary_faction: None,
         steps_since_visited: 0,
         extra_specials: 0,
+        own_outpost: false,
     };
     let count = |key: &str| c.items.iter().filter(|i| can_buy(i, key, &view)).count();
     let vanilla_only = true;

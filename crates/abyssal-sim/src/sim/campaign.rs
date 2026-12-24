@@ -166,6 +166,8 @@ pub struct ItemSave {
     pub placed: Option<crate::sim::supplies::PlacedOrigin>,
     /// What talents gave the item, if they gave it anything.
     pub stats: Option<crate::sim::talents::item_stats::ItemStats>,
+    /// It was made during the round, not loaded with a submarine.
+    pub made_later: bool,
 }
 
 impl Simulation {
@@ -330,6 +332,7 @@ impl Simulation {
                     containers,
                     placed: world.get::<crate::sim::supplies::PlacedOrigin>(e).copied(),
                     stats: world.get(e).cloned(),
+                    made_later: world.get::<crate::sim::components::MadeLater>(e).is_some(),
                 })
             })
             .collect()

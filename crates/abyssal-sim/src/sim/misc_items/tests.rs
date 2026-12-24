@@ -315,7 +315,7 @@ fn trigger_from(xml: &str) -> Trigger {
     Trigger::load(&mut world, &doc.root, None, &cx, 0)
 }
 
-fn test_prefab() -> abyssal_content::prefabs::ItemPrefab {
+fn test_prefab() -> std::sync::Arc<abyssal_content::prefabs::ItemPrefab> {
     weak_point_prefabs().items[0].clone()
 }
 

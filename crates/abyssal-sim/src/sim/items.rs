@@ -135,13 +135,7 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
             );
         }
     }
-    world.insert_resource(RuntimePrefabs(
-        prefabs
-            .items
-            .iter()
-            .map(|p| std::sync::Arc::new(p.clone()))
-            .collect(),
-    ));
+    world.insert_resource(RuntimePrefabs(prefabs.items.clone()));
     let items = world.resource::<PowerNet>().items().len();
     let mut bus = SignalBus::new(items);
     bus.wifi = wifi;
@@ -852,6 +846,7 @@ pub(crate) fn register_runtime(
     }
     super::repair::runtime_item_state(world, e, prefab_index, &prefab, &record);
     super::misc_items::trigger::build_bodies(world, e);
+    super::misc_items::furnishing::item_loaded(world, e, &record);
     super::level_items::item_loaded(world, e, prefab_index);
     super::scanner::item_loaded(world, e, prefab_index);
     super::occupant::item_loaded(world, e, prefab_index);

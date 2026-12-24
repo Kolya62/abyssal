@@ -28,6 +28,7 @@ mod conversation;
 pub(crate) mod effect_events;
 pub mod level;
 mod monster;
+mod residents;
 pub mod round_start;
 mod runner;
 pub mod selected;
@@ -46,7 +47,9 @@ use abyssal_content::events::{EventContent, EventKind, EventPrefab, EventSet};
 use bevy_ecs::prelude::{Entity, Resource};
 
 pub use actions::{SpawnPointQuery, combine_data};
-pub use campaign::{CampaignFacts, CampaignRequest, MissionFact, MissionRequest, TradeFact};
+pub use campaign::{
+    CampaignFacts, CampaignRequest, MissionFact, MissionRequest, ResultActions, TradeFact,
+};
 pub use targets::Target;
 
 use crate::EntityId;
@@ -91,6 +94,14 @@ pub enum EventUi {
         fade_to_black: bool,
         /// No close button without options.
         hide_close_button: bool,
+    },
+    /// Open the window of a campaign service in the name of an NPC (Home &
+    /// Harbor).
+    Service {
+        /// Whose service.
+        npc: EntityId,
+        /// Which one.
+        kind: crate::sim::npcs::InteractionType,
     },
     /// Close the conversation box of an action.
     CloseConversation {
@@ -329,6 +340,10 @@ pub(crate) struct Shared {
     /// Generators of `MissionAction`s the campaign has given back, by
     /// action key.
     pub generators: Vec<(u32, abyssal_core::random::MtRandom)>,
+    /// Questions the campaign was asked, by action key, and its answers.
+    pub questions: Vec<(u32, Option<bool>)>,
+    /// Talks the campaign was asked to find words for, by action key.
+    pub talks: Vec<(u32, Option<String>)>,
 }
 
 impl Shared {
@@ -555,6 +570,58 @@ impl EventError {
 }
 
 impl EventManager {
+    /// Keeps a talk going that belongs to something else: the event runs
+    /// while there is a speaker, and they are who has its tag. `running`:
+    /// what this returned before; `None`: it does not run.
+    pub(crate) fn keep_talk(
+        &mut self,
+        sim: &mut Simulation,
+        running: Option<u64>,
+        (event, tag): (&str, &str),
+        speakers: &[Entity],
+    ) -> Option<u64> {
+        /// There is no such event; it was told.
+        const MISSING: u64 = u64::MAX;
+        if running == Some(MISSING) || self.shared.content.all_prefabs().is_empty() {
+            return running;
+        }
+        let is = |e: &ActiveEvent| {
+            { e.scripted() }.is_some_and(|s| Some(s.ctx.uid) == running && !s.ctx.finished)
+        };
+        let mut at = self.active.iter().position(is);
+        if speakers.is_empty() {
+            if let Some(s) = at.and_then(|k| self.active[k].scripted_mut()) {
+                s.cancel(sim, &mut self.shared);
+                s.ctx.targets.remove_tag(tag);
+            }
+            return None;
+        }
+        if at.is_none() {
+            let prefab = self.shared.content.prefab(event).cloned();
+            let made = prefab.map(|p| self.new_instance(&p));
+            let Some(Ok(mut e)) = made else {
+                tracing::error!("a workstation's talk: no event \"{event}\"");
+                return Some(MISSING);
+            };
+            e.init(sim, &self.shared, None);
+            self.active.push(e);
+            at = Some(self.active.len() - 1);
+        }
+        let s = self.active.get_mut(at?)?.scripted_mut()?;
+        let there = s.ctx.targets.get(sim.world(), tag);
+        for t in &there {
+            if !t.character().is_some_and(|c| speakers.contains(&c)) {
+                s.ctx.targets.remove(tag, *t);
+            }
+        }
+        for &c in speakers {
+            if !there.contains(&Target::Character(c)) {
+                s.ctx.targets.add(tag, Target::Character(c));
+            }
+        }
+        Some(s.ctx.uid)
+    }
+
     fn new_instance(&mut self, prefab: &Arc<EventPrefab>) -> Result<ActiveEvent, EventError> {
         let run = match &prefab.kind {
             EventKind::Scripted(def) | EventKind::Traitor(def)

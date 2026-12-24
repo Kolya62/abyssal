@@ -196,6 +196,33 @@ fn history_resets_on_new_rows() {
     assert_eq!(c.history.navigate("", true).as_deref(), Some("fixwalls"));
 }
 
+/// The next round's console goes on with the last one (§15.5).
+#[test]
+fn a_new_console_remembers_the_last() {
+    let mut old = core(false);
+    old.submit("enablecheats");
+    old.submit("heal");
+    old.execute(r#"bindkey k "fixwalls""#);
+    assert!(old.cheats_enabled());
+    let said = texts(&old);
+    let mut c = core(false);
+    c.warn("loading");
+    c.recall(old.memory());
+    assert!(c.cheats_enabled() && !c.is_open());
+    let now = texts(&c);
+    assert_eq!(now[..said.len()], said);
+    assert_eq!(now.len(), said.len() + 1);
+    assert_eq!(c.take_rows().len(), now.len());
+    assert_eq!(c.history.navigate("", true).as_deref(), Some("heal"));
+    assert_eq!(c.bindings, old.bindings);
+    // Never more than the list holds.
+    for i in 0..MAX_MESSAGES {
+        old.warn(&i.to_string());
+    }
+    c.recall(old.memory());
+    assert_eq!(c.messages().count(), MAX_MESSAGES);
+}
+
 #[test]
 fn bindings_fire_and_bindkey() {
     let mut c = core(true);

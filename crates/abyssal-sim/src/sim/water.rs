@@ -109,12 +109,14 @@ pub struct HullState {
     pub is_wet_room: bool,
     /// Idle crew does not stop here: wet rooms and docking tunnels.
     pub avoid_staying: bool,
+    /// Nor for this long yet (s): something nests here.
+    pub keep_out: f32,
 }
 
 impl HullState {
     /// Nobody should stop here (`AvoidStaying`): marked so, or a wet room.
     pub fn is_passage(&self) -> bool {
-        self.avoid_staying || self.is_wet_room
+        self.avoid_staying || self.is_wet_room || self.keep_out > 0.0
     }
 
     /// State at load time (§2.9): water through the setter, then the
@@ -144,6 +146,7 @@ impl HullState {
             linked: Vec::new(),
             is_wet_room: h.is_wet_room,
             avoid_staying: h.is_wet_room,
+            keep_out: 0.0,
         };
         state.set_oxygen(h.oxygen);
         state.set_water(h.water);

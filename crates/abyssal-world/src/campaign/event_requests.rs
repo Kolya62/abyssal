@@ -16,7 +16,12 @@ use abyssal_sim::sim::npcs::FactionReputation;
 
 use super::mission_action;
 use super::reputation;
-use super::round_state::{BoxIcon, NoticeBox, RoundNotice};
+use super::round_state::{BoxIcon, Message, NoticeBox, RoundNotice};
+use abyssal_content::missions::MissionPrefab;
+
+use abyssal_content::home_harbor::events::{Deed, Move, Question};
+
+use crate::home_harbor::{counting, dwellers, events as harbor, ownership, people};
 use crate::map::StoreTexts;
 use crate::map::missions::{self, Mission};
 use crate::map::model::Location;
@@ -59,6 +64,13 @@ pub(super) fn answer(
 ) {
     match request {
         CampaignRequest::Mission(m) => unlock_mission(round, content, *m, parent),
+        CampaignRequest::Crew { who, joined } => {
+            if joined {
+                people::recruit(round, content, who);
+            } else {
+                people::strike_off(round, who);
+            }
+        }
         CampaignRequest::Metadata { key, value } => {
             if let Some(c) = round.session.as_deref_mut().and_then(|s| s.campaign_mut()) {
                 c.metadata.set(&key, super::facts::to_save(&value));
@@ -99,9 +111,157 @@ pub(super) fn answer(
                 c.wallet.balance = balance.clamp(0, MAX_MONEY);
             }
         }
+        CampaignRequest::HomeHarbor { deed, mission } => {
+            let ends = harbor_ends(round, parent, mission);
+            if let Deed::Ownership { owned, force, at } = *deed {
+                if let Some(i) = ends.and_then(|e| e.of_ownership(at)) {
+                    change_hands(round, content, i, owned, force);
+                }
+            } else if matches!(*deed, Deed::Manage) {
+                round.campaign.notices.push(RoundNotice::ManageOutpost);
+            } else if let Deed::Ending(slideshow) = *deed {
+                round.campaign.notices.push(RoundNotice::Ending(slideshow));
+            } else if let Some((s, ends)) = round.session.as_deref_mut().zip(ends) {
+                harbor::carry_out(s, &content.map, &deed, &ends);
+            }
+        }
+        CampaignRequest::Residents { what, who } => {
+            for id in who {
+                match &what {
+                    Move::In => people::move_in(round, content, id),
+                    Move::Out => people::move_out(round, content, id),
+                    Move::OffWork(steps, why) => {
+                        people::set_off_work(round, content, id, *steps, why);
+                    }
+                }
+            }
+        }
+        CampaignRequest::Service { action, what } => {
+            let words = people::serve(round, content, &what);
+            round.sim.answer_event_talk(action, words);
+        }
+        CampaignRequest::Question {
+            action,
+            question,
+            mission,
+        } => {
+            let sends = matches!(*question, Question::Mission { .. });
+            let tells = sends || matches!(*question, Question::Expedition { .. });
+            if sends || matches!(*question, Question::Resource { recount: true, .. }) {
+                counting::recount(round, &content.map);
+            }
+            let ends = harbor_ends(round, parent, mission);
+            let asked = round.session.as_deref_mut().zip(ends);
+            let mut sent = None;
+            let yes = asked
+                .is_some_and(|(s, ends)| harbor::ask(s, &content.map, &question, &ends, &mut sent));
+            if yes && sends {
+                counting::refill(round, &content.map);
+            }
+            round.sim.answer_event_question(action, yes);
+            if let Some(prefab) = sent.filter(|_| tells) {
+                tell_unlocked(round, content, &prefab);
+            }
+        }
         CampaignRequest::UnlockPath => unlock_paths(round, content),
         CampaignRequest::UnhideEncounter => crate::missions::unhide_encounters(round, content),
     }
+}
+
+/// The locations an action of the DLC can mean; `mission` = the round's
+/// mission whose event it is.
+fn harbor_ends(
+    round: &RoundView<'_>,
+    parent: Option<&Mission>,
+    mission: Option<usize>,
+) -> Option<harbor::Ends> {
+    let listed = mission.and_then(|i| round.campaign.missions.list.get(i));
+    let mission = parent.or(listed.map(|m| &m.mission));
+    let level = &round.campaign.level;
+    let map = &round.session.as_deref()?.map;
+    let mut ends = harbor::Ends::new(map, [level.start, level.end], mission);
+    ends.in_outpost = round.level.start_outpost.is_some();
+    if let Some(content) = &round.campaign.content {
+        let data = &content.map.home_harbor.modules;
+        let placed = crate::home_harbor::shop::placed(round).iter();
+        let of = |m: &abyssal_sim::outpost::PlacedModuleInfo| {
+            let own = crate::home_harbor::orders::definition(content, &m.file)?;
+            data.iter().position(|d| std::ptr::eq(d, own))
+        };
+        ends.standing = placed.filter_map(of).collect();
+    }
+    Some(ends)
+}
+
+/// `SetOutpostOwnershipAction`: the outpost at `index` becomes the player's,
+/// or is not any more.
+fn change_hands(
+    round: &mut RoundView<'_>,
+    content: &RoundContent,
+    index: usize,
+    owned: bool,
+    force: bool,
+) {
+    let Some(session) = round.session.as_deref_mut() else {
+        return;
+    };
+    let texts = StoreTexts {
+        english: &content.texts.english,
+        current: &content.texts.current,
+    };
+    let (map, unsynced) = (&mut session.map, &mut session.unsynced);
+    if !ownership::set_owned(map, &content.map, &texts, index, (owned, force), unsynced) {
+        return;
+    }
+    if let Some(p) = &mut session.home_harbor {
+        p.outposts_changed(&session.map);
+    }
+    let loc = &session.map.locations[index];
+    let name = loc.display_name.clone();
+    let team = { content.map.location_type(&loc.location_type) }.map(|t| t.outpost_team);
+    let here = session.map.current_location == Some(index) && round.level.start_outpost.is_some();
+    if here {
+        round.campaign.team1_outpost = owned;
+        round.sim.set_makers_owned(owned);
+        if owned {
+            dwellers::convert(round, content);
+        } else {
+            dwellers::let_go(round);
+        }
+        if let Some(sub) = round.level.start_outpost {
+            if let Some(t) = team {
+                round.sim.set_outpost_team(sub, t.into());
+            }
+            if owned {
+                // Everything there is the crew's from now on.
+                round.campaign.origins.clear();
+                round.sim.hand_over_outpost(sub, &content.prefabs);
+            } else {
+                round.sim.secure_outpost(sub, false);
+            }
+        }
+        super::round_state::hand_over_theft_rules(round);
+        // What the crew was told to do was for another owner.
+        for c in round.sim.crew_members() {
+            round.sim.clear_orders(c);
+        }
+        counting::recount(round, &content.map);
+        counting::settle(round, content);
+        // The way on needs nobody's leave now.
+        if owned && round.sim.finish_path_events() {
+            unlock_paths(round, content);
+        }
+    }
+    let t = |tag: &str| content.texts.lookup(tag).unwrap_or_else(|| tag.to_owned());
+    let what = if owned {
+        "outpostclaimedpopup"
+    } else {
+        "outpostlostpopup"
+    };
+    round.campaign.notices.push(RoundNotice::Message(Message {
+        header: t(&format!("{what}.title")),
+        text: t(&format!("{what}.text")).replace("[outpostname]", &name),
+    }));
 }
 
 /// `SetPriceMultiplierAction` (§10.20), within 0.1 and 10.
@@ -236,17 +396,19 @@ fn unlock_mission(
     );
     round.sim.return_mission_generator(action, generator);
     if let Some(u) = unlocked.filter(|_| def.notification) {
-        let t = |tag: &str| content.texts.lookup(tag);
-        let text = t("missionunlocked").unwrap_or_else(|| "missionunlocked".to_owned());
-        round.campaign.notices.push(RoundNotice::Box(NoticeBox {
-            header: String::new(),
-            text: text.replace(
-                "[missionname]",
-                &crate::missions::texts::header(&t, &u.prefab),
-            ),
-            icon: BoxIcon::Mission(u.prefab.identifier.clone()),
-        }));
+        tell_unlocked(round, content, &u.prefab);
     }
+}
+
+/// The message box about a new mission.
+fn tell_unlocked(round: &mut RoundView<'_>, content: &RoundContent, prefab: &MissionPrefab) {
+    let t = |tag: &str| content.texts.lookup(tag);
+    let text = t("missionunlocked").unwrap_or_else(|| "missionunlocked".to_owned());
+    round.campaign.notices.push(RoundNotice::Box(NoticeBox {
+        header: String::new(),
+        text: text.replace("[missionname]", &crate::missions::texts::header(&t, prefab)),
+        icon: BoxIcon::Mission(prefab.identifier.clone()),
+    }));
 }
 
 fn change_reputation(

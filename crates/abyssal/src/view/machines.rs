@@ -28,17 +28,20 @@ use abyssal_sim::{EntityId, Simulation};
 use abyssal_ui::hud::inventory::{HudTexts, Icon, InvKey, ItemId};
 use abyssal_ui::hud::machines::{
     BatteryModel, Blueprint, CustomElement, CustomElementKind, CustomModel, DeconstructorModel,
-    EngineModel, FabState, FabricatorModel, FinderEntry, FrameTexts, GuiFrameDef, HudProps,
-    LevelEnd, MachineAction, MachineHud, MachineInput, MachineKeys, MachineModel, MachineOutput,
-    MonitorDevice, MonitorDoor, MonitorGap, MonitorHull, MonitorModel, PanelKind, PanelModel,
-    PlanterModel, PlanterPlant, PlanterSalt, PlanterSupply, PreviewEntry, PumpModel, ReactorAction,
-    ReactorModel, ReactorSprites, RecipeState, RecipeView, RequirementView, SonarAction,
-    SonarContact, SonarEcho, SonarLine, SonarModel, SonarPingView, SonarSprites, SteeringAction,
-    SteeringDestination, SteeringModel, SteeringView, TerminalModel, TransferModel,
+    DeviceSound, EngineModel, FabState, FabricatorModel, FinderEntry, FrameTexts, GuiFrameDef,
+    GunPanelModel, HudProps, LaunchModel, LevelEnd, MachineAction, MachineHud, MachineInput,
+    MachineKeys, MachineModel, MachineOutput, MonitorDevice, MonitorDoor, MonitorGap, MonitorHull,
+    MonitorModel, PanelKind, PanelModel, PlanterModel, PlanterPlant, PlanterSalt, PlanterSupply,
+    PreviewEntry, PumpModel, ReactorAction, ReactorModel, ReactorSprites, RecipeState, RecipeView,
+    RequirementView, SingularityModel, SonarAction, SonarContact, SonarEcho, SonarLine, SonarModel,
+    SonarPingView, SonarSprites, SteeringAction, SteeringDestination, SteeringModel, SteeringView,
+    TerminalModel, TransferModel,
 };
 use abyssal_ui::{Color, InputEvent, MouseButton, Rect, UiDrawList, UiResources};
 
 /// Game texts of the active language.
+#[path = "machines_catalog.rs"]
+mod catalog;
 #[path = "machines_wiring.rs"]
 mod wiring;
 
@@ -130,9 +133,15 @@ pub struct MachineView {
     on_inventory: bool,
     fab: Option<FabCache>,
     reactor_sprites: HashMap<usize, ReactorSprites>,
+    /// Line and tile of the singularity reactors.
+    singularity_sprites: HashMap<usize, [Option<Icon>; 2]>,
     boost_sounds: HashMap<usize, [Option<RoundSound>; 2]>,
+    /// Sounds from the data of devices, by prefab and component.
+    device_sounds: HashMap<(usize, usize, DeviceSound), Option<RoundSound>>,
     /// Item sounds to play: (sound, world position).
     sounds: Vec<(RoundSound, [f32; 2])>,
+    /// The catalog in hand.
+    catalog: catalog::CatalogDesk,
     /// The navigation terminal whose docking button was pressed.
     dock: Option<EntityId>,
     /// Item finder suggestion names (built once).
@@ -246,8 +255,8 @@ impl MachineView {
         let texts = Texts(content.texts.store(&language));
         let g = &settings.graphics;
         let resources = UiResources {
-            styles: Arc::new(content.styles.clone()),
-            fonts: Arc::new(content.fonts.clone()),
+            styles: Arc::clone(&content.styles),
+            fonts: Arc::clone(&content.fonts),
             install_root: Arc::from(content.install_root.as_path()),
             language: language.clone(),
             hud_scale: g.hud_scale,
@@ -284,9 +293,12 @@ impl MachineView {
             dragged: None,
             on_inventory: false,
             fab: None,
+            singularity_sprites: HashMap::default(),
             reactor_sprites: HashMap::default(),
             boost_sounds: HashMap::default(),
+            device_sounds: HashMap::default(),
             sounds: Vec::new(),
+            catalog: catalog::CatalogDesk::default(),
             dock: None,
             finder_entries: None,
             started: std::time::Instant::now(),
@@ -359,6 +371,37 @@ impl MachineView {
     }
 
     /// Feeds one window event.
+    /// The open interfaces.
+    #[cfg(test)]
+    pub(crate) fn window(&self) -> &MachineHud {
+        &self.hud
+    }
+
+    /// The window of the item in the hands.
+    #[cfg(test)]
+    pub(crate) fn equipped_window(&self) -> Option<&MachineHud> {
+        self.equipped.first().map(|e| &e.hud)
+    }
+
+    /// Presses the mouse at a place of the screen.
+    #[cfg(test)]
+    pub(crate) fn click(&mut self, at: [f32; 2]) {
+        self.event(&InputEvent::PointerMoved(at));
+        self.event(&InputEvent::Button {
+            button: MouseButton::Left,
+            pressed: true,
+        });
+    }
+
+    /// Lets the mouse button go.
+    #[cfg(test)]
+    pub(crate) fn release(&mut self) {
+        self.event(&InputEvent::Button {
+            button: MouseButton::Left,
+            pressed: false,
+        });
+    }
+
     pub fn event(&mut self, ev: &InputEvent) {
         let focused = self.has_text_focus();
         self.hud.event(ev);
@@ -518,6 +561,7 @@ impl MachineView {
             down: held(&self.keys[3]) || held("Down"),
             run: held(&self.keys[4]),
             crouch: held(&self.keys[5]),
+            arrows: ["Left", "Right", "Up", "Down"].map(&held),
         };
         let input = MachineInput {
             mouse: self.input.mouse,
@@ -682,6 +726,7 @@ impl MachineView {
                 "terminal" => self.terminal_model(sim, item, k, &def.element),
                 "custominterface" => custom_model(sim, item, k),
                 "minimap" => self.monitor_model(sim, item, viewer, prefabs, dt),
+                "itemcatalog" => self.catalog_model(sim, prefabs, item, pi),
                 _ => None,
             };
             if let Some(kind) = kind {
@@ -1014,6 +1059,7 @@ impl MachineView {
             let props = HudProps::parse(&def.element, None);
             let kind = match def.name.to_ascii_lowercase().as_str() {
                 "reactor" => self.reactor_model(sim, item, k, pi, &def.element),
+                "singularityreactor" => self.singularity_model(sim, item, k, pi, &def.element),
                 "fabricator" => self.fabricator_model(sim, item, controlled, prefabs, dt),
                 "deconstructor" => self.deconstructor_model(sim, item, controlled, prefabs),
                 "planter" => self.planter_model(sim, item, prefabs),
@@ -1028,6 +1074,11 @@ impl MachineView {
                 "powercontainer" => battery_model(sim, item, k, &def.element),
                 "terminal" => self.terminal_model(sim, item, k, &def.element),
                 "custominterface" => custom_model(sim, item, k),
+                "turretcontrolpanel" => self.gun_panel_model(sim, prefabs, item, k),
+                "launchbutton" => Some(PanelKind::Launch(Box::new(LaunchModel {
+                    tooltip: self.named_text(def.element.attr("buttontext").unwrap_or("")),
+                    launched: sim.launched(item, k),
+                }))),
                 "minimap" => self.monitor_model(sim, item, controlled, prefabs, dt),
                 "steering" => {
                     follow_docking_target(sim, item, k, dt);
@@ -1127,6 +1178,58 @@ impl MachineView {
                 .unwrap_or_else(|| "ItemInUse".to_owned())
                 .replace("[character]", &name),
         )
+    }
+
+    /// The window of a singularity reactor (`home-harbor/10-singularity.md`).
+    fn singularity_model(
+        &mut self,
+        sim: &Simulation,
+        item: EntityId,
+        component: usize,
+        prefab: usize,
+        el: &abyssal_xml::Element,
+    ) -> Option<PanelKind> {
+        let r = sim.reactor(item)?;
+        let s = r.singular.as_deref()?;
+        if !self.singularity_sprites.contains_key(&prefab) {
+            let sprites = ["GraphLine", "MeterBar"].map(|n| self.child_sprite(el, n));
+            self.singularity_sprites.insert(prefab, sprites);
+        }
+        let device = sim.power().device_of(item, component);
+        let (output, load) = device.map_or((0.0, 0.0), |d| match &d.role {
+            Role::Reactor(p) => (-d.curr_consumption, p.load),
+            _ => (0.0, 0.0),
+        });
+        let pumps = sim.stabilizers(item);
+        let fuel = sim.inventories().and_then(|s| first_container(s, item));
+        Some(PanelKind::Singularity(Box::new(SingularityModel {
+            feeding: [r.fission_rate(), r.target_fission_rate],
+            containment: [r.containment(), r.target_containment()],
+            most: s.most,
+            output,
+            load,
+            power_on: r.power_on,
+            automatic: r.auto_temp,
+            strength: s.strength.unwrap_or(0.0),
+            instability: s.instability_at(r.containment()),
+            escaping: s.is_escaping(),
+            critical: sim.reactor_is_critical(item),
+            broken_stabilizer: pumps.iter().any(|(whole, _)| !whole),
+            dry_stabilizer: pumps.iter().any(|(_, wet)| !wet),
+            fuel: r.previous_fuel,
+            fuel_use: r.rod_loss_rate() * 60.0,
+            shape: s.field.own,
+            error: s.field.error,
+            curves: [&s.field.wanted_curve, &s.field.own_curve]
+                .map(|c| c.iter().copied().collect()),
+            since: s.field.since / abyssal_sim::sim::machines::singular::POINT,
+            fuel_inventory: fuel.map(|i| InvKey(i.0)),
+            sprites: self
+                .singularity_sprites
+                .get(&prefab)
+                .cloned()
+                .unwrap_or_default(),
+        })))
     }
 
     fn reactor_model(
@@ -1542,6 +1645,82 @@ impl MachineView {
     }
 
     /// The small slot of the inventory atlas.
+    /// A text tag's text, else the words themselves.
+    fn named_text(&self, tag: &str) -> String {
+        self.texts.text(tag).unwrap_or_else(|| tag.to_owned())
+    }
+
+    /// The control panel of turrets (`home-harbor/08-devices.md` §5).
+    fn gun_panel_model(
+        &mut self,
+        sim: &mut Simulation,
+        prefabs: &MapPrefabs,
+        item: EntityId,
+        k: usize,
+    ) -> Option<PanelKind> {
+        let v = sim.gun_panel(item, k)?;
+        let prefab = prefab_index(sim, item).and_then(|p| prefabs.items.get(p))?;
+        let el = &prefab.components.get(k)?.element;
+        let mut picture = |name: &str| {
+            let child = el.children.iter().find(|c| c.is(name))?;
+            let (resolver, root) = (&self.resolver, &self.install_root);
+            let ctx = abyssal_content::prefabs::TextureContext {
+                folder: "",
+                resolve: &|raw: &str| resolver.resolve(&root.join(raw)).map(|r| r.path),
+            };
+            let s = abyssal_content::prefabs::sprite::parse_sprite(child, ctx, false).ok()?;
+            self.icon(&s)
+        };
+        let knob = [picture("rotationknob"), picture("rotationknobbackground")];
+        let button = match v.button.trim() {
+            "" => "tutorial.basics.fire",
+            b => b,
+        };
+        let label = match v.label.trim() {
+            "" => super::inventory::item_name(prefab, &self.texts),
+            l => self.named_text(l),
+        };
+        Some(PanelKind::GunPanel(Box::new(GunPanelModel {
+            label,
+            button: self.named_text(button),
+            rotation: v.rotation,
+            shows_battery: v.shows_battery,
+            charge: v.charge,
+            ready: v.ready,
+            knob,
+        })))
+    }
+
+    /// Plays a sound that the data of a device gives.
+    fn device_sound(
+        &mut self,
+        sim: &Simulation,
+        prefabs: &MapPrefabs,
+        (item, k): (EntityId, usize),
+        which: DeviceSound,
+    ) {
+        let prefab = prefab_index(sim, item);
+        let Some(p) = prefab else { return };
+        let known = self.device_sounds.entry((p, k, which));
+        let sound = known.or_insert_with(|| {
+            let name = match which {
+                DeviceSound::Knob => "rotateknobsound",
+                DeviceSound::Lid => "lidopensound",
+                DeviceSound::Press => "presssound",
+                DeviceSound::Launch => "launchsound",
+            };
+            let el = &prefabs.items.get(p)?.components.get(k)?.element;
+            let el = el.children.iter().find(|c| c.is(name))?;
+            let (resolver, root) = (&self.resolver, &self.install_root);
+            let resolve = |raw: &str| resolver.resolve(&root.join(raw)).map(|r| r.path);
+            abyssal_content::round_sound::parse_round_sound(el, &resolve, &mut Vec::new())
+        });
+        if let Some(sound) = sound.clone() {
+            let at = sim.item_world_position(item).unwrap_or([0.0; 2]);
+            self.sounds.push((sound, at));
+        }
+    }
+
     fn small_slot(&mut self) -> Option<Icon> {
         let atlas = self.slot_atlas.get_or_insert_with(|| {
             CaseInsensitiveResolver::new()
@@ -2687,6 +2866,21 @@ impl MachineView {
             MachineAction::TerminalInput(item, ref text) => {
                 sim.enter_terminal_text(EntityId(item), text);
             }
+            MachineAction::GunPanel(item, k, fire) => {
+                sim.work_gun_panel(EntityId(item), k, fire, controlled);
+            }
+            MachineAction::GunPanelTurn(item, k, to) => {
+                sim.turn_gun_panel(EntityId(item), k, to, controlled);
+            }
+            MachineAction::Furnish(item, _, offer) => {
+                self.catalog.buy(EntityId(item), offer);
+            }
+            MachineAction::Launch(item, k) => {
+                sim.launch(EntityId(item), k, controlled);
+            }
+            MachineAction::DeviceSound(item, k, which) => {
+                self.device_sound(sim, prefabs, (EntityId(item), k), which);
+            }
             MachineAction::InterfaceElement(item, k, ref state) => match state {
                 None => {
                     sim.press_interface_button(EntityId(item), k);
@@ -2825,11 +3019,7 @@ impl MachineView {
         // skills (`reactor.md` §2.3): mean of (level − required) mapped.
         let success = pidx
             .and_then(|p| prefabs.items.get(p))
-            .and_then(|p| {
-                p.components
-                    .iter()
-                    .find(|c| c.name.eq_ignore_ascii_case("reactor"))
-            })
+            .and_then(|p| p.components.iter().find(|c| is_reactor(&c.name)))
             .map(|c| {
                 let skills: Vec<(String, f32)> = c
                     .element
@@ -2868,6 +3058,17 @@ impl MachineView {
                 r.target_turbine_output = v.clamp(0.0, 100.0);
                 r.set_last_user(Some((success, true)));
             }
+            ReactorAction::SetContainment(v) => {
+                r.set_target_containment(v);
+                r.set_last_user(Some((success, true)));
+            }
+            ReactorAction::SetAmplitude(v) | ReactorAction::SetOffset(v) => {
+                let k = usize::from(matches!(a, ReactorAction::SetOffset(_)));
+                if let Some(s) = &mut r.singular {
+                    s.field.own[k] = v.clamp(if k == 1 { -1.0 } else { 0.0 }, 1.0);
+                }
+                r.set_last_user(Some((success, true)));
+            }
             ReactorAction::TogglePower => {
                 r.power_on = !r.power_on;
                 r.set_last_user(Some((success, true)));
@@ -2895,12 +3096,19 @@ impl MachineView {
     }
 }
 
-fn prefab_index(sim: &Simulation, id: EntityId) -> Option<usize> {
+pub(super) fn prefab_index(sim: &Simulation, id: EntityId) -> Option<usize> {
     let world = sim.world();
     let e = world
         .get_resource::<abyssal_sim::sim::EntityIndex>()?
         .get(id)?;
     world.get::<abyssal_sim::sim::ItemRef>(e).map(|r| r.prefab)
+}
+
+/// The component of a reactor.
+pub(super) fn is_reactor(component: &str) -> bool {
+    ["reactor", "singularityreactor"]
+        .iter()
+        .any(|n| component.eq_ignore_ascii_case(n))
 }
 
 fn condition_of(sim: &Simulation, id: EntityId) -> Option<(f32, f32)> {

@@ -396,7 +396,7 @@ pub fn swap(view: &mut RoundView<'_>, content: &RoundContent, id: i64, item: usi
     }
     let members = group(view, content, id);
     let cost = cost(view, content, id, item);
-    if !super::super::pay(view, cost) {
+    if !super::super::pay(view, content, cost) {
         tracing::error!("not enough money for \"{}\"", new.identifier);
         return false;
     }

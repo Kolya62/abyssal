@@ -36,6 +36,7 @@ use crate::sim::machines::{
 use crate::sim::power::{PowerNet, Role};
 use crate::sim::signals::logic::{Logic, LogicParts};
 use crate::sim::water::HullState;
+use crate::sim::weapons;
 
 /// A property value.
 #[derive(Debug, Clone, PartialEq)]
@@ -264,9 +265,15 @@ const COMPONENT_BAG: &[(&[&str], Bag)] = &[
     ),
     (&["repairtool"], ("firedamage", T::Float, F(0.0))),
     (&["rope"], ("snapped", T::Bool, B(false))),
-    (&["projectile"], ("isstucktotarget", T::Bool, B(false))),
+    (
+        &["projectile", "propelledprojectile"],
+        ("isstucktotarget", T::Bool, B(false)),
+    ),
     (&["motionsensor"], ("motiondetected", T::Bool, B(false))),
-    (&["reactor"], ("triggerinfographic", T::Bool, B(false))),
+    (
+        &["reactor", "singularityreactor"],
+        ("triggerinfographic", T::Bool, B(false)),
+    ),
     // Owner: `Sonar` in the tutorial data and `tutorial-runtime.md` §3.3,
     // `Steering` in `status-effects.md` §16.9; no behaviour is specified
     // (the default is not specified either: false).
@@ -614,7 +621,7 @@ fn read_item(world: &World, e: Entity, name: &str) -> Option<(PropType, Value)> 
             .get::<ItemRef>(e)
             .and_then(|r| {
                 world
-                    .get_resource::<crate::sim::weapons::WeaponLibrary>()?
+                    .get_resource::<weapons::WeaponLibrary>()?
                     .facts
                     .get(r.prefab)
             })
@@ -630,11 +637,37 @@ fn read_item(world: &World, e: Entity, name: &str) -> Option<(PropType, Value)> 
     }
 }
 
+/// The loudness of a rate (%): nothing below 1 % and while it is off.
+fn rate_heard(on: bool, rate: f32) -> f32 {
+    if on && rate >= 1.0 { rate / 100.0 } else { 0.0 }
+}
+
 fn read_component(world: &World, e: Entity, k: u16, name: &str) -> Option<(PropType, Value)> {
     if let Some(v) = crate::sim::gardening::read(world, e, usize::from(k), name) {
         return Some(v);
     }
     let comp = target::component_name(world, e, k)?.to_ascii_lowercase();
+    if comp == "infestableventcomponent"
+        && let Some(v) = crate::sim::misc_items::nest::read(world, e, name)
+    {
+        return match v {
+            Ok(on) => b(on),
+            Err(x) => f(x),
+        };
+    }
+    if comp == "linedrawer"
+        && let Some(on) = weapons::guide::shines(world, e, name)
+    {
+        return b(on);
+    }
+    if comp == "singularitycomponent"
+        && let Some(v) = crate::sim::misc_items::singularity::read(world, e, name)
+    {
+        return match v {
+            Ok(on) => b(on),
+            Err(x) => f(x),
+        };
+    }
     if let Some(d) = device(world, e, k) {
         let net = world.get_resource::<PowerNet>()?;
         let dev = net.devices().get(d)?;
@@ -711,9 +744,13 @@ fn read_component(world: &World, e: Entity, k: u16, name: &str) -> Option<(PropT
     }
     if has_part(world, e, k, Part::Vent)
         && let Some(v) = world.get::<VentState>(e)
-        && name == "oxygenflow"
+        && let Some(x) = match name {
+            "oxygenflow" => Some(v.oxygen_flow),
+            "oxygenflowblockedtime" => Some(v.blocked),
+            _ => None,
+        }
     {
-        return f(v.oxygen_flow);
+        return f(x);
     }
     if has_part(world, e, k, Part::Door)
         && let Some(d) = world.get::<DoorState>(e)
@@ -744,6 +781,24 @@ fn read_component(world: &World, e: Entity, k: u16, name: &str) -> Option<(PropT
             "targetturbineoutput" => return f(r.target_turbine_output),
             "fuelconsumptionrate" => return f(r.fuel_consumption_rate()),
             _ => {}
+        }
+        if let Some(s) = &r.singular {
+            match name {
+                "feedingrate" => return f(r.fission_rate()),
+                "containmentrate" => return f(r.containment()),
+                "targetfeedingrate" => return f(r.target_fission_rate),
+                "targetcontainmentrate" => return f(r.target_containment()),
+                "singularitystrength" => return f(s.strength.unwrap_or(0.0)),
+                // How loud the sounds of the two rates are.
+                "feedingratesound" => return f(rate_heard(r.power_on, r.fission_rate())),
+                "containmentratesound" => return f(rate_heard(r.power_on, r.containment())),
+                "issingularityescaping" => return b(s.is_escaping()),
+                "singularityunstable" => return b(s.unstable()),
+                "incriticalcondition" => {
+                    return b(crate::sim::machines::singular::is_critical(world, e));
+                }
+                _ => {}
+            }
         }
     }
     if has_part(world, e, k, Part::Machine(DevicePart::Steering))
@@ -822,17 +877,15 @@ fn read_component(world: &World, e: Entity, k: u16, name: &str) -> Option<(PropT
     // projectile is stuck.
     if name == "isstucktotarget"
         && let Some(st) = world
-            .get::<crate::sim::weapons::Weapon>(e)
+            .get::<weapons::Weapon>(e)
             .and_then(|w| w.projectile.as_ref())
-        && world
-            .get::<crate::sim::weapons::Weapon>(e)
-            .is_some_and(|w| {
-                w.defs
-                    .defs
-                    .projectile
-                    .as_ref()
-                    .is_some_and(|p| p.component == k as usize)
-            })
+        && world.get::<weapons::Weapon>(e).is_some_and(|w| {
+            w.defs
+                .defs
+                .projectile
+                .as_ref()
+                .is_some_and(|p| p.component == k as usize)
+        })
     {
         return b(st.stick.is_some());
     }
@@ -1300,6 +1353,20 @@ fn write_component(world: &mut World, e: Entity, k: u16, name: &str, v: &Value) 
     if let Some(r) = crate::sim::gardening::write(world, e, usize::from(k), name, v) {
         return done(r);
     }
+    if comp == "infestableventcomponent" && name == "infestationprogress" {
+        return done(want_f32(v).map(|x| crate::sim::misc_items::nest::set_progress(world, e, x)));
+    }
+    if comp == "singularitycomponent" && name == "strength" {
+        let set = |x| crate::sim::misc_items::singularity::set_strength(world, e, x);
+        return done(want_f32(v).map(set));
+    }
+    if comp == "vent" && name == "oxygenflowblockedtime" {
+        let mut vent = world.get_mut::<VentState>(e)?;
+        return done(want_f32(v).map(|x| vent.blocked = x));
+    }
+    if comp == "linedrawer" && matches!(name, "ison" | "isactive") {
+        return done(want_bool(v).map(|on| weapons::guide::switch(world, e, on)));
+    }
     if let Some(d) = device(world, e, k) {
         let text = match v {
             Value::Float(x) => x.to_string(),
@@ -1395,6 +1462,10 @@ fn write_component(world: &mut World, e: Entity, k: u16, name: &str, v: &Value) 
                 | "targetfissionrate"
                 | "targetturbineoutput"
                 | "fuelconsumptionrate"
+                | "feedingrate"
+                | "containmentrate"
+                | "targetfeedingrate"
+                | "targetcontainmentrate"
         ) {
             r.apply_attribute(name, &text);
             return done(Ok(()));

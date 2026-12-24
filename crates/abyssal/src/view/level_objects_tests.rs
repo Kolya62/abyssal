@@ -354,7 +354,7 @@ fn a_trigger_switches_what_is_bound_to_it() {
         (Some(false), false),
     ] {
         if let Some(s) = s {
-            v.set_states(vec![state(s)]);
+            v.set_states(&mut [(0, state(s))]);
         }
         let before = particles.count();
         for _ in 0..10 {
@@ -373,10 +373,11 @@ fn a_trigger_switches_what_is_bound_to_it() {
     }
     assert!(emitted > 0);
     // Destroyed: it leaves the lists at once.
-    v.set_states(vec![LevelObjectView {
+    let gone = LevelObjectView {
         hidden: true,
         ..state(false)
-    }]);
+    };
+    v.set_states(&mut [(0, gone)]);
     v.update_visible(view, 1.0, 0.0);
     assert!(v.visible[0].is_empty());
 }

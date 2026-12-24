@@ -12,6 +12,7 @@ use std::time::Instant;
 
 use abyssal_config::Settings;
 use abyssal_ui::screens::campaign_end::CampaignEndUi;
+use abyssal_ui::screens::dlc_ending::{DLC_ENDING_VIDEO, DlcEndingPhase, DlcEndingVideo};
 use abyssal_ui::screens::pause_menu::SessionMode;
 use abyssal_ui::screens::xml_layout::XmlContext;
 use abyssal_ui::{InputEvent, Key, MouseButton, UiDrawList, UiResources};
@@ -23,7 +24,8 @@ use super::flow::{Flow, FlowCommand, FlowState, Screens};
 use super::render::Frame;
 use super::sound::SoundSystem;
 use super::summary::SummaryExit;
-use crate::view::cinematics::{SlidePlayer, slide_texts};
+use super::video::{ClientVideo, Videos};
+use crate::view::cinematics::{STORY_MUSIC, SlidePlayer, slide_texts};
 
 /// The slideshow of the ending and its music.
 const SLIDESHOW: &str = "campaignending";
@@ -31,6 +33,8 @@ const MUSIC: &str = "ending";
 
 /// What the ending shows.
 pub struct Ending {
+    /// The video before it, and its file.
+    film: Option<Film>,
     slides: Option<SlidePlayer>,
     credits: CampaignEndUi,
     /// The mouse, for the cursor over the credits.
@@ -50,8 +54,8 @@ impl std::fmt::Debug for Ending {
 fn resources(content: &Content, settings: &Settings, language: &str) -> UiResources {
     let g = &settings.graphics;
     UiResources {
-        styles: Arc::new(content.styles.clone()),
-        fonts: Arc::new(content.fonts.clone()),
+        styles: Arc::clone(&content.styles),
+        fonts: Arc::clone(&content.fonts),
         install_root: Arc::from(content.install_root.as_path()),
         language: language.to_owned(),
         hud_scale: g.hud_scale,
@@ -68,17 +72,20 @@ impl Ending {
         settings: &Settings,
         size: (u32, u32),
         submarine: Option<&str>,
+        story: Option<usize>,
     ) -> anyhow::Result<Self> {
-        let slides = content
-            .slideshows
-            .iter()
-            .find(|s| s.identifier.eq_ignore_ascii_case(SLIDESHOW))
-            .and_then(|s| {
-                let texts = slide_texts(s, [submarine, None], content, settings, size);
-                SlidePlayer::new(s, texts)
-            });
+        let mut shows = content.slideshows.iter();
+        let show = match story {
+            Some(i) => shows.nth(i),
+            None => shows.find(|s| s.identifier.eq_ignore_ascii_case(SLIDESHOW)),
+        };
+        let slides = show.and_then(|s| {
+            let texts = slide_texts(s, [submarine, None], content, settings, size);
+            SlidePlayer::new(s, texts)
+        });
         let g = &settings.graphics;
         Ok(Self {
+            film: story.map(|_| Film::new(content, settings)),
             slides,
             credits: Self::credits(content, settings, size)?,
             pointer: None,
@@ -163,6 +170,12 @@ impl Ending {
     pub fn update(&mut self, dt: f32) -> bool {
         self.time += f64::from(dt);
         let key = std::mem::take(&mut self.key);
+        if let Some(f) = &mut self.film {
+            if f.update(dt) {
+                return false;
+            }
+            self.film = None;
+        }
         if self.slideshow() {
             if let Some(s) = &mut self.slides {
                 s.update(dt, key);
@@ -176,7 +189,9 @@ impl Ending {
     pub fn draw(&mut self, list: &mut UiDrawList, cursor: bool) {
         let screen = [0.0, 0.0, list.screen.0 as f32, list.screen.1 as f32];
         list.rect(screen, [0.0, 0.0, 0.0, 1.0]);
-        if self.slideshow() {
+        if let Some(f) = &mut self.film {
+            f.screen.draw(list);
+        } else if self.slideshow() {
             if let Some(s) = &mut self.slides {
                 s.draw(list, self.time, self.unit);
             }
@@ -195,16 +210,64 @@ impl Ending {
     }
 }
 
+/// The video of the Home & Harbor DLC (`video-playback.md` §8).
+struct Film {
+    screen: DlcEndingVideo<ClientVideo>,
+    videos: Videos,
+    path: std::path::PathBuf,
+}
+
+impl Film {
+    fn new(content: &Content, settings: &Settings) -> Self {
+        let folder = content.install_root.join("DLC/Home & Harbor");
+        Self {
+            screen: DlcEndingVideo::new(),
+            videos: Videos::new(settings.language.as_deref()),
+            path: folder.join(DLC_ENDING_VIDEO),
+        }
+    }
+
+    /// One frame; false when it is over, or cannot be shown.
+    fn update(&mut self, dt: f32) -> bool {
+        let (videos, path) = (&mut self.videos, &self.path);
+        let open = || videos.open(path.clone(), 1.0);
+        if let Some(reason) = self.screen.update(f64::from(dt), false, open) {
+            tracing::error!("{}: {reason}", self.path.display());
+        }
+        self.screen.phase() != DlcEndingPhase::AfterVideo
+    }
+}
+
+/// Shows the end of the DLC's story; the round was left and is being saved.
+pub fn run_story(
+    screens: &mut Screens,
+    flow: &mut Flow,
+    slides: usize,
+    closing: &AtomicBool,
+) -> SummaryExit {
+    play(screens, flow, closing, Some(slides))
+}
+
 /// Shows the ending while the flow is in `CampaignEnd`.
 pub fn run(screens: &mut Screens, flow: &mut Flow, closing: &AtomicBool) -> SummaryExit {
+    play(screens, flow, closing, None)
+}
+
+fn play(
+    screens: &mut Screens,
+    flow: &mut Flow,
+    closing: &AtomicBool,
+    story: Option<usize>,
+) -> SummaryExit {
     let mut sound = screens.sound.take().unwrap_or_else(|| {
         let mut audio = screens.settings.audio.clone();
         SoundSystem::start(&mut audio, screens.content.sounds.clone())
     });
     // Whatever the round left playing gives way at once.
-    sound.force_music(MUSIC, None);
+    let music = if story.is_some() { STORY_MUSIC } else { MUSIC };
+    sound.force_music(music, None);
     sound.refresh_music();
-    let exit = show(screens, &mut sound, flow, closing);
+    let exit = show(screens, &mut sound, flow, closing, story);
     sound.release_music();
     screens.sound = Some(sound);
     exit
@@ -215,8 +278,13 @@ fn show(
     sound: &mut SoundSystem,
     flow: &mut Flow,
     closing: &AtomicBool,
+    story: Option<usize>,
 ) -> SummaryExit {
     let send = |flow: &mut Flow, command: FlowCommand<RoundBuilderImpl>| {
+        // The round of a story is left already.
+        if story.is_some() {
+            return SummaryExit::Left;
+        }
         if let Err(e) = flow.command(command) {
             tracing::warn!("{e}");
         }
@@ -228,6 +296,7 @@ fn show(
         &screens.settings,
         screens.size,
         submarine.as_deref(),
+        story,
     );
     let pause = crate::view::pause::PauseView::new(
         &screens.content,
@@ -267,7 +336,7 @@ fn show(
         for e in flow.take_events() {
             tracing::debug!("flow: {e:?}");
         }
-        if flow.state() != FlowState::CampaignEnd {
+        if story.is_none() && flow.state() != FlowState::CampaignEnd {
             return SummaryExit::Left;
         }
         loop {
@@ -339,6 +408,11 @@ fn show(
             return send(flow, command);
         }
         let mut list = UiDrawList::new(screens.size);
+        let mut videos = Vec::new();
+        if let Some(f) = &ending.film {
+            videos.extend(f.screen.video().and_then(ClientVideo::source));
+            f.videos.service(sound.engine());
+        }
         ending.draw(&mut list, !pause.blocks_input());
         pause.draw(&mut list);
         pause.draw_cursor(&mut list);
@@ -346,7 +420,7 @@ fn show(
             ui: list,
             world: None,
             loading: false,
-            videos: Vec::new(),
+            videos,
         });
         next += rate.tick();
         let now = Instant::now();

@@ -290,7 +290,7 @@ fn fighting(view: &RoundView<'_>, crew: &[Patient]) -> bool {
 }
 
 /// Pays for the pending heals and carries them out (§6 "Heal").
-pub fn heal(view: &mut RoundView<'_>) -> Healed {
+pub fn heal(view: &mut RoundView<'_>, content: &RoundContent) -> Healed {
     prune(view);
     let crew = patients(view);
     if fighting(view, &crew) {
@@ -299,7 +299,7 @@ pub fn heal(view: &mut RoundView<'_>) -> Healed {
     let Some(clinic) = pending(view).cloned() else {
         return Healed::Refused;
     };
-    if !super::pay(view, clinic.total()) {
+    if !super::pay(view, content, clinic.total()) {
         return Healed::TooExpensive;
     }
     for e in &clinic.pending {

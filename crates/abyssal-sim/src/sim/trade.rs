@@ -293,6 +293,15 @@ fn hand_over(world: &mut World, character: EntityId, item: EntityId) -> bool {
 }
 
 impl Simulation {
+    /// The outposts of the player team, with their parts.
+    pub fn player_outposts(&self) -> Vec<usize> {
+        let access = self.world().get_resource::<crate::sim::info::SubAccess>();
+        let all = access.iter().flat_map(|a| a.0.iter().enumerate());
+        all.filter(|(_, s)| s.outpost && s.team == abyssal_content::jobs::Team::Team1)
+            .map(|(i, _)| i)
+            .collect()
+    }
+
     /// The submarines of the player team (the main sub and its linked
     /// subs, `round-flow.md` §5.1 step 5).
     pub fn player_subs(&self) -> Vec<usize> {
@@ -301,7 +310,7 @@ impl Simulation {
             .map(|a| {
                 a.0.iter()
                     .enumerate()
-                    .filter(|(_, s)| s.team == abyssal_content::jobs::Team::Team1)
+                    .filter(|(_, s)| s.team == abyssal_content::jobs::Team::Team1 && !s.outpost)
                     .map(|(i, _)| i)
                     .collect()
             })

@@ -233,6 +233,8 @@ pub struct PhysicsScene {
     subs: Vec<SubState>,
     items: HashMap<EntityId, ItemState>,
     dynamic: Vec<EntityId>,
+    /// Items that move without being pushed (kinematic bodies).
+    kinematic: Vec<EntityId>,
     bodies: HashMap<EntityId, BodyHandle>,
     /// Doors' outside fixtures on the sub body and the filter when solid.
     door_outside: HashMap<EntityId, (FixtureHandle, Filter)>,
@@ -632,6 +634,7 @@ impl PhysicsScene {
             subs: Vec::new(),
             items: HashMap::default(),
             dynamic: Vec::new(),
+            kinematic: Vec::new(),
             bodies: HashMap::default(),
             door_outside: HashMap::default(),
             wall_bodies: HashMap::default(),
@@ -1551,6 +1554,9 @@ impl PhysicsScene {
         if body_type == BodyType::Dynamic && !self.dynamic.contains(&id) {
             self.dynamic.push(id);
         }
+        if body_type == BodyType::Kinematic && !self.kinematic.contains(&id) {
+            self.kinematic.push(id);
+        }
         Ok(body)
     }
 
@@ -1670,8 +1676,44 @@ impl PhysicsScene {
         };
         self.bodies.remove(&id);
         self.dynamic.retain(|&d| d != id);
+        self.kinematic.retain(|&d| d != id);
         let _ = self.solver.destroy_body(state.body, &mut NoListener);
         true
+    }
+
+    /// Items created in the round that have a kinematic body, in creation
+    /// order.
+    pub fn kinematic_items(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.kinematic.iter().copied()
+    }
+
+    /// Puts an item's free body to a place in its space (display units), its
+    /// velocity unchanged.
+    pub fn place_item(&mut self, id: EntityId, at: [f32; 2]) {
+        let Some(state) = self.items.get(&id).copied() else {
+            return;
+        };
+        let (Some(origin), Some(angle)) = (
+            self.space_origin(state.sub),
+            self.solver.body(state.body).map(|b| b.angle()),
+        ) else {
+            return;
+        };
+        let p = to_sim([origin[0] + at[0], origin[1] + at[1]]);
+        if let Err(e) = self
+            .solver
+            .set_transform_ignore_contacts(state.body, p, angle)
+        {
+            tracing::warn!("item {}: cannot be placed: {e}", id.0);
+            return;
+        }
+        if let Some(s) = self.items.get_mut(&id) {
+            s.start = p;
+            s.rest = ItemTransform {
+                position: at,
+                rotation: angle,
+            };
+        }
     }
 
     /// Items with a dynamic body, in creation order.

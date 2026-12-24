@@ -116,7 +116,10 @@ notes = "Sub editor: assembly content type and local package creation. (spec: do
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/ItemExtensionsFile.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-content/src/prefabs/extensions.rs"
+source = "reference"
+notes = "docs/specs/home-harbor/02-resources.md §10; the simulation does not make the added components yet"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/ContentManagement/ContentFile/ItemFile.cs"

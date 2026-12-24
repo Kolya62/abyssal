@@ -28,6 +28,7 @@ pub mod attack;
 pub mod auto_turret;
 pub mod contacts;
 pub mod explosion;
+pub mod guide;
 pub(crate) mod gunner;
 pub mod hold;
 pub mod item_use;
@@ -356,15 +357,17 @@ pub enum WeaponEvent {
         /// Why.
         kind: LaunchRefusal,
     },
-    /// The user's talents do not allow another item of this kind on the
-    /// submarine (`holdable.md` §8.2).
+    /// The rules or the user's talents do not allow another item of this
+    /// kind there (`holdable.md` §8.2).
     AttachRefused {
         /// The character.
         user: EntityId,
         /// How many are attached.
         attached: i32,
-        /// How many may be (0: it takes training).
+        /// How many may be (by talents 0: it takes training).
         limit: i32,
+        /// Where; `None`: the submarine is another team's.
+        bounds: Option<hold::attach::Bounds>,
     },
 }
 
@@ -536,6 +539,7 @@ pub fn build(world: &mut World, records: &crate::World, prefabs: &MapPrefabs) {
         if let Some(Some(defs)) = lib.prefabs.get(prefab) {
             let w = Weapon::new(prefab, defs.clone(), &mut counter);
             world.entity_mut(e).insert(w);
+            guide::mark(world, e, &defs.defs);
             projectile::created(world, e);
         }
     }

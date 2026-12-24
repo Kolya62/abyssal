@@ -5,6 +5,9 @@
 //!
 //! Rules: `docs/specs/store.md` §3.1, §3.7.5, §3.7.7.
 
+use std::sync::Arc;
+
+use abyssal_content::home_harbor::economy::PriceChange;
 use abyssal_xml::RawElement;
 
 use super::id_eq;
@@ -37,8 +40,14 @@ pub struct StoreRecord {
     pub price_modifier: i32,
     /// World steps since the specials were updated.
     pub steps_since_specials_updated: i32,
-    /// Plugin stores only (§13).
+    /// Plugin stores only (§13): `workstation`, the shop of the player's own
+    /// outpost.
     pub custom_store_type: Option<String>,
+    /// Which pool's price such a shop takes for an item, by identifier in
+    /// lower case; not saved ([`super::own_shop`]).
+    pub best_pools: std::collections::HashMap<String, String>,
+    /// Prices the outpost's state changes ([`LocationStores::market`]).
+    pub market: Arc<[PriceChange]>,
     /// The element this was loaded from (unknown attributes and children
     /// are written back).
     pub source: Option<RawElement>,
@@ -57,6 +66,8 @@ impl StoreRecord {
             price_modifier: 0,
             steps_since_specials_updated: 0,
             custom_store_type: None,
+            best_pools: std::collections::HashMap::new(),
+            market: Arc::default(),
             source: None,
         }
     }
@@ -64,6 +75,15 @@ impl StoreRecord {
     /// The pools of the key (§1).
     pub fn pools(&self) -> impl Iterator<Item = &str> {
         self.key.split(';').map(str::trim).filter(|p| !p.is_empty())
+    }
+
+    /// The key an item's price is looked up with.
+    pub fn price_key(&self, item: &str) -> &str {
+        let best = &self.best_pools;
+        if best.is_empty() {
+            return &self.key;
+        }
+        best.get(&item.to_ascii_lowercase()).unwrap_or(&self.key)
     }
 
     /// The stock entry of an item.
@@ -154,9 +174,23 @@ pub struct LocationStores {
     /// Store elements were loaded from the save: records for missing keys
     /// are created once the content is known (§11; not saved).
     pub loaded_from_save: bool,
+    /// Prices and quantities the state of the outpost changes (Home &
+    /// Harbor's status indicators; not saved).
+    pub market: Arc<[PriceChange]>,
 }
 
 impl LocationStores {
+    /// Takes over how the outpost's state changes prices.
+    pub fn set_market(&mut self, market: Vec<PriceChange>) {
+        if *self.market == market[..] {
+            return;
+        }
+        self.market = market.into();
+        for r in self.records.iter_mut().flatten() {
+            r.market = Arc::clone(&self.market);
+        }
+    }
+
     /// The records (empty when there is no collection).
     pub fn records(&self) -> &[StoreRecord] {
         self.records.as_deref().unwrap_or(&[])

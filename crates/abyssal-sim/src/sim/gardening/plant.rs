@@ -249,15 +249,23 @@ impl Plant {
 
     /// Whether it can bear anything (§6.2 step 7).
     pub fn can_produce(&self) -> bool {
-        !self.decayed && self.vine_fraction() >= self.props.required_vines_for_products
+        self.can_produce_at(self.vine_fraction())
+    }
+
+    fn can_produce_at(&self, f: f32) -> bool {
+        !self.decayed && f >= self.props.required_vines_for_products
     }
 
     /// Multiplier of the product and seed chances (§8 step 2).
     pub fn product_multiplier(&self) -> f32 {
-        if !self.can_produce() {
+        self.multiplier_at(self.vine_fraction())
+    }
+
+    /// The same once it has this part of its vines.
+    pub fn multiplier_at(&self, f: f32) -> f32 {
+        if !self.can_produce_at(f) {
             return 0.0;
         }
-        let f = self.vine_fraction();
         if self.grown || f >= 1.0 {
             return 1.0;
         }

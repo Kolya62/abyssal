@@ -15,6 +15,10 @@ use crate::{GpuContext, Texture};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TextureId(usize);
 
+/// Added to a sprite's blend mode when its texture is a glyph page
+/// ([`Texture::from_glyphs`]).
+pub const GLYPHS: f32 = 8.0;
+
 /// One sprite instance.
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
@@ -28,7 +32,8 @@ pub struct Sprite {
     /// Rotation: angle in radians (clockwise on screen), pivot x and y in
     /// pixels, then the blend mode (0 = normal, 2 = "2× multiply" emulated
     /// through the alpha blend for grey sources, 3 = additive; additive needs
-    /// the [`BlendMode::Alpha`] pipeline). All zero = not rotated.
+    /// the [`BlendMode::Alpha`] pipeline), plus [`GLYPHS`] for a glyph page.
+    /// All zero = not rotated.
     pub rotation: [f32; 4],
 }
 
@@ -69,7 +74,12 @@ impl SpriteBatch {
     /// rectangle.
     pub fn push(&mut self, texture: TextureId, mut sprite: Sprite) {
         if self.mode != 0.0 {
-            sprite.rotation[3] = self.mode;
+            let glyphs = if sprite.rotation[3] >= GLYPHS {
+                GLYPHS
+            } else {
+                0.0
+            };
+            sprite.rotation[3] = self.mode + glyphs;
         }
         let index = u32::try_from(self.instances.len()).unwrap_or(u32::MAX);
         match self.runs.last_mut() {
@@ -447,6 +457,19 @@ mod tests {
             clips,
             vec![(None, 0..1), (Some([1, 2, 3, 4]), 1..3), (None, 3..4)]
         );
+    }
+
+    #[test]
+    fn a_glyph_page_stays_marked_in_another_blend_mode() {
+        let mut batch = SpriteBatch::default();
+        let mut glyph = Sprite::whole([0.0; 4]);
+        glyph.rotation[3] = GLYPHS;
+        batch.push(TextureId(0), glyph);
+        batch.set_mode(3.0);
+        batch.push(TextureId(0), glyph);
+        batch.push(TextureId(0), Sprite::whole([0.0; 4]));
+        let modes: Vec<f32> = batch.instances.iter().map(|s| s.rotation[3]).collect();
+        assert_eq!(modes, [GLYPHS, GLYPHS + 3.0, 3.0]);
     }
 
     #[test]

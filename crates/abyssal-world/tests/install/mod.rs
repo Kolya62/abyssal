@@ -76,7 +76,10 @@ pub fn content() -> RoundContent {
         &install.root,
         &resolver,
     );
-    let map = MapContent::from_reports(&reports).with_missions(missions);
+    let home_harbor = abyssal_content::home_harbor::HomeHarbor::from_reports(&reports);
+    let map = MapContent::from_reports(&reports)
+        .with_missions(missions)
+        .with_home_harbor(home_harbor, &prefabs.items);
     let presets = std::fs::read(install.root.join("Data/campaignsettings.xml"))
         .ok()
         .and_then(|b| abyssal_xml::Document::parse_bytes(&b).ok())
@@ -88,9 +91,9 @@ pub fn content() -> RoundContent {
         ))),
         prefabs: Arc::new(prefabs),
         characters: Arc::new(characters),
+        map: Arc::new(map.with_skills(crew.skill_settings.clone())),
         crew: Arc::new(crew),
         outposts: Arc::new(outposts),
-        map: Arc::new(map),
         item_sets: Arc::new(abyssal_content::crew::merge_start_item_files(&item_files)),
         presets: Arc::new(presets),
         texts: Arc::new(RoundTexts {

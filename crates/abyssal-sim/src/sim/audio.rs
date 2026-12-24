@@ -203,6 +203,7 @@ pub(crate) fn component_number(
         }
     });
     let name = name.to_ascii_lowercase();
+    let k = component as u16;
     if let Some(p) = r.get::<PumpState>().filter(|p| p.component == component) {
         return match name.as_str() {
             "currflow" => Some(p.curr_flow(active)),
@@ -258,10 +259,20 @@ pub(crate) fn component_number(
             "fissionrate" => Some(s.fission_rate()),
             "temperature" => Some(s.temperature()),
             "turbineoutput" => Some(s.turbine_output()),
-            _ => device_property(net, device, &name),
+            _ => device_property(net, device, &name).or_else(|| any_property(world, e, k, &name)),
         };
     }
-    device_property(net, device, &name)
+    device_property(net, device, &name).or_else(|| any_property(world, e, k, &name))
+}
+
+/// A number that conditionals can read, too.
+fn any_property(world: &World, e: Entity, component: u16, name: &str) -> Option<f32> {
+    use super::effects::{Target, Value, props};
+    match props::read(world, Target::Component(e, component), name)? {
+        Value::Float(x) => Some(x),
+        Value::Int(i) => Some(i as f32),
+        _ => None,
+    }
 }
 
 /// The part of its minimum voltage a device has, 0 to 1; 1 without a

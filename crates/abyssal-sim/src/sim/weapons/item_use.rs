@@ -24,7 +24,7 @@ use bevy_ecs::prelude::{Entity, World};
 
 use super::{Weapon, gid};
 use crate::sim::ItemCondition;
-use crate::sim::effects::{ApplyArgs, Target, apply_component_effects};
+use crate::sim::effects::{ApplyArgs, ItemFx, Target, apply_component_effects};
 use crate::sim::interaction::ItemInteract;
 use crate::sim::inventory::Inventories;
 
@@ -194,9 +194,26 @@ pub(crate) fn use_without_character(
     {
         return false;
     }
+    let all = ii.components.iter().enumerate();
+    let all: Vec<usize> = all
+        .filter(|(_, c)| c.auto_activate_on_use)
+        .map(|(k, _)| k)
+        .collect();
+    use_components(world, item, &all, use_target, dt, user)
+}
+
+/// Uses these components of an item, one after another.
+fn use_components(
+    world: &mut World,
+    item: Entity,
+    which: &[usize],
+    use_target: Option<Target>,
+    dt: f32,
+    user: Option<Entity>,
+) -> bool {
     let mut any = false;
-    for (k, c) in ii.components.iter().enumerate() {
-        if !c.auto_activate_on_use || !has_contained(world, item, k) {
+    for &k in which {
+        if !has_contained(world, item, k) {
             continue;
         }
         let ok = match world.get::<Weapon>(item).map(|w| w.defs.clone()) {
@@ -242,10 +259,32 @@ pub(crate) fn use_by_effect(
     item: Entity,
     use_target: Option<Target>,
     dt: f32,
-    _effect: &Arc<StatusEffectDef>,
+    effect: &Arc<StatusEffectDef>,
 ) {
     if world.get_entity(item).is_err() {
         return;
     }
-    use_without_character(world, item, use_target, dt, None);
+    let names = effect.use_item.as_ref();
+    let part = names.map_or("", |u| u.item_component.trim());
+    let first = names.map_or("", |u| u.depended_item_component.trim());
+    if part.is_empty() && first.is_empty() {
+        use_without_character(world, item, use_target, dt, None);
+        return;
+    }
+    let Some(fx) = world.get::<ItemFx>(item).map(|f| f.effects.clone()) else {
+        return;
+    };
+    // The other component has to be in use: it is when the effect is one of
+    // its own, which is the only way content asks for it.
+    let used = first.is_empty()
+        || fx.components.iter().any(|c| {
+            let own = |i: &u32| Arc::ptr_eq(&fx.effects[*i as usize], effect);
+            c.name.eq_ignore_ascii_case(first) && c.effects.iter().any(own)
+        });
+    if used {
+        let all = fx.components.iter().enumerate();
+        let named = all.filter(|(_, c)| c.name.eq_ignore_ascii_case(part));
+        let named: Vec<usize> = named.map(|(k, _)| k).collect();
+        use_components(world, item, &named, use_target, dt, None);
+    }
 }

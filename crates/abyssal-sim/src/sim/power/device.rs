@@ -92,7 +92,7 @@ impl PoweredKind {
             "powertransfer" => Self::Transfer,
             "relaycomponent" => Self::Relay,
             "powerdistributor" => Self::Distributor,
-            "reactor" => Self::Reactor,
+            "reactor" | "singularityreactor" => Self::Reactor,
             _ => return None,
         })
     }
@@ -452,6 +452,9 @@ pub struct Reactor {
     pub optimal_temperature: (f32, f32),
     /// Demand share the reactor follows (`Load`).
     pub load: f32,
+    /// The least and the most it gives, when that does not depend on
+    /// temperature and turbine (a singularity).
+    pub generated: Option<[f32; 2]>,
     /// Minimum of the last computed range.
     pub min_output: f32,
     /// Maximum of the last computed range.
@@ -469,6 +472,7 @@ impl Default for Reactor {
             optimal_turbine: (0.0, 0.0),
             optimal_temperature: (0.0, 0.0),
             load: 0.0,
+            generated: None,
             min_output: 0.0,
             max_output: 0.0,
         }
@@ -483,6 +487,10 @@ impl Reactor {
 
     fn range(&mut self) -> Range3 {
         let p = self.max_power();
+        if let Some([min, max]) = self.generated {
+            (self.min_output, self.max_output) = (min, max);
+            return [min, max, p];
+        }
         let (t, temp) = (self.turbine_output, self.temperature);
         let inside = |(lo, hi): (f32, f32), x: f32| x > lo && x < hi;
         let tolerance = if inside(self.optimal_turbine, t) && inside(self.optimal_temperature, temp)

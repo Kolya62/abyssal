@@ -8,7 +8,9 @@
 use super::MachineInput;
 use super::frame::{GuiFrameDef, clamp_into, item_frame_margin, overlaps};
 use crate::color::Color;
+use crate::hud::inventory::Icon;
 use crate::rect::{Anchor, Rect};
+use crate::style::State;
 use crate::text::Alignment;
 use crate::ui::{Layout, NodeId, StyleRef, Ui};
 
@@ -201,6 +203,8 @@ pub fn xna(name: &str) -> Color {
 }
 
 /// XNA's colour × scalar: every channel scaled (alpha too), clamped.
+/// The draw list blends straight alpha: to make a colour of it that much
+/// transparent use [`Color::mul_alpha`].
 pub fn scaled(c: Color, k: f32) -> Color {
     let k = k.max(0.0);
     let f = |v: u8| (f32::from(v) * k).clamp(0.0, 255.0) as u8;
@@ -300,11 +304,23 @@ pub fn vline(ui: &mut Ui, parent: NodeId) -> NodeId {
     id
 }
 
+/// The picture of a style in a state.
+pub fn style_icon(ui: &Ui, style: &str, state: State) -> Option<Icon> {
+    let style = ui.resources().styles.style(style)?;
+    let sprite = &style.sprites_for(state).next()?.sprite;
+    let [x, y, w, h] = sprite.source?.map(|v| v as f32);
+    Some(Icon {
+        texture: std::sync::Arc::clone(sprite.texture.as_ref()?),
+        source: [x, y, w, h],
+        origin: [0.5; 2],
+    })
+}
+
 /// Draws a sprite centred on its origin at `pos` with a uniform scale,
 /// rotation (clockwise rad) and colour.
 pub fn sprite(
     list: &mut crate::draw::UiDrawList,
-    icon: &crate::hud::inventory::Icon,
+    icon: &Icon,
     pos: [f32; 2],
     scale: [f32; 2],
     rotation: f32,
@@ -334,10 +350,11 @@ pub fn sprite(
 }
 
 /// Draws a line between two points as a rotated quad of `icon` (or a
-/// white quad) of `width` pixels.
+/// white quad) of `width` pixels. The colour is taken as it is: a
+/// transparent one is not made more transparent by its own alpha.
 pub fn line(
     list: &mut crate::draw::UiDrawList,
-    icon: Option<&crate::hud::inventory::Icon>,
+    icon: Option<&Icon>,
     a: [f32; 2],
     b: [f32; 2],
     width: f32,
@@ -361,7 +378,7 @@ pub fn line(
         texture,
         dst,
         src,
-        color: color.with_own_alpha().to_f32(),
+        color: color.to_f32(),
         rotation: angle,
         pivot: a,
     });

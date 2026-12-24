@@ -54,7 +54,6 @@ pub struct FabricatorUi {
     requires_heading: NodeId,
     nothing: NodeId,
     filter: NodeId,
-    clear: Option<NodeId>,
     sort: Option<NodeId>,
     available_only: Option<NodeId>,
     categories: Vec<(Option<u32>, NodeId)>,
@@ -255,7 +254,7 @@ impl FabricatorUi {
             Alignment::CENTER_LEFT,
             StyleRef::Default,
         );
-        let clear = ui.text_box_parts(filter).and_then(|(_, c)| c);
+        ui.add_text_box_cross(filter);
         // The rows are as high as the text box (its style height).
         let fh = ui.style_height("GUITextBox").unwrap_or(30);
         ui.set_limits(filter_row, [0, fh], [i32::MAX, fh]);
@@ -563,7 +562,6 @@ impl FabricatorUi {
             requires_heading,
             nothing,
             filter,
-            clear,
             sort,
             available_only,
             categories,
@@ -645,7 +643,6 @@ impl FabricatorUi {
         v.extend(self.sort);
         v.extend(self.available_only);
         v.extend(self.slider);
-        v.extend(self.clear);
         v.extend(self.categories.iter().map(|c| c.1));
         v
     }
@@ -961,10 +958,6 @@ impl FabricatorUi {
                         _ => SortBy::Category,
                     };
                     resort = true;
-                }
-                UiEvent::Clicked(id) if Some(id) == self.clear => {
-                    ui.set_text_box_text(self.filter, "");
-                    refilter = true;
                 }
                 UiEvent::Clicked(id) => {
                     if let Some(&(c, _)) = self.categories.iter().find(|(_, b)| *b == id) {

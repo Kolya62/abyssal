@@ -161,6 +161,19 @@ pub struct ResourceCost {
     pub levels: (i32, i32),
 }
 
+impl ResourceCost {
+    /// Reads the element.
+    pub(crate) fn read(el: &Element) -> Self {
+        Self {
+            items: values::identifier_list(str_or(el, "item"))
+                .map(str::to_owned)
+                .collect(),
+            amount: i32_or(el, "amount", 0),
+            levels: parse_range(el.attr("levels")),
+        }
+    }
+}
+
 /// A target element of a module (§6.1): its name and the property
 /// references in attribute order.
 #[derive(Debug, Clone, PartialEq)]
@@ -398,13 +411,7 @@ impl UpgradeModule {
                     Ok(mod_) => m.max_level_mods.push(mod_),
                     Err(e) => errors.push(format!("upgrade module \"{}\": {e}", m.identifier)),
                 },
-                "resourcecost" => m.resource_costs.push(ResourceCost {
-                    items: values::identifier_list(str_or(child, "item"))
-                        .map(str::to_owned)
-                        .collect(),
-                    amount: i32_or(child, "amount", 0),
-                    levels: parse_range(child.attr("levels")),
-                }),
+                "resourcecost" => m.resource_costs.push(ResourceCost::read(child)),
                 "sprite" => m.sprite = parse_sprite(child, ctx, false).ok(),
                 "decorativesprite" => m.decorative_sprites.push(parse_decorative(child, ctx)),
                 _ => {

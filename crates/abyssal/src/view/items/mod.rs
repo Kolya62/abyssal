@@ -15,6 +15,7 @@
 //! are drawn by the character pass (`character-rendering.md` §4.4).
 
 pub mod anim;
+pub mod area;
 pub mod doors;
 pub mod draw;
 pub mod highlight;
@@ -28,6 +29,7 @@ use abyssal_core::collections::{HashMap, HashSet};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use abyssal_content::prefabs::{ItemPrefab, MapPrefabs, SpriteDef};
 use abyssal_render::world::characters::{CharacterSprite, SpriteMode};
@@ -145,7 +147,7 @@ pub struct FrameInputs<'a> {
 }
 
 /// See [`FrameInputs::pull`].
-pub type PullOffset<'a> = dyn Fn(EntityId, usize, [f32; 2]) -> [f32; 2] + 'a;
+pub type PullOffset<'a> = dyn Fn(EntityId, usize, [f32; 2]) -> [f32; 2] + Sync + 'a;
 
 fn pulled(inputs: &FrameInputs<'_>, id: EntityId, sub: usize, parts: &mut [Part]) {
     let (Some(pull), Some(at)) = (inputs.pull, parts.first().map(|p| p.sprite.pivot)) else {
@@ -180,6 +182,8 @@ struct DrawnFrom {
     controlled: Option<EntityId>,
     /// Something in it moves with every frame.
     moving: bool,
+    /// What was near this was drawn; `None`: everything.
+    area: Option<area::Area>,
 }
 
 impl Drawn {
@@ -196,21 +200,52 @@ impl Drawn {
             && f.turrets == *inputs.turrets
             && f.projectiles == *inputs.projectiles
             && f.shades == views.shades
+            && f.area
+                .is_none_or(|a| views.view.is_some_and(|v| a.covers(v)))
     }
 }
 
-/// Threads that read the items after a tick.
-const WORKERS: usize = 3;
+/// Runs `aside` on one of the view's threads while `here` runs on this one;
+/// returns when both are done, with how long this one had to wait. Both only
+/// look at what they share.
+pub fn beside<A: Send, B>(
+    workers: Option<&rayon::ThreadPool>,
+    aside: impl FnOnce() -> A + Send,
+    here: impl FnOnce() -> B,
+) -> (A, B, Duration) {
+    let Some(workers) = workers else {
+        return (aside(), here(), Duration::ZERO);
+    };
+    let mut done = None;
+    let (mine, ready) = workers.in_place_scope(|s| {
+        s.spawn(|_| done = Some(aside()));
+        (here(), Instant::now())
+    });
+    // The scope waits for its threads, and passes on their panics.
+    match done {
+        Some(theirs) => (theirs, mine, ready.elapsed()),
+        None => unreachable!("the scope has waited"),
+    }
+}
+
+/// Submarines farther from the view than this are not read (px): lights
+/// reach at most half as far.
+const FAR: f32 = 6000.0;
+
+/// Threads of the view beside the client's own, at least, and with eight
+/// cores or more.
+const WORKERS: [usize; 2] = [3, 4];
 /// Parts the list of items is read in.
 const PARTS: usize = 6;
 
 fn workers() -> Option<Arc<rayon::ThreadPool>> {
+    let cores = std::thread::available_parallelism().map_or(8, std::num::NonZero::get);
     // With few cores the simulation and the renderer need them all.
-    if std::thread::available_parallelism().is_ok_and(|n| n.get() < 2 + WORKERS) {
+    if cores < 2 + WORKERS[0] {
         return None;
     }
     rayon::ThreadPoolBuilder::new()
-        .num_threads(WORKERS)
+        .num_threads(WORKERS[usize::from(cores >= 8)])
         .thread_name(|i| format!("view-{i}"))
         .build()
         .inspect_err(|e| tracing::warn!("no threads to read the items: {e}"))
@@ -228,6 +263,10 @@ pub struct ItemViews {
     scene_skip: HashSet<EntityId>,
     /// The default wire sprite (`map-entity-prefabs.md` §4.8).
     wire_sprite: Option<SpriteDef>,
+    /// The submarines whose items were not read ([`Self::far_subs`]).
+    far: Vec<bool>,
+    /// [`Self::read_ahead`] has run since the last frame.
+    is_read: bool,
     /// The threads that read the world after a tick. Their own, so that no
     /// picture or sound being loaded in the shared pool holds up a frame.
     workers: Option<Arc<rayon::ThreadPool>>,
@@ -272,6 +311,9 @@ pub struct ItemViews {
     /// Culling (§7): visible free items and their containers' contents.
     visible: HashSet<EntityId>,
     cull_view: Option<[f32; 4]>,
+    /// What the frame shows (left, top, width, height, drawn frame); `None`:
+    /// everything.
+    view: Option<[f32; 4]>,
     cull_timer: f32,
     /// This frame's turret poses and projectile poses ([`FrameInputs`]).
     turret_poses: HashMap<EntityId, turret::TurretPose>,
@@ -318,7 +360,11 @@ impl ItemViews {
                     }
                     continue;
                 }
-                if prefabs.items.get(item.prefab).is_some_and(is_dynamic) {
+                if prefabs
+                    .items
+                    .get(item.prefab)
+                    .is_some_and(|p| is_dynamic(p))
+                {
                     dynamic.insert(e.id);
                 }
             }
@@ -329,6 +375,8 @@ impl ItemViews {
             scene_skip,
             wire_sprite: None,
             workers: workers(),
+            is_read: false,
+            far: Vec::new(),
             loaded,
             states: HashMap::default(),
             blink: BlinkTimers::default(),
@@ -352,6 +400,7 @@ impl ItemViews {
             charges: HashMap::default(),
             visible: HashSet::default(),
             cull_view: None,
+            view: None,
             cull_timer: 0.0,
             turret_poses: HashMap::default(),
             projectile_poses: HashMap::default(),
@@ -588,7 +637,8 @@ impl ItemViews {
             }
             let container = self
                 .container_of(st)
-                .and_then(|c| prefabs.items.get(c.prefab));
+                .and_then(|c| prefabs.items.get(c.prefab))
+                .map(|p| &**p);
             let pct = draw::condition_percent(st.condition);
             let active = draw::active_sprite(prefab, st.attached, container, pct);
             let id = st.id;
@@ -611,8 +661,34 @@ impl ItemViews {
         }
     }
 
+    /// Reads the items for the next frame at once, beside the other work
+    /// after a tick; [`Self::frame`] does it otherwise.
+    pub fn read_ahead(&mut self, sim: &Simulation) {
+        self.refresh(sim);
+        self.is_read = true;
+    }
+
+    /// Which submarines (outposts, wrecks) are so far away that nothing of
+    /// them, not even a light, is seen.
+    fn far_subs(&self, sim: &Simulation) -> Vec<bool> {
+        let Some(area) = self.view.map(area::Area::around) else {
+            return Vec::new();
+        };
+        let physics = sim.physics();
+        let far = |sub: usize| {
+            let at = self.sub_position(sub);
+            physics.submarine_borders(sub).is_some_and(|b| {
+                let left_top = [at[0] + b.x as f32, at[1] + b.y as f32];
+                let rect = [left_top[0], left_top[1], b.w as f32, b.h as f32];
+                !area.is_near(rect, FAR)
+            })
+        };
+        (0..self.sub_positions.len()).map(far).collect()
+    }
+
     /// Reads the items' state after the last tick.
     fn refresh(&mut self, sim: &Simulation) {
+        let far = self.far_subs(sim);
         // Four independent readings of the world after a tick, while the
         // frame waits for them.
         let parts = PARTS.min(sim.item_count().max(1));
@@ -624,9 +700,10 @@ impl ItemViews {
             devices.filter_map(|p| Some((p.id, p.charge?))).collect()
         };
         if let Some(workers) = self.workers.clone() {
+            let far = &far;
             workers.in_place_scope(|s| {
                 for (k, out) in draws.iter_mut().enumerate() {
-                    s.spawn(move |_| *out = sim.item_draw_states_of(k * part..(k + 1) * part));
+                    s.spawn(move |_| *out = sim.item_draw_states_of(k * part..(k + 1) * part, far));
                 }
                 s.spawn(|_| wires = sim.wire_views());
                 self.refresh_lights(sim);
@@ -634,12 +711,13 @@ impl ItemViews {
                 self.charges = charges(sim);
             });
         } else {
-            draws = vec![sim.item_draw_states()];
+            draws = vec![sim.item_draw_states_of(0..usize::MAX, &far)];
             wires = sim.wire_views();
             self.refresh_lights(sim);
             self.contents = sim.inventory_snapshot();
             self.charges = charges(sim);
         }
+        self.far = far;
         self.draws = draws.concat();
         self.by_id = self
             .draws
@@ -663,6 +741,17 @@ impl ItemViews {
             .or_insert_with(|| Indicator::of(prefab))
     }
 
+    /// What the next frames show (left, top, width, height, drawn frame).
+    pub fn set_view(&mut self, view: [f32; 4]) {
+        self.view = Some(view);
+    }
+
+    /// The threads that read the simulation beside the client's own; none
+    /// with few cores.
+    pub fn workers(&self) -> Option<Arc<rayon::ThreadPool>> {
+        self.workers.clone()
+    }
+
     /// The items with an external highlight (events); they join the
     /// highlight map after the focused item (`item-sprites.md` §17.2).
     pub fn set_external_highlights(&mut self, items: &[EntityId]) {
@@ -679,7 +768,14 @@ impl ItemViews {
         inputs: &FrameInputs<'_>,
         register: &mut dyn FnMut(&Path) -> u32,
     ) -> ItemFrame {
-        if inputs.fresh || self.draws.is_empty() {
+        let read = std::mem::take(&mut self.is_read);
+        // The camera may have jumped to a submarine that was not read.
+        let comes_near = |(was, is): (&bool, &bool)| *was && !*is;
+        let appears = self.far.contains(&true) && {
+            let far = self.far_subs(sim);
+            self.far.iter().zip(&far).any(comes_near)
+        };
+        if (inputs.fresh && !read) || appears || self.draws.is_empty() {
             self.refresh(sim);
         }
         self.turret_poses.clone_from(inputs.turrets);
@@ -786,14 +882,21 @@ impl ItemViews {
         for p in sim.plants() {
             garden.entry(p.planter).or_default().push(p);
         }
+        // What a collapsing level pulls away may come into view.
+        let area = { self.view.filter(|_| inputs.pull.is_none()) }.map(area::Area::around);
         for k in 0..self.draws.len() {
-            let st = self.draws[k].clone();
+            let st = &self.draws[k];
             if st.place != ItemPlace::Free
                 || !self.drawn_here(st.id)
                 || self.installed.contains(&st.id)
             {
                 continue;
             }
+            let size = (st.rect.w.abs() + st.rect.h.abs()) as f32;
+            if area.is_some_and(|a| !a.meets(self.free_pose(st).pos, size)) {
+                continue;
+            }
+            let st = st.clone();
             let mut parts = Vec::new();
             if let Some(d) = self.draw_free(prefabs, &st, &mut parts) {
                 let at = self.free_pose(&st).pos;
@@ -918,6 +1021,7 @@ impl ItemViews {
                 doors: inputs.doors.to_vec(),
                 controlled: inputs.controlled,
                 moving: inputs.debug_wiring || inputs.pull.is_some(),
+                area,
             },
         }
     }
@@ -960,7 +1064,7 @@ impl ItemViews {
         let pct = draw::condition_percent(st.condition);
         let active = draw::active_sprite(prefab, st.attached, None, pct)?;
         let loaded = self.loaded_of(st.id, prefab);
-        let own = loaded.depth.unwrap_or(active.sprite.depth);
+        let own = st.depth.or(loaded.depth).unwrap_or(active.sprite.depth);
         let depth = draw::tie_broken(
             draw::lying_depth(prefab, st.attached, own),
             texture_number(active.sprite),
@@ -1017,6 +1121,100 @@ impl ItemViews {
         );
         self.glow_parts(prefabs, st, depth, out);
         Some(depth)
+    }
+
+    /// Draws what the player aims to put up at its place (drawn), tinted
+    /// with a colour that is as strong as its last part.
+    pub fn ghost(
+        &self,
+        prefabs: &MapPrefabs,
+        v: &abyssal_sim::sim::misc_items::furnishing::PlacementView,
+        (at, tint): ([f32; 2], [f32; 4]),
+        frame: &mut ItemFrame,
+        register: &mut dyn FnMut(&Path) -> u32,
+    ) {
+        let Some(prefab) = prefabs.items.get(v.shown) else {
+            return;
+        };
+        let Some(active) = draw::active_sprite(prefab, true, None, 100.0) else {
+            return;
+        };
+        let sprite = active.sprite;
+        let (Some(src), Some(path)) = (self.source(sprite), sprite.texture.clone()) else {
+            return;
+        };
+        let own = draw::unit(prefab.sprite_color);
+        let color = std::array::from_fn(|k| own[k] * tint[k]);
+        let flip = [v.mirrored == Some(true), false];
+        let scale = [prefab.scale; 2];
+        let tex = Tex::File(Arc::clone(&path));
+        let part = draw::simple(
+            tex,
+            src,
+            sprite.origin,
+            at,
+            scale,
+            0.0,
+            flip,
+            color,
+            v.depth,
+        );
+        let list = if v.depth > 0.5 {
+            &mut frame.back
+        } else {
+            &mut frame.front
+        };
+        list.push(CharacterSprite {
+            texture: register(&path),
+            mask: None,
+            depth: v.depth,
+            sprite: part.sprite,
+        });
+    }
+
+    /// Draws an item once more in one colour, just in front of itself.
+    pub fn tinted(
+        &mut self,
+        prefabs: &MapPrefabs,
+        id: EntityId,
+        color: [f32; 4],
+        frame: &mut ItemFrame,
+        register: &mut dyn FnMut(&Path) -> u32,
+    ) {
+        let Some(st) = self.by_id.get(&id).map(|&k| self.draws[k].clone()) else {
+            return;
+        };
+        let Some(prefab) = prefabs.items.get(st.prefab) else {
+            return;
+        };
+        let pct = draw::condition_percent(st.condition);
+        let Some(active) = draw::active_sprite(prefab, st.attached, None, pct) else {
+            return;
+        };
+        let own = self.loaded_of(id, prefab).depth;
+        let own = st.depth.or(own).unwrap_or(active.sprite.depth);
+        let depth = (draw::lying_depth(prefab, st.attached, own) - 0.01).max(0.0);
+        let pose = self.free_pose(&st);
+        let mut parts = Vec::new();
+        self.draw_item(&st, prefab, &active, &pose, [255; 4], depth, &mut parts);
+        let list = if depth > 0.5 {
+            &mut frame.back
+        } else {
+            &mut frame.front
+        };
+        for p in &parts {
+            let mut sprite = p.sprite;
+            sprite.color = color;
+            list.push(CharacterSprite {
+                texture: match &p.tex {
+                    Tex::File(path) => register(path),
+                    Tex::White => WHITE_TEXTURE,
+                },
+                mask: None,
+                depth: p.depth,
+                sprite,
+            });
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1299,6 +1497,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn two_threads_or_one_do_the_same() {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build();
+        for workers in [None, pool.ok()] {
+            let shared = [1, 2, 3];
+            let mut list = Vec::new();
+            let there = || shared.iter().sum::<i32>();
+            let here = || list.extend(shared);
+            let (sum, (), _) = beside(workers.as_ref(), there, here);
+            assert_eq!((sum, list), (6, vec![1, 2, 3]));
+        }
+    }
+
+    #[test]
     fn dynamic_rule() {
         let mut p = empty_prefab();
         assert!(!is_dynamic(&p), "a plain decoration stays static");
@@ -1560,6 +1771,83 @@ mod install_tests {
         eprintln!("vent fans with flow: {fans_turning}, animated decorative states: {turned}");
         assert!(fans_turning > 0, "the generator feeds the vents");
         assert!(turned > 0, "animated states advanced");
+    }
+
+    /// Items far from the view are left out, and what remains is what a
+    /// frame with all of them shows there.
+    #[test]
+    #[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+    fn what_is_out_of_sight_is_not_drawn() {
+        let (install, prefabs) = vanilla();
+        let path = CaseInsensitiveResolver::new()
+            .resolve(&install.root.join("Content/Submarines/Berilia.sub"))
+            .expect("Berilia")
+            .path;
+        let doc = abyssal_formats::sub_file::read_submarine_file(&path).expect("readable");
+        let mut world = World::new();
+        world
+            .load_submarine(&doc.root, &prefabs, [0.0; 2])
+            .expect("loads");
+        let mut sim = Simulation::new(&world, &prefabs, abyssal_sim::sim::SimOptions::default());
+        sim.tick();
+        let (no_turrets, no_projectiles) = (HashMap::default(), HashMap::default());
+        let inputs = FrameInputs {
+            bodies: &[],
+            doors: &[],
+            controlled: None,
+            interaction: None,
+            time: 0.0,
+            held: &[],
+            turrets: &no_turrets,
+            projectiles: &no_projectiles,
+            debug_wiring: false,
+            fresh: true,
+            view_centre: [0.0; 2],
+            focus: &[],
+            pull: None,
+        };
+        let mut names: Vec<PathBuf> = Vec::new();
+        let mut draw = |view: Option<[f32; 4]>| {
+            let mut views = ItemViews::new(&world, &prefabs, None);
+            views.view = view;
+            let frame = views.frame(&sim, &prefabs, &inputs, &mut |p| {
+                let known = names.iter().position(|r| r == p);
+                known.unwrap_or_else(|| {
+                    names.push(p.to_path_buf());
+                    names.len() - 1
+                }) as u32
+            });
+            (frame.back, frame.front)
+        };
+        let all = draw(None);
+        let seen = |s: &CharacterSprite, [l, t, w, h]: [f32; 4]| {
+            let (q, p) = (&s.sprite, s.sprite.pivot);
+            let far = [0, 1].map(|k| q.offset[k].abs().max((q.offset[k] + q.size[k]).abs()));
+            let r = far[0].hypot(far[1]);
+            p[0] + r >= l && p[0] - r <= l + w && p[1] - r <= t && p[1] + r >= t - h
+        };
+        let hulls = sim.snapshot().hulls;
+        assert!(hulls.len() > 20, "{}", hulls.len());
+        let (mut most, mut least) = (0, usize::MAX);
+        for x in (-6000..=6000).step_by(1500) {
+            let view = [x as f32, 300.0, 960.0, 540.0];
+            let near = draw(Some(view));
+            for (all, near) in [(&all.0, &near.0), (&all.1, &near.1)] {
+                let of = |list: &[CharacterSprite]| -> Vec<CharacterSprite> {
+                    list.iter().filter(|s| seen(s, view)).cloned().collect()
+                };
+                assert_eq!(
+                    of(all),
+                    of(near),
+                    "the same is seen from {x} on, in the same order"
+                );
+            }
+            let drawn = near.0.len() + near.1.len();
+            (most, least) = (most.max(drawn), least.min(drawn));
+        }
+        let whole = all.0.len() + all.1.len();
+        eprintln!("of {whole} sprites {least} to {most} drawn");
+        assert!(least < whole / 2, "{least} of {whole}");
     }
 
     /// Humpback's turrets are drawn per frame with their rail and barrel

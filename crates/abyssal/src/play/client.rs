@@ -506,10 +506,7 @@ impl Client {
 
     fn open_settings(&mut self, tab: Tab) {
         self.close_settings();
-        let languages = abyssal_l10n::languages(&self.content.texts.files)
-            .into_iter()
-            .map(|(id, info)| (id, info.translated_name))
-            .collect();
+        let languages = self.content.texts.languages();
         let context = SettingsContext {
             resolutions: self.system.resolutions.clone(),
             displays: self.system.displays.clone(),
@@ -755,8 +752,8 @@ impl Client {
     /// on the Mods tab.
     fn reload_content(&mut self) -> anyhow::Result<()> {
         let content = super::load_content(&self.content.install, &self.settings)?;
-        self.styles = Arc::new(content.styles.clone());
-        self.fonts = Arc::new(content.fonts.clone());
+        self.styles = Arc::clone(&content.styles);
+        self.fonts = Arc::clone(&content.fonts);
         self.install_root = Arc::from(content.install_root.as_path());
         self.sound.set_content(content.sounds.clone());
         self.content = content;
@@ -1017,7 +1014,7 @@ pub fn run(
         sound: start_sound,
         backdrop: _,
         summary: _,
-        console_log,
+        console_feed,
         input,
         mut frames,
         proxy,
@@ -1043,7 +1040,7 @@ pub fn run(
             &language,
             setup.size,
             false,
-            console_log.as_ref(),
+            &console_feed,
         )?;
         let mut overlay = super::console::Overlay::new(
             &content.fonts,
@@ -1052,6 +1049,7 @@ pub fn run(
             &setup.settings,
             &content.install_root,
         );
+        console_feed.recall_overlay(&mut overlay);
         let item_choices: Vec<String> = items
             .iter()
             .flat_map(|i| [i.name.clone(), i.identifier.clone()])
@@ -1062,8 +1060,8 @@ pub fn run(
             .iter()
             .map(|c| c.primary().to_owned())
             .collect();
-        let styles = Arc::new(content.styles.clone());
-        let fonts = Arc::new(content.fonts.clone());
+        let styles = Arc::clone(&content.styles);
+        let fonts = Arc::clone(&content.fonts);
         let install_root: Arc<Path> = Arc::from(Path::new(&content.install_root));
         let g = &setup.settings.graphics;
         let resources = UiResources {
@@ -1145,6 +1143,7 @@ pub fn run(
                 flow.state(),
                 super::flow::FlowState::MainMenu | super::flow::FlowState::PreparingSession
             ) {
+                console_feed.keep(&console.core, &overlay);
                 return Ok(MenuExit::Flow);
             }
             // While the session is prepared the menu stays drawn and
@@ -1203,7 +1202,7 @@ pub fn run(
             let events = client.ui.update(dt);
             client.update_boxes(&events);
             overlay.frame(dt);
-            super::console::drain(&mut console, console_log.as_ref());
+            super::console::drain(&mut console, console_feed.log.as_ref());
             // The menu has no camera: no pause flag (§3.6).
             console.core.clear_pause();
             let provider = |command: &str| match command {
@@ -1374,7 +1373,7 @@ pub fn run(
         sound: Some(client.sound),
         backdrop: None,
         summary: None,
-        console_log,
+        console_feed,
         input,
         frames,
         proxy,

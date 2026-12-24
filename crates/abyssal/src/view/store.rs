@@ -118,8 +118,8 @@ impl StoreView {
         let language = own.language().original.to_owned();
         let g = &settings.graphics;
         let resources = UiResources {
-            styles: Arc::new(content.styles.clone()),
-            fonts: Arc::new(content.fonts.clone()),
+            styles: Arc::clone(&content.styles),
+            fonts: Arc::clone(&content.fonts),
             install_root: Arc::from(content.install_root.as_path()),
             language: language.clone(),
             hud_scale: g.hud_scale,
@@ -420,6 +420,7 @@ impl StoreView {
                     secondary_faction: loc.secondary_faction.as_deref(),
                     steps_since_visited: loc.world_steps_since_visited,
                     extra_specials: crew.extra_special_sales(),
+                    own_outpost: loc.outpost.as_ref().is_some_and(|o| o.player_owned),
                 };
                 let pricing = Pricing {
                     settings: &settings,
@@ -443,6 +444,13 @@ impl StoreView {
                     c.wallet.set_balance(bank);
                 }
                 if let Some(out) = out {
+                    for change in &out.money {
+                        abyssal_world::home_harbor::outpost::money_spent(
+                            &mut session.map,
+                            &self.map,
+                            -change.0,
+                        );
+                    }
                     if !out.money.is_empty() {
                         // round-flow §18.1: one merged message, one sound.
                         sounds.push(UiSound::UiMessage);
@@ -531,7 +539,7 @@ fn requirement<'a>(
     pricing_faction: Option<&str>,
     view: &LocationView<'_>,
 ) -> Option<(&'a str, f32)> {
-    let info = item.price_info(&store.key)?;
+    let info = item.price_info(store.price_key(&item.identifier))?;
     if info.reputation.is_empty() {
         return None;
     }
@@ -801,7 +809,10 @@ impl StoreView {
         let described = self.describe(&ids, prefabs, sim);
         let t = &self.texts;
         model.active = true;
-        let name_key = abyssal_world::store::display_name_key(&key, |k| t.game_opt(k).is_some());
+        let name_key = match abyssal_world::store::own_shop::is(&store) {
+            true => "dwellerjob.storekeeper".to_owned(),
+            false => abyssal_world::store::display_name_key(&key, |k| t.game_opt(k).is_some()),
+        };
         model.title = t.game(&name_key);
         model.store_balance = store.balance;
         model.deals_info = t.game("campaignstore.dailyspecials.info").replace(
@@ -820,6 +831,7 @@ impl StoreView {
             secondary_faction: loc.secondary_faction.as_deref(),
             steps_since_visited: loc.world_steps_since_visited,
             extra_specials: crew.extra_special_sales(),
+            own_outpost: loc.outpost.as_ref().is_some_and(|o| o.player_owned),
         };
         let pricing = Pricing {
             settings: &settings,
@@ -845,8 +857,10 @@ impl StoreView {
             if total == 0 {
                 return (String::new(), String::new());
             }
-            let non_empty_mode =
-                item.price_info(&key).is_some_and(|i| i.display_non_empty) && o.non_empty < o.total;
+            let non_empty_mode = item
+                .price_info(store.price_key(&item.identifier))
+                .is_some_and(|i| i.display_non_empty)
+                && o.non_empty < o.total;
             if non_empty_mode {
                 let label = t
                     .game("campaignstore.ownedspecific")
@@ -908,7 +922,7 @@ impl StoreView {
         // Buy tab.
         let mut buy = TabModel::default();
         let buyable = |item: &StoreItem| {
-            can_buy(item, &key, &view)
+            can_buy(item, store.price_key(&item.identifier), &view)
                 && (!item
                     .prices
                     .default

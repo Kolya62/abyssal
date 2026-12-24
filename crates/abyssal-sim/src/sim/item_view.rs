@@ -79,12 +79,14 @@ pub struct ItemDrawState {
     pub place: ItemPlace,
     /// An attachable holdable attached to a wall.
     pub attached: bool,
+    /// The depth its picture is drawn at, when that is not the item's own.
+    pub depth: Option<f32>,
 }
 
 impl Simulation {
     /// Every item in item list order, as drawn after the last tick.
     pub fn item_draw_states(&self) -> Vec<ItemDrawState> {
-        self.item_draw_states_of(0..self.item_count())
+        self.item_draw_states_of(0..self.item_count(), &[])
     }
 
     /// How many items there are.
@@ -93,14 +95,23 @@ impl Simulation {
     }
 
     /// [`Self::item_draw_states`] of a range of the item list, which may
-    /// reach beyond its end. It only reads, so several threads can share the
-    /// work.
-    pub fn item_draw_states_of(&self, range: std::ops::Range<usize>) -> Vec<ItemDrawState> {
+    /// reach beyond its end, without the items of the submarines `without`
+    /// (by index) says. It only reads, so several threads can share the work.
+    pub fn item_draw_states_of(
+        &self,
+        range: std::ops::Range<usize>,
+        without: &[bool],
+    ) -> Vec<ItemDrawState> {
         let world = self.world();
         let order = world.resource::<EntityOrder>();
         let end = range.end.min(order.items.len());
         let items = &order.items[range.start.min(end)..end];
-        items.iter().filter_map(|&e| draw_state(world, e)).collect()
+        let wanted = |e: &&Entity| {
+            let sub = world.get::<SubIndex>(**e).map(|s| s.0);
+            !sub.is_some_and(|s| without.get(s) == Some(&true))
+        };
+        let states = items.iter().filter(wanted);
+        states.filter_map(|&e| draw_state(world, e)).collect()
     }
 
     /// One item's draw state.
@@ -263,6 +274,8 @@ fn draw_state(world: &World, e: Entity) -> Option<ItemDrawState> {
         condition,
         place,
         attached: r.get::<ItemInteract>().is_some_and(|i| i.attached),
+        depth: super::misc_items::singularity::depth(world, e)
+            .or_else(|| super::misc_items::furnishing::depth(world, e)),
     })
 }
 

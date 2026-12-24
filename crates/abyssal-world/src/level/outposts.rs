@@ -20,6 +20,7 @@ use abyssal_sim::EntityKind;
 use abyssal_sim::outpost::dock::{
     Borders, Port, docked_borders, find_spawn_pos, own_borders, vertical_ports,
 };
+use abyssal_sim::outpost::extend::Changes;
 use abyssal_sim::outpost::{
     self, GeneratedOutpost, OutpostLocation, OutpostRequest, choose_params, suitable_params,
 };
@@ -30,6 +31,7 @@ use super::params::LevelType;
 use super::rays::SpawnView;
 use super::round::{Late, LevelLocation};
 use super::{PositionOfInterest, PositionType, WaypointId};
+use crate::home_harbor::building::Building;
 
 /// Ring distance (§16.6).
 const RING_DISTANCE: Vec2 = Vec2::new(3500.0, 2000.0);
@@ -223,6 +225,7 @@ impl Late<'_, '_, '_, '_> {
             self.record_prebuilt(s, &params, tagged[k]);
             return Some(s);
         }
+        let built = { loc.as_ref() }.and_then(|l| Some((l.built.clone()?, l.changes.clone())));
         let location = loc.map(|l| OutpostLocation {
             display_name: l.display_name.clone(),
             primary_faction: l.faction.clone(),
@@ -242,6 +245,9 @@ impl Late<'_, '_, '_, '_> {
             unnamed_sub_name: self.content.unnamed_sub_name.to_owned(),
             factions: content.factions.clone(),
         };
+        if let Some(s) = built.and_then(|(b, changes)| self.load_built(&b, &changes, &request)) {
+            return Some(s);
+        }
         match outpost::generate(self.world, &mut *self.g.rng, &request) {
             Ok(g) => {
                 for issue in &g.issues {
@@ -253,6 +259,35 @@ impl Late<'_, '_, '_, '_> {
             }
             Err(e) => {
                 self.warn(format!("outpost generation failed: {e}"));
+                None
+            }
+        }
+    }
+
+    /// The outpost as the player built it; `None`: another one is generated.
+    fn load_built(
+        &mut self,
+        building: &Building,
+        changes: &Changes,
+        request: &OutpostRequest<'_>,
+    ) -> Option<usize> {
+        let of_modules =
+            request.params.outpost_tag.is_empty() && request.params.outpost_file_path.is_empty();
+        if !of_modules {
+            return None;
+        }
+        let el = building.element()?.to_element();
+        match outpost::saved::load(self.world, &mut *self.g.rng, &el, request, changes) {
+            Ok(g) => {
+                for issue in &g.issues {
+                    self.warn(issue.clone());
+                }
+                let s = g.submarine;
+                self.generated.push((s, g));
+                Some(s)
+            }
+            Err(e) => {
+                self.warn(format!("the player's outpost: {e}"));
                 None
             }
         }

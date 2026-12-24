@@ -24,6 +24,7 @@ pub mod events;
 pub mod factions;
 pub mod hash;
 pub mod hints;
+pub mod home_harbor;
 pub mod jobs;
 pub mod level_objects;
 pub mod level_subs;

@@ -213,11 +213,18 @@ fn run_actions(
         return;
     }
     facts::sync(round, content);
-    round
+    let run = round
         .sim
-        .run_mission_actions(&mission.prefab.identifier, actions);
-    // What the actions ask of the campaign is answered after the whole list.
-    drain_events(round, content, Some(mission));
+        .mission_actions(&mission.prefab.identifier, actions);
+    let Some(mut run) = run else { return };
+    // What the actions ask of the campaign is answered after the whole list,
+    // or when one of them needs an answer to go on.
+    loop {
+        let waits = round.sim.run_mission_actions(&mut run);
+        if !drain_events(round, content, Some(mission)) || !waits {
+            break;
+        }
+    }
 }
 
 /// The steps of missions that got their result on the map (§3.6, §3.8).

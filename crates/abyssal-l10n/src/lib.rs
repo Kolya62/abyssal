@@ -140,11 +140,67 @@ pub fn languages<'a>(
         .collect()
 }
 
-#[derive(Debug, Clone)]
+/// A text among its [`Language`]'s.
+#[derive(Debug, Clone, Copy)]
 struct Variant {
-    text: String,
+    /// Where it stands in [`Language::all`], first and end.
+    text: [u32; 2],
     is_override: bool,
-    pack: usize,
+    pack: u32,
+}
+
+/// The texts of one language: tens of thousands, most with one variant.
+#[derive(Debug, Default)]
+struct Language {
+    /// One after another.
+    all: String,
+    variants: Vec<Variant>,
+    /// By key in small letters: the first of its variants, and how many.
+    keys: HashMap<Box<str>, [u32; 2]>,
+}
+
+impl Language {
+    /// From files with their places in the priority order.
+    fn build<'a>(files: impl IntoIterator<Item = (usize, &'a TextFile)>) -> Self {
+        let mut out = Self::default();
+        let mut found: Vec<(String, Variant)> = Vec::new();
+        for (pack, file) in files {
+            for entry in &file.entries {
+                let from = out.all.len() as u32;
+                out.all.push_str(&entry.text);
+                let variant = Variant {
+                    text: [from, out.all.len() as u32],
+                    is_override: entry.is_override,
+                    pack: pack as u32,
+                };
+                found.push((entry.key.to_lowercase(), variant));
+            }
+        }
+        // Variants stay in the order of the files.
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        for of_key in found.chunk_by(|a, b| a.0 == b.0) {
+            let place = [out.variants.len() as u32, of_key.len() as u32];
+            out.keys.insert(of_key[0].0.as_str().into(), place);
+            out.variants.extend(of_key.iter().map(|(_, v)| *v));
+        }
+        out.all.shrink_to_fit();
+        out
+    }
+
+    /// The candidates for a key in small letters after the override rules;
+    /// `None` for one that is not there.
+    fn variants(&self, key: &str) -> Option<Vec<&str>> {
+        let &[first, count] = self.keys.get(key)?;
+        let all = &self.variants[first as usize..(first + count) as usize];
+        let overrides = all.iter().filter(|v| v.is_override);
+        let first_override_pack = overrides.map(|v| v.pack).min();
+        let counts = |v: &&Variant| match first_override_pack {
+            Some(pack) => v.is_override && v.pack == pack,
+            None => true,
+        };
+        let text = |v: &Variant| &self.all[v.text[0] as usize..v.text[1] as usize];
+        Some(all.iter().filter(counts).map(text).collect())
+    }
 }
 
 /// Texts of one language, with lookup and fallback to English.
@@ -159,11 +215,12 @@ pub struct TextStore(Arc<Texts>);
 
 #[derive(Debug, Default)]
 struct Texts {
-    selected: HashMap<String, Vec<Variant>>,
-    fallback: HashMap<String, Vec<Variant>>,
+    selected: Arc<Language>,
+    /// English beside another language.
+    fallback: Option<Arc<Language>>,
     /// For keys with several variants: the variant long-lived texts use
     /// (index into [`Self::variants`]), picked once when the store is built.
-    pinned: HashMap<String, usize>,
+    pinned: HashMap<Box<str>, u32>,
 }
 
 /// `key` in small letters; most are asked for that way.
@@ -176,28 +233,35 @@ fn lower(key: &str) -> Cow<'_, str> {
 }
 
 impl Texts {
+    fn new(selected: Arc<Language>, fallback: Option<Arc<Language>>) -> Self {
+        let mut out = Self {
+            selected,
+            fallback,
+            pinned: HashMap::default(),
+        };
+        // One random pick per key and language load (texts.md §3.2).
+        let languages = [Some(&out.selected), out.fallback.as_ref()];
+        let several = |l: &Arc<Language>| -> Vec<Box<str>> {
+            let keys = l.keys.iter().filter(|(_, [_, count])| *count > 1);
+            keys.map(|(k, _)| k.clone()).collect()
+        };
+        let mut keys: Vec<Box<str>> = languages.into_iter().flatten().flat_map(several).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        for key in keys {
+            let n = out.variants(&key).len();
+            if n > 1 {
+                out.pinned.insert(key, fastrand::u32(..n as u32));
+            }
+        }
+        out
+    }
+
     fn variants(&self, key: &str) -> Vec<&str> {
         let key = lower(key);
-        let found = self
-            .selected
-            .get(&*key)
-            .or_else(|| self.fallback.get(&*key));
-        let Some(variants) = found else {
-            return Vec::new();
-        };
-        let first_override_pack = variants
-            .iter()
-            .filter(|v| v.is_override)
-            .map(|v| v.pack)
-            .min();
-        variants
-            .iter()
-            .filter(|v| match first_override_pack {
-                Some(pack) => v.is_override && v.pack == pack,
-                None => true,
-            })
-            .map(|v| v.text.as_str())
-            .collect()
+        let fallback = || self.fallback.as_ref()?.variants(&key);
+        let found = self.selected.variants(&key).or_else(fallback);
+        found.unwrap_or_default()
     }
 }
 
@@ -205,42 +269,14 @@ impl TextStore {
     /// Builds the store for `language` from text files sorted by priority:
     /// core package first, then regular packages from the top of the mod list.
     pub fn build<'a>(files: impl IntoIterator<Item = &'a TextFile>, language: &str) -> Self {
-        let mut store = Texts::default();
-        for (pack, file) in files.into_iter().enumerate() {
-            let target = if file.language.eq_ignore_ascii_case(language) {
-                &mut store.selected
-            } else if file.language.eq_ignore_ascii_case(DEFAULT_LANGUAGE) {
-                &mut store.fallback
-            } else {
-                continue;
-            };
-            for entry in &file.entries {
-                target
-                    .entry(entry.key.to_lowercase())
-                    .or_default()
-                    .push(Variant {
-                        text: entry.text.clone(),
-                        is_override: entry.is_override,
-                        pack,
-                    });
-            }
-        }
-        if language.eq_ignore_ascii_case(DEFAULT_LANGUAGE) {
-            store.fallback.clear();
-        }
-        // One random pick per key and language load (texts.md §3.2).
-        let mut keys: Vec<&String> = store.selected.keys().chain(store.fallback.keys()).collect();
-        keys.sort_unstable();
-        keys.dedup();
-        let pinned = keys
-            .into_iter()
-            .filter_map(|k| {
-                let n = store.variants(k).len();
-                (n > 1).then(|| (k.clone(), fastrand::usize(..n)))
-            })
-            .collect();
-        store.pinned = pinned;
-        Self(Arc::new(store))
+        let files: Vec<(usize, &TextFile)> = files.into_iter().enumerate().collect();
+        let of = |language: &str| {
+            let same = |f: &(usize, &TextFile)| f.1.language.eq_ignore_ascii_case(language);
+            Arc::new(Language::build(files.iter().copied().filter(same)))
+        };
+        let english = language.eq_ignore_ascii_case(DEFAULT_LANGUAGE);
+        let fallback = (!english).then(|| of(DEFAULT_LANGUAGE));
+        Self(Arc::new(Texts::new(of(language), fallback)))
     }
 
     /// The candidate texts for `key` after override rules, in the selected
@@ -267,22 +303,87 @@ impl TextStore {
     pub fn get_pinned(&self, key: &str) -> Option<&str> {
         let variants = self.variants(key);
         let n = self.0.pinned.get(&*lower(key)).copied().unwrap_or(0);
-        variants.get(n).or(variants.first()).copied()
+        variants.get(n as usize).or(variants.first()).copied()
     }
 
     /// True if the selected language itself has `key` (no English fallback).
     pub fn has_in_selected(&self, key: &str) -> bool {
-        self.0.selected.contains_key(&*lower(key))
+        self.0.selected.keys.contains_key(&*lower(key))
+    }
+
+    /// Every text of the selected language, one after another (what letters
+    /// it needs).
+    pub fn selected_texts(&self) -> &str {
+        &self.0.selected.all
     }
 
     /// Number of distinct keys in the selected language.
     pub fn len(&self) -> usize {
-        self.0.selected.len()
+        self.0.selected.keys.len()
     }
 
     /// True if the selected language has no keys.
     pub fn is_empty(&self) -> bool {
-        self.0.selected.is_empty()
+        self.0.selected.keys.is_empty()
+    }
+}
+
+/// A [`TextFile`] made small: one language of thirteen is read, and the
+/// others only wait for the player to choose them.
+#[derive(Debug, Clone)]
+pub struct PackedTexts {
+    /// The file without its entries.
+    file: TextFile,
+    /// The entries, compressed.
+    entries: Vec<u8>,
+}
+
+impl PackedTexts {
+    /// Packs a file.
+    pub fn new(file: TextFile) -> Self {
+        use std::io::Write as _;
+        let fast = flate2::Compression::fast();
+        let mut out = flate2::write::DeflateEncoder::new(Vec::new(), fast);
+        for e in &file.entries {
+            for part in [&e.key, &e.text] {
+                // Writing into memory does not fail.
+                let _ = out.write_all(&(part.len() as u32).to_le_bytes());
+                let _ = out.write_all(part.as_bytes());
+            }
+            let _ = out.write_all(&[u8::from(e.is_override)]);
+        }
+        let mut entries = out.finish().unwrap_or_default();
+        entries.shrink_to_fit();
+        let file = TextFile {
+            entries: Vec::new(),
+            ..file
+        };
+        Self { file, entries }
+    }
+
+    /// The file as it was.
+    pub fn unpack(&self) -> TextFile {
+        use std::io::Read as _;
+        let mut bytes = Vec::new();
+        let mut reader = flate2::read::DeflateDecoder::new(self.entries.as_slice());
+        if let Err(e) = reader.read_to_end(&mut bytes) {
+            tracing::error!("packed texts: {e}");
+        }
+        let mut rest = bytes.as_slice();
+        let part = |rest: &mut &[u8]| -> Option<String> {
+            let len = u32::from_le_bytes(*rest.split_off(..4)?.first_chunk()?);
+            String::from_utf8(rest.split_off(..len as usize)?.to_vec()).ok()
+        };
+        let mut file = self.file.clone();
+        while let (Some(key), Some(text)) = (part(&mut rest), part(&mut rest)) {
+            let is_override = rest.split_off_first() == Some(&1);
+            file.entries.push(TextEntry {
+                key,
+                text,
+                is_override,
+            });
+        }
+        file
     }
 }
 
@@ -292,31 +393,76 @@ impl TextStore {
 #[derive(Debug, Default)]
 pub struct TextLibrary {
     /// The files, sorted by priority ([`TextStore::build`]).
-    pub files: Vec<TextFile>,
-    built: Mutex<BTreeMap<String, TextStore>>,
+    files: Vec<PackedTexts>,
+    built: Mutex<Built>,
+}
+
+/// What has been put together.
+#[derive(Debug, Default)]
+struct Built {
+    english: Option<Arc<Language>>,
+    /// By language in small letters.
+    stores: BTreeMap<String, TextStore>,
 }
 
 impl TextLibrary {
     /// A library of `files`.
-    pub fn new(files: Vec<TextFile>) -> Self {
+    pub fn new(files: Vec<PackedTexts>) -> Self {
         Self {
             files,
             built: Mutex::default(),
         }
     }
 
+    /// The languages there are and their own names, by identifier as first
+    /// written.
+    pub fn languages(&self) -> Vec<(String, String)> {
+        let mut out: BTreeMap<String, String> = BTreeMap::new();
+        for PackedTexts { file, .. } in &self.files {
+            if !out.keys().any(|k| same_letters(k, &file.language)) {
+                out.insert(file.language.clone(), file.translated_name.clone());
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    fn language(&self, language: &str) -> Arc<Language> {
+        let same = |f: &&PackedTexts| f.file.language.eq_ignore_ascii_case(language);
+        let files = self.files.iter().enumerate();
+        let files: Vec<(usize, TextFile)> = files
+            .filter(|(_, f)| same(f))
+            .map(|(pack, f)| (pack, f.unpack()))
+            .collect();
+        Arc::new(Language::build(files.iter().map(|(pack, f)| (*pack, f))))
+    }
+
     /// The texts of a language.
     pub fn store(&self, language: &str) -> TextStore {
         // Held while a store is built, so that nobody builds it twice.
         let mut built = self.built.lock().unwrap_or_else(PoisonError::into_inner);
+        let Built { english, stores } = &mut *built;
         let key = language.to_lowercase();
+        let is_english = |k: &str| k.eq_ignore_ascii_case(DEFAULT_LANGUAGE);
         // One language is in use, and English beside it.
-        built.retain(|k, _| *k == key || k.eq_ignore_ascii_case(DEFAULT_LANGUAGE));
-        let store = built
-            .entry(key)
-            .or_insert_with(|| TextStore::build(&self.files, language));
-        store.clone()
+        stores.retain(|k, _| *k == key || is_english(k));
+        if let Some(store) = stores.get(&key) {
+            return store.clone();
+        }
+        let english = english.get_or_insert_with(|| self.language(DEFAULT_LANGUAGE));
+        let english = Arc::clone(english);
+        let texts = if is_english(language) {
+            Texts::new(english, None)
+        } else {
+            Texts::new(self.language(language), Some(english))
+        };
+        let store = TextStore(Arc::new(texts));
+        stores.insert(key, store.clone());
+        store
     }
+}
+
+fn same_letters(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
 }
 
 #[cfg(test)]
@@ -347,11 +493,32 @@ mod tests {
     fn a_library_puts_each_language_together_once() {
         let en = file(r#"<infotexts language="English"><yes>Yes</yes></infotexts>"#);
         let ru = file(r#"<infotexts language="Russian"><yes>Да</yes></infotexts>"#);
-        let library = TextLibrary::new(vec![en, ru]);
+        let library = TextLibrary::new(vec![PackedTexts::new(en), PackedTexts::new(ru)]);
         let (a, b) = (library.store("Russian"), library.store("russian"));
         assert!(Arc::ptr_eq(&a.0, &b.0));
         assert_eq!(a.get("Yes"), Some("Да"));
         assert_eq!(library.store("English").get("yes"), Some("Yes"));
+        // English is there once.
+        let english = library.store("English");
+        assert!(Arc::ptr_eq(
+            &english.0.selected,
+            a.0.fallback.as_ref().unwrap()
+        ));
+        let same = |s: &str| (s.to_owned(), s.to_owned());
+        assert_eq!(library.languages(), [same("English"), same("Russian")]);
+    }
+
+    #[test]
+    fn packed_texts_come_back_as_they_were() {
+        let f = file(
+            r#"<infotexts language="Japanese" translatedname="日本語" nowhitespace="true">
+                 <a>酸素\n"100"</a><B/><Override><c>x</c></Override>
+               </infotexts>"#,
+        );
+        assert_eq!(f.entries.len(), 3);
+        assert_eq!(PackedTexts::new(f.clone()).unpack(), f);
+        let empty = file("<infotexts/>");
+        assert_eq!(PackedTexts::new(empty.clone()).unpack(), empty);
     }
 
     #[test]

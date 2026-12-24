@@ -375,8 +375,8 @@ impl CrewView {
         let resources_language = language.clone();
         let g = &settings.graphics;
         let resources = UiResources {
-            styles: Arc::new(content.styles.clone()),
-            fonts: Arc::new(content.fonts.clone()),
+            styles: Arc::clone(&content.styles),
+            fonts: Arc::clone(&content.fonts),
             install_root: Arc::from(content.install_root.as_path()),
             language,
             hud_scale: g.hud_scale,
@@ -974,17 +974,12 @@ impl CrewView {
 
     /// One simulation tick of the speech bubbles (§10.3).
     pub fn tick(&mut self, sim: &Simulation, dt: f32) {
-        let anchors: HashMap<u16, [f32; 2]> = sim
-            .drawn_characters()
-            .iter()
-            .map(|c| {
-                (
-                    c.id.0,
-                    [c.collider.position[0], c.collider.position[1] + 100.0],
-                )
-            })
-            .collect();
-        self.hud.bubbles.update(dt, &|id| anchors.get(&id).copied());
+        // Few have something to say.
+        self.hud.bubbles.update(dt, &|id| {
+            let id = EntityId(id);
+            let c = abyssal_sim::sim::characters::snapshot_one(sim.world(), id)?;
+            Some([c.collider.position[0], c.collider.position[1] + 100.0])
+        });
     }
 
     /// The objective icon of a bot's row (`crew-and-orders.md` §4.4 step 3,
@@ -1856,7 +1851,7 @@ fn item_prefab_on<'a>(
         return None;
     }
     let r = world.get::<abyssal_sim::sim::ItemRef>(e)?;
-    prefabs.items.get(r.prefab)
+    prefabs.items.get(r.prefab).map(|p| &**p)
 }
 
 /// The item's prefab has `disablecommandmenuwhenselected` (the circuit box).
@@ -1994,7 +1989,7 @@ pub(super) fn matching_items(
                 c.name.eq_ignore_ascii_case(t)
                     || (order.can_type_be_subclass
                         && t.eq_ignore_ascii_case("reactorbase")
-                        && c.name.eq_ignore_ascii_case("reactor"))
+                        && super::machines::is_reactor(&c.name))
             })
         });
         let ok = if order.target_items.is_empty() {

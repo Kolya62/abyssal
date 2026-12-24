@@ -192,6 +192,16 @@ fn put_color(out: &mut Out, name: &str, c: [u8; 4]) {
 }
 
 impl CharacterInfo {
+    /// A person kept somewhere else than in the crew.
+    pub fn from_element(el: RawElement) -> Result<Self, SessionError> {
+        Self::parse(&mut Ctx::default(), el, None)
+    }
+
+    /// The element of [`Self::from_element`].
+    pub fn to_element(&self) -> RawElement {
+        self.write().1
+    }
+
     pub(super) fn parse(
         ctx: &mut Ctx,
         el: RawElement,

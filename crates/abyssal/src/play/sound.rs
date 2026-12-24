@@ -10,7 +10,7 @@
 
 use abyssal_core::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use abyssal_audio::{AudioEngine, Category, SoundData, VoiceId};
 use abyssal_config::AudioSettings;
@@ -123,9 +123,6 @@ const LAYERS: std::ops::Range<usize> = 3..6;
 #[derive(Debug, Default)]
 struct MusicPlayer {
     clips: Vec<MusicEntry>,
-    /// The files of the clips that play: all of
-    /// them together are hundreds of megabytes.
-    bytes: HashMap<PathBuf, Weak<[u8]>>,
     slots: [Slot; 6],
     timer: f32,
     /// Remembered decode positions for `continuefromprevioustime` (§5.7).
@@ -288,29 +285,8 @@ impl MusicPlayer {
         }
     }
 
-    fn bytes_of(&mut self, path: &PathBuf) -> Option<Arc<[u8]>> {
-        if let Some(b) = self.bytes.get(path).and_then(Weak::upgrade) {
-            return Some(b);
-        }
-        self.bytes.retain(|_, b| b.strong_count() > 0);
-        match std::fs::read(path) {
-            Ok(b) => {
-                let b: Arc<[u8]> = Arc::from(b);
-                self.bytes.insert(path.clone(), Arc::downgrade(&b));
-                Some(b)
-            }
-            Err(e) => {
-                tracing::error!("{}: {e}", path.display());
-                None
-            }
-        }
-    }
-
     fn start(&mut self, engine: &AudioEngine, slot: usize, index: usize) {
         let Some(entry) = self.clips.get(index).cloned() else {
-            return;
-        };
-        let Some(bytes) = self.bytes_of(&entry.path) else {
             return;
         };
         // Slots other than the main one always loop; the main one loops for
@@ -324,7 +300,9 @@ impl MusicPlayer {
                 .copied()
                 .unwrap_or(0)
         } else if entry.clip.random_start {
-            abyssal_audio::ogg_length_frames(&bytes)
+            abyssal_audio::ogg_file_length(&entry.path)
+                .ok()
+                .flatten()
                 .filter(|n| *n > 0)
                 .map_or(0, |n| fastrand::u64(..n))
         } else {
@@ -342,7 +320,7 @@ impl MusicPlayer {
             Category::Music
         };
         let s = &mut self.slots[slot];
-        s.voice = engine.play_stream(bytes, category, 0.0, looping, start);
+        s.voice = engine.play_stream(&entry.path, category, 0.0, looping, start);
         s.current = Some(index);
         s.gain = 0.0;
     }

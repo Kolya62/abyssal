@@ -68,6 +68,7 @@ const MAX_PRELOAD_BYTES: u64 = 4 << 20;
 /// world textures and are not listed.
 const GUI_COMPONENTS: &[&str] = &[
     "reactor",
+    "singularityreactor",
     "sonar",
     "steering",
     "minimap",
@@ -85,6 +86,9 @@ const GUI_COMPONENTS: &[&str] = &[
     "itemcontainer",
 ];
 
+/// Styles only the main menu draws; a round does not preload their pictures.
+const MENU_STYLES: &[&str] = &["TitleText", "MainMenuVignette", "MainMenuBackground"];
+
 /// The texture files the GUI can draw, in load order: every style texture,
 /// then for a round (`items`: the prefab indices of the items present) the
 /// inventory icons (else the sprite) and GUI component sprites of those
@@ -94,7 +98,11 @@ const GUI_COMPONENTS: &[&str] = &[
 pub fn gui_textures(content: &Content, language: &str, items: Option<&[usize]>) -> Vec<Arc<Path>> {
     let root = content.install_root.as_path();
     let resolver = CaseInsensitiveResolver::new();
-    let mut groups: Vec<Vec<Arc<Path>>> = vec![content.styles.texture_files(language)];
+    let mut groups: Vec<Vec<Arc<Path>>> = vec![
+        content
+            .styles
+            .texture_files(language, if items.is_some() { MENU_STYLES } else { &[] }),
+    ];
     if let Some(items) = items {
         let mut icons = Vec::new();
         for &p in items {
@@ -175,13 +183,8 @@ fn load_order(groups: Vec<Vec<Arc<Path>>>) -> Vec<Arc<Path>> {
 pub fn fonts(content: &Content, language: &str, ui: &mut Ui) -> Arc<FontWarmup> {
     let resolved: Vec<_> = FONT_SLOTS.iter().filter_map(|s| ui.font(s)).collect();
     let faces = FontWarmup::faces_of(resolved.iter().map(AsRef::as_ref));
-    let texts = content
-        .texts
-        .files
-        .iter()
-        .filter(|f| f.language.eq_ignore_ascii_case(language))
-        .flat_map(|f| f.entries.iter().map(|e| e.text.as_str()));
-    FontWarmup::start(faces, FontWarmup::charset(texts))
+    let texts = content.texts.store(language);
+    FontWarmup::start(faces, FontWarmup::charset([texts.selected_texts()]))
 }
 
 /// The warm-up for a GUI: textures (see [`gui_textures`]) and fonts (the
@@ -209,6 +212,7 @@ pub fn start(
     Some(GuiWarm {
         textures,
         fonts: Some(fonts),
+        round: items.is_some(),
     })
 }
 
@@ -235,8 +239,8 @@ pub fn start_for(
 fn resources(content: &Content, settings: &Settings, language: &str) -> UiResources {
     let g = &settings.graphics;
     UiResources {
-        styles: Arc::new(content.styles.clone()),
-        fonts: Arc::new(content.fonts.clone()),
+        styles: Arc::clone(&content.styles),
+        fonts: Arc::clone(&content.fonts),
         install_root: Arc::from(content.install_root.as_path()),
         language: language.to_owned(),
         hud_scale: g.hud_scale,

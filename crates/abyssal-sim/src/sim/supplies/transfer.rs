@@ -47,7 +47,7 @@ fn cargo_hull(world: &World, subs: &[usize]) -> Option<(Entity, usize, [f32; 2])
 }
 
 /// The container an item is meant for (primary preferences only).
-fn home(world: &World, item: EntityId, subs: &[usize]) -> Option<InvId> {
+pub(super) fn home(world: &World, item: EntityId, subs: &[usize]) -> Option<InvId> {
     let ie = world.resource::<EntityIndex>().get(item)?;
     let prefab = world.get::<ItemRef>(ie)?.prefab;
     let lib = world.resource::<SupplyLibrary>();
@@ -105,7 +105,7 @@ fn home(world: &World, item: EntityId, subs: &[usize]) -> Option<InvId> {
     None
 }
 
-fn put(world: &mut World, item: EntityId, inv: InvId) -> bool {
+pub(super) fn put(world: &mut World, item: EntityId, inv: InvId) -> bool {
     with_world_inventories(world, |s, f| {
         s.put_auto(f, item, inv, None, None, PutOptions::default())
     })

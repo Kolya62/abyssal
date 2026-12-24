@@ -183,6 +183,9 @@ pub struct GuiWarm {
     pub textures: Arc<[Arc<Path>]>,
     /// Faces rasterised ahead of use.
     pub fonts: Option<Arc<abyssal_font::FontWarmup>>,
+    /// For a round; else for the menus. Large pictures of the one are not
+    /// kept during the other.
+    pub round: bool,
 }
 
 impl PartialEq for GuiWarm {

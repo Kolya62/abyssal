@@ -210,7 +210,7 @@ pub fn buy(view: &mut RoundView<'_>, content: &RoundContent, sub: &SubInfo) -> b
         }
     };
     let cost = price(view, content, sub);
-    if !super::pay(view, cost) {
+    if !super::pay(view, content, cost) {
         return false;
     }
     let packed = bytes.starts_with(&[0x1f, 0x8b]);

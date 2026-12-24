@@ -41,6 +41,17 @@ pub struct SkillSettings {
     pub outpost_skills: Vec<String>,
 }
 
+impl SkillSettings {
+    /// How much a skill of this level grows from a base gain `g`
+    /// (`character-info.md` §4.6), at most `max`.
+    pub fn increase(&self, level: f32, g: f32, max: f32) -> f32 {
+        let divider = level
+            .max(super::info::GAIN_DIVIDER_FLOOR)
+            .powf(self.exponent);
+        (g / divider).min(max)
+    }
+}
+
 impl Default for SkillSettings {
     // Matches original behaviour: the code defaults of the skill settings.
     fn default() -> Self {

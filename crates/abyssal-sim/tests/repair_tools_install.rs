@@ -478,3 +478,150 @@ fn a_tool_works_in_every_tick_with_and_without_a_suit() {
         }
     }
 }
+
+/// `docs/specs/home-harbor/08-devices.md` §7: a nest grows in a vent, holds
+/// back its air and sends out vermin until somebody burns it.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn a_nest_in_a_vent_grows_and_burns() {
+    use abyssal_sim::EntityId;
+    use abyssal_sim::sim::misc_items::{MiscEvent, MiscKind, MiscParts};
+    const VENT: EntityId = EntityId(542);
+    let vermin = |h: &humpback::Hb| {
+        let all = h.sim.character_briefs();
+        all.iter()
+            .filter(|c| c.species.eq_ignore_ascii_case("scurrywag"))
+            .count()
+    };
+    let blocked = |h: &humpback::Hb| {
+        let world = h.sim.world();
+        let e = world.resource::<abyssal_sim::sim::EntityIndex>().get(VENT);
+        let vent = world.get::<abyssal_sim::sim::machines::VentState>(e.expect("a vent"));
+        vent.expect("a vent").blocked
+    };
+    let mut h = humpback::load();
+    let all = std::sync::Arc::new(h.chars.clone());
+    h.sim.set_character_content(all);
+    let places = h.sim.vent_places();
+    let place = places.iter().find(|v| v.item == VENT).expect("a vent");
+    assert!(
+        places.len() > 4 && place.suits && !place.infested,
+        "{place:?}"
+    );
+    assert!(h.sim.nests().is_empty());
+    assert!(h.sim.infest(VENT, true) && !h.sim.infest(VENT, true));
+    // It grows in a minute; the first creature comes just before the end.
+    (0..600).for_each(|_| h.sim.tick());
+    let n = h.sim.nests()[0];
+    assert!((n.progress - 1.0 / 6.0).abs() < 0.01, "{n:?}");
+    assert!(blocked(&h) > 0.0, "it holds back the air");
+    assert_eq!(vermin(&h), 0);
+    let e = h.sim.world().resource::<abyssal_sim::sim::EntityIndex>();
+    let e = e.get(VENT).expect("a vent");
+    let world = h.sim.world_mut();
+    let mut parts = world.get_mut::<MiscParts>(e).expect("parts");
+    for s in &mut parts.0 {
+        if let MiscKind::Nest(n) = &mut s.kind {
+            assert_eq!((n.grows, n.hatches, n.most), (60.0, 45.0, [10, 40]));
+            (n.progress, n.hatches) = (0.94, 4.0);
+        }
+    }
+    (0..60).for_each(|_| h.sim.tick());
+    assert_eq!(vermin(&h), 1);
+    (0..240).for_each(|_| h.sim.tick());
+    assert_eq!(vermin(&h), 2);
+    // They are gone with the round.
+    let pests: Vec<EntityId> = h
+        .sim
+        .character_briefs()
+        .into_iter()
+        .filter(|c| c.species.eq_ignore_ascii_case("scurrywag"))
+        .map(|c| c.id)
+        .collect();
+    let saved = h.sim.creatures_to_save();
+    assert!(pests.iter().all(|p| !saved.contains(p)));
+    let (ch, _) = h.human_with([-110.0, 20.0], "flamer", Some("weldingfueltank"), 100.0);
+    h.sim.take_misc_events();
+    let (mut hurt, mut gone, mut bars) = (0, 0, 0);
+    for t in 0..600 {
+        h.step(ch, [-216.0, 81.0], t > 40);
+        for e in h.sim.take_misc_events() {
+            if let MiscEvent::NestHurt { gone: g, .. } = e {
+                hurt += usize::from(!g);
+                gone += usize::from(g);
+            }
+        }
+        let text =
+            |r: &abyssal_sim::sim::hud::ProgressRequest| r.text.as_deref() == Some("infestedvent");
+        bars += h
+            .sim
+            .take_progress_requests()
+            .iter()
+            .filter(|r| text(r))
+            .count();
+        if gone > 0 {
+            break;
+        }
+    }
+    eprintln!("burnt in {hurt} ticks, {bars} bars");
+    // 25 fire damage × 0.01 a second, against what grows meanwhile.
+    assert!(gone == 1 && hurt > 100 && bars == hurt);
+    assert!(h.sim.nests().is_empty());
+    (0..300).for_each(|_| h.sim.tick());
+    assert!(blocked(&h) <= 0.0, "the air flows again");
+}
+
+/// `misc-item-components.md` §16: a fence of Home & Harbor stops beasts and
+/// lets people through, until it is broken.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn a_fence_stops_beasts_and_lets_people_through() {
+    use abyssal_sim::sim::characters::MovementInput;
+    use abyssal_sim::{SimOptions, Simulation, World};
+    let h = humpback::load();
+    let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+    let prefabs = prefabs(&install);
+    let mut walls = prefabs.structures.iter();
+    let wall = walls.find(|s| s.body && s.identifier.contains("wall"));
+    let wall = &wall.expect("a wall").identifier;
+    let walk = |species: &str, broken: bool| {
+        let xml = format!(
+            r#"<Submarine name="Pen" gameversion="1.15.40.0">
+          <Hull ID="1" rect="-1000,200,2000,400"/>
+          <Structure ID="2" name="" identifier="{wall}" rect="-1016,-200,2032,32"/>
+          <Item ID="10" name="" identifier="ranchingfence" rect="0,-110,32,60">
+            <Holdable attached="true"/></Item>
+        </Submarine>"#
+        );
+        let doc = abyssal_xml::Document::parse(&xml).expect("a submarine");
+        let mut world = World::new();
+        { world.load_submarine(&doc.root, &prefabs, [0.0; 2]) }.expect("loads");
+        let mut sim = Simulation::new(&world, &prefabs, SimOptions::default());
+        let fence = sim.item_draw_states()[0].id;
+        if broken {
+            assert!(sim.set_item_condition(fence, 0.0));
+        }
+        let who = sim
+            .spawn_character(&h.chars, species, [-250.0, -80.0])
+            .expect("spawns");
+        let right = MovementInput {
+            right: true,
+            ..MovementInput::default()
+        };
+        assert!(sim.set_character_input(who, Some(right)));
+        (0..420).for_each(|_| sim.tick());
+        assert_eq!(sim.fence_stands(fence), !broken);
+        let all = sim.snapshot().characters;
+        all.iter()
+            .find(|c| c.id == who)
+            .expect("it")
+            .collider
+            .position[0]
+    };
+    let ends = [("human", false), ("mudraptor", false), ("mudraptor", true)];
+    let ends = ends.map(|(s, b)| walk(s, b));
+    eprintln!("they come to {ends:?}");
+    assert!(ends[0] > 100.0, "people walk through");
+    assert!(ends[1] < 16.0, "a raptor does not");
+    assert!(ends[2] > 100.0, "but over a broken one");
+}

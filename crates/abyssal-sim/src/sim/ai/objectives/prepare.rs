@@ -19,6 +19,8 @@ pub enum Wish {
     Item(Entity),
     /// The best of these for a fight, in hand; `!` before a tag excludes.
     Weapon(Vec<String>),
+    /// The best of these in reach if it is better than what the bot has.
+    BetterWeapon(Vec<String>),
     /// All of `required`, and of `wanted` what there is; worn when it can be.
     Set {
         /// Without one of these the bot gives up.
@@ -55,6 +57,13 @@ impl Prepare {
         }
     }
 
+    /// A weapon only when it is better than what the bot has.
+    pub fn only_better(&mut self) {
+        if let Wish::Weapon(tags) = &mut self.wish {
+            self.wish = Wish::BetterWeapon(std::mem::take(tags));
+        }
+    }
+
     /// Reset.
     pub fn reset(&mut self) {
         self.started = false;
@@ -86,11 +95,16 @@ impl Prepare {
                 let g = GetItem::specific(i, true);
                 self.start(o, uid, "getitem", Kind::GetItem(Box::new(g)));
             }
-            Wish::Weapon(tags) => {
+            wish @ (Wish::Weapon(_) | Wish::BetterWeapon(_)) => {
+                let (tags, how) = match wish {
+                    Wish::BetterWeapon(tags) => (tags, ItemPriority::BetterArms),
+                    Wish::Weapon(tags) => (tags, ItemPriority::Arms),
+                    _ => return,
+                };
                 let refs: Vec<&str> = tags.iter().map(String::as_str).collect();
                 let mut g = GetItem::tags(&refs, true);
                 g.new_items_only = true;
-                g.item_priority = ItemPriority::Arms;
+                g.item_priority = how;
                 self.start(o, uid, "getitem", Kind::GetItem(Box::new(g)));
             }
             Wish::Set {

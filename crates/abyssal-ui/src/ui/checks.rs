@@ -117,6 +117,9 @@ impl Ui {
             if l.overflow || w > r.w + slack {
                 out.push(format!("{text:?}: {w} px wide in {r:?}"));
             }
+            if block.params.wrap && text::is_torn(&block.params.text, &l.wrapped) {
+                out.push(format!("{text:?}: a word is torn in {r:?}"));
+            }
             // The empty rows above and below the letters may stick out.
             if h * lines > r.h + h / 2 {
                 out.push(format!("{text:?}: {} px high in {r:?}", h * lines));
@@ -154,7 +157,10 @@ impl Ui {
                     .any(|p| here.parents.contains(&Some(*p)) || *p == here.id)
                     || here.parents.contains(&Some(other.id));
                 let both = other.ink.intersect(here.ink);
-                if near && both.w > 1 && both.h > 1 {
+                // The outline of a text is the same text in another colour.
+                let [dx, dy] = [other.ink.x - here.ink.x, other.ink.y - here.ink.y];
+                let outline = other.text == here.text && dx.abs() < 3 && dy.abs() < 3;
+                if near && !outline && both.w > 1 && both.h > 1 {
                     out.push(format!(
                         "{:?} at {:?} runs into {:?} at {:?}",
                         here.text, here.ink, other.text, other.ink

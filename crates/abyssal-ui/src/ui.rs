@@ -320,6 +320,7 @@ struct Node {
     flash_color: Color,
     /// Non-sliced style sprites are drawn mirrored horizontally.
     flip_h: bool,
+    flip_v: bool,
     /// Sound of a button click.
     click_sound: Option<UiSound>,
     /// Children are clipped to this component's rectangle (and only hit
@@ -452,6 +453,8 @@ pub enum TooltipPlacement {
     /// Top-left at the target's bottom-right corner (inventory slots,
     /// `inventory-hud.md` §9.1).
     BottomRight,
+    /// This point of the tool tip at that point of the target.
+    At(Anchor, Anchor),
 }
 
 /// Shared inputs of the GUI: styles, fonts and the language.
@@ -837,6 +840,7 @@ impl Ui {
             flash_duration: 0.0,
             flash_color: Color::TRANSPARENT,
             flip_h: false,
+            flip_v: false,
             click_sound: Some(UiSound::Select),
             clip_children: false,
         }));
@@ -1079,6 +1083,11 @@ impl Ui {
         {
             l.selection = item.into_iter().collect();
         }
+    }
+
+    /// Whether a component is a button.
+    pub(crate) fn is_button(&self, id: NodeId) -> bool {
+        matches!(self.node(id).map(|n| &n.kind), Some(Kind::Button { .. }))
     }
 
     /// Sets a text block's text scale.
@@ -2158,6 +2167,67 @@ impl Ui {
         self.relayout_text(label);
     }
 
+    /// Gives several wrapped labels one scale: the largest up to `largest`
+    /// at which every word of them is whole and every line has room.
+    pub fn fit_words(&mut self, ids: &[NodeId], largest: f32) {
+        const STEP: f32 = 0.05;
+        const SMALLEST: f32 = 0.3;
+        let mut scale = largest;
+        loop {
+            for &id in ids {
+                self.freeze_text_scale(id, scale);
+            }
+            if scale - STEP < SMALLEST || ids.iter().all(|&id| self.words_fit(id)) {
+                return;
+            }
+            scale -= STEP;
+        }
+    }
+
+    /// Makes the letters of a wrapped text smaller, down to `smallest`, until
+    /// none of its words is broken in two. Whether all lines have room is
+    /// another matter ([`Self::cut_lines`]).
+    pub fn keep_words(&mut self, id: NodeId, smallest: f32) {
+        const STEP: f32 = 0.05;
+        let mut scale = 1.0;
+        while scale - STEP >= smallest && self.is_torn(id) {
+            scale -= STEP;
+            self.freeze_text_scale(id, scale);
+        }
+    }
+
+    fn is_torn(&self, id: NodeId) -> bool {
+        let block = self.node(id).and_then(|n| match &n.kind {
+            Kind::Text(block) => Some(block),
+            _ => None,
+        });
+        block.is_some_and(|b| {
+            let torn = |l: &TextLayout| text::is_torn(&b.params.text, &l.wrapped);
+            b.layout.as_ref().is_some_and(torn)
+        })
+    }
+
+    /// The text of a label is whole inside its block.
+    fn words_fit(&self, id: NodeId) -> bool {
+        let id = self.tick_box_label(id).unwrap_or_else(|| self.label_of(id));
+        let Some(node) = self.node(id) else {
+            return true;
+        };
+        let Kind::Text(block) = &node.kind else {
+            return true;
+        };
+        let Some(l) = &block.layout else { return true };
+        let [left, top, right, bottom] = block.params.padding;
+        let room = [
+            node.t.rect.w as f32 - left - right,
+            node.t.rect.h as f32 - top - bottom,
+        ];
+        let size = [l.size[0] * l.scale, l.size[1] * l.scale];
+        !text::is_torn(&block.params.text, &l.wrapped)
+            && size[0] <= room[0] + 1.0
+            && size[1] <= room[1] + 1.0
+    }
+
     /// Is a component currently in the update list (visible with all its
     /// ancestors)?
     pub fn in_update_list(&self, id: NodeId) -> bool {
@@ -2217,6 +2287,7 @@ impl Ui {
             }
         }
         self.context_menu_events();
+        self.crossed_text_boxes();
         self.mouse.down = false;
         self.mouse.clicked = false;
         self.mouse.right_clicked = false;
@@ -2589,6 +2660,13 @@ impl Ui {
         }
     }
 
+    /// Mirrors a component's non-sliced style sprites vertically.
+    pub fn set_flip_vertical(&mut self, id: NodeId, flip: bool) {
+        if let Some(n) = self.node_mut(id) {
+            n.flip_v = flip;
+        }
+    }
+
     /// The sound a button plays when clicked (default `Select`).
     pub fn set_click_sound(&mut self, id: NodeId, sound: UiSound) {
         if let Some(n) = self.node_mut(id) {
@@ -2626,7 +2704,7 @@ impl Ui {
             return;
         };
         let slice_scale = self.scale.slice_scale;
-        let flip = self.node(id).is_some_and(|n| n.flip_h);
+        let flip = self.node(id).map_or([false; 2], |n| [n.flip_h, n.flip_v]);
         let mut current = state;
         if !style.has_sprites_for(current) {
             current = match style.fallback {
@@ -2742,7 +2820,9 @@ impl Ui {
             text: layout.wrapped.clone(),
             origin: [
                 (rect.x as f32 + layout.offset[0] + block.shift).trunc(),
-                (rect.y as f32 + layout.offset[1]).trunc(),
+                // A part of a pixel only when the text is scaled; the text
+                // is drawn at whole ones, so the nearest.
+                (rect.y as f32 + layout.offset[1]).round(),
             ],
             color: color.to_f32(),
             scale: layout.scale,
@@ -2922,6 +3002,14 @@ impl Ui {
                     pos[1] = target.y - size[1];
                 }
                 pos
+            }
+            TooltipPlacement::At(own, there) => {
+                let from = own.point(Rect::new(0, 0, size[0], size[1]));
+                let to = there.point(target);
+                [
+                    (to[0] - from[0]).min(sw - size[0] - 10).max(10),
+                    (to[1] - from[1]).min(sh - size[1] - 10).max(10),
+                ]
             }
         };
         let rect = Rect::new(pos[0], pos[1], size[0], size[1]);

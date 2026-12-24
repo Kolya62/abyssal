@@ -104,6 +104,7 @@ fn item(id: u16, identifier: &str, sub: usize, holder: Option<u16>) -> ItemSave 
         containers: Vec::new(),
         placed: None,
         stats: None,
+        made_later: false,
     }
 }
 

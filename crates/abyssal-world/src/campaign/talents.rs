@@ -72,6 +72,13 @@ pub(crate) fn learn_recipe(c: &mut Campaign, item: String) {
     }
 }
 
+/// The crew does not know a recipe any more.
+pub(crate) fn forget_recipe(c: &mut Campaign, item: &str) {
+    c.unlocked_recipes.retain(|r| {
+        !(r.identifier.eq_ignore_ascii_case(item) && r.team.eq_ignore_ascii_case(TEAM))
+    });
+}
+
 /// Carries out what a talent asked for.
 pub(super) fn answer(round: &mut RoundView<'_>, content: &RoundContent, request: TalentRequest) {
     let crew = CrewStats::of(round.sim);

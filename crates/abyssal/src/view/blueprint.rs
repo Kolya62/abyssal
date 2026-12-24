@@ -189,15 +189,31 @@ pub type Baked = ([u32; 2], Vec<u8>);
 /// image size and its RGBA8 pixels (straight alpha; the tint alpha is
 /// applied by the draw).
 pub fn bake(input: &BakeInput<'_>) -> Option<Baked> {
+    let ([w, h], buf) = compose(input, MARGIN)?;
+    Some(([w, h], filter(&buf, w, h)))
+}
+
+/// The same picture without a margin, as it is seen and filtered.
+pub fn bake_both(input: &BakeInput<'_>) -> Option<([u32; 2], [Vec<u8>; 2])> {
+    let ([w, h], buf) = compose(input, 0)?;
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let plain = buf.iter().flat_map(|p| p.map(byte)).collect();
+    Some(([w, h], [plain, filter(&buf, w, h)]))
+}
+
+/// A picture's size and its pixels.
+type Composed = ([u32; 2], Vec<[f32; 4]>);
+
+fn compose(input: &BakeInput<'_>, margin: u32) -> Option<Composed> {
     let [bx, by, bw, bh] = input.borders;
     let [cw, ch] = input.container;
     if bw <= 0.0 || bh <= 0.0 || cw < 1.0 || ch < 1.0 {
         return None;
     }
-    let w = cw as u32 + 2 * MARGIN;
-    let h = ch as u32 + 2 * MARGIN;
+    let w = cw as u32 + 2 * margin;
+    let h = ch as u32 + 2 * margin;
     let (sx, sy) = (cw / bw, ch / bh);
-    let m = MARGIN as f32;
+    let m = margin as f32;
     // World (y up) → bake pixels (y down).
     let to_px = |wx: f32, wy: f32| {
         [
@@ -290,7 +306,7 @@ pub fn bake(input: &BakeInput<'_>) -> Option<Baked> {
                 }
             }
         });
-    Some(([w, h], filter(&buf, w, h)))
+    Some(([w, h], buf))
 }
 
 /// §7.2: e = Sobel magnitude of the red channel; rgb = tint + e, alpha =

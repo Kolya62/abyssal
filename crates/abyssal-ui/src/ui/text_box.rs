@@ -72,6 +72,8 @@ pub(super) struct TextBox {
     pub(super) frame: NodeId,
     block: NodeId,
     icon: Option<NodeId>,
+    /// The cross that empties it.
+    cross: Option<NodeId>,
     text: String,
     /// Caret position in characters of `text`.
     caret: usize,
@@ -216,6 +218,7 @@ impl Ui {
                 frame: none,
                 block: none,
                 icon: None,
+                cross: None,
                 text: String::new(),
                 caret: 0,
                 anchor: None,
@@ -445,15 +448,70 @@ impl Ui {
         self.relayout_text(block);
     }
 
+    /// Adds the cross that empties a text box to its right end; the pen
+    /// moves left of it. A click on it reports [`UiEvent::TextChanged`].
+    pub fn add_text_box_cross(&mut self, id: NodeId) {
+        let Some(frame) = self.text_box_ref(id).map(|tb| tb.frame) else {
+            return;
+        };
+        // Matches original behaviour: 0.6 of the box's height, 5 px from its
+        // end.
+        let cross = self.button(
+            Some(frame),
+            Layout::rel(0.6, 0.6)
+                .anchor(Anchor::CenterRight)
+                .offset(5, 0)
+                .basis(ScaleBasis::BothHeight),
+            "",
+            Alignment::CENTER,
+            StyleRef::Named("GUICancelButton"),
+        );
+        if let Some(tb) = self.text_box_mut(id) {
+            tb.cross = Some(cross);
+        }
+        self.recompute();
+        self.fit_text_box_block(id);
+    }
+
+    /// The cross of a text box.
+    pub fn text_box_cross(&self, id: NodeId) -> Option<NodeId> {
+        self.text_box_ref(id)?.cross
+    }
+
+    /// Empties the text boxes whose cross was clicked.
+    pub(super) fn crossed_text_boxes(&mut self) {
+        let mut emptied = Vec::new();
+        for e in &self.events {
+            let UiEvent::Clicked(b) = e else { continue };
+            let up = |id: NodeId| self.node(id).and_then(|n| n.t.parent);
+            let owner = up(*b).and_then(up);
+            if let Some(o) = owner.filter(|o| self.text_box_cross(*o) == Some(*b)) {
+                emptied.push(o);
+            }
+        }
+        for id in emptied {
+            self.set_text_box_text(id, "");
+            self.flash(id, Some(Color::WHITE));
+            self.events.push(UiEvent::TextChanged(id));
+        }
+    }
+
     /// With a pen icon the text block is narrower: frame width − icon
-    /// height − 2 × 5 px.
+    /// height − 2 × 5 px; with a cross by the cross too, and the pen stands
+    /// left of that.
     fn fit_text_box_block(&mut self, id: NodeId) {
         let Some(tb) = self.text_box_ref(id) else {
             return;
         };
-        let (frame, block, icon) = (tb.frame, tb.block, tb.icon);
-        let Some(icon) = icon else { return };
-        let width = self.rect(frame).w - self.rect(icon).h - 10;
+        let (frame, block, icon, cross) = (tb.frame, tb.block, tb.icon, tb.cross);
+        let taken = cross.map_or(0, |c| (self.rect(c).w as f32 * 1.2) as i32);
+        if let Some(icon) = icon.filter(|_| cross.is_some()) {
+            self.set_offset(icon, [5 + taken, 0]);
+            self.compute(icon);
+        }
+        let Some(last) = icon.or(cross) else { return };
+        let both = if icon.is_some() { 2 * taken } else { 0 };
+        let width = self.rect(frame).w - self.rect(last).h - 10 - both;
         let changed = match self.node_mut(block) {
             Some(n) if n.t.max[0] != width => {
                 n.t.max[0] = width;
@@ -485,7 +543,7 @@ impl Ui {
         Some(CaretFrame {
             origin: [
                 (rect.x as f32 + layout.offset[0] + shift).trunc(),
-                (rect.y as f32 + layout.offset[1]).trunc(),
+                (rect.y as f32 + layout.offset[1]).round(),
             ],
             scale: layout.scale,
             line_h,
@@ -911,6 +969,7 @@ mod tests {
             frame: NodeId(0),
             block: NodeId(0),
             icon: None,
+            cross: None,
             text: text.to_owned(),
             caret: char_len(text),
             anchor: None,

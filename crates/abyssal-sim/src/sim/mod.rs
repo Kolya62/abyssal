@@ -10,6 +10,7 @@ pub mod ballast_flora;
 pub mod beacon;
 pub mod camera;
 pub mod campaign;
+pub mod census;
 pub mod characters;
 pub mod clock;
 pub mod components;
@@ -50,6 +51,7 @@ pub mod level_triggers;
 pub mod lights;
 pub mod live_save;
 pub mod machines;
+pub mod makers;
 pub mod medical;
 pub mod minimap;
 pub mod misc_items;
@@ -391,6 +393,7 @@ impl Simulation {
         upgrades::build(&mut world, records);
         docking::build(&mut world, records, prefabs);
         misc_items::build(&mut world, records, prefabs);
+        machines::singular::build(&mut world, records);
         events::build(&mut world, records, prefabs);
         npcs::build(&mut world);
         ballast_flora::build(&mut world, records, prefabs);
@@ -398,6 +401,7 @@ impl Simulation {
         scanner::build(&mut world, prefabs);
         occupant::build(&mut world, prefabs);
         talents::build(&mut world, records, prefabs);
+        makers::build(&mut world, records, prefabs);
         fabricators::resume(&mut world, half_made);
 
         let mut schedule = tick_schedule();
@@ -455,8 +459,10 @@ impl Simulation {
         ship_command::update(self);
         // Small talk (`ai-human.md` §17.2).
         crew::chatter::update(self);
+        having::refresh(&mut self.world);
         self.schedule.run(&mut self.world);
         scanner::update(&mut self.world);
+        makers::update(self);
         occupant::update(&mut self.world);
         effects::speak_forced_lines(self);
         missions::note_interactions(&mut self.world);
@@ -490,6 +496,17 @@ impl Simulation {
     /// The ECS world, read-only (tests and debugging).
     pub fn world(&self) -> &bevy_ecs::world::World {
         &self.world
+    }
+
+    /// The stream of draws that nobody else has to repeat.
+    pub fn unsynced(&self) -> MtRandom {
+        let stream = self.world.get_resource::<Unsynced>();
+        stream.map_or_else(|| MtRandom::from_u32(0), |u| u.0.clone())
+    }
+
+    /// Goes on with that stream from here.
+    pub fn set_unsynced(&mut self, stream: MtRandom) {
+        self.world.insert_resource(Unsynced(stream));
     }
 
     /// The ECS world, for debug tools that change state between ticks.

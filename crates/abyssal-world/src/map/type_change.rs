@@ -354,12 +354,31 @@ pub fn apply_change(
     unsynced: &mut MtRandom,
     notices: &mut Vec<TypeChangeNotice>,
 ) -> bool {
+    let tag = &rule.message_tag;
+    if !change_location(map, input, loc, &rule.to, tag, unsynced, notices) {
+        return false;
+    }
+    if let Some(l) = map.locations.get_mut(loc) {
+        l.type_change_cooldown = rule.cooldown;
+        l.proximity_timers.retain(|((r, _), _)| *r != rule_index);
+    }
+    true
+}
+
+/// Turns a location into another type; the news about it has the text
+/// `message_tag`. Returns false when blocked or the type is unknown.
+pub fn change_location(
+    map: &mut CampaignMap,
+    input: &TypeChangeInput<'_>,
+    loc: usize,
+    to: &str,
+    message_tag: &str,
+    unsynced: &mut MtRandom,
+    notices: &mut Vec<TypeChangeNotice>,
+) -> bool {
     let content = input.content;
-    let Some(new_index) = content.location_type_index(&rule.to) else {
-        tracing::error!(
-            "cannot change a location's type: location type \"{}\" not found",
-            rule.to
-        );
+    let Some(new_index) = content.location_type_index(to) else {
+        tracing::error!("cannot change a location's type: location type \"{to}\" not found");
         return false;
     };
     let radiation = map.radiation.clone();
@@ -391,13 +410,12 @@ pub fn apply_change(
         unsynced,
     );
     l.time_since_last_type_change = 0;
-    l.type_change_cooldown = rule.cooldown;
+    l.type_change_cooldown = 0;
     l.pending_type_change = None;
-    l.proximity_timers.retain(|((r, _), _)| *r != rule_index);
     notices.push(TypeChangeNotice {
         location: loc,
         previous_name,
-        message_tag: rule.message_tag.clone(),
+        message_tag: message_tag.to_owned(),
     });
     super::missions::settle(map, content, unsynced);
     true

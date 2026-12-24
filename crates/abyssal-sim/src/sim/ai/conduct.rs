@@ -221,17 +221,9 @@ pub fn subs_connected(world: &World, a: Option<usize>, b: Option<usize>) -> bool
 /// The team a submarine belongs to: its own team, else friendly NPCs for
 /// an outpost.
 pub fn sub_team(world: &World, sub: usize) -> Team {
-    let Some(info) = world
-        .get_resource::<crate::sim::info::SubAccess>()
-        .and_then(|a| a.0.get(sub))
-    else {
-        return Team::None;
-    };
-    if info.team == Team::None && info.outpost {
-        Team::FriendlyNpc
-    } else {
-        info.team
-    }
+    let access = world.get_resource::<crate::sim::info::SubAccess>();
+    let info = access.and_then(|a| a.0.get(sub));
+    info.map_or(Team::None, |i| i.team)
 }
 
 /// Who killed a character, if anybody did.

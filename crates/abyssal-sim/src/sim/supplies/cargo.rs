@@ -240,6 +240,13 @@ pub(super) fn deliver(world: &mut World, sub: usize, lines: &[(String, i32)]) ->
 #[derive(Resource, Debug, Default)]
 struct CargoMarks(Vec<EntityId>);
 
+/// A delivered item shows no icon.
+pub(super) fn unmark(world: &mut World, item: EntityId) {
+    if let Some(mut m) = world.get_resource_mut::<CargoMarks>() {
+        m.0.retain(|&i| i != item);
+    }
+}
+
 /// Somebody has taken an item: it needs no icon any more.
 pub(crate) fn taken(world: &mut World, item: EntityId) {
     if let Some(mut m) = world.get_resource_mut::<CargoMarks>()

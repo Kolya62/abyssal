@@ -24,6 +24,8 @@ use super::model::{ConnectionModel, DepthWarning, LocationModel, MapModel, Missi
 use super::view::{View, dir, dist, inverse_lerp, lerp, lerp2, offset_limits};
 
 const QUARTER: f32 = std::f32::consts::FRAC_PI_2;
+/// XNA's light blue.
+const LIGHT_BLUE: Color = Color::rgba(173, 216, 230, 255);
 
 /// The tooltip under the mouse (§5.11).
 #[derive(Debug, Clone, PartialEq)]
@@ -38,6 +40,8 @@ pub(super) struct Drawn {
     pub tip: Option<Tip>,
     /// The mouse is on a notification bubble.
     pub on_bubble: bool,
+    /// The mouse is on the mark of this location's shortcut.
+    pub on_shortcut: Option<usize>,
 }
 
 /// The animated edge of the radiation (§5.3).
@@ -66,6 +70,8 @@ pub(super) struct Scene<'a> {
     pub mouse: Option<[f32; 2]>,
     /// Left edge of the location panel, when it is shown.
     pub panel: Option<i32>,
+    /// The list of the shortcuts is open; the place that is looked at there.
+    pub shortcuts: Option<Option<usize>>,
     pub texts: &'a dyn MenuTexts,
 }
 
@@ -675,7 +681,63 @@ impl Painter<'_, '_> {
         {
             sized(self.list, icon, at, size * 1.7, indicator);
         }
+        if l.shortcut {
+            self.shortcut(i, l, at);
+        }
         self.bubble(i, l, at, pulse);
+        if s.shortcuts == Some(Some(i))
+            && let Some(icon) = &s.art.selected
+        {
+            sized(self.list, icon, at, size * 1.7, LIGHT_BLUE.mul_alpha(0.5));
+        }
+    }
+
+    /// The mark of a shortcut below its location, and the location's name
+    /// while the list is open.
+    fn shortcut(&mut self, i: usize, l: &LocationModel, at: [f32; 2]) {
+        let (s, z) = (self.s, self.zoom);
+        let (style, tip) = if l.visited {
+            (
+                "ShortcutIndicatorVisited",
+                "locationshortcut.mapicon.tooltip",
+            )
+        } else {
+            (
+                "ShortcutIndicatorUnvisited",
+                "locationshortcut.mapicon.undiscovered.tooltip",
+            )
+        };
+        let Some((icon, color, hover)) = self.style(style) else {
+            return;
+        };
+        let mark = [at[0] + 20.0 * z, at[1] + 20.0 * z];
+        let scale = 0.875 * z;
+        let size = icon.source[2].max(icon.source[3]) * scale;
+        let on = self.mouse_near(mark, size / 2.0) && self.preferred(mark);
+        let mut color = if on { hover } else { color };
+        if s.model.current == Some(i) {
+            // Brighter where the party is.
+            let up = |v: u8| (f32::from(v) * 1.66).min(255.0) as u8;
+            color = Color::rgba(up(color.r), up(color.g), up(color.b), up(color.a));
+        }
+        sized(self.list, &icon, mark, size, color);
+        if on {
+            self.out.on_shortcut = Some(i);
+            let text = s.texts.game(tip);
+            self.tip_at(mark, text);
+        }
+        if s.shortcuts.is_some() {
+            let [w, h] = paint::measure(self.ui, "Font", &l.name);
+            let pad = scale_i(5, self.ui.scale().scale) as f32;
+            let [x, y] = [at[0] - w / 2.0, at[1] - 45.0 - h / 2.0];
+            let back = [x - pad, y - pad, w + 2.0 * pad, h + 2.0 * pad];
+            self.list.rect(back, Color::BLACK.mul_alpha(0.75).to_f32());
+            let color = if l.owned { l.color } else { Color::WHITE };
+            if let Some(font) = paint::font(self.ui, "Font") {
+                self.list
+                    .text(font, l.name.as_str(), [x, y], color.to_f32());
+            }
+        }
     }
 
     /// The notification bubble (§5.8).
@@ -758,7 +820,12 @@ impl Painter<'_, '_> {
             return;
         }
         let at = s.view.screen(s.area, l.position);
-        if l.off_screen_indicator {
+        if s.shortcuts == Some(Some(i))
+            && let Some(icon) = &l.symbol
+        {
+            let color = l.faction.as_ref().map_or(l.color, |f| f.color);
+            self.off_screen(icon, 42.0, color, at);
+        } else if l.off_screen_indicator {
             if let Some(icon) = &l.symbol {
                 self.off_screen(icon, 42.0, l.color, at);
             }

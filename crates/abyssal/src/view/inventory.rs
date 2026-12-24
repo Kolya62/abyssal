@@ -140,6 +140,20 @@ pub fn description(prefab: &ItemPrefab, texts: &dyn HudTexts) -> String {
         .unwrap_or_else(|| ui.description.clone())
 }
 
+/// Name and description of a blueprint: those of what it is for. `None`:
+/// the item is none.
+pub fn blueprint(
+    sim: &Simulation,
+    id: EntityId,
+    prefabs: &MapPrefabs,
+    texts: &dyn HudTexts,
+) -> Option<(String, Option<String>)> {
+    let of = prefabs.items.get(prefabs.item(sim.blueprint_of(id)?)?)?;
+    let name = texts.text("blueprint")?;
+    let name = name.replace("[itemname]", &item_name(of, texts));
+    Some((name, Some(description(of, texts))))
+}
+
 /// The skills an item asks for beside those of the controlled character
 /// (`inventory-hud.md` §9.3 step 9).
 pub fn skill_hints(
@@ -687,8 +701,8 @@ impl InventoryView {
         let texts = Texts(content.texts.store(&language));
         let g = &settings.graphics;
         let resources = UiResources {
-            styles: Arc::new(content.styles.clone()),
-            fonts: Arc::new(content.fonts.clone()),
+            styles: Arc::clone(&content.styles),
+            fonts: Arc::clone(&content.fonts),
             install_root: Arc::from(content.install_root.as_path()),
             language,
             hud_scale: g.hud_scale,
@@ -1473,8 +1487,9 @@ impl InventoryView {
             }
         }
         let equipment = equipment_lines(prefab, &self.afflictions, &self.texts);
-        let gene = gene_texts(sim, id, prefab, &self.texts);
-        let (name, about) = gene.unwrap_or_else(|| (item_name(prefab, &self.texts), None));
+        let own = gene_texts(sim, id, prefab, &self.texts)
+            .or_else(|| blueprint(sim, id, prefabs, &self.texts));
+        let (name, about) = own.unwrap_or_else(|| (item_name(prefab, &self.texts), None));
         Some(HudItem {
             id: id.0,
             identifier: prefab.identifier.clone(),

@@ -803,8 +803,9 @@ Static reactions used by outposts and NPC subs (campaign reputation is `campaign
 - **Connected submarines** (§6.5.1, §6.5 step 9): the submarine itself, every submarine
   docked to it (any depth) and its linked family (outpost modules, shuttles). Outside (no
   submarine) is connected to nothing.
-- **Submarine team** (cameras, §6.7): the submarine's team; an outpost without one belongs
-  to the friendly NPCs.
+- **Submarine team** (cameras, §6.7): the submarine's team; an outpost, with everything docked
+  to it but the crew's own submarines, has the one its location type names (`outpostteam`:
+  none for abandoned ones, team 1 for the player's own), the friendly NPCs' without a location.
 
 ## 7. Item handling and diving gear
 

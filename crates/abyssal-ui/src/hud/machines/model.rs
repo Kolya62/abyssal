@@ -93,6 +93,14 @@ pub enum PanelKind {
     Repair(Box<super::repair::RepairModel>),
     /// `Planter` (`growables.md` §15).
     Planter(Box<super::planter::PlanterModel>),
+    /// `TurretControlPanel` (`home-harbor/08-devices.md` §5).
+    GunPanel(Box<super::gun_panel::GunPanelModel>),
+    /// `LaunchButton` (§6).
+    Launch(Box<super::gun_panel::LaunchModel>),
+    /// `SingularityReactor` (`home-harbor/10-singularity.md`).
+    Singularity(Box<super::singularity::SingularityModel>),
+    /// `ItemCatalog` (`home-harbor/11-catalogs.md`).
+    Catalog(Box<super::catalog::CatalogModel>),
 }
 
 impl PanelKind {
@@ -116,6 +124,10 @@ impl PanelKind {
             Self::CircuitBox(_) => "CircuitBox",
             Self::Repair(_) => "Repairable",
             Self::Planter(_) => "Planter",
+            Self::GunPanel(_) => "TurretControlPanel",
+            Self::Launch(_) => "LaunchButton",
+            Self::Singularity(_) => "SingularityReactor",
+            Self::Catalog(_) => "ItemCatalog",
         }
     }
 
@@ -138,6 +150,10 @@ impl PanelKind {
             Self::CircuitBox(_) => 14,
             Self::Repair(_) => 15,
             Self::Planter(_) => 16,
+            Self::GunPanel(_) => 17,
+            Self::Launch(_) => 18,
+            Self::Singularity(_) => 19,
+            Self::Catalog(_) => 20,
         }
     }
 }
@@ -226,6 +242,12 @@ pub enum ReactorAction {
     ToggleAutoTemp,
     /// Temperature boost up (true) or down.
     Boost(bool),
+    /// Containment target := value (0…100).
+    SetContainment(f32),
+    /// Amplitude of the containment field := value (0…1).
+    SetAmplitude(f32),
+    /// Offset of the containment field := value (−1…1).
+    SetOffset(f32),
     /// The HUD update sets the reactor active.
     KeepActive,
 }
@@ -1057,6 +1079,18 @@ pub enum MachineAction {
         /// Where it was released.
         target: super::connection_panel::RewireTarget,
     },
+    /// Somebody is at the control panel of turrets (item, component), and
+    /// holds its button down or not.
+    GunPanel(ItemId, usize, bool),
+    /// Its knob points somewhere else (degrees).
+    GunPanelTurn(ItemId, usize, f32),
+    /// Something from a catalog is bought: the catalog, its component, the
+    /// offer.
+    Furnish(ItemId, usize, usize),
+    /// The rocket launches.
+    Launch(ItemId, usize),
+    /// A sound from the data of a device.
+    DeviceSound(ItemId, usize, super::gun_panel::DeviceSound),
     /// A circuit box edit (`circuit-box.md` §5–§7).
     CircuitBox(ItemId, super::circuit_box::BoxAction),
     /// A repair interface button (`repair.md` §7.2, §7.6).

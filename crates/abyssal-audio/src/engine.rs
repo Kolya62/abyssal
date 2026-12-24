@@ -479,14 +479,14 @@ impl AudioEngine {
     /// be decoded.
     pub fn play_stream(
         &self,
-        bytes: Arc<[u8]>,
+        path: &std::path::Path,
         category: Category,
         gain: f32,
         looping: bool,
         start_frame: u64,
     ) -> Option<VoiceId> {
-        let (source, position, finished) = spawn_stream(bytes, start_frame, looping)
-            .map_err(|e| tracing::error!("{e}"))
+        let (source, position, finished) = spawn_stream(path, start_frame, looping)
+            .map_err(|e| tracing::error!("{}: {e}", path.display()))
             .ok()?;
         let id = VoiceId(self.next_id.fetch_add(1, Ordering::Relaxed));
         if let Ok(mut map) = self.positions.lock() {

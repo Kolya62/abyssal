@@ -15,6 +15,7 @@ pub(crate) mod cover;
 mod light_volume;
 mod overlay;
 mod placement;
+pub(crate) mod pulls;
 mod renderer;
 mod scene_list;
 mod screen_fx;
@@ -34,6 +35,7 @@ pub use placement::{
     CasterTags, SubTags, place_sprite, placed_lights, placed_los_segments, placed_occluders,
     sub_offset,
 };
+pub use pulls::Pull;
 pub use renderer::{TextureOptions, WorldRenderer, los_segments_now};
 pub use smoothing::{AntiAliasing, ImageQuality};
 
@@ -662,6 +664,8 @@ pub struct ScreenEffects {
     /// Full-screen HUD overlays in drawing order (affliction overlays,
     /// then the damage overlay), drawn over the post-processed image.
     pub overlays: Vec<ScreenOverlay>,
+    /// Points that bend the picture around them.
+    pub pulls: Vec<Pull>,
 }
 
 /// One texture stretched over the whole screen, white × alpha.
@@ -940,6 +944,7 @@ mod tests {
             ("world", renderer::WORLD_SHADER),
             ("screen", renderer::SCREEN_SHADER),
             ("fxaa", renderer::FXAA_SHADER),
+            ("pull", pulls::SHADER),
             ("water", renderer::WATER_SHADER),
             ("light", renderer::LIGHT_SHADER),
             ("los", renderer::LOS_SHADER),

@@ -10,6 +10,7 @@
 //! `ABYSSAL_SHOTS_GPU=1`) writes pictures. Saves go to a temporary folder.
 
 mod clinic;
+mod harbor;
 mod hiring;
 mod old_save;
 mod shipyard;

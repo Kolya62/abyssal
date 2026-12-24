@@ -208,21 +208,27 @@ pub(super) fn stores_for(content: &RoundContent, crew: &CrewStats) -> crate::sto
     out
 }
 
+/// The round is at an outpost.
+fn on_outpost_level(round: &super::CampaignRound) -> bool {
+    let data = round.level.data.as_ref();
+    data.is_some_and(|d| d.level_type == crate::map::LevelType::Outpost)
+}
+
 /// Round-flow §9.1 steps 1–4 and §10.5 (the parts Abyssal models): taken
 /// items with the stealing loss, the store stock, the crates, killed NPCs
 /// and pending store rebuilds.
 fn campaign_end_of_round(content: &RoundContent, round: &mut RoundView<'_>, transition: bool) {
-    let outpost_level = round
-        .campaign
-        .level
-        .data
-        .as_ref()
-        .is_some_and(|d| d.level_type == crate::map::LevelType::Outpost);
+    let outpost_level = on_outpost_level(round.campaign);
     // Whoever is still in the outpost with stolen goods leaves them there.
     if outpost_level {
         for item in round.sim.drop_stolen_goods() {
             tracing::info!("stolen item {} stays in the outpost", item.0);
         }
+    }
+    if outpost_level {
+        crate::home_harbor::counting::depart(round, &content.map);
+        crate::home_harbor::dwellers::leave(round, content);
+        crate::home_harbor::animals::leave(round, content);
     }
     let items = ItemIndex::new(round.sim.item_saves());
     let briefs = round.sim.character_briefs();
@@ -325,6 +331,20 @@ fn campaign_end_of_round(content: &RoundContent, round: &mut RoundView<'_>, tran
         }
         // §10.5: stores marked by a mid-round type change.
         let mut rng = session.unsynced.clone();
+        // Modules that come and go change the outpost's second faction.
+        if outpost_level
+            && let Some(at) = round.campaign.level.start
+            && let Some(loc) = session.map.locations.get_mut(at)
+            && let Some(o) = loc.outpost.as_ref().filter(|o| o.player_owned)
+        {
+            use crate::home_harbor::orders;
+            let standing = round.level.start_outpost_record();
+            let standing = standing.map_or(&[][..], |r| &r.modules);
+            let new = orders::second_faction(content, &o.orders, standing);
+            if new.is_some_and(|f| orders::set_second_faction(&content.map, loc, f)) {
+                world_step::refresh_stores(loc, &stores, &mut rng);
+            }
+        }
         for loc in &mut session.map.locations {
             let crate::map::Location {
                 stores: st,
@@ -333,6 +353,7 @@ fn campaign_end_of_round(content: &RoundContent, round: &mut RoundView<'_>, tran
                 faction,
                 secondary_faction,
                 world_steps_since_visited,
+                outpost,
                 ..
             } = loc;
             let view = crate::store::LocationView {
@@ -343,6 +364,7 @@ fn campaign_end_of_round(content: &RoundContent, round: &mut RoundView<'_>, tran
                 secondary_faction: secondary_faction.as_deref(),
                 steps_since_visited: *world_steps_since_visited,
                 extra_specials: stores.extra_specials,
+                own_outpost: outpost.as_ref().is_some_and(|o| o.player_owned),
             };
             crate::store::round_end_rebuild(st, &view, &stores, &mut rng);
         }
@@ -401,11 +423,37 @@ pub fn capture_round(content: &RoundContent, round: &mut BuiltRound) {
     let main = round.info.main_sub;
     let shuttles = linked_places(round, main);
     let origins = origin_marks(round);
+    let outpost_level = on_outpost_level(&round.campaign);
+    let start_outpost = round.level.start_outpost_record().cloned();
+    let last_maker = round.sim.last_maker_id();
     let Some(session) = round.session.as_mut() else {
         return;
     };
+    if let (Some(p), Some(id)) = (&mut session.home_harbor, last_maker) {
+        p.last_id = id;
+    }
     let live = super::live::Live::new(&round.sim, &content.prefabs);
     let subs = &round.records.submarines;
+    // The outpost, if it is the player's.
+    if outpost_level && let Some(outpost) = &start_outpost {
+        let here = round.campaign.level.start;
+        let data = here.and_then(|i| session.map.locations.get_mut(i)?.outpost.as_mut());
+        if let Some(data) = data.filter(|o| o.player_owned) {
+            let built = crate::home_harbor::building::Built {
+                content,
+                sim: &round.sim,
+                records: &round.records,
+                items: &items,
+                live: &live,
+                sources: &round.campaign.item_sources,
+                orders: &data.orders,
+            };
+            match crate::home_harbor::building::build(&built, outpost, data.building.as_ref()) {
+                Ok(b) => data.building = Some(b),
+                Err(e) => tracing::error!("writing the player's outpost failed: {e}"),
+            }
+        }
+    }
     // The submarine document (§6.3).
     let mut sources: HashMap<EntityId, abyssal_xml::RawElement> =
         round.campaign.item_sources.clone();
@@ -546,10 +594,27 @@ pub(super) fn progress_world(
             .map_or(0, |c| c.stats.total_passed_levels),
     };
     let report = match session.archive.session.campaign.as_mut() {
-        Some(c) => world_step::progress_world(&mut session.map, c, &input, steps, &mut rng),
+        Some(c) => {
+            let settlers = session.home_harbor.as_mut().map(|p| &mut p.settlers);
+            world_step::progress_world(&mut session.map, c, &input, settlers, steps, &mut rng)
+        }
         None => Default::default(),
     };
     session.unsynced = rng;
+    if let Some(progress) = &mut session.home_harbor
+        && let Some(c) = session.archive.session.campaign.as_mut()
+    {
+        let data = &content.map.home_harbor;
+        if report.steps > 0 {
+            progress.add_points(data, c, &session.map, report.research_points);
+        }
+    }
+    crate::home_harbor::dwellers::introduce(
+        content,
+        &mut session.map,
+        &mut session.info_ids,
+        &mut session.unsynced,
+    );
     session.map_memory.missions_ended(&session.map);
     for t in &report.type_changes {
         session.map_memory.type_changed(

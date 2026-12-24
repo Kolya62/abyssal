@@ -168,6 +168,7 @@ impl MonitorUi {
             Alignment::CENTER_LEFT,
             StyleRef::Default,
         );
+        ui.add_text_box_cross(search);
         ui.set_visible(search_row, false);
         let front = ui.custom(
             Some(frame),

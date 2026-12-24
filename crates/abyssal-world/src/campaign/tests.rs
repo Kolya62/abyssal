@@ -339,7 +339,7 @@ fn world_steps_age_locations_recover_reputation_and_change_types() {
     let f = content.faction("alpha").unwrap().clone();
     super::reputation::set(&mut campaign, &f, -60.0);
     let mut rng = MtRandom::from_u32(1);
-    let report = progress_world(&mut m, &mut campaign, &input, 1, &mut rng);
+    let report = progress_world(&mut m, &mut campaign, &input, None, 1, &mut rng);
     assert_eq!(report.steps, 1);
     assert_eq!(m.world_step_count, 1);
     assert_eq!(m.locations[2].world_steps_since_visited, 1);
@@ -361,9 +361,9 @@ fn world_steps_age_locations_recover_reputation_and_change_types() {
     assert!(m.locations[2].pending_type_change.is_some());
     // The current location never changes.
     assert!(m.locations[0].is("Outpost"));
-    progress_world(&mut m, &mut campaign, &input, 1, &mut rng);
+    progress_world(&mut m, &mut campaign, &input, None, 1, &mut rng);
     assert!(m.locations[2].is("Outpost"));
-    let report = progress_world(&mut m, &mut campaign, &input, 1, &mut rng);
+    let report = progress_world(&mut m, &mut campaign, &input, None, 1, &mut rng);
     assert!(m.locations[2].is("None"), "applied after the delay");
     assert_eq!(report.type_changes.len(), 1);
     assert_eq!(
@@ -426,6 +426,7 @@ fn item(id: u16, identifier: &str, place: ItemPlace, cond: f32) -> ItemSave {
         containers: Vec::new(),
         placed: None,
         stats: None,
+        made_later: false,
     }
 }
 

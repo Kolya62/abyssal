@@ -59,8 +59,13 @@ read and wrote the setting but ignored it.
 - **One copy on the card** (added 2026-12-23, `shared.rs`): the scene, the characters and the interface each keep their
   own list of textures, and an item's sheet is often in all three. `GpuContext::textures` knows who holds which file (it
   holds none itself), and whoever needs it next takes that texture instead of loading the file again: at an outpost with
-  RGBA8 textures 222 MiB less. Only exactly the same kind is shared (format, mipmaps), so the picture never depends on
-  who came first; compressed textures of the world are not used for the interface.
+  RGBA8 textures 222 MiB less. The world shares only exactly the same kind (format, mipmaps), so the picture never depends
+  on who came first. The interface, which draws the pixels of the file, also takes an RGBA8 texture with mipmaps and
+  looks at its largest level only (a view of one level), also when the world loads it later (looked up every 120 frames
+  after something new was shared); with compression on, a compressed one too (§4).
+- **Memory blocks of 32 MiB** (added 2026-12-23, `gpu.rs`): the allocator's default takes 128 to 256 MiB at once. At an
+  outpost 697 MiB were used and 1088 reserved. Measured on the card: default 1061 MiB, 64-128 805, 32 789, 16 808, 8-64
+  829; frames the same. `RUST_LOG=abyssal::gpu_memory=debug` with `--screenshot` lists what is in it.
 
 ### 3. BC7 through Abyssal's cache (`texture_load.rs`)
 
@@ -98,8 +103,10 @@ read and wrote the setting but ignored it.
   change applies to textures loaded afterwards (`RenderMsg::TextureCompression`).
 - Without `TEXTURE_COMPRESSION_BC` on the adapter (requested at device creation
   when present) everything stays RGBA8.
-- GUI textures are never compressed: the style sheets carry `compress="false"`
-  on 28 sprites, and GUI parity tests compare pixels.
+- GUI textures follow the setting too (changed 2026-12-23, user: only if the difference does not catch the eye). They were
+  exact before, as the style sheets carry `compress="false"` on 28 sprites; that is made for DXT. Measured on the 93
+  pictures of a round (236 MiB as RGBA8): on average 1.7 % of the visible pixels are off by more than 12 of 255; the worst
+  places, side by side four times enlarged, look the same. GUI parity tests load without compression.
 - Alpha and premultiplication are unchanged: BC7 holds straight alpha like the
   RGBA8 path; the shaders premultiply after sampling.
 

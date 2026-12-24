@@ -91,6 +91,19 @@ pub struct ConsoleConfig {
     pub cheat_context: bool,
 }
 
+/// What the console remembers from one screen or round to the next
+/// (`debug-console.md` §15.5).
+#[derive(Debug, Clone, Default)]
+pub struct Memory {
+    messages: VecDeque<Message>,
+    history: history::History,
+    bindings: Bindings,
+    cheats: bool,
+    achievements_off: bool,
+    verbose: bool,
+    errors_once: HashSet<String>,
+}
+
 /// The console's state without the window.
 pub struct ConsoleCore {
     commands: Vec<CommandDef>,
@@ -157,6 +170,37 @@ impl ConsoleCore {
             version_text: config.version_text,
             paused: false,
         }
+    }
+
+    /// What the next console goes on with.
+    pub fn memory(&self) -> Memory {
+        Memory {
+            messages: self.messages.clone(),
+            history: self.history.clone(),
+            bindings: self.bindings.clone(),
+            cheats: self.cheats,
+            achievements_off: self.achievements_off,
+            verbose: self.verbose,
+            errors_once: self.errors_once.clone(),
+        }
+    }
+
+    /// Goes on with what an earlier console remembered. Its messages come
+    /// first; nothing is written to the log again.
+    pub fn recall(&mut self, m: Memory) {
+        let rows = m.messages.iter().cloned().map(Row::Message);
+        self.rows.splice(0..0, rows);
+        let own = std::mem::replace(&mut self.messages, m.messages);
+        self.messages.extend(own);
+        let over = self.messages.len().saturating_sub(MAX_MESSAGES);
+        self.messages.drain(..over);
+        self.history = m.history;
+        self.history.reset();
+        self.bindings = m.bindings;
+        self.cheats |= m.cheats;
+        self.achievements_off |= m.achievements_off;
+        self.verbose = m.verbose;
+        self.errors_once.extend(m.errors_once);
     }
 
     /// Sets the translator of Abyssal's own console texts (the client's

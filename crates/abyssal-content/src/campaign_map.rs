@@ -63,6 +63,8 @@ pub struct MapLook {
     pub tile_color: [u8; 4],
     /// `LocationIconSize`.
     pub icon_size: f32,
+    /// `MapPixelsPerKilometer`.
+    pub pixels_per_km: f32,
     /// `LocationConnectionWidth`.
     pub connection_width: f32,
     /// `IndicatorColor`.
@@ -106,6 +108,7 @@ impl Default for MapLook {
             tile_scale: 1.0,
             tile_color: [255; 4],
             icon_size: 15.0,
+            pixels_per_km: 1000.0,
             connection_width: 5.0,
             indicator_color: [220, 220, 100, 255],
             connection_color: GRAY,
@@ -139,6 +142,7 @@ impl MapLook {
             tile_scale: f32_or(el, "maptilescale", d.tile_scale),
             tile_color: color_or(el, "maptilecolor", d.tile_color),
             icon_size: f32_or(el, "locationiconsize", d.icon_size),
+            pixels_per_km: f32_or(el, "mappixelsperkilometer", d.pixels_per_km),
             connection_width: f32_or(el, "locationconnectionwidth", d.connection_width),
             indicator_color: color_or(el, "indicatorcolor", d.indicator_color),
             connection_color: color_or(el, "connectioncolor", d.connection_color),

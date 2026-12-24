@@ -5,7 +5,8 @@
 //! gives them for whole sounds (a round keeps hundreds of them in memory),
 //! `f32` blocks for streams.
 
-use std::io::Cursor;
+use std::fs::File;
+use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 
 use lewton::inside_ogg::OggStreamReader;
 
@@ -43,6 +44,9 @@ pub enum DecodeError {
     /// The stream is not valid OGG Vorbis.
     #[error("OGG Vorbis: {0}")]
     Vorbis(#[from] lewton::VorbisError),
+    /// The file cannot be read.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
     /// The stream declares no channels or no sample rate.
     #[error("OGG Vorbis: invalid header ({channels} channels, {rate} Hz)")]
     Header {
@@ -82,7 +86,7 @@ const STREAM_BLOCK_FRAMES: usize = 4410;
 /// restarts at the end; `finished` is set once decoding has ended. The
 /// thread ends when the source is dropped.
 pub fn spawn_stream(
-    bytes: std::sync::Arc<[u8]>,
+    path: &std::path::Path,
     start_frame: u64,
     looping: bool,
 ) -> Result<
@@ -94,7 +98,13 @@ pub fn spawn_stream(
     DecodeError,
 > {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-    let reader = OggStreamReader::new(Cursor::new(bytes.clone()))?;
+    // The file is read as it plays: a track has up to 30 MB.
+    let open = |path: &std::path::Path| -> Result<_, DecodeError> {
+        let file = BufReader::with_capacity(READ_AHEAD, File::open(path)?);
+        Ok(OggStreamReader::new(file)?)
+    };
+    let reader = open(path)?;
+    let path = path.to_owned();
     let channels = reader.ident_hdr.audio_channels;
     let rate = reader.ident_hdr.audio_sample_rate;
     if channels == 0 || rate == 0 {
@@ -133,7 +143,7 @@ pub fn spawn_stream(
                         }
                     }
                     Ok(None) if looping => {
-                        match OggStreamReader::new(Cursor::new(bytes.clone())) {
+                        match open(&path) {
                             Ok(r) => reader = r,
                             Err(e) => {
                                 tracing::error!("restarting stream: {e}");
@@ -172,6 +182,22 @@ pub fn spawn_stream(
         position,
         finished,
     ))
+}
+
+/// How much of a track is read at once (bytes).
+const READ_AHEAD: usize = 256 * 1024;
+/// An Ogg page has at most 65307 bytes, so this much of a file's end has at
+/// least one whole page.
+const LAST_PAGES: u64 = 128 * 1024;
+
+/// [`ogg_length_frames`] of a file; reads only its end.
+pub fn ogg_file_length(path: &std::path::Path) -> std::io::Result<Option<u64>> {
+    let mut file = File::open(path)?;
+    let from = file.metadata()?.len().saturating_sub(LAST_PAGES);
+    file.seek(SeekFrom::Start(from))?;
+    let mut end = Vec::new();
+    file.read_to_end(&mut end)?;
+    Ok(ogg_length_frames(&end))
 }
 
 /// Length of an Ogg Vorbis stream in frames: the granule position of the

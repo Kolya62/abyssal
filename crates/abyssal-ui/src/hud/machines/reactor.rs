@@ -11,16 +11,15 @@
 use std::f32::consts::PI;
 
 use super::frame::{item_frame_margin, item_frame_offset, normalize};
-use super::widgets::{
-    self, gradient, hline, indicator, light, named, scaled, text_setup, vline, xna,
-};
+use super::reactor_parts::{Switches, fuel_window, help_button};
+use super::widgets::{self, gradient, hline, indicator, light, named, text_setup, vline, xna};
 use super::{Ctx, ReactorAction, ReactorModel, text};
 use crate::color::Color;
 use crate::draw::UiDrawList;
 use crate::hud::inventory::{HudTexts, InvKey};
 use crate::rect::{Anchor, Rect, ScaleBasis};
 use crate::text::Alignment;
-use crate::ui::{Layout, NodeId, StyleRef, Ui, UiEvent, UiSound};
+use crate::ui::{Layout, NodeId, StyleRef, Ui, UiEvent};
 
 // Matches original behaviour: meter and graph constants (§5.3).
 const SECTOR_HALF_ANGLE: f32 = 1.35;
@@ -44,10 +43,7 @@ pub struct ReactorUi {
     /// LowTemp, LowOutput, LowFuel, Meltdown, Overheating, HighOutput,
     /// FuelOut, SCRAM.
     buttons: [NodeId; 8],
-    auto_switch: NodeId,
-    auto_light: NodeId,
-    power_light: NodeId,
-    power_button: NodeId,
+    switches: Switches,
     boost_up: NodeId,
     temp_meter: NodeId,
     boost_down: NodeId,
@@ -81,8 +77,8 @@ impl ReactorUi {
     /// (`event-actions.md` §11.6; `id` lower-cased).
     pub(crate) fn element(&self, id: &str) -> Option<NodeId> {
         match id {
-            "autotempswitch" => Some(self.auto_switch),
-            "powerbutton" => Some(self.power_button),
+            "autotempswitch" => Some(self.switches.auto_switch),
+            "powerbutton" => Some(self.switches.power_button),
             "fissionrateslider" => Some(self.fission_slider),
             "turbineoutputslider" => Some(self.turbine_slider),
             "closebutton" => self.infographic.as_ref().map(|(_, c)| *c),
@@ -237,67 +233,8 @@ impl ReactorUi {
         ui.set_focusable(right, true);
         ui.recompute();
         let row_h = ui.rect(top_left).h;
-        let top_right = group(
-            ui,
-            right,
-            rel(1.0, 0.25).limits([0, row_h], [i32::MAX, row_h]),
-            true,
-            Anchor::CenterLeft,
-        );
-        ui.set_group(top_right, 0, 0.02, true);
-        vline(ui, top_right);
-        let auto_switch = ui.button(
-            Some(top_right),
-            rel(0.15, 0.9),
-            "",
-            Alignment::CENTER,
-            StyleRef::Named("SwitchVertical"),
-        );
-        ui.set_click_sound(auto_switch, UiSound::UiSwitch);
-        ui.set_enabled(auto_switch, false);
-        let heat_h = ui.rect(crit_heat).h;
-        let auto_label = t("ReactorAutoTemp").replace(' ', "\n");
-        let auto_light = indicator(
-            ui,
-            top_right,
-            rel(0.4, 1.0).limits([0, 0], [i32::MAX, heat_h.max(1)]),
-            &auto_label,
-            "IndicatorLightYellow",
-        );
-        ui.set_focusable(auto_light, false);
-        ui.set_tooltip(auto_light, Some(t("ReactorTipAutoTemp")));
-        vline(ui, top_right);
-        let power_area = ui.frame(Some(top_right), rel(0.4, 1.0), StyleRef::None);
-        ui.set_focusable(power_area, false);
-        let power_frame = ui.frame(
-            Some(power_area),
-            rel(0.9, 0.9)
-                .anchor(Anchor::Center)
-                .basis(ScaleBasis::BothHeight),
-            StyleRef::Named("PowerButtonFrame"),
-        );
-        let power_light = indicator(
-            ui,
-            power_frame,
-            rel(0.87, 0.3)
-                .anchor(Anchor::TopCenter)
-                .pivot(Anchor::Center),
-            &t("PowerLabel"),
-            "IndicatorLightPower",
-        );
-        ui.set_focusable(power_light, false);
-        if let Some(l) = ui.tick_box_label(power_light) {
-            ui.set_text_padding(l, [5.0, 0.0, 0.0, 0.0]);
-        }
-        let power_button = ui.button(
-            Some(power_frame),
-            rel(0.8, 0.75)
-                .anchor(Anchor::BottomCenter)
-                .rel_offset(0.0, 0.1),
-            "",
-            Alignment::CENTER,
-            StyleRef::Named("PowerButton"),
-        );
+        let light_h = ui.rect(crit_heat).h.max(1);
+        let switches = Switches::build(ui, right, row_h, light_h, &t);
         hline(ui, right, 0.95);
         let bottom_right = group(ui, right, rel(1.0, 1.0), true, Anchor::TopLeft);
         ui.set_group(bottom_right, 0, 0.02, true);
@@ -353,45 +290,9 @@ impl ReactorUi {
         ui.set_text_color(output_text, xna("Goldenrod"));
         ui.set_tooltip(output_text, Some(t("ReactorTipPower")));
 
-        // Fuel window, left of the frame.
-        let fuel = ui.frame(
-            Some(frame),
-            rel(0.1, 0.75)
-                .anchor(Anchor::TopLeft)
-                .pivot(Anchor::TopRight)
-                .rel_offset(-0.02, 0.0)
-                .limits([85, 220], [i32::MAX, i32::MAX]),
-            StyleRef::Named("ItemUI"),
-        );
-        ui.recompute();
-        let fw = ui.rect(fuel);
-        let fuel_group = ui.group(
-            Some(fuel),
-            Layout::abs(fw.w - margin[0], fw.h - margin[1])
-                .anchor(Anchor::Center)
-                .offset(off[0], off[1]),
-            false,
-            Anchor::TopCenter,
-        );
-        ui.set_group(fuel_group, 0, 0.0, true);
-        let fuel_area = ui.custom(Some(fuel_group), rel(1.0, 0.9));
-
-        // Help button (infographic, §5.6).
-        let b = (margin[1] as f32 * 0.4) as i32;
-        let help = ui.button(
-            Some(frame),
-            Layout::abs(b, b)
-                .anchor(Anchor::TopRight)
-                .offset(b / 4, b / 4)
-                .limits([b, b], [i32::MAX, i32::MAX]),
-            "",
-            Alignment::CENTER,
-            StyleRef::Named("HelpIcon"),
-        );
-        ui.recompute();
-        // The auto-temp switch is at most 0.4 × its height wide.
-        let sh = ui.rect(auto_switch).h;
-        ui.set_limits(auto_switch, [0, 0], [(sh as f32 * 0.4) as i32, i32::MAX]);
+        let (_, fuel_area) = fuel_window(ui, frame);
+        let help = help_button(ui, frame);
+        switches.finish(ui);
         let col = ui.rect(temp_col);
         let spacing = (col.h as f32 * 0.01) as i32;
         let meter_h = col.h - ui.rect(boost_up).h - ui.rect(boost_down).h - 2 * spacing;
@@ -415,7 +316,7 @@ impl ReactorUi {
         // Normalized label groups (§5.2).
         normalize(ui, &[halves[0].0, halves[1].0]);
         normalize(ui, &buttons);
-        normalize(ui, &[crit_heat, crit_output, crit_low, auto_light]);
+        normalize(ui, &[crit_heat, crit_output, crit_low, switches.auto_light]);
         let mut r = Self {
             padded,
             crit_heat,
@@ -429,10 +330,7 @@ impl ReactorUi {
                 buttons[0], buttons[1], buttons[2], buttons[3], buttons[4], buttons[5], buttons[6],
                 buttons[7],
             ],
-            auto_switch,
-            auto_light,
-            power_light,
-            power_button,
+            switches,
             boost_up,
             temp_meter,
             boost_down,
@@ -480,8 +378,9 @@ impl ReactorUi {
             ("turbine_slider", self.turbine_slider),
             ("button0", self.buttons[0]),
             ("button4", self.buttons[4]),
-            ("auto_switch", self.auto_switch),
-            ("power_button", self.power_button),
+            ("auto_switch", self.switches.auto_switch),
+            ("power_button", self.switches.power_button),
+            ("power_light", self.switches.power_light),
             ("boost_up", self.boost_up),
             ("temp_meter", self.temp_meter),
             ("boost_down", self.boost_down),
@@ -498,8 +397,8 @@ impl ReactorUi {
         vec![
             self.fission_slider,
             self.turbine_slider,
-            self.auto_switch,
-            self.power_button,
+            self.switches.auto_switch,
+            self.switches.power_button,
             self.boost_up,
             self.boost_down,
             self.help,
@@ -519,10 +418,7 @@ impl ReactorUi {
 
     /// UI state refresh when `PowerOn` or `AutoTemp` change (§5.3).
     fn refresh_state(&mut self, ui: &mut Ui, m: &ReactorModel) {
-        light(ui, self.power_light, m.power_on);
-        ui.set_selected(self.auto_switch, m.auto_temp);
-        ui.set_enabled(self.auto_switch, m.power_on);
-        light(ui, self.auto_light, m.auto_temp && m.power_on);
+        self.switches.show(ui, m.power_on, m.auto_temp);
         let manual = m.power_on && !m.auto_temp;
         ui.set_enabled(self.fission_slider, manual);
         ui.set_enabled(self.turbine_slider, manual);
@@ -562,8 +458,8 @@ impl ReactorUi {
             (self.fuel_area, Some(0)),
             (self.buttons[0], Some(1)),
             (self.boost_down, Some(2)),
-            (self.auto_switch, Some(3)),
-            (self.power_button, Some(4)),
+            (self.switches.auto_switch, Some(3)),
+            (self.switches.power_button, Some(4)),
             (self.fission_slider, None),
             (self.turbine_slider, None),
             (self.graph, Some(5)),
@@ -665,13 +561,13 @@ impl ReactorUi {
                         ReactorAction::SetTurbine(v * 100.0),
                     ));
                 }
-                UiEvent::Clicked(id) if id == self.power_button => {
+                UiEvent::Clicked(id) if id == self.switches.power_button => {
                     ctx.actions.push(super::MachineAction::Reactor(
                         item,
                         ReactorAction::TogglePower,
                     ));
                 }
-                UiEvent::Clicked(id) if id == self.auto_switch => {
+                UiEvent::Clicked(id) if id == self.switches.auto_switch => {
                     ctx.actions.push(super::MachineAction::Reactor(
                         item,
                         ReactorAction::ToggleAutoTemp,
@@ -789,6 +685,9 @@ impl ReactorUi {
         m: &ReactorModel,
         _time: f64,
     ) {
+        if self.switches.draw(ui, id, list) {
+            return;
+        }
         let s = &m.sprites;
         if id == self.fission_meter {
             let r = ui.rect(id);
@@ -872,7 +771,7 @@ impl ReactorUi {
             }
         }
         let height = |v: f32| r.bottom() as f32 - r.h as f32 * v / 100.0;
-        let blink = scaled(xna("Red"), ((self.time * 5.0).sin() * 0.7) as f32);
+        let blink = xna("Red").mul_alpha(((self.time * 5.0).sin() * 0.7) as f32);
         if m.temperature > m.optimal_temperature[1] {
             let y = height(m.optimal_temperature[1]);
             list.rect(

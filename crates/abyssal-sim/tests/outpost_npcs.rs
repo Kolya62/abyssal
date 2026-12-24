@@ -727,6 +727,7 @@ fn dragging_a_victim_brings_the_guard() {
     for (by_player, reacts) in [(true, true), (false, false)] {
         let (mut sim, me, merchant, guard) = outpost(&chars);
         sim.sub_access_mut().0[0].outpost = true;
+        sim.sub_access_mut().0[0].team = Team::FriendlyNpc;
         let damage = sim
             .affliction_prefabs()
             .and_then(|r| r.index("internaldamage"))

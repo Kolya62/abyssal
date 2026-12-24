@@ -359,16 +359,31 @@ pub fn update(world: &mut World) {
             (body.is_enabled() && body.body_type() == BodyType::Dynamic).then_some((id, b))
         })
         .collect();
+    // Those that move on their own go wherever they like: through walls and
+    // floors, and water does not hold them up.
+    let free: Vec<(EntityId, BodyHandle)> = physics
+        .0
+        .kinematic_items()
+        .filter_map(|id| Some((id, physics.0.body(id)?)))
+        .collect();
     let flights = flights(world);
-    if loose.is_empty() && flights.is_empty() {
+    if loose.is_empty() && flights.is_empty() && free.is_empty() {
         return;
     }
     let rooms = Rooms::new(world);
+    for (id, body) in free {
+        if let Some(e) = world.resource::<EntityIndex>().get(id)
+            && let Some(state) = follow(world, &rooms, e, id, body, true)
+            && world.get::<Loose>(e) != Some(&state)
+        {
+            world.entity_mut(e).insert(state);
+        }
+    }
     for (id, body) in loose {
         let Some(e) = world.resource::<EntityIndex>().get(id) else {
             continue;
         };
-        let Some(state) = follow(world, &rooms, e, id, body) else {
+        let Some(state) = follow(world, &rooms, e, id, body, false) else {
             continue;
         };
         water(world, &rooms, (e, id, body), state, None);
@@ -559,6 +574,7 @@ fn follow(
     e: Entity,
     id: EntityId,
     body: BodyHandle,
+    ghost: bool,
 ) -> Option<Loose> {
     let v = velocity(world, body)?;
     let known = world.get::<Loose>(e).copied().unwrap_or_default();
@@ -569,6 +585,9 @@ fn follow(
     let sub = world.get::<SubIndex>(e).map(|s| s.0);
     let p = item_world_position(world, e);
     let hull = rooms.at(p, known.hull).or_else(|| {
+        if ghost {
+            return None;
+        }
         let aboard = kept_aboard(world, rooms, e, p, sub?, known.hull)?;
         if let Some(push) = aboard.push {
             push_back(world, body, push);

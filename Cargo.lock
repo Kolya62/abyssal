@@ -117,6 +117,7 @@ dependencies = [
  "freetype-rs",
  "thiserror 2.0.21",
  "tracing",
+ "ttf-parser",
 ]
 
 [[package]]
@@ -137,6 +138,7 @@ dependencies = [
  "abyssal-core",
  "abyssal-xml",
  "fastrand",
+ "flate2",
  "fluent-bundle",
  "serde",
  "sys-locale",

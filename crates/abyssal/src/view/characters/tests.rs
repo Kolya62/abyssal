@@ -894,11 +894,11 @@ const GEAR: &str = r#"<Items>
     origin="0.25,0.5"/></Item>
 </Items>"#;
 
-fn gear() -> Vec<ItemPrefab> {
+fn gear() -> Vec<Arc<ItemPrefab>> {
     items_of(GEAR)
 }
 
-fn items_of(xml: &str) -> Vec<ItemPrefab> {
+fn items_of(xml: &str) -> Vec<Arc<ItemPrefab>> {
     let doc = Document::parse(xml).unwrap();
     let resolve = |p: &str| -> Option<PathBuf> { Some(PathBuf::from(p)) };
     let ctx = abyssal_content::prefabs::sprite::TextureContext {
@@ -910,7 +910,7 @@ fn items_of(xml: &str) -> Vec<ItemPrefab> {
         .iter()
         .map(|el| {
             let id = el.attr("identifier").unwrap_or("").to_owned();
-            abyssal_content::prefabs::item::parse_item(el, id, ctx)
+            Arc::new(abyssal_content::prefabs::item::parse_item(el, id, ctx))
         })
         .collect()
 }
@@ -1082,11 +1082,12 @@ fn hide_other_wearables_and_hidden_by_item() {
         folder: "x",
         resolve: &resolve,
     };
-    let items: Vec<ItemPrefab> = doc
+    let items: Vec<Arc<ItemPrefab>> = doc
         .root
         .children
         .iter()
         .map(|el| abyssal_content::prefabs::item::parse_item(el, String::new(), ctx))
+        .map(Arc::new)
         .collect();
     let mut views = views();
     let visual = views.create_with(Arc::clone(&art), EntityId(1), 0, None);

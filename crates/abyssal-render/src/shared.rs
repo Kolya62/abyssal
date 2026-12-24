@@ -7,6 +7,7 @@
 //! two of them: an item's sheet lies on the floor, in a hand and in a slot.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use abyssal_core::collections::HashMap;
@@ -42,6 +43,8 @@ impl TextureKind {
 pub struct SharedTextures {
     /// Only the render thread asks, a few times for each new texture.
     held: Mutex<HashMap<(PathBuf, TextureKind), Weak<Texture>>>,
+    /// How many textures were shared so far.
+    count: AtomicU64,
 }
 
 impl SharedTextures {
@@ -55,6 +58,42 @@ impl SharedTextures {
         Some(Texture::copy_of(shared))
     }
 
+    /// `path` in full size, if somebody holds it: also a texture with smaller
+    /// levels, of which only the largest is drawn. That one is preferred, so
+    /// that no other copy is kept beside it. With `bc7` a compressed one will
+    /// do too, else only the exact pixels.
+    pub fn find_full_size(&self, path: &Path, bc7: bool) -> Option<Texture> {
+        self.find_with_levels(path, bc7).or_else(|| {
+            let compressed = TextureKind {
+                bc7: true,
+                ..TextureKind::PLAIN
+            };
+            bc7.then(|| self.find(path, compressed))
+                .flatten()
+                .or_else(|| self.find(path, TextureKind::PLAIN))
+        })
+    }
+
+    /// As [`SharedTextures::find_full_size`], only from a texture with
+    /// smaller levels.
+    pub fn find_with_levels(&self, path: &Path, bc7: bool) -> Option<Texture> {
+        let held = self.lock();
+        let shared = [true, false]
+            .into_iter()
+            .filter(|&k| bc7 || !k)
+            .find_map(|bc7| {
+                let kind = TextureKind { bc7, mipmaps: true };
+                held.get(&(path.to_owned(), kind))?.upgrade()
+            })?;
+        drop(held);
+        Some(Texture::largest_level_of(shared))
+    }
+
+    /// Changes when a texture was shared.
+    pub fn count(&self) -> u64 {
+        self.count.load(Ordering::Relaxed)
+    }
+
     /// Lets others find `texture`, just made from `path`.
     pub fn share(&self, path: &Path, texture: Texture) -> Texture {
         let kind = TextureKind::of(&texture);
@@ -62,6 +101,7 @@ impl SharedTextures {
         let mut held = self.lock();
         held.retain(|_, t| t.strong_count() > 0);
         held.insert((path.to_owned(), kind), Arc::downgrade(&texture));
+        self.count.fetch_add(1, Ordering::Relaxed);
         Texture::copy_of(texture)
     }
 }

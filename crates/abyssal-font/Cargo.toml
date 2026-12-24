@@ -15,6 +15,7 @@ abyssal-xml = { version = "0.1.0", path = "../abyssal-xml" }
 freetype-rs = { version = "0.38.0", features = ["bundled"] }
 thiserror = "2.0.21"
 tracing = "0.1.45"
+ttf-parser = "0.25.1"
 
 [lints]
 workspace = true

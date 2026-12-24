@@ -15,6 +15,7 @@
 //! drawn by the inventory interface in the rectangles
 //! [`MachineHud::embedded`] reports.
 
+mod catalog;
 mod circuit_box;
 mod connection_panel;
 mod custom;
@@ -22,11 +23,14 @@ mod deconstructor;
 mod devices;
 mod fabricator;
 pub mod frame;
+pub(crate) mod gun_panel;
 mod model;
 pub(crate) mod monitor;
 pub(crate) mod planter;
 mod reactor;
+mod reactor_parts;
 mod repair;
+pub mod singularity;
 mod sonar;
 mod sonar_ping;
 mod steering;
@@ -37,6 +41,7 @@ mod widgets;
 
 use abyssal_core::collections::HashMap;
 
+pub use catalog::{CatalogModel, Material as CatalogMaterial, Shelf, Ware, WareState};
 pub use circuit_box::{
     BoxAction, BoxConnectorModel, BoxEnd, BoxLabelModel, BoxNodeModel, BoxTexts, BoxTileModel,
     BoxWireModel, BoxWirePrefabModel, CircuitBoxModel,
@@ -45,6 +50,7 @@ pub use connection_panel::{
     ConnectionPanelModel, PanelConnectionModel, PanelGeometry, PanelWireModel, RewireTarget,
 };
 pub use frame::{GuiFrameDef, HudProps};
+pub use gun_panel::{DeviceSound, GunPanelModel, LaunchModel};
 pub use model::*;
 pub use planter::{PlanterModel, PlanterPlant, Salt as PlanterSalt, Supply as PlanterSupply};
 pub use repair::{
@@ -53,6 +59,7 @@ pub use repair::{
     overlay_text as repair_overlay_text, skill_text as repair_skill_text,
     slider_color as repair_slider_color, slider_rect,
 };
+pub use singularity::SingularityModel;
 
 use crate::color::Color;
 use crate::draw::UiDrawList;
@@ -106,6 +113,8 @@ pub struct MachineKeys {
     pub run: bool,
     /// Crouch.
     pub crouch: bool,
+    /// The arrow keys themselves: left, right, up, down.
+    pub arrows: [bool; 4],
 }
 
 /// What a frame of the interfaces asks of the client.
@@ -158,6 +167,10 @@ enum Panel {
     CircuitBox(Box<circuit_box::CircuitBoxUi>),
     Repair(Box<repair::RepairUi>),
     Planter(Box<planter::PlanterUi>),
+    Guns(Box<gun_panel::GunPanelUi>),
+    Launch(Box<gun_panel::LaunchUi>),
+    Catalog(Box<catalog::CatalogUi>),
+    Singularity(Box<singularity::SingularityUi>),
 }
 
 /// Shared state a panel's update reads and writes.
@@ -188,6 +201,8 @@ pub struct MachineHud {
     locks: HashMap<(ItemId, usize), bool>,
     rng: fastrand::Rng,
     settings_menu: Option<(usize, NodeId)>,
+    /// Launch computers whose lid is open.
+    lids: Vec<ItemId>,
 }
 
 impl std::fmt::Debug for MachineHud {
@@ -211,6 +226,7 @@ impl MachineHud {
             locks: HashMap::default(),
             rng: fastrand::Rng::with_seed(0x6d61_6368),
             settings_menu: None,
+            lids: Vec::new(),
         })
     }
 
@@ -224,6 +240,7 @@ impl MachineHud {
             .iter()
             .filter_map(|o| match &o.panel {
                 Panel::Reactor(p) => p.element(id),
+                Panel::Singularity(p) => p.element(id),
                 Panel::Sonar(p) => p.element(id),
                 Panel::Steering(p) => p.element(id),
                 Panel::Repair(p) => p.element(id),
@@ -242,12 +259,42 @@ impl MachineHud {
         !found.is_empty()
     }
 
+    /// What to press next to buy something from the open catalog (tests of
+    /// the client).
+    pub fn next_purchase(&self) -> Option<Rect> {
+        self.open.iter().find_map(|o| match &o.panel {
+            Panel::Catalog(p) => p.next_purchase(&self.ui),
+            _ => None,
+        })
+    }
+
+    /// The buttons of an open singularity reactor that open the guide and
+    /// the infographic.
+    pub fn guide_buttons(&self) -> Option<[Rect; 2]> {
+        self.open.iter().find_map(|o| match &o.panel {
+            Panel::Singularity(p) => Some(p.guide_buttons().map(|n| self.ui.rect(n))),
+            _ => None,
+        })
+    }
+
+    /// Problems of the guide of an open singularity reactor.
+    #[cfg(test)]
+    pub(crate) fn book_problems(&self) -> Vec<String> {
+        let mut all = self.open.iter();
+        let found = all.find_map(|o| match &o.panel {
+            Panel::Singularity(p) => p.book_problems(&self.ui),
+            _ => None,
+        });
+        found.unwrap_or_default()
+    }
+
     /// The open reactor interface: its item and whether its infographic
     /// overlay is shown (`tutorial-runtime.md` §4.5).
     pub fn reactor_infographic(&self) -> Option<(ItemId, bool)> {
         let (item, _) = self.key.as_ref()?;
         self.open.iter().find_map(|o| match &o.panel {
             Panel::Reactor(p) => Some((*item, p.infographic_shown())),
+            Panel::Singularity(p) => Some((*item, p.infographic_shown())),
             _ => None,
         })
     }
@@ -258,6 +305,10 @@ impl MachineHud {
         for o in &mut self.open {
             if let Panel::Reactor(p) = &mut o.panel {
                 p.show_infographic(&mut self.ui);
+                return true;
+            }
+            if let Panel::Singularity(p) = &mut o.panel {
+                p.open_guide(&mut self.ui);
                 return true;
             }
         }
@@ -334,6 +385,7 @@ impl MachineHud {
         for o in &self.open {
             match &o.panel {
                 Panel::Reactor(r) => out.extend(r.embedded(&self.ui)),
+                Panel::Singularity(r) => out.extend(r.embedded(&self.ui)),
                 Panel::Fabricator(f) => out.extend(f.embedded(&self.ui)),
                 Panel::Deconstructor(d) => out.extend(d.embedded(&self.ui)),
                 _ => {}
@@ -463,6 +515,24 @@ impl MachineHud {
                         m,
                         texts,
                     ))),
+                    PanelKind::Singularity(m) => {
+                        let ui = &mut self.ui;
+                        let panel = singularity::SingularityUi::build(ui, frame, m, texts);
+                        Panel::Singularity(Box::new(panel))
+                    }
+                    PanelKind::GunPanel(m) => {
+                        let panel = gun_panel::GunPanelUi::build(&mut self.ui, frame, m);
+                        Panel::Guns(Box::new(panel))
+                    }
+                    PanelKind::Catalog(m) => {
+                        let panel = catalog::CatalogUi::build(&mut self.ui, frame, m, texts);
+                        Panel::Catalog(Box::new(panel))
+                    }
+                    PanelKind::Launch(m) => {
+                        let open = self.lids.contains(&model.item);
+                        let panel = gun_panel::LaunchUi::build(&mut self.ui, frame, m, open);
+                        Panel::Launch(Box::new(panel))
+                    }
                     PanelKind::Repair(m) => Panel::Repair(Box::new(repair::RepairUi::build(
                         &mut self.ui,
                         frame,
@@ -614,6 +684,9 @@ impl MachineHud {
                 (Panel::Reactor(p), PanelKind::Reactor(m)) => {
                     p.update(&mut self.ui, m, &events, &mut ctx);
                 }
+                (Panel::Singularity(p), PanelKind::Singularity(m)) => {
+                    p.update(&mut self.ui, m, &events, &mut ctx);
+                }
                 (Panel::Fabricator(p), PanelKind::Fabricator(m)) => {
                     p.update(&mut self.ui, m, &events, &mut ctx);
                 }
@@ -658,6 +731,18 @@ impl MachineHud {
                 }
                 (Panel::Planter(p), PanelKind::Planter(m)) => {
                     p.update(&mut self.ui, m, &events, &mut ctx);
+                }
+                (Panel::Guns(p), PanelKind::GunPanel(m)) => {
+                    p.update(&mut self.ui, o.component, m, &mut ctx);
+                }
+                (Panel::Catalog(p), PanelKind::Catalog(m)) => {
+                    p.update(&mut self.ui, o.component, m, &events, &mut ctx);
+                }
+                (Panel::Launch(p), PanelKind::Launch(m)) => {
+                    p.update(o.component, m, &events, &mut ctx);
+                    if p.is_open() && !self.lids.contains(&model.item) {
+                        self.lids.push(model.item);
+                    }
                 }
                 _ => {}
             }
@@ -792,6 +877,9 @@ impl MachineHud {
                     (Panel::Reactor(p), PanelKind::Reactor(m)) => {
                         p.draw_custom(ui, id, list, m, time);
                     }
+                    (Panel::Singularity(p), PanelKind::Singularity(m)) => {
+                        p.draw_custom(ui, id, list, m);
+                    }
                     (Panel::Battery(p), PanelKind::Battery(m)) => p.draw_custom(ui, id, list, m),
                     (Panel::Deconstructor(p), PanelKind::Deconstructor(m)) => {
                         p.draw_custom(ui, id, list, m);
@@ -813,6 +901,15 @@ impl MachineHud {
                     }
                     (Panel::Planter(p), PanelKind::Planter(m)) => {
                         p.draw_custom(ui, id, list, m);
+                    }
+                    (Panel::Guns(p), PanelKind::GunPanel(m)) => {
+                        p.draw_custom(ui, id, list, m);
+                    }
+                    (Panel::Catalog(p), PanelKind::Catalog(m)) => {
+                        p.draw_custom(ui, id, list, m, time);
+                    }
+                    (Panel::Launch(p), PanelKind::Launch(m)) => {
+                        p.draw_custom(ui, id, list, m, time);
                     }
                     _ => {}
                 }
@@ -951,6 +1048,8 @@ impl MachineHud {
                 Panel::Steering(p) => p.texts(&self.ui),
                 Panel::Sonar(p) => p.texts(),
                 Panel::Planter(p) => p.texts(),
+                Panel::Guns(p) => p.texts(),
+                Panel::Catalog(p) => p.texts(),
                 Panel::Deconstructor(p) => p.texts(),
                 _ => continue,
             };
@@ -968,12 +1067,24 @@ impl MachineHud {
         self.open.iter().find_map(|o| {
             let texts = match &o.panel {
                 Panel::Planter(p) => p.texts(),
+                Panel::Guns(p) => p.texts(),
+                Panel::Catalog(p) => p.texts(),
                 Panel::Deconstructor(p) => p.texts(),
                 _ => return None,
             };
             let (_, id) = texts.into_iter().find(|(n, _)| *n == name)?;
             self.ui.words(id)
         })
+    }
+
+    /// The parts of the open catalog (tests).
+    #[cfg(test)]
+    pub(crate) fn catalog_parts(&self) -> Vec<(String, NodeId)> {
+        let parts = self.open.iter().filter_map(|o| match &o.panel {
+            Panel::Catalog(p) => Some(p.named()),
+            _ => None,
+        });
+        parts.flatten().collect()
     }
 
     /// The interaction state of a named element of the open sonar or
@@ -1013,6 +1124,23 @@ impl MachineHud {
                     out.push(("infographic_close".to_owned(), self.ui.rect(c)));
                 }
             }
+            let light = match &o.panel {
+                Panel::Reactor(r) => r.named(),
+                Panel::Singularity(r) => r.named(),
+                _ => Vec::new(),
+            };
+            let light = light.into_iter().find(|(n, _)| *n == "power_light");
+            if let Some(f) = light.and_then(|(_, id)| self.ui.node_parent(id)) {
+                out.push(("power_frame".to_owned(), self.ui.rect(f)));
+                if let Some(row) = self.ui.node_parent(f) {
+                    out.push(("power_row".to_owned(), self.ui.rect(row)));
+                }
+            }
+            if let Panel::Singularity(r) = &o.panel {
+                for (n, id) in r.named() {
+                    out.push((n.to_owned(), self.ui.rect(id)));
+                }
+            }
             if let Panel::Fabricator(r) = &o.panel {
                 for (n, id) in r.named() {
                     out.push((n.to_owned(), self.ui.rect(id)));
@@ -1043,6 +1171,21 @@ impl MachineHud {
                     out.push((n.to_owned(), self.ui.rect(id)));
                 }
             }
+            if let Panel::Guns(r) = &o.panel {
+                for (n, id) in r.named() {
+                    out.push((n.to_owned(), self.ui.rect(id)));
+                }
+            }
+            if let Panel::Catalog(r) = &o.panel {
+                for (n, id) in r.named() {
+                    out.push((n, self.ui.rect(id)));
+                }
+            }
+            if let Panel::Launch(r) = &o.panel {
+                for (n, id) in r.named() {
+                    out.push((n.to_owned(), self.ui.rect(id)));
+                }
+            }
         }
         out
     }
@@ -1054,6 +1197,7 @@ impl Open {
     fn panel_interactive(&self, ui: &Ui, node: NodeId) -> bool {
         let controls = match &self.panel {
             Panel::Reactor(p) => p.controls(),
+            Panel::Singularity(p) => p.controls(),
             Panel::Fabricator(p) => p.controls(),
             Panel::Deconstructor(p) => p.controls(),
             Panel::Pump(p) => p.controls(),
@@ -1069,6 +1213,9 @@ impl Open {
             Panel::CircuitBox(p) => p.controls(),
             Panel::Repair(p) => p.controls(),
             Panel::Planter(p) => p.controls(),
+            Panel::Guns(p) => p.controls(),
+            Panel::Launch(p) => p.controls(),
+            Panel::Catalog(p) => p.controls(),
         };
         let mut cur = Some(node);
         while let Some(c) = cur {
