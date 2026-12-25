@@ -177,6 +177,7 @@ impl<'a> OrderWriter<'a> {
 }
 
 /// Finds what the saved orders point at in a loaded round.
+#[derive(Debug, Clone)]
 pub struct OrderReader {
     main: usize,
     linked: Vec<Option<usize>>,

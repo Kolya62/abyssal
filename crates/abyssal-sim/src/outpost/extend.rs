@@ -83,6 +83,7 @@ impl Builder<'_> {
         let running = self.ids.next_offset();
         let (mut m, _) =
             { self.read_module(a.module, index, running) }.map_err(|e| e.to_string())?;
+        self.draw_wearables(rng);
         let centre = self.centre_of(&m.entities);
         let is_it = |r: &Rect| {
             let o = &a.opening.0;

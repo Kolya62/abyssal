@@ -45,6 +45,8 @@ pub struct Place<'a> {
     pub outpost_level: bool,
     /// The level's difficulty.
     pub difficulty: f32,
+    /// How many people play.
+    pub players: usize,
 }
 
 impl Place<'_> {
@@ -71,12 +73,14 @@ impl Place<'_> {
             .map(|(i, _)| i)
     }
 
-    /// The controlled character's position.
-    pub fn player(&self, sim: &Simulation) -> Option<[f32; 2]> {
-        sim.controlled()
-            .and_then(|c| sim.character_brief(c))
+    /// Where the players' characters are (alone: the controlled one).
+    pub fn players(&self, sim: &Simulation) -> Vec<[f32; 2]> {
+        sim.players()
+            .into_iter()
+            .filter_map(|c| sim.character_brief(c))
             .filter(|b| b.alive && !b.removed)
             .map(|b| b.position)
+            .collect()
     }
 
     /// World positions of submarines.
@@ -185,8 +189,9 @@ impl Place<'_> {
 
 /// The wreck or beacon station for a mission with tags (§6.9): one with a
 /// tag in common that suits the difficulty, picked by the level's seed.
+/// `files` are in the order of the saved submarines.
 pub fn sub_by_tags(
-    files: &[abyssal_content::level_subs::LevelSubFile],
+    files: &[&abyssal_content::level_subs::LevelSubFile],
     tags: &[String],
     difficulty: f32,
     seed: &str,
@@ -194,6 +199,7 @@ pub fn sub_by_tags(
 ) -> Option<String> {
     let tagged: Vec<_> = files
         .iter()
+        .copied()
         .filter(|f| {
             tags.is_empty()
                 || f.mission_tags

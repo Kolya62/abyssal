@@ -37,7 +37,7 @@ original = "Barotrauma/BarotraumaClient/ClientSource/Sounds/SoundManager.cs"
 status = "implemented"
 rust = "crates/abyssal-audio/src/engine.rs, crates/abyssal-audio/src/mixer.rs"
 source = "reference"
-notes = "Categories, gain chain with [0,1] clamp, 32-source pool and 5-per-file limit without stealing, focus mute, dynamic range compression (block peaks), device open with 3 attempts and loss fallback. Voice pool, muffling, spatialization later. (spec: docs/specs/audio.md §3, §6, §7) Abyssal: listener, distance model, positional channels (world-audio.md §3, §4)."
+notes = "Categories, gain chain with [0,1] clamp, 32-source pool and 5-per-file limit without stealing, focus mute, dynamic range compression (block peaks), device open with 3 attempts and loss fallback. Voice pool and room for voices by net-voice.md §6.2, §6.3. (spec: docs/specs/audio.md §3, §6, §7) Abyssal: listener, distance model, positional channels (world-audio.md §3, §4)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Sounds/SoundPlayer.cs"
@@ -61,4 +61,7 @@ notes = "Spec: docs/specs/video-playback.md §6 (video category, gain, stream en
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Sounds/VoipSound.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-audio/src/voice/playback.rs"
+notes = "Decoding thread, filters in voice/filter.rs, a pool of 16 sources in mixer.rs. (spec: docs/specs/net-voice.md §6)"

@@ -5,13 +5,18 @@
 //! pending heals and healing for money.
 //!
 //! Rules: `docs/specs/campaign-ui/04-medical-clinic.md` §1, §3, §4.2, §6,
-//! §9.
+//! §9; with a server `docs/specs/net-campaign.md` §8: the list is one for all, the server looks up what
+//! a client wants to add, and a client changes nothing before it is told ([`told`]).
+
+pub mod told;
 
 use abyssal_content::afflictions::{AfflictionPrefab, AfflictionPrefabs};
 use abyssal_content::jobs::Team;
 use abyssal_sim::EntityId;
 use abyssal_sim::sim::characters::health::CharacterHealth;
 
+use crate::campaign::asks::{CampaignAsk, ClinicAsk};
+use crate::campaign::round_state::CampaignRole;
 use crate::round::{RoundContent, RoundView};
 
 // Matches original behaviour: the largest discount of a friendly faction
@@ -46,6 +51,18 @@ pub struct Entry {
 pub struct Clinic {
     /// Entries, the last changed one at the end.
     pub pending: Vec<Entry>,
+    /// On a client: whom the server tells about, and what it has said.
+    pub(crate) watched: Option<Watched>,
+    /// On a client: what came of healing, until the window has shown it.
+    pub(crate) outcome: Option<Healed>,
+}
+
+/// Somebody a client's window shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Watched {
+    patient: i32,
+    /// What the server says they can be treated for, once it has.
+    treatments: Option<Vec<Treatment>>,
 }
 
 /// Somebody the clinic can treat.
@@ -258,8 +275,82 @@ pub fn prune(view: &mut RoundView<'_>) -> bool {
     list.len() != before
 }
 
+fn is_client(view: &RoundView<'_>) -> bool {
+    view.campaign.role == CampaignRole::Client
+}
+
+fn ask(view: &mut RoundView<'_>, what: ClinicAsk) {
+    view.campaign.asks.push(CampaignAsk::Clinic(what));
+}
+
+/// The info id of a patient, which names them on the wire.
+fn number_of(view: &RoundView<'_>, patient: i32) -> Option<u16> {
+    let p = patients(view).into_iter().find(|p| p.identity == patient)?;
+    view.sim.character_info(p.character).map(|i| i.id)
+}
+
+/// The patient with an info id.
+fn patient_of(view: &RoundView<'_>, number: i32) -> Option<Patient> {
+    let has = |p: &Patient| {
+        { view.sim.character_info(p.character) }.is_some_and(|i| i32::from(i.id) == number)
+    };
+    patients(view).into_iter().find(has)
+}
+
+/// Puts treatments of somebody on the list.
+pub fn add(view: &mut RoundView<'_>, patient: i32, treatments: &[Treatment]) {
+    let client = is_client(view);
+    let Some(s) = view.session.as_deref_mut() else {
+        return;
+    };
+    let list = &mut s.services.clinic;
+    if !client {
+        list.add(patient, treatments);
+        return;
+    }
+    let mut wish = list.clone();
+    wish.add(patient, treatments);
+    let entry = wish
+        .entry(patient)
+        .filter(|e| list.entry(patient) != Some(e));
+    if let Some((entry, number)) = entry.cloned().zip(number_of(view, patient)) {
+        ask(view, ClinicAsk::Put(number, entry.treatments));
+    }
+}
+
+/// Takes a treatment off the list.
+pub fn remove(view: &mut RoundView<'_>, patient: i32, affliction: &str) {
+    let client = is_client(view);
+    let Some(s) = view.session.as_deref_mut() else {
+        return;
+    };
+    let list = &mut s.services.clinic;
+    if !client {
+        list.remove(patient, affliction);
+        return;
+    }
+    let listed = list.entry(patient);
+    let treatment = listed.and_then(|e| e.treatments.iter().find(|t| t.is(affliction)));
+    if let Some((treatment, number)) = treatment.cloned().zip(number_of(view, patient)) {
+        ask(view, ClinicAsk::Remove(number, treatment));
+    }
+}
+
+/// Empties the list.
+pub fn clear(view: &mut RoundView<'_>) {
+    if is_client(view) {
+        ask(view, ClinicAsk::Clear);
+    } else if let Some(s) = view.session.as_deref_mut() {
+        s.services.clinic.pending.clear();
+    }
+}
+
 /// Puts everything of everybody on the list.
 pub fn add_everybody(view: &mut RoundView<'_>, content: &RoundContent) {
+    if is_client(view) {
+        ask(view, ClinicAsk::Everybody);
+        return;
+    }
     for p in patients(view) {
         let all = treatments(view, content, p.character);
         if !all.is_empty()
@@ -289,8 +380,17 @@ fn fighting(view: &RoundView<'_>, crew: &[Patient]) -> bool {
             .any(|enemy| crew.iter().any(|p| p.character == enemy))
 }
 
-/// Pays for the pending heals and carries them out (§6 "Heal").
-pub fn heal(view: &mut RoundView<'_>, content: &RoundContent) -> Healed {
+/// Pays for the pending heals and carries them out (§6 "Heal"). `None`: the server is asked, and
+/// [`told::outcome`] has its answer later.
+pub fn heal(view: &mut RoundView<'_>, content: &RoundContent) -> Option<Healed> {
+    if is_client(view) {
+        ask(view, ClinicAsk::Heal);
+        return None;
+    }
+    Some(heal_here(view, content))
+}
+
+fn heal_here(view: &mut RoundView<'_>, content: &RoundContent) -> Healed {
     prune(view);
     let crew = patients(view);
     if fighting(view, &crew) {
@@ -302,6 +402,12 @@ pub fn heal(view: &mut RoundView<'_>, content: &RoundContent) -> Healed {
     if !super::pay(view, content, clinic.total()) {
         return Healed::TooExpensive;
     }
+    carry_out(view, &clinic, &crew);
+    Healed::Done
+}
+
+/// Everybody on the list is healed, and the list is empty.
+fn carry_out(view: &mut RoundView<'_>, clinic: &Clinic, crew: &[Patient]) {
     for e in &clinic.pending {
         let Some(p) = crew.iter().find(|p| p.identity == e.patient) else {
             continue;
@@ -319,7 +425,6 @@ pub fn heal(view: &mut RoundView<'_>, content: &RoundContent) -> Healed {
     if let Some(s) = view.session.as_deref_mut() {
         s.services.clinic.pending.clear();
     }
-    Healed::Done
 }
 
 #[cfg(test)]

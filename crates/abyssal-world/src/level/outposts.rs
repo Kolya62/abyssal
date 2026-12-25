@@ -16,7 +16,6 @@ use abyssal_content::outposts::params::{
     LevelType as OLevelType, LocationType, OutpostGenerationParams,
 };
 use abyssal_core::random::random_index;
-use abyssal_sim::EntityKind;
 use abyssal_sim::outpost::dock::{
     Borders, Port, docked_borders, find_spawn_pos, own_borders, vertical_ports,
 };
@@ -24,6 +23,8 @@ use abyssal_sim::outpost::extend::Changes;
 use abyssal_sim::outpost::{
     self, GeneratedOutpost, OutpostLocation, OutpostRequest, choose_params, suitable_params,
 };
+use abyssal_sim::physics::{hidden_positions, placed_at, point_in_level};
+use abyssal_sim::{EntityKind, draw_wearables};
 
 use super::generate::LevelGenError;
 use super::math::Vec2;
@@ -244,6 +245,7 @@ impl Late<'_, '_, '_, '_> {
             level_height: Some(self.g.level.height as f32),
             unnamed_sub_name: self.content.unnamed_sub_name.to_owned(),
             factions: content.factions.clone(),
+            choice: self.req.outpost_choice.clone(),
         };
         if let Some(s) = built.and_then(|(b, changes)| self.load_built(&b, &changes, &request)) {
             return Some(s);
@@ -309,11 +311,13 @@ impl Late<'_, '_, '_, '_> {
     fn load_outpost_file(&mut self, file: usize) -> Option<usize> {
         let f = &self.content.outposts.outposts[file];
         let hidden = [0.0, self.g.level.height as f32 + 100_000.0];
+        let first = self.world.submarines.len();
         match self
             .world
             .load_submarine(&f.root(), self.content.prefabs, hidden)
         {
             Ok(i) => {
+                draw_wearables(self.world, first, self.content.prefabs, &mut *self.g.rng);
                 self.world.submarines[i].sub_type = "Outpost".to_owned();
                 Some(i)
             }
@@ -396,15 +400,14 @@ impl Late<'_, '_, '_, '_> {
             });
             // Step 5.
             let lvl = &self.g.level;
-            let mut pref = if pass == 0 { lvl.start } else { lvl.end };
+            let mut pref = if pass == 0 { lvl.start } else { lvl.end }.to_vec2();
             if pass == 1
                 && lvl.params.create_hole_next_to_end
-                && pref.x as f32 > 0.75 * w_level as f32
-                && (pref.y as f32) < 0.25 * h_level as f32
+                && pref.x > 0.75 * w_level as f32
+                && pref.y < 0.25 * h_level as f32
             {
-                pref.x = (pref.x + w_level) / 2;
+                pref.x = (pref.x + w_level as f32) / 2.0;
             }
-            let mut pref = pref.to_vec2();
             // Step 6.
             let mut c = s - t.unwrap_or(0.0);
             let mut size: Option<[i32; 2]> = None;
@@ -454,19 +457,13 @@ impl Late<'_, '_, '_, '_> {
         let predicted = match (is_start, main, sub_port, outpost_port) {
             (true, Some(m), Some(sp), Some(op)) => {
                 let mpos = self.world.submarines[m].position;
-                let op_pos = [
-                    op.pos[0] - self.world.submarines[o].position[0] + position[0],
-                    op.pos[1] - self.world.submarines[o].position[1] + position[1],
-                ];
-                // The port moved with the outpost: recompute from the
-                // current ports.
-                let op_now = vertical_ports(self.world, prefabs)
-                    .into_iter()
-                    .find(|p| p.id == op.id && p.sub == o)
-                    .map_or(op_pos, |p| p.pos);
+                // The port has moved with the outpost.
+                let port = self.world.submarines[o].entity(op.id);
+                let center = port.map_or([0.0; 2], |e| e.rect.center());
+                let op_now = self.point_in_level(o, center);
                 let dp = [
-                    op_now[0] - (sp.pos[0] - mpos[0]),
-                    op_now[1] - (sp.pos[1] - mpos[1]) - op.docked_distance,
+                    op_now.x - (sp.pos[0] - mpos[0]),
+                    op_now.y - (sp.pos[1] - mpos[1]) - op.docked_distance,
                 ];
                 let d = docked_borders(self.world, prefabs, m);
                 Some((
@@ -480,17 +477,12 @@ impl Late<'_, '_, '_, '_> {
         // Step 11: positions of interest of the outpost's non-path
         // waypoints.
         let sub = &self.world.submarines[o];
-        let pos = sub.position;
         let pois: Vec<_> = sub
             .entities
             .iter()
             .filter_map(|e| match &e.kind {
                 EntityKind::WayPoint(w) if !w.is_path() => {
-                    let c = e.rect.center();
-                    Some(super::math::IPoint::new(
-                        (pos[0] + c[0]) as i32,
-                        (pos[1] + c[1]) as i32,
-                    ))
+                    Some(self.point_in_level(o, e.rect.center()).trunc())
                 }
                 _ => None,
             })
@@ -511,10 +503,31 @@ impl Late<'_, '_, '_, '_> {
         }
     }
 
+    /// Where a point of submarine `s` is in the level; what is made of it is cut off to whole pixels,
+    /// so the last bit counts.
+    pub(super) fn point_in_level(&self, s: usize, local: [f32; 2]) -> Vec2 {
+        let position = self.world.submarines[s].position;
+        let [x, y] = point_in_level(position, self.hidden_position(s), local);
+        Vec2::new(x, y)
+    }
+
+    /// The hidden position of submarine `s`, also before there is a physics world.
+    pub(super) fn hidden_position(&self, s: usize) -> [f32; 2] {
+        let hidden = match &self.physics {
+            Some(p) => p.scene().hidden_position(s),
+            None => {
+                let height = self.g.level.height as f32;
+                let all = hidden_positions(self.world, self.content.prefabs, height);
+                all.get(s).copied()
+            }
+        };
+        hidden.unwrap_or_default()
+    }
+
     /// §16.6: the outpost waypoint ring.
     fn outpost_ring(&mut self, o: usize, predicted: Option<(Vec2, Vec2)>) {
         let b = own_borders(&self.world.submarines[o], self.content.prefabs);
-        let pos = self.world.submarines[o].position;
+        let pos = placed_at(self.world.submarines[o].position);
         let half = Vec2::new(b.w as f32 / 2.0, b.h as f32 / 2.0);
         let mut lo = Vec2::new(pos[0] - half.x, pos[1] - half.y);
         let mut hi = Vec2::new(pos[0] + half.x, pos[1] + half.y);
@@ -564,7 +577,8 @@ impl Late<'_, '_, '_, '_> {
                 continue;
             }
             let target = self.closest_waypoint(&tunnel_wps, p, None, &|l, t| {
-                l.ray_clear(p, l.g.level.waypoints[t].position())
+                // The direction counts: a ray does not hit what it starts in.
+                l.ray_clear(l.g.level.waypoints[t].position(), p)
             });
             if let Some(t) = target {
                 list.extend(self.g.connect_with_points(t, wp, RING_INTERVAL));

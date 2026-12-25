@@ -34,6 +34,16 @@ impl Cx<'_> {
         self.ev.targets.get(self.sim.world(), tag)
     }
 
+    /// The players an action with this target tag speaks to.
+    pub fn audience(&mut self, tag: &str) -> super::news::Audience {
+        let targets = if tag.is_empty() {
+            Vec::new()
+        } else {
+            self.targets(tag)
+        };
+        super::news::audience(tag, &targets, self.sim.world())
+    }
+
     /// Adds a target.
     pub fn tag(&mut self, tag: &str, t: Target) {
         if !tag.is_empty() {
@@ -65,6 +75,8 @@ pub(crate) struct EvCtx {
     /// The mission that triggered the event (its place in the round's
     /// list).
     pub mission: Option<usize>,
+    /// What the texts of a traitor event know.
+    pub plot: Option<super::traitors::Plot>,
 }
 
 /// A sub-action group (§2.3).
@@ -131,6 +143,8 @@ pub(crate) enum St {
     Once(bool),
     /// `WaitAction`: time left.
     Wait(f32),
+    /// How often what is waited for has happened.
+    Count(i32),
     /// `Label`.
     Label,
     /// `GoTo`: jumps made (never reset).
@@ -180,6 +194,7 @@ impl Node {
     pub fn new(def: &Arc<ActionDef>, sh: &mut Shared) -> Self {
         let st = match &def.kind {
             ActionKind::Wait { time } => St::Wait(*time),
+            ActionKind::WaitFabricated(_) | ActionKind::WaitUsed(_) => St::Count(0),
             ActionKind::Label { .. } => St::Label,
             ActionKind::GoTo { .. } => St::GoTo(0),
             ActionKind::Binary {
@@ -429,6 +444,7 @@ impl ScriptedEvent {
                 finished: false,
                 gotos: HashMap::default(),
                 mission: None,
+                plot: None,
             },
             nodes,
             index: 0,
@@ -571,7 +587,8 @@ fn first_goto_end_conversation(def: &ScriptedDef, label: &str) -> bool {
 pub(crate) fn dispatch_inputs(sim: &mut Simulation, sh: &mut Shared, active: &mut [ActiveEvent]) {
     let interacted = std::mem::take(&mut sh.interacted);
     let responses = std::mem::take(&mut sh.responses);
-    if interacted.is_empty() && responses.is_empty() {
+    let answers = std::mem::take(&mut sh.answers);
+    if interacted.is_empty() && responses.is_empty() && answers.is_empty() {
         return;
     }
     for e in active.iter_mut() {
@@ -609,6 +626,11 @@ pub(crate) fn dispatch_inputs(sim: &mut Simulation, sh: &mut Shared, active: &mu
                     for &(id, option) in &responses {
                         if s.id == id {
                             s.on_response(c, option, &mut cx);
+                        }
+                    }
+                    for &(who, answer) in &answers {
+                        if s.id == answer.id {
+                            s.on_answer(c, who, answer.option, node.key, &mut cx);
                         }
                     }
                 }

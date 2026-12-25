@@ -177,7 +177,8 @@ fn an_outpost_powers_the_docked_submarine() {
     let run = |docked: bool| {
         let mut round = round(&content, docked);
         let main = round.info.main_sub;
-        // No help from the submarine's own batteries.
+        // No help from its engineer, who would start the reactor, nor from its own batteries.
+        round.sim.set_crew_ai_enabled(false);
         let own: abyssal_core::collections::HashSet<EntityId> = round.records.submarines[main]
             .entities
             .iter()
@@ -208,7 +209,7 @@ fn an_outpost_powers_the_docked_submarine() {
     let (docked, alone) = (run(true), run(false));
     eprintln!("mean voltage docked {docked:.2}, alone {alone:.2}");
     assert!(docked > 0.7, "docked {docked}");
-    assert!(alone < 0.1, "alone {alone}");
+    assert!(alone < 0.01, "alone {alone}");
 }
 
 /// The outpost's oxygen generators fill its rooms.

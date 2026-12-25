@@ -30,6 +30,7 @@ use crate::EntityId;
 use crate::physics::category;
 use crate::sim::effects::{ApplyArgs, apply_component_effects};
 use crate::sim::inventory::{Inventories, PutOptions, with_world_inventories};
+use crate::sim::net::{NetAction, actions};
 use crate::sim::power::{PowerNet, Role};
 use crate::sim::{ItemCondition, LocalRect, Physics, SubIndex, Unsynced};
 
@@ -979,6 +980,7 @@ fn drain(world: &mut World, e: Entity, p: &TurretParams) {
     let Some(d) = device(world, e, p.component) else {
         return;
     };
+    let mut tapped = Vec::new();
     let mut net = world.resource_mut::<PowerNet>();
     for _ in 0..64 {
         if needed <= 0.0001 {
@@ -1008,8 +1010,28 @@ fn drain(world: &mut World, e: Entity, p: &TurretParams) {
                 let c = bt.charge() - share / 3600.0;
                 bt.set_charge(c.max(0.0));
             }
+            tapped.push(b);
             needed -= share;
         }
+    }
+    note_tapped(world, &tapped);
+}
+
+/// Clients hear at once of the charge that a shot took.
+pub(crate) fn note_tapped(world: &mut World, batteries: &[usize]) {
+    if !actions::tells(world) {
+        return;
+    }
+    let net = world.resource::<PowerNet>();
+    let of = |&b: &usize| {
+        let d = net.devices().get(b)?;
+        Some((net.items().get(d.item)?.id, d.component))
+    };
+    let mut told: Vec<_> = batteries.iter().filter_map(of).collect();
+    told.sort_unstable_by_key(|(id, k)| (id.0, *k));
+    told.dedup();
+    for (item, component) in told {
+        actions::note(world, NetAction::BatteryTapped { item, component });
     }
 }
 
@@ -1020,6 +1042,9 @@ pub(crate) fn try_launch(
     user: Option<Entity>,
     ignore_power: bool,
 ) -> bool {
+    if crate::sim::net::must_wait(world) {
+        return false;
+    }
     let Some(p) = params(world, e) else {
         return false;
     };
@@ -1175,6 +1200,22 @@ fn use_loader(world: &mut World, l: Entity, missing: &mut bool) {
         *missing = !super::item_use::has_contained(world, l, k);
     }
     super::item_use::use_without_character(world, l, None, 1.0, None);
+}
+
+/// A server told that the turret fired `projectile` (or nothing) in this direction
+/// (`net-client-simulation.md`, "Item components"). The barrel, which may lag behind, points
+/// there for the shot only.
+pub(crate) fn fire(world: &mut World, e: Entity, projectile: Option<Entity>, rotation: f32) {
+    let Some(p) = params(world, e) else {
+        return;
+    };
+    let Some((barrel, user)) = with_turret(world, e, |t| {
+        (std::mem::replace(&mut t.rotation, rotation), t.user)
+    }) else {
+        return;
+    };
+    launch_one(world, e, &p, user, projectile);
+    with_turret(world, e, |t| t.rotation = barrel);
 }
 
 /// Reports a refused launch attempt to the client (`turret-hud.md` §8.1,
@@ -1540,6 +1581,17 @@ fn launch_one(
         .get::<Weapon>(e)
         .and_then(|w| w.turret.as_ref())
         .map_or(0.0, |t| t.rotation);
+    if actions::tells(world)
+        && let Some(item) = gid(world, e)
+    {
+        let shot = NetAction::TurretShot {
+            item,
+            component: p.component,
+            projectile: projectile.and_then(|x| gid(world, x)),
+            rotation: firing_rotation,
+        };
+        actions::note(world, shot);
+    }
     if let Some(proj) = projectile {
         // 4.3 Spread (unsynced).
         let spread = {

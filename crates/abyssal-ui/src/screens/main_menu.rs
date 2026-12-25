@@ -84,6 +84,8 @@ pub enum MenuAction {
     LoadGameOpened,
     /// The New Game panel was opened (`campaign-setup.md` §1.2).
     NewGameOpened,
+    /// Show the list of servers.
+    JoinServer,
 }
 
 /// The panel shown on the right (`main-menu.md` §5.1).
@@ -739,7 +741,8 @@ impl MainMenu {
                 Button::Wiki => actions.push(MenuAction::OpenLink(WIKI_URL.to_owned())),
                 Button::Quit => actions.push(MenuAction::Quit),
                 // Screens not ported yet.
-                Button::JoinServer | Button::SubEditor | Button::CharacterEditor => {
+                Button::JoinServer => actions.push(MenuAction::JoinServer),
+                Button::SubEditor | Button::CharacterEditor => {
                     tracing::info!("{button:?}: not implemented yet");
                 }
             }
@@ -752,6 +755,11 @@ impl MainMenu {
         if let Some(c) = &self.credits {
             c.restart(ui);
         }
+    }
+
+    /// Shows or hides everything but the background: other screens lie over it.
+    pub fn set_visible(&self, ui: &mut Ui, visible: bool) {
+        ui.set_visible(self.root, visible);
     }
 
     /// Draws the background and the vignette (`main-menu.md` §2), before

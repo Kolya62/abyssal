@@ -387,6 +387,10 @@ impl Simulation {
         };
         let on = !self.doing_cpr(character);
         self.set_cpr(character, on);
+        if crate::sim::net::actions::asks(self.world()) {
+            let asked = crate::sim::net::NetAction::Cpr { character, on };
+            crate::sim::net::actions::note(self.world_mut(), asked);
+        }
         let world = self.world_mut();
         world.resource_scope(
             |world, mut physics: bevy_ecs::prelude::Mut<crate::sim::Physics>| {

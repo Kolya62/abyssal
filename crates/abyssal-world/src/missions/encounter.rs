@@ -494,13 +494,13 @@ fn blocked(level: &crate::level::Level, p: [f32; 2]) -> bool {
 }
 
 impl Encounter {
-    /// Places and crews the submarine (§7.9 "Start").
-    pub fn start(
+    /// Places the submarine as a client can: its crew comes from the server,
+    /// which also says where exactly the submarine is.
+    pub fn expected(
         prefab: &MissionPrefab,
         loaded: Option<&Loaded>,
         journey: Journey,
         sim: &mut Simulation,
-        ids: &mut InfoIdCounter,
         s: &Place<'_>,
     ) -> Self {
         let el = &prefab.element;
@@ -557,6 +557,25 @@ impl Encounter {
             lock_panels: flag(el, "lockconnectionpanels", true),
             no_stealing: team == Team::FriendlyNpc,
         });
+        out
+    }
+
+    /// Places and crews the submarine (§7.9 "Start").
+    pub fn start(
+        prefab: &MissionPrefab,
+        loaded: Option<&Loaded>,
+        journey: Journey,
+        sim: &mut Simulation,
+        ids: &mut InfoIdCounter,
+        s: &Place<'_>,
+    ) -> Self {
+        let el = &prefab.element;
+        let mut out = Self::expected(prefab, loaded, journey, sim, s);
+        let Some(l) = loaded else {
+            return out;
+        };
+        let team = out.team.unwrap_or(Team::None);
+        let own_cards = flag(el, "submarinespecificidcards", false);
         let commander = out.spawn_crew(prefab, l, sim, ids, s, own_cards);
         if s.outpost_level && team == Team::None && s.round_level.start_outpost.is_some() {
             for &c in &out.crew {
@@ -757,7 +776,8 @@ impl Encounter {
             tracing::error!("mission \"{mission}\": no Characters");
             return None;
         };
-        let difficulty = l.difficulty + float(el, "addedmissiondifficultyperplayer", 0.0);
+        let per_player = float(el, "addedmissiondifficultyperplayer", 0.0);
+        let difficulty = l.difficulty + s.players as f32 * per_player;
         let mut rng = generator(&l.seed);
         let mut commander = None;
         for c in &config.children {
@@ -1292,10 +1312,30 @@ fn store(sim: &mut Simulation, item: EntityId, containers: &[EntityId]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use abyssal_content::outposts::modules::SubFile;
     use abyssal_xml::Document;
 
     fn el(xml: &str) -> Element {
         Document::parse(xml).expect("xml").root
+    }
+
+    /// What an original server chose from three vessels (by path: `d`, `h`, `o`) for two level seeds.
+    #[test]
+    fn the_seed_chooses_the_vessel() {
+        let file = |name: &str, preferred: i32| {
+            let root = el(&format!(
+                r#"<Submarine preferreddifficulty="{preferred}" missiontags="raiders"/>"#
+            ));
+            let path = format!("Content/{name}.sub").into();
+            EnemySubFile::new(SubFile::new(path, 0, Arc::new(root)))
+        };
+        let files = [file("d", 10), file("h", 55), file("o", 30)];
+        let tags = ["raiders".to_owned()];
+        let chosen = |seed: &str| {
+            let f = pick_sub(&files, &tags, 40.0, seed).expect("a vessel");
+            f.file.stem.clone()
+        };
+        assert_eq!([chosen("rtXY82AA"), chosen("xZOz9Iyh")], ["o", "h"]);
     }
 
     #[test]

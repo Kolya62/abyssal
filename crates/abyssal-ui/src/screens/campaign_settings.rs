@@ -1,9 +1,10 @@
 // Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
-//! The campaign settings window of the New Game panel: preset drop-down,
-//! tick boxes, carousels and number inputs. Rules:
-//! `docs/specs/campaign-setup.md` §5.
+//! The campaign settings: preset drop-down, tick boxes, carousels and number
+//! inputs; in the window of the New Game panel and in the lobby of a server.
+//! Rules: `docs/specs/campaign-setup.md` §5; `docs/specs/net-lobby-screen.md`
+//! §5.1.
 
 use std::sync::Arc;
 
@@ -90,12 +91,35 @@ enum Control {
 #[derive(Debug)]
 pub struct SettingsWindow {
     mb: MessageBox,
+    list: SettingsList,
+}
+
+/// The controls of the settings.
+#[derive(Debug)]
+pub struct SettingsList {
     preset: NodeId,
     presets: Arc<CampaignPresets>,
     item_sets: Vec<String>,
     controls: Vec<Control>,
     base: CampaignSettings,
     step_time: f32,
+    /// The least height of a row; 0 in the window, whose rows are a share of
+    /// it and high enough.
+    least: i32,
+    content: NodeId,
+    /// The width the rows were laid out for.
+    width: i32,
+    rows: Vec<Row>,
+}
+
+/// A row of the list.
+#[derive(Debug, Clone, Copy)]
+struct Row {
+    row: NodeId,
+    description: NodeId,
+    container: NodeId,
+    /// What takes the room between the buttons.
+    middle: Option<NodeId>,
 }
 
 fn format_number(value: f32, int: bool) -> String {
@@ -124,10 +148,53 @@ impl SettingsWindow {
             Anchor::TopCenter,
         );
         ui.recompute();
+        let list = SettingsList::build(ui, t, group, settings, presets, item_sets, true);
+        Self { mb, list }
+    }
+
+    /// Handles events; returns the new settings when OK was pressed.
+    pub fn update(
+        &mut self,
+        ui: &mut Ui,
+        events: &[UiEvent],
+        _t: &dyn MenuTexts,
+        dt: f32,
+    ) -> Option<CampaignSettings> {
+        self.list.update(ui, events, dt);
+        self.mb.clicked(events).map(|_| self.list.collect(ui))
+    }
+
+    /// Closes the window.
+    pub fn close(self, ui: &mut Ui) {
+        self.mb.close(ui);
+    }
+}
+
+impl SettingsList {
+    /// Fills a group with the preset and the list. A server's campaign has
+    /// no tutorial (`alone`).
+    pub fn build(
+        ui: &mut Ui,
+        t: &dyn MenuTexts,
+        group: NodeId,
+        settings: &CampaignSettings,
+        presets: Arc<CampaignPresets>,
+        item_sets: &[StartItemSet],
+        alone: bool,
+    ) -> Self {
+        let scale = ui.scale().scale;
+        // In the lobby there is less room, but the letters are as large.
+        let least = if alone {
+            0
+        } else {
+            // The controls are 0.8 of a row.
+            let control = ui.style_height("GUITextBoxNoIcon").unwrap_or(0);
+            ((26.0 * scale) as i32).max(control * 5 / 4)
+        };
         // §5.1 item 1: the preset row.
         let preset_row = ui.group(
             Some(group),
-            Layout::rel(1.0, 0.14),
+            Layout::rel(1.0, 0.14).limits([0, least], [i32::MAX; 2]),
             true,
             Anchor::CenterLeft,
         );
@@ -138,6 +205,9 @@ impl SettingsWindow {
             Alignment::CENTER_LEFT,
             StyleRef::Default,
         );
+        if !alone {
+            ui.set_auto_scale(label, true, false);
+        }
         ui.set_focusable(label, false);
         let mut entries = vec![t.game("karmapreset.custom")];
         entries.extend(presets.presets.iter().map(|p| {
@@ -157,7 +227,6 @@ impl SettingsWindow {
             StyleRef::Default,
         );
         let list = ui.list_box(Some(group), Layout::rel(1.0, 0.86), StyleRef::Default);
-        let scale = ui.scale().scale;
         ui.set_list_spacing(list, (5.0 * scale) as i32);
         ui.set_list_selectable(list, false);
         ui.recompute();
@@ -173,7 +242,10 @@ impl SettingsWindow {
         let item_sets: Vec<String> = sets.iter().map(|s| s.identifier.clone()).collect();
 
         let mut window = Self {
-            mb,
+            least,
+            content: rows,
+            width: 0,
+            rows: Vec::new(),
             preset,
             presets,
             item_sets,
@@ -196,15 +268,17 @@ impl SettingsWindow {
             ui.set_focusable(h, false);
         };
         header(ui, "campaignsettingcategories.general");
-        window.tick(
-            ui,
-            t,
-            rows,
-            font,
-            TickField::Tutorial,
-            "CampaignOption.EnableTutorial",
-            "campaignoption.enabletutorial.tooltip",
-        );
+        if alone {
+            window.tick(
+                ui,
+                t,
+                rows,
+                font,
+                TickField::Tutorial,
+                "CampaignOption.EnableTutorial",
+                "campaignoption.enabletutorial.tooltip",
+            );
+        }
         window.tick(
             ui,
             t,
@@ -339,11 +413,14 @@ impl SettingsWindow {
         );
         let base = window.base.clone();
         window.load(ui, &base);
+        window.settle(ui);
         window
     }
 
     /// A setting row: description and input container (§5.2).
+    #[allow(clippy::too_many_arguments)]
     fn row(
+        &mut self,
         ui: &mut Ui,
         t: &dyn MenuTexts,
         rows: NodeId,
@@ -352,7 +429,12 @@ impl SettingsWindow {
         tooltip: &str,
         h: f32,
     ) -> NodeId {
-        let row = ui.group(Some(rows), Layout::rel(1.0, 0.14), true, Anchor::CenterLeft);
+        let row = ui.group(
+            Some(rows),
+            Layout::rel(1.0, 0.14).limits([0, self.least], [i32::MAX; 2]),
+            true,
+            Anchor::CenterLeft,
+        );
         ui.set_focusable(row, false);
         let description = ui.text(
             Some(row),
@@ -371,7 +453,43 @@ impl SettingsWindow {
         );
         ui.set_group(container, 0, 0.05, true);
         ui.set_fixed_size(container, true);
+        self.rows.push(Row {
+            row,
+            description,
+            container,
+            middle: None,
+        });
         container
+    }
+
+    /// Lays the rows out anew when the list has another width: a scroll bar
+    /// takes some of it away.
+    fn settle(&mut self, ui: &mut Ui) {
+        let width = ui.rect(self.content).w;
+        if width == self.width {
+            return;
+        }
+        self.width = width;
+        ui.recompute();
+        for r in &self.rows {
+            if self.least > 0 {
+                ui.keep_words(r.description, 0.5);
+                let text = ui.text_height(r.description).ceil() as i32;
+                ui.set_limits(r.row, [0, text.max(self.least)], [i32::MAX; 2]);
+            }
+            // Stretching has changed its size.
+            if let Some(middle) = r.middle {
+                ui.set_rel_size(middle, [1.0, 1.0]);
+            }
+            ui.relayout_group(r.container);
+        }
+        ui.recompute();
+    }
+
+    fn set_middle(&mut self, middle: NodeId) {
+        if let Some(row) = self.rows.last_mut() {
+            row.middle = Some(middle);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -385,7 +503,7 @@ impl SettingsWindow {
         label: &str,
         tooltip: &str,
     ) {
-        let container = Self::row(ui, t, rows, font, label, tooltip, 0.625);
+        let container = self.row(ui, t, rows, font, label, tooltip, 0.625);
         let holder = ui.group(
             Some(container),
             Layout::rel(0.375, 1.0),
@@ -432,10 +550,11 @@ impl SettingsWindow {
         options: Vec<String>,
         hidden_tail: usize,
     ) {
-        let container = Self::row(ui, t, rows, font, label, tooltip, 0.55);
+        let container = self.row(ui, t, rows, font, label, tooltip, 0.55);
         let left = Self::square(ui, container, "GUIButtonToggleLeft");
         let middle = ui.frame(Some(container), Layout::rel(1.0, 1.0), StyleRef::None);
         ui.set_focusable(middle, false);
+        self.set_middle(middle);
         let shown = ui.text_box(
             Some(middle),
             Layout::rel(1.0, 1.0),
@@ -467,7 +586,7 @@ impl SettingsWindow {
         label: &str,
         tooltip: &str,
     ) {
-        let container = Self::row(ui, t, rows, font, label, tooltip, 0.55);
+        let container = self.row(ui, t, rows, font, label, tooltip, 0.55);
         let minus = Self::square(ui, container, "GUIMinusButton");
         ui.set_click_sound(minus, UiSound::Decrease);
         let text = ui.text_box(
@@ -478,6 +597,7 @@ impl SettingsWindow {
             StyleRef::Named("GUITextBoxNoIcon"),
         );
         ui.set_tooltip(text, Some(t.game(tooltip)));
+        self.set_middle(text);
         let plus = Self::square(ui, container, "GUIPlusButton");
         ui.set_click_sound(plus, UiSound::Increase);
         let (min, max, step, int) = match &field {
@@ -583,7 +703,7 @@ impl SettingsWindow {
     }
 
     /// The settings built from the controls (OK, §5.3).
-    fn collect(&self, ui: &Ui) -> CampaignSettings {
+    pub fn collect(&self, ui: &Ui) -> CampaignSettings {
         let mut s = self.base.clone();
         let preset = ui.drop_down_selected(self.preset).unwrap_or(0);
         s.preset_name = preset
@@ -628,15 +748,10 @@ impl SettingsWindow {
         s
     }
 
-    /// Handles events; returns the new settings when OK was pressed.
-    pub fn update(
-        &mut self,
-        ui: &mut Ui,
-        events: &[UiEvent],
-        t: &dyn MenuTexts,
-        dt: f32,
-    ) -> Option<CampaignSettings> {
-        let _ = t;
+    /// Handles events. Returns whether the player has changed anything.
+    pub fn update(&mut self, ui: &mut Ui, events: &[UiEvent], dt: f32) -> bool {
+        self.settle(ui);
+        let mut chosen = false;
         let mut user_change = false;
         let shift = ui.modifiers().shift;
         for event in events {
@@ -653,6 +768,7 @@ impl SettingsWindow {
                             }
                         }
                         self.load(ui, &values);
+                        chosen = true;
                     }
                 }
                 UiEvent::Toggled(id, _)
@@ -795,15 +911,7 @@ impl SettingsWindow {
             ui.select_drop_down(self.preset, 0);
         }
         self.refresh_buttons(ui);
-        if self.mb.clicked(events).is_some() {
-            return Some(self.collect(ui));
-        }
-        None
-    }
-
-    /// Closes the window.
-    pub fn close(self, ui: &mut Ui) {
-        self.mb.close(ui);
+        user_change || chosen
     }
 }
 
@@ -815,5 +923,39 @@ mod tests {
     fn number_display() {
         assert_eq!(format_number(1.3000001, false), "1.3");
         assert_eq!(format_number(4.0, true), "4");
+    }
+
+    #[test]
+    fn the_window_gives_back_what_it_was_opened_with() {
+        use crate::input::{InputEvent, MouseButton};
+        use crate::screens::net_lobby::tests::{Keys, plain_ui};
+        let mut ui = plain_ui((1920, 1080));
+        let settings = CampaignSettings {
+            preset_name: String::new(),
+            radiation_enabled: true,
+            max_mission_count: 7,
+            oxygen_multiplier: 0.5,
+            world_hostility: WorldHostility::High,
+            ..CampaignSettings::default()
+        };
+        let presets = Arc::default();
+        let mut window = SettingsWindow::open(&mut ui, &Keys, &settings, presets, &[]);
+        assert!(window.list.rows.iter().all(|r| ui.rect(r.container).w > 0));
+        let ok = window.mb.buttons()[0];
+        ui.recompute();
+        let [x, y] = ui.rect(ok).center();
+        ui.input(&InputEvent::PointerMoved([x as f32, y as f32]));
+        let mut answer = None;
+        for pressed in [None, Some(true), Some(false), None] {
+            if let Some(pressed) = pressed {
+                let button = MouseButton::Left;
+                ui.input(&InputEvent::Button { button, pressed });
+            }
+            let events = ui.update(0.016);
+            let given = window.update(&mut ui, &events, &Keys, 0.016);
+            answer = answer.or(given);
+        }
+        assert_eq!(answer, Some(settings));
+        window.close(&mut ui);
     }
 }

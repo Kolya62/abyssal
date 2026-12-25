@@ -14,6 +14,18 @@ settings-remote-content = Carregar notícias do site do jogo
 # review
 settings-remote-content-tooltip = Mostra a coluna de notícias no menu principal e usa a lista de servidores de spam do site do jogo. Desativado por padrão: o Abyssal não acessa nenhum servidor sem sua permissão.
 # review
+settings-use-steam = Usar a Steam no multijogador
+# review
+settings-use-steam-tooltip = Necessário para os servidores públicos, os amigos e os servidores de outros jogadores. A Steam é iniciada quando você abre as telas de multijogador. A partir daí ela mostra que você está jogando e conta o tempo até você sair do jogo. Desativado, o Abyssal não carrega a Steam e você entra nos servidores pelo endereço.
+# review
+steam-off-by-setting = A Steam está desativada nas configurações: sem servidores públicos nem amigos. Você pode entrar pelo endereço.
+# review
+steam-off-no-library = Esta cópia do jogo não tem biblioteca da Steam para este sistema: sem servidores públicos nem amigos. Você pode entrar pelo endereço.
+# review
+steam-off-failed = Não foi possível iniciar a Steam: sem servidores públicos nem amigos. Você pode entrar pelo endereço.
+# review
+steam-off-logged-off = Você não está conectado à Steam: sem servidores públicos nem amigos. Você pode entrar pelo endereço.
+# review
 settings-recommended = { $name } (recomendado)
 # review
 settings-texture-compression-tooltip = As texturas passam a ocupar cerca de um quarto da memória de vídeo, sem diferença visível. As cópias comprimidas são criadas em segundo plano: a economia aparece a partir do próximo início.
@@ -77,3 +89,32 @@ gfx-world-resolution-window = Como a janela
 gfx-mipmaps = Mipmaps
 # review
 gfx-mipmaps-tooltip = Acalma a cintilação de pequenos detalhes com a câmera distante. Usa um terço a mais de memória de vídeo. Não faz parte do jogo original.
+
+# review
+server-start-failed = Não foi possível iniciar o servidor: { $error }
+
+# review
+net-mods-code-note = O código dos mods (C#, Lua, WebAssembly) não é instalado nem executado.
+# review
+net-mods-code-found = Estes mods contêm código que não será executado, por isso seu jogo pode ser diferente do jogo do servidor: { $mods }
+# review
+net-mods-other-game = Os arquivos do jogo no servidor não são iguais aos seus. Os dois precisam da mesma versão do jogo.
+# review
+net-mods-failed = Não foi possível baixar o mod "{ $mod }". { $reason }
+# review
+net-mods-error-disk = Não foi possível ler ou gravar os arquivos dele.
+# review
+net-mods-error-large = Ele é grande demais.
+# review
+net-mods-error-broken = O que o servidor enviou está danificado ou não é permitido.
+# review
+net-mods-error-manifest = Ele não pode ser carregado.
+# review
+net-mods-error-plugin = Ele contém um plugin, que um servidor não pode enviar.
+# review
+net-mods-error-hash = O que o servidor enviou não é o mod que ele usa.
+# review
+net-mods-content-failed = Não foi possível carregar o jogo com os mods do servidor: { $reason }
+
+# review
+server-settings-without-effect = * Ainda não tem efeito nos servidores do Abyssal.

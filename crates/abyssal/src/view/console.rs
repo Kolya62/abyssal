@@ -620,6 +620,8 @@ impl ViewConsole {
         let args = &inv.args;
         let core = &mut self.window.core;
         match inv.command {
+            // The server has it.
+            abyssal_ui::console::SERVER_LINE => {}
             c if self.overlay.command(core, c) => {}
             "savebinds" => {
                 let answer = args.first().map_or("", String::as_str);

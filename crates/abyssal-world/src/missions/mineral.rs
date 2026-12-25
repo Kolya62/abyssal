@@ -13,7 +13,9 @@ use abyssal_sim::{EntityId, Simulation};
 
 use super::elements::{flag, float, text};
 use super::place::{Place, put_back, synced};
+use super::told::Brought;
 use crate::level::{MissionResources, PositionType};
+use crate::round::RoundContent;
 
 /// Enough is collected.
 pub const DONE: i32 = 1;
@@ -82,20 +84,61 @@ pub fn handover(prefab: &MissionPrefab) -> f32 {
 }
 
 impl Mineral {
+    /// What a client expects before the server tells of the resources.
+    pub fn expected(prefab: &MissionPrefab, content: &RoundContent) -> Self {
+        Self {
+            handover: handover(prefab),
+            on_collection: flag(&prefab.element, "completeoncollection", false),
+            resources: wanted(prefab)
+                .into_iter()
+                .map(|(id, n)| Resource {
+                    prefab: content.prefabs.item(&id),
+                    wanted: n,
+                    ..Resource::default()
+                })
+                .collect(),
+            ..Self::default()
+        }
+    }
+
+    /// What clients are told of the start.
+    pub(super) fn brought(&self, prefab: &MissionPrefab) -> Brought {
+        let names = wanted(prefab).into_iter().map(|(id, _)| id);
+        Brought::Mineral {
+            caves: self.caves.clone(),
+            grown: self.resources.iter().map(|r| r.grown.clone()).collect(),
+            relevant: names
+                .zip(self.resources.iter().map(|r| r.relevant.clone()))
+                .collect(),
+        }
+    }
+
+    /// The server's resources hang on the walls.
+    pub(super) fn receive(
+        &mut self,
+        sim: &Simulation,
+        caves: Vec<usize>,
+        grown: Vec<Vec<EntityId>>,
+        relevant: Vec<(String, Vec<EntityId>)>,
+    ) {
+        self.caves = caves;
+        for (r, grown) in self.resources.iter_mut().zip(grown) {
+            r.cluster = mean(sim, &grown);
+            r.grown = grown;
+        }
+        // Matches original behaviour: the kinds come in the server's order.
+        for (r, (_, relevant)) in self.resources.iter_mut().zip(relevant) {
+            r.relevant = relevant;
+        }
+    }
+
     /// §7.6 "Start".
     pub fn start(prefab: &MissionPrefab, sim: &mut Simulation, s: &Place<'_>) -> Self {
         let mission = &prefab.identifier;
-        let mut out = Self {
-            handover: handover(prefab),
-            on_collection: flag(&prefab.element, "completeoncollection", false),
-            ..Self::default()
-        };
-        for (id, n) in wanted(prefab) {
-            let mut r = Resource {
-                prefab: s.content.prefabs.item(&id),
-                wanted: n,
-                ..Resource::default()
-            };
+        let mut out = Self::expected(prefab, s.content);
+        for ((id, n), mut r) in
+            { wanted(prefab).into_iter() }.zip(std::mem::take(&mut out.resources))
+        {
             match (r.prefab, s.level) {
                 (None, _) => tracing::error!("mineral mission \"{mission}\": no item \"{id}\""),
                 (_, None) => {}
@@ -171,7 +214,7 @@ impl Mineral {
             || sim
                 .mission_item(i)
                 .and_then(|i| i.holder)
-                .is_some_and(|h| sim.crew_members().contains(&h))
+                .is_some_and(|h| sim.session_crew().contains(&h))
     }
 
     /// Enough of every resource is collected.

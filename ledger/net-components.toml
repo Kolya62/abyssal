@@ -1,0 +1,310 @@
+# Port ledger: the network side of item components (server and client halves), kept by hand.
+# status: todo | studying | implemented | parity | wontfix
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Door.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied; clients ask for nothing. A client's own prediction is taken back by the session after 1 s. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/LightComponent.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied; clients ask for nothing. Told when it has been steady for 0.5 s. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/ItemLabel.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied; clients ask for nothing. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Planter.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied, requests asked and served. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Projectile.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied; clients ask for nothing. A shot is an action; level cells are told as unknown. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Growable.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied; clients ask for nothing. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/GeneticMaterial.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied; clients ask for nothing. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Scanner.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied; clients ask for nothing. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/TriggerComponent.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied; clients ask for nothing. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Repairable.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied, requests asked and served. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Rope.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied; clients ask for nothing. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/SwappableProsthetic.cs"
+status = "studying"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Codec of state and request only: the simulation has no such component. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Holdable/Holdable.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied, requests asked and served. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Holdable/LevelResource.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied; clients ask for nothing. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Machines/Controller.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied; clients ask for nothing. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Machines/Deconstructor.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied, requests asked and served. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Machines/Engine.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied, requests asked and served. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Machines/Fabricator.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied, requests asked and served. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Machines/Pump.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied, requests asked and served. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Machines/Reactor.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied, requests asked and served. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Machines/Steering.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied, requests asked and served. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Power/PowerContainer.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied, requests asked and served. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Power/PowerDistributor.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied, requests asked and served. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Signal/ButtonTerminal.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied, requests asked and served. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Signal/CircuitBox.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Entity events both ways: circuit_box.rs, box_watch.rs, bridge/circuit_box.rs; the simulation half in abyssal-sim sim/wiring/circuit_box/net.rs. Cursors and error texts (own packet header) are missing. (spec: docs/specs/net-client-simulation.md 'Circuit boxes', docs/specs/net-entity-events.md §9.4)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Signal/ConnectionPanel.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied, requests asked and served. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Signal/ConnectionSelectorComponent.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied; clients ask for nothing. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Signal/CustomInterface.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied, requests asked and served. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Signal/MemoryComponent.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied; clients ask for nothing. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Signal/Terminal.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied, requests asked and served. The lines of a terminal that has just appeared: bridge/components/terminal.rs. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Signal/WifiComponent.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied, requests asked and served. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/Signal/Wire.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied, requests asked and served. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Items/Components/DockingPort.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied. The question whether to dock to outposts by itself: codec only. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "DLC/Home & Harbor/ServerSource/ServerSource/ItemComponents/InfestableVentComponent.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied; clients ask for nothing. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "DLC/Home & Harbor/ServerSource/ServerSource/ItemComponents/LinkToolComponent.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied, requests asked and served. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "DLC/Home & Harbor/ServerSource/ServerSource/ItemComponents/PropelledProjectile.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: the sway is told; the launcher is applied, and not told because the turret shot names it. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "DLC/Home & Harbor/ServerSource/ServerSource/Items/SingularityComponent.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied; clients ask for nothing. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "DLC/Home & Harbor/ServerSource/ServerSource/Items/SingularityReactor.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied, requests asked and served. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "DLC/Home & Harbor/ServerSource/ServerSource/Items/TurretControlPanel.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied, requests asked and served. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "DLC/Home & Harbor/ServerSource/ServerSource/Items/Components/ItemCatalog.cs"
+status = "studying"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Taking back is told and applied. Buying is not carried out for clients: prices and money belong to the campaign code of abyssal-world. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "DLC/Home & Harbor/ServerSource/ServerSource/Items/Components/LineDrawer.cs"
+status = "studying"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Codec only: the simulation keeps no range a player sets. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/ItemComponents/LaunchButton.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied, requests asked and served. The lid is not modelled. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Items/ResourceGeneratorBaseComponent.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: state told and applied, requests asked and served. Permissions are not checked. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"
+
+[[entry]]
+original = "DLC/Home & Harbor/SharedSource/Items/Components/ItemCatalogBlueprint.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/components/"
+source = "reference"
+notes = "Network half: told and applied. (spec: docs/specs/net-client-simulation.md 'Item components', docs/specs/net-entity-events.md §9, §13)"

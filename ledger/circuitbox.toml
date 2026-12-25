@@ -70,7 +70,7 @@ notes = "Signals: bridge interface only: links handed the signal after the wire 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/CircuitBox/CircuitBoxCursor.cs"
 status = "implemented"
-notes = "Abyssal: implemented (sim/wiring, hud/machines/connection_panel.rs, circuit_box.rs; wiring.md / circuit-box.md status)."
+notes = "Abyssal: implemented (sim/wiring, hud/machines/connection_panel.rs, circuit_box.rs; wiring.md / circuit-box.md status). The cursors of other players are not sent or shown; the colour of a player is used for what they have selected (abyssal view/machines_wiring.rs)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/CircuitBox/CircuitBoxInputOutputNode.cs"
@@ -85,7 +85,7 @@ notes = "Abyssal: implemented (sim/wiring, hud/machines/connection_panel.rs, cir
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/CircuitBox/CircuitBoxNetStructs.cs"
 status = "implemented"
-notes = "Abyssal: implemented (sim/wiring, hud/machines/connection_panel.rs, circuit_box.rs; wiring.md / circuit-box.md status)."
+notes = "Abyssal: abyssal-net circuit_box.rs, unit tests of every operation; the cursor and error structs are missing. (spec: docs/specs/net-client-simulation.md 'Circuit boxes', docs/specs/net-entity-events.md §9.4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/CircuitBox/CircuitBoxNode.cs"

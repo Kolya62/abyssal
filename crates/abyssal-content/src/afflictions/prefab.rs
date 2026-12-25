@@ -92,12 +92,30 @@ impl AfflictionPrefab {
     /// The text for a death by it (§2): its own text, else
     /// `causeofdeathdescription` as a text id or literally.
     pub fn cause_of_death_text(&self, text: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+        self.death_text(
+            "AfflictionCauseOfDeath",
+            &self.cause_of_death_description,
+            text,
+        )
+    }
+
+    /// The same for whoever has died by it (`selfcauseofdeathdescription`).
+    pub fn own_death_text(&self, text: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+        let given = &self.self_cause_of_death_description;
+        self.death_text("AfflictionCauseOfDeathSelf", given, text)
+    }
+
+    fn death_text(
+        &self,
+        what: &str,
+        given: &str,
+        text: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<String> {
         let own = [&self.translation_override, &self.identifier];
         let key = own.into_iter().find(|k| !k.is_empty())?;
-        let given = &self.cause_of_death_description;
-        text(&format!("AfflictionCauseOfDeath.{key}"))
+        text(&format!("{what}.{key}"))
             .or_else(|| text(given).filter(|_| !given.is_empty()))
-            .or_else(|| (!given.is_empty()).then(|| given.clone()))
+            .or_else(|| (!given.is_empty()).then(|| given.to_owned()))
     }
 }
 

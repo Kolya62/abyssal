@@ -358,6 +358,10 @@ parent component is the `Wearable`. When the wearable sprite is equipped on a li
 light's **parent body** := that limb's body; when unequipped, none. The wearable's active
 flag (true while worn) is inherited. Position and rotation then follow the limb (§7).
 
+With several lights in one sprite the original has the earlier ones more than once in the item's list of
+components (`net-entity-events.md` §4.1). It updates and saves such a light as often as it is in the list.
+Abyssal has it once; only the numbers of the wire follow the original.
+
 ---
 
 ## 7. Light source transform (client)

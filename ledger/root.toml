@@ -65,9 +65,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/DebugConsole.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Abyssal: server commands are phase 6 (debug-console.md §19)."
+rust = "crates/abyssal-net/src/server_session/console.rs"
+notes = "The commands for administering a server (net-admin.md §7), for clients and at the server's terminal. Not: cheats and what changes a running round."
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/GameMain.cs"

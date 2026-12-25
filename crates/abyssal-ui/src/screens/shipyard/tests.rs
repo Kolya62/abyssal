@@ -75,6 +75,7 @@ fn model(kind: Kind, ships: Vec<Ship>) -> ShipyardModel {
         revision: 1,
         kind,
         balance: 10_000,
+        funds: Default::default(),
         ships,
         current: "a".to_owned(),
         current_label: "a".to_owned(),

@@ -19,10 +19,12 @@
 
 pub mod chat;
 pub mod chatter;
+mod order_line;
 pub mod orders;
 pub mod saved;
 #[cfg(test)]
 mod tests;
+pub mod voice;
 
 use std::sync::Arc;
 
@@ -320,6 +322,7 @@ fn ear_of(world: &World, e: Entity) -> Option<chat::Ear> {
     Some(chat::Ear {
         pos: spaces.to_world(pose.position, rd.sub),
         hull: rd.hull,
+        sub: rd.sub,
     })
 }
 
@@ -413,7 +416,7 @@ fn chat_wifi(world: &World, e: Entity) -> Option<crate::sim::signals::wifi::Wifi
 }
 
 /// Changes an item's chat-linked wifi (channel, presets).
-fn edit_chat_wifi(
+pub(crate) fn edit_chat_wifi(
     world: &mut World,
     item: EntityId,
     edit: impl FnOnce(&mut crate::sim::signals::wifi::Wifi),
@@ -436,6 +439,18 @@ fn edit_chat_wifi(
     edit(&mut w);
     world.entity_mut(e).insert(RuntimeWifi(w));
     true
+}
+
+/// The component that an item's chat-linked wifi is.
+fn chat_wifi_component(world: &World, item: EntityId) -> Option<usize> {
+    let e = entity_of(world, item)?;
+    let parts = world.get::<crate::sim::signals::logic::LogicParts>(e);
+    let slot = parts.and_then(|parts| {
+        parts.0.iter().find(
+            |p| matches!(&p.kind, crate::sim::signals::logic::Logic::Wifi(w) if w.link_to_chat),
+        )
+    });
+    slot.map(|s| s.component)
 }
 
 /// What hides HUD parts while C uses a selected item (`turret-hud.md`
@@ -471,8 +486,8 @@ fn speaker_of(world: &World, id: EntityId) -> Option<chat::Speaker> {
 
 fn blocked_between(world: &World, a: &chat::Ear, b: &chat::Ear) -> bool {
     let spaces = crate::sim::interaction::reach::Spaces::capture(world);
-    let from = spaces.to_solver(a.pos, None);
-    let to = spaces.to_solver(b.pos, None);
+    let from = spaces.to_solver(a.pos, a.sub);
+    let to = spaces.to_solver(b.pos, b.sub);
     crate::sim::interaction::reach::ray(world, from, to).is_some()
 }
 
@@ -544,6 +559,48 @@ fn heard_by(
 }
 
 impl Simulation {
+    /// What `listener` hears when a player lets `speaker` say `text`, over the radio or not
+    /// (`chat.md` §3.3); `None` if it is too far away or has no radio.
+    pub fn net_heard(
+        &mut self,
+        speaker: EntityId,
+        listener: EntityId,
+        text: &str,
+        radio: bool,
+    ) -> Option<String> {
+        if speaker == listener {
+            return Some(text.to_owned());
+        }
+        let kind = if radio {
+            ChatKind::Radio
+        } else {
+            ChatKind::Default
+        };
+        let heard = heard_by(self.world_mut(), text, kind, speaker, Some(listener));
+        (!heard.trim().is_empty()).then_some(heard)
+    }
+
+    /// Shows a line that came from the server.
+    pub fn net_say(&mut self, sender: Option<EntityId>, name: &str, text: &str, kind: ChatKind) {
+        let sender = sender.filter(|&c| entity_of(self.world(), c).is_some());
+        let mut state = self.world_mut().resource_mut::<CrewState>();
+        state.chat.push(ChatEvent::Message(ChatMessage {
+            sender_name: name.to_owned(),
+            text: text.to_owned(),
+            kind,
+            sender: sender.map(ChatSender::Character),
+            custom_color: None,
+        }));
+        if let Some(entity) = sender {
+            state.chat.push(ChatEvent::Bubble {
+                entity,
+                item: false,
+                text: text.to_owned(),
+                color: kind.color(),
+            });
+        }
+    }
+
     /// Sets the order prefabs (`Orders` content).
     pub fn set_order_prefabs(&mut self, prefabs: Arc<OrderPrefabs>) {
         self.world_mut().resource_mut::<CrewState>().prefabs = prefabs;
@@ -824,9 +881,12 @@ impl Simulation {
 
     /// Sets a radio item's channel (clamped 0…10000, SG §11.1).
     pub fn set_radio_channel(&mut self, item: EntityId, channel: i32) -> bool {
-        edit_chat_wifi(self.world_mut(), item, |w| {
-            w.channel = channel.clamp(0, 10_000)
-        })
+        let world = self.world_mut();
+        let set = edit_chat_wifi(world, item, |w| w.channel = channel.clamp(0, 10_000));
+        if set && let Some(component) = chat_wifi_component(world, item) {
+            crate::sim::net::properties::note_property(world, item, Some(component), "Channel");
+        }
+        set
     }
 
     /// Stores a channel in a radio item's preset `index` (0–9).
@@ -857,7 +917,11 @@ impl Simulation {
         identifier: Option<&str>,
         min_interval: f32,
     ) -> bool {
-        if text.is_empty() || impediment_of(self.world(), speaker) >= 100.0 {
+        // On a client only the server lets anybody speak.
+        if text.is_empty()
+            || crate::sim::net::is_client(self.world())
+            || impediment_of(self.world(), speaker) >= 100.0
+        {
             return false;
         }
         let now = self.world().resource::<TickCount>().0 as f64 * STEP;
@@ -896,9 +960,10 @@ impl Simulation {
     ) -> bool {
         let world = self.world();
         let mute = impediment_of(world, speaker) >= 100.0 && !even_if_mute;
+        let told = crate::sim::net::is_client(world);
         let living = entity_of(world, speaker)
             .filter(|&e| world.get::<Character>(e).is_some_and(|c| c.alive));
-        let Some(e) = living.filter(|_| !text.is_empty() && !mute) else {
+        let Some(e) = living.filter(|_| !text.is_empty() && !mute && !told) else {
             return false;
         };
         let kind = if radio && self.can_use_radio(speaker) {
@@ -927,6 +992,15 @@ impl Simulation {
     /// wants the radio. Not garbled, not queued; also while C is
     /// unconscious, dead or mute.
     pub fn send_player_chat(&mut self, message: &str, typed: &str, radio: bool) {
+        if crate::sim::net::actions::asks(self.world()) {
+            // The server passes it on to everybody, also back to this player.
+            let said = crate::sim::net::NetAction::Say {
+                text: message.to_owned(),
+                radio,
+            };
+            crate::sim::net::actions::note(self.world_mut(), said);
+            return;
+        }
         let Some(c) = self.controlled() else {
             return;
         };
@@ -1093,6 +1167,16 @@ impl Simulation {
         text: &str,
         is_new: bool,
     ) -> bool {
+        if crate::sim::net::actions::asks(self.world()) {
+            // The server gives it, and says so to everybody who hears it.
+            let wish = crate::sim::net::NetAction::Order {
+                recipient,
+                order,
+                is_new,
+            };
+            crate::sim::net::actions::note(self.world_mut(), wish);
+            return true;
+        }
         let giver = order.giver;
         if order.prefab.target_all_characters {
             let applied = self.apply_crew_wide(order);
@@ -1114,6 +1198,14 @@ impl Simulation {
         }
         let _ = is_new;
         applied
+    }
+
+    /// An order that came over the network takes effect, without a word (`net-orders.md` §3, §4).
+    pub fn net_order(&mut self, recipient: Option<EntityId>, order: Order) -> bool {
+        if order.prefab.target_all_characters {
+            return self.apply_crew_wide(order);
+        }
+        recipient.is_some_and(|r| self.set_character_order(r, order, false))
     }
 
     /// Crew-wide orders (§9.1): reports become active orders on a hull;
@@ -1140,7 +1232,7 @@ impl Simulation {
             // AI hook: the report goes to the AI's problem reporting
             // (`ai-human.md` §5.4) so bots react.
             if let Some(h) = entity_of(self.world(), hull)
-                && self.world().contains_resource::<crate::sim::ai::HumanAis>()
+                && self.ai_takes_orders()
             {
                 crate::sim::ai::controller::player_report(self.world_mut(), &id, h);
             }
@@ -1232,7 +1324,7 @@ impl Simulation {
                 }) && let Some(dismissal) = self.dismissal_of(o)
                 {
                     self.apply_order(m, &dismissal);
-                    if self.world().contains_resource::<crate::sim::ai::HumanAis>() {
+                    if self.ai_takes_orders() {
                         crate::sim::ai::controller::set_order(self.world_mut(), me, &dismissal);
                     }
                 }
@@ -1257,10 +1349,16 @@ impl Simulation {
         }
         // AI hook (step 7): the bot's objective manager sets the order
         // (`ai-human.md` §11.9); its reply line comes from there.
-        if self.world().contains_resource::<crate::sim::ai::HumanAis>() {
+        if self.ai_takes_orders() {
             crate::sim::ai::controller::set_order(self.world_mut(), e, &order);
         }
         true
+    }
+
+    /// Whether bots are controlled here: a client only shows what the server's bots do.
+    fn ai_takes_orders(&self) -> bool {
+        let world = self.world();
+        world.contains_resource::<crate::sim::ai::HumanAis>() && !crate::sim::net::is_client(world)
     }
 
     /// Takes every order from a character.

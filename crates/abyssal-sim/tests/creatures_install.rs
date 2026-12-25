@@ -812,3 +812,29 @@ fn a_spared_human_stays_spared_as_a_husk() {
         .is_some_and(|h| h.flags.iter().any(|f| f == "ignoredbyenemyai"));
     assert!(spared);
 }
+
+/// In a multiplayer round a creature's belongings come with the next tick, after everything the
+/// round is built of (`net-missions.md` §3.2); alone they are there at once.
+#[test]
+#[ignore = "needs ABYSSAL_GAME_DIR"]
+fn belongings_come_later_in_multiplayer() {
+    let c = content();
+    let carries = |p: &abyssal_content::characters::CharacterPrefab| {
+        let layout = p.inventory_layout("abc");
+        !p.params.humanoid && layout.is_some_and(|l| !l.items.is_empty())
+    };
+    let species = { c.characters.species.iter() }
+        .find(|p| carries(p))
+        .map(|p| p.identifier.clone())
+        .expect("a creature that carries something");
+    for multiplayer in [false, true] {
+        let mut sim = humpback();
+        sim.set_multiplayer(multiplayer);
+        let id = sim
+            .spawn_creature(&c.characters, &species, [200.0, 6000.0], "abc")
+            .expect("the creature");
+        assert_eq!(sim.held_and_worn_items(id).is_empty(), multiplayer);
+        sim.tick();
+        assert!(!sim.held_and_worn_items(id).is_empty(), "{species}");
+    }
+}

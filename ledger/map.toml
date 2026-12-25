@@ -5,7 +5,7 @@
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Creatures/BallastFloraBehavior.cs"
 status = "implemented"
 source = "reference"
-notes = "Client prefab children (branch/flower/hidden/leaf/damaged sprites, damage/death emitters, targets), shrapnel bursts, damage particles emitted with the accumulated damage as dt, root HUD progress bar, shake, health colour, draw order and depth-counter quirks, client event reading (index-based parent, health left at 100, quantised root growths). (spec: docs/specs/ballast-flora.md §1.3, §15–§17, §19.2) Abyssal: drawing, particles and burst sounds in crates/abyssal/src/view/ballast_flora.rs; shake, pulse, visual growth, health colour and the HUD bar in the sim module; client event reading not yet (no networking)."
+notes = "Client prefab children (branch/flower/hidden/leaf/damaged sprites, damage/death emitters, targets), shrapnel bursts, damage particles emitted with the accumulated damage as dt, root HUD progress bar, shake, health colour, draw order and depth-counter quirks, client event reading (index-based parent, health left at 100, quantised root growths). (spec: docs/specs/ballast-flora.md §1.3, §15–§17, §19.2) Abyssal: drawing, particles and burst sounds in crates/abyssal/src/view/ballast_flora.rs; shake, pulse, visual growth, health colour and the HUD bar in the sim module; client event reading in abyssal-net bridge/map.rs and sim/ballast_flora/net.rs. (spec: docs/specs/net-client-simulation.md 'The map')"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Explosion.cs"
@@ -92,7 +92,7 @@ original = "Barotrauma/BarotraumaClient/ClientSource/Map/Levels/LevelObjects/Lev
 status = "studying"
 rust = "crates/abyssal/src/view/level_objects.rs"
 source = "reference"
-notes = "Presentation setup and update, sounds, positional push, network read. (spec: docs/specs/level-objects.md §6.1–§6.3, §7) Frame placement of back/mid/front objects, background lights. (spec: docs/specs/level-rendering.md §4.2–§4.5, §9) Abyssal: swing, pulse, deformations, lights, emitters, sounds (view/audio/level_objects.rs); whatever a trigger controls and the network read todo. Abyssal 2026-12-22: positional push (level-objects.md §6.3)."
+notes = "Presentation setup and update, sounds, positional push, network read. (spec: docs/specs/level-objects.md §6.1–§6.3, §7) Frame placement of back/mid/front objects, background lights. (spec: docs/specs/level-rendering.md §4.2–§4.5, §9) Abyssal: swing, pulse, deformations, lights, emitters, sounds (view/audio/level_objects.rs); whatever a trigger controls todo; the network read is in bridge/map.rs and sim/level_triggers/net.rs. Abyssal 2026-12-22: positional push (level-objects.md §6.3)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Levels/LevelObjects/LevelObjectManager.cs"
@@ -112,7 +112,7 @@ notes = "Trigger-indexed lights, emitters, sounds, deformations; Save is editor-
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Levels/LevelObjects/LevelTrigger.cs"
 status = "studying"
 source = "reference"
-notes = "Client read of fluctuation and stay timer. (spec: docs/specs/level-objects.md §7) Water flow velocity at the camera centre feeds the level renderer's scroll. (spec: docs/specs/level-rendering.md §3.2)"
+notes = "Client read of fluctuation and stay timer. (spec: docs/specs/level-objects.md §7) Water flow velocity at the camera centre feeds the level renderer's scroll. (spec: docs/specs/level-rendering.md §3.2) Abyssal: sim/level_triggers/net.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Map/Levels/LevelRenderer.cs"
@@ -239,15 +239,15 @@ notes = "Sub editor: waypoint drawing and icons, linking, gap/ladder assignment 
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Map/Creatures/BallastFloraBehavior.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "[multiplayer] Variant counting without sprites, BranchDamage throttle (1 s, |accumulated| > 1, at most 11 per pass), event payloads per header, drain-timer trailer, events on the root hull. (spec: docs/specs/ballast-flora.md §19)"
+notes = "[multiplayer] Variant counting without sprites, BranchDamage throttle (1 s, |accumulated| > 1, at most 11 per pass), event payloads per header, drain-timer trailer, events on the root hull. (spec: docs/specs/ballast-flora.md §19) Abyssal: abyssal-net map_watch.rs, tests/map_bridge.rs. (spec: docs/specs/net-client-simulation.md 'The map')"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Map/Hull.cs"
 status = "studying"
 source = "reference"
-notes = "Hull status/decal network event thresholds and intervals, 20000 px client distance. (spec: docs/specs/game-loop.md §3.1) Status event fields and conditions, no events for freed-id hulls, permission-checked client edits. (spec: docs/specs/hull-water.md §12) Fire count change triggers status events; client fire edits need fire/editfire permission, forced status update on count mismatch. (spec: docs/specs/fire.md §13) [multiplayer] Ballast flora events written inside hull events (type 3). (spec: docs/specs/ballast-flora.md §19.1)"
+notes = "Hull status/decal network event thresholds and intervals, 20000 px client distance. (spec: docs/specs/game-loop.md §3.1) Status event fields and conditions, no events for freed-id hulls, permission-checked client edits. (spec: docs/specs/hull-water.md §12) Fire count change triggers status events; client fire edits need fire/editfire permission, forced status update on count mismatch. (spec: docs/specs/fire.md §13) [multiplayer] Ballast flora events written inside hull events (type 3). (spec: docs/specs/ballast-flora.md §19.1) Abyssal: ballast flora events are told and applied (map_watch.rs, bridge/map.rs). (spec: docs/specs/net-client-simulation.md 'The map')"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Map/Structure.cs"
@@ -257,7 +257,8 @@ notes = "Structure event: section count byte + 8-bit truncated damage ratio per 
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Map/Submarine.cs"
-status = "todo"
+status = "implemented"
+notes = "Layer switched: told and applied (sim/layers.rs, map_watch.rs, bridge/map.rs); shake and push are written as 0 and not used. (spec: docs/specs/net-client-simulation.md 'The map')"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/CoreEntityPrefab.cs"
@@ -273,9 +274,9 @@ notes = "Branch state, per-tick update order, grid growth (collision by edge ray
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Creatures/BallastFloraEventData.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "[multiplayer] Event kinds Spawn, Kill, BranchCreate, BranchRemove, BranchDamage, Infect, Remove wrapped in hull events. (spec: docs/specs/ballast-flora.md §19)"
+notes = "[multiplayer] Event kinds Spawn, Kill, BranchCreate, BranchRemove, BranchDamage, Infect, Remove wrapped in hull events. (spec: docs/specs/ballast-flora.md §19) Abyssal: abyssal-net map_events.rs, map_watch.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Creatures/BallastFloraPrefab.cs"
@@ -432,12 +433,12 @@ notes = "Visual colours and water particle parameters used by the level-less vie
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Levels/LevelObjects/LevelObject.cs"
 status = "studying"
 source = "reference"
-notes = "Direct attack damage = max(health, level wall damage). (spec: docs/specs/attacks-and-explosions.md §6.4) Damage and destruction, trigger runtime in sim/level_triggers.rs; no object bodies, no network. (spec: docs/specs/level-objects.md §4.7, §5.7) Hitscan rays and repair tools damage it (2026-12-22), test a_ray_breaks_a_crystal."
+notes = "Direct attack damage = max(health, level wall damage). (spec: docs/specs/attacks-and-explosions.md §6.4) Damage and destruction, trigger runtime in sim/level_triggers.rs; no object bodies. Network: sim/level_triggers/net.rs, map_watch.rs (spec: docs/specs/net-client-simulation.md 'The map'). (spec: docs/specs/level-objects.md §4.7, §5.7) Hitscan rays and repair tools damage it (2026-12-22), test a_ray_breaks_a_crystal."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Levels/LevelObjects/LevelObjectManager.cs"
 status = "studying"
-notes = "Abyssal: placement §4.2-§4.7 (spawn positions, weights, main and cave loops, child objects) in level/objects.rs; grid, nest objects, runtime todo. Update order in sim/level_triggers.rs; nest objects in Level::nest_objects; network events missing. (spec: docs/specs/level-objects.md §4, §5.1)"
+notes = "Abyssal: placement §4.2-§4.7 (spawn positions, weights, main and cave loops, child objects) in level/objects.rs; grid, nest objects, runtime todo. Update order in sim/level_triggers.rs; nest objects in Level::nest_objects; network events in map_watch.rs (spec: docs/specs/net-client-simulation.md 'The map'). (spec: docs/specs/level-objects.md §4, §5.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Levels/LevelObjects/LevelObjectPrefab.cs"
@@ -450,14 +451,14 @@ original = "Barotrauma/BarotraumaShared/SharedSource/Map/Levels/LevelObjects/Lev
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/level_triggers.rs"
 source = "reference"
-notes = "Abyssal: Triggerer acceptance, attack x step, effect/attack application, distance factor used by trigger components (sim/misc_items/trigger.rs). Data, bodies, contacts, timers, chains, forces, infection, water flow. (spec: docs/specs/level-objects.md §3, §5) No network."
+notes = "Abyssal: Triggerer acceptance, attack x step, effect/attack application, distance factor used by trigger components (sim/misc_items/trigger.rs). Data, bodies, contacts, timers, chains, forces, infection, water flow. (spec: docs/specs/level-objects.md §3, §5) Clients leave timers and fluctuation of networksyncing triggers to the server (spec: docs/specs/net-client-simulation.md 'The map')."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Levels/LevelWall.cs"
 status = "implemented"
 rust = "crates/abyssal-world/src/level/runtime.rs"
 source = "reference"
-notes = "Extra walls, sea floor quads, moving walls, meshes. (spec: docs/specs/level-generation.md §22, §24.1, §19.3) Abyssal: walls are ExtraWall records (mod.rs), bodies via abyssal-sim level_bodies.rs, moving walls in runtime.rs. In rounds: updated every tick in the level stage through abyssal-sim LevelRuntime (crates/abyssal-world/src/round/level.rs RuntimeWalls)."
+notes = "Extra walls, sea floor quads, moving walls, meshes. (spec: docs/specs/level-generation.md §22, §24.1, §19.3) Abyssal: walls are ExtraWall records (mod.rs), bodies via abyssal-sim level_bodies.rs, moving walls in runtime.rs. In rounds: updated every tick in the level stage through abyssal-sim LevelRuntime (crates/abyssal-world/src/round/level.rs RuntimeWalls). Places of moving walls are told and applied (round/level.rs RuntimeWalls). (spec: docs/specs/net-client-simulation.md 'The map')"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Map/Levels/Ruins/RuinGenerationParams.cs"

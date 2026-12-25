@@ -153,6 +153,8 @@ pub struct Ear {
     pub pos: [f32; 2],
     /// Hull at the position.
     pub hull: Option<Entity>,
+    /// The submarine whose space the body is in: its walls stand there and nowhere else.
+    pub sub: Option<usize>,
 }
 
 /// The garble amount between a listener and a sender (§3.1). `connected`
@@ -390,6 +392,8 @@ pub struct Speech {
     pub sent: HashMap<String, f64>,
     /// Text chat volume (decays 0.2/s; raises the AI sound range).
     pub text_chat_volume: f32,
+    /// How loud its player talks through voice chat, 0–1 (`net-voice.md` §5.1).
+    pub voice_loudness: f32,
 }
 
 impl Speech {

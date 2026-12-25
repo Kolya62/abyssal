@@ -642,11 +642,15 @@ impl WallGeometry {
     }
 
     /// The wall's fixture on the submarine body (§7.4, `physics.md` §3.3):
-    /// centre (structure position + scaled body offset), the exact float
-    /// body size, and the angle `−bodyRotation`.
+    /// centre (the rect's centre in whole pixels + the body offset, which is
+    /// not scaled here), the exact float body size, and the angle
+    /// `−bodyRotation`.
     pub fn submarine_fixture(&self) -> ([f32; 2], [f32; 2], f32) {
-        let pos = self.position();
-        let off = self.scaled_offset();
+        let r = &self.rect;
+        // Matches original behaviour: halves are cut off, and the scale is
+        // forgotten.
+        let pos = [(r.x + r.w / 2) as f32, (r.y - r.h / 2) as f32];
+        let off = self.body_offset;
         (
             [pos[0] + off[0], pos[1] + off[1]],
             self.body_size,
@@ -1514,6 +1518,9 @@ pub fn set_damage(
             use super::info::skills;
             let gain = skills::site_gain(world, GainKind::RepairedStructureDamage);
             skills::apply_skill_gain(world, mender, "mechanical", -diff * gain, DEFAULT_MAX_GAIN);
+        }
+        if let Some(by) = attacker.and_then(|a| world.resource::<EntityIndex>().get(a)) {
+            super::net::deeds::wall(world, wall, by, diff);
         }
         // Health listeners (`misc-item-components.md` §4.4).
         super::misc_items::inherit::wall_health_changed(world, wall);

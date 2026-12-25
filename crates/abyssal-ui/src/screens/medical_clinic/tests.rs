@@ -87,6 +87,7 @@ fn model() -> ClinicModel {
         revision: 1,
         updates: 1,
         balance: 100,
+        funds: Default::default(),
         total: 0,
         crew: vec![
             Patient {

@@ -96,7 +96,12 @@ pub struct FireSource {
 impl FireSource {
     /// A new fire at a sub-local top-left corner with the initial size.
     /// Fake fires damage nothing (psychosis turns damage off, §11).
-    fn new(id: u64, position: [f32; 2], fake: Option<FakeFire>, source: Option<EntityId>) -> Self {
+    pub(crate) fn new(
+        id: u64,
+        position: [f32; 2],
+        fake: Option<FakeFire>,
+        source: Option<EntityId>,
+    ) -> Self {
         Self {
             id,
             position,
@@ -320,7 +325,7 @@ impl Fires {
         });
     }
 
-    fn next_id(&mut self) -> u64 {
+    pub(crate) fn next_id(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
         id
@@ -1034,6 +1039,16 @@ pub fn extinguish_at(
     hint: Option<Entity>,
     amount_per_second: f32,
 ) -> usize {
+    extinguish_real_at(world, points, hint, amount_per_second).0
+}
+
+/// [`extinguish_at`], also telling how many of the fires were real.
+pub fn extinguish_real_at(
+    world: &mut World,
+    points: &[[f32; 2]],
+    hint: Option<Entity>,
+    amount_per_second: f32,
+) -> (usize, usize) {
     let table = world_table(world);
     let mut hits: Vec<(Entity, u64)> = Vec::new();
     for &p in points {
@@ -1056,15 +1071,17 @@ pub fn extinguish_at(
     let mut query = world.query::<(&mut HullState, &mut HullFires)>();
     let mut gone: Vec<(Entity, Vec<u64>)> = Vec::new();
     let mut steaming: Vec<(Entity, FireSource)> = Vec::new();
+    let mut real = 0;
     for &(e, id) in &hits {
         let Ok((mut hull, mut lists)) = query.get_mut(world, e) else {
             continue;
         };
         let lists = &mut *lists;
-        for list in [&mut lists.real, &mut lists.fake] {
+        for (fake, list) in [&mut lists.real, &mut lists.fake].into_iter().enumerate() {
             let Some(i) = list.iter().position(|f| f.id == id) else {
                 continue;
             };
+            real += usize::from(fake == 0);
             steaming.push((e, list[i].clone()));
             if list[i].extinguish(amount, &mut hull) && authority {
                 let f = list.remove(i);
@@ -1081,7 +1098,7 @@ pub fn extinguish_at(
     for (e, ids) in gone {
         super::decals::stop_fade_in(world, e, &ids);
     }
-    hits.len()
+    (hits.len(), real)
 }
 
 /// §6.2 psychosis fake floods: every fake fire of every hull is

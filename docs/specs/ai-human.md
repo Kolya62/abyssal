@@ -1,6 +1,6 @@
 # Human AI: controller, objective framework, orders, idle, find safety, go-to (behaviour spec)
 
-Target game version: 1.15.40.0 (reference commit 0ff1b79).
+Target game version: 1.15.41.0 (reference commit acc7321).
 
 Scope: the AI that drives human characters that are not controlled by a player (crew bots,
 outpost and mission NPCs, and any non-human species with `UseHumanAI`): the
@@ -1826,53 +1826,36 @@ New search (no search in progress):
 Each call examines the next candidate:
 
 - **Bot inside**: only if its suitability beats the best so far:
-  - if the bot may **not** change submarine (friendly NPCs) and the hull is not an outpost
-    airlock module: path from the bot (indoor nodes); unreachable → 0 and mark
-    unreachable; else, unless all hulls are unsafe, walk the path's distinct hulls
-    (skipping the current one): an unsafe hull that is less safe than 40 and than the
-    current hull → 0, stop; another unsafe hull subtracts `(100 − its safety) / 4` (stop
-    at ≤ 0). A hull not on the bot's submarine or a friendly connected one → ÷ 10;
-  - **otherwise → 0** (all non-friendly-NPC bots, and outpost airlock modules). Crew
-    bots inside a submarine therefore never pick a hull. The shipped 1.15.40.0 build
-    does the same (checked in its compiled code, §14.5); see §23 item 1.
-  - **Abyssal deviation** (user decision 2026-12-21, setting `crew_seeks_safe_hull`, on by
-    default): crew bots inside use the path rules above as well (indoor nodes; unreachable
-    → 0 and marked unreachable; unsafe hulls on the path lower or zero the rating), and
-    §14.3 step 3 then adds the go-to to the best hull. Reason: with the original's rule a
-    bot without gear in a flooded room it could walk out of (e.g. a ballast tank) stays
-    there. Off → the original's behaviour exactly. Not network-visible (AI runs on the
-    server only).
+  - if the bot may change submarine, or the hull is not an outpost airlock module: path
+    from the bot (indoor nodes); unreachable → 0 and mark unreachable; else, unless all
+    hulls are unsafe, walk the path's distinct hulls (skipping the current one): an unsafe
+    hull that is less safe than 40 and than the current hull → 0, stop; another unsafe
+    hull subtracts `(100 − its safety) / 4` (stop at ≤ 0). A hull not on the bot's
+    submarine or a friendly connected one → ÷ 10;
+  - otherwise (friendly NPCs, airlock modules) → 0.
+  - Until 1.15.40.0 the path was looked for only when the bot could **not** change
+    submarine, so every other bot rated each hull 0 while inside and never walked to
+    another room. 1.15.41.0 corrects this. Abyssal had walked the crew to safety before,
+    as a setting of its own (user decision 2026-12-21); the setting is gone, and the rule
+    is used with an install of 1.15.40.0 too (no client can tell: only the server runs the
+    AI).
 - **Bot outside**: airlock hull → 100 (airlock flag); otherwise, while no airlock was
   found yet, a hull with a traversable (or accessible) door to the outside → 100;
   × distance factor (§9.3 helper from (bot x, its hull's y or its own y), 0.2 at
   10 000); hull of a non-friendly team → ÷ 10.
 
-### 14.5 Shipped build check (decompiled)
-
-Because the zeroing rule above looks unintended, the shipped `Barotrauma.dll` of
-1.15.40.0 was read (user decision, 2026-12-20; `AGENTS.md` §2.1: shipped build vs public
-source) for the best-hull search and its three call sites only. Result: **no
-difference**. In the shipped build:
-
-- the "bot inside" branch runs the path check only when the bot may not change submarine
-  **and** the candidate is not tagged as an outpost airlock module; every other case
-  (including every bot that may change submarine) sets the candidate's value to 0;
-- find safety passes "may change submarine" = the bot's team is not the friendly-NPC
-  team (team value 3); combat's retreat does the same; rescue passes "may change
-  submarine" = true and ignores the bot's visible hulls;
-- the "bot inside" test is "has a current hull and a submarine", the ÷ 10 rule, the
-  outside-branch values (airlock 100, door to outside 100, distance factor 0.2 at
-  10 000) and the inside distance factor (0.9 at 10 000) match the reference.
-
-So crew bots (teams 1 and 2) inside a submarine never find a better hull through this
-search in the shipped game; find safety falls back to the in-room escape, and combat
-retreat and rescue get no hull from it. Implement it as described; the implementing
-agent does not need the decompiled code (`AGENTS.md` §8.1 item 4).
 - Becomes the best if strictly better, or (outside) an airlock when the best is not one.
 - Advance; past the end → finished. The best so far is returned every call.
 
-Other users: combat and rescue objectives call this search (with their own ignore list)
-(`ai-objectives.md`).
+Other users: combat (retreat; may change submarine unless a friendly NPC) and rescue (may
+always) call this search and leave out the hulls the bot sees (`ai-objectives.md`).
+
+### 14.5 Shipped build check (decompiled)
+
+Because crew bots found no hull in 1.15.40.0 (§14.4), its shipped `Barotrauma.dll` was
+read (user decision, 2026-12-20; `AGENTS.md` §2.1: shipped build vs public source) for the
+best-hull search and its three call sites only: no difference from the public source.
+1.15.41.0 was compared in the public source only.
 
 ### 14.5 Simple escape
 
@@ -2435,12 +2418,12 @@ his find safety grows by 63.9 per second from the first react cycle; at his next
 (≤ 1 s) it exceeds idle (1) and becomes current, reaching 100 after ≈ 1.6 s. His
 extinguish loop only gets the fire at report 5 (≈ 5.3 s) and would then rate
 `lerp(0, 59, (100 × 0.5)/100) = 29.5` (the fire is in a visible hull, target priority
-100), far below 100. Find safety looks for a hull: as written in the reference, a crew bot
+100), far below 100. Find safety looks for a hull: in 1.15.40.0, for which this was worked out, a crew bot
 inside a submarine rates every candidate 0 (§14.4), so no safe hull is found; the medic
 runs away from the fire inside the medbay (push to the left, stopping 50 px from the left
 wall at x ≈ −206, then turning to face the fire) and stays there, find safety pinned at
 100, until the fire is out (then −10/s, or straight to 0 once the medbay reads 100). He
-neither leaves nor helps. (The shipped build behaves the same, §14.5.)
+neither leaves nor helps. (Since 1.15.41.0 he walks to a safe room instead, §14.4.)
 
 **Everyone's priorities at t ≈ 6 s** (targets collected after each bot's loop timer:
 modifier 1 → 1.0–1.33 s, 0.75 → 1.07–1.78 s, 0.5 → 1.6–2.67 s, 0.1 → 8–13.3 s):
@@ -2499,13 +2482,8 @@ an order), the security officer extinguishes, the medic hides in the burning med
 
 ## 23. Edge cases and quirks (reproduce)
 
-1. **Best-hull search rates every hull 0 for crew bots inside a submarine** (§14.4): the
-   test that should restrict friendly NPCs to their own submarine and avoid airlock
-   modules is written so that every bot allowed to change submarine (all except friendly
-   NPCs) gets 0 for every candidate while inside. Crew find safety therefore never walks
-   to another room; it only uses the in-room escape. Combat and rescue, which call the same
-   search, inherit it. The shipped build does the same (§14.5). Abyssal changes this for
-   find safety by default (§14.4 "Abyssal deviation"); combat and rescue keep the quirk.
+1. Up to 1.15.40.0 the best-hull search rated every hull 0 for all bots but friendly NPCs
+   while they were inside a submarine; 1.15.41.0 does not (§14.4).
 2. Visible hulls may contain the current hull twice (§4.1), weighting its water twice.
 3. The connected-hull "search depth" counts discovered hulls, not depth (§4.5).
 4. The hull-safety cache ignores the flags and list of the caller (§4.3).
@@ -2717,8 +2695,8 @@ Both decided by the user on 2026-12-20:
   (studying): "Behaviours and timers, target hull choice and weights, stay-in-hull,
   wander spacing, chairs, idle cleanup. (spec: docs/specs/ai-human.md §13)"
 - `Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveFindSafety.cs`
-  (studying): "Priority rules and accumulation, gear search and retries, best-hull search
-  (crew-bot zeroing quirk, confirmed in the shipped build), simple escape, return
+  (studying): "Priority rules and accumulation, gear search and retries, best-hull search,
+  simple escape, return
   fallback. (spec: docs/specs/ai-human.md §14)"
   Additional ledger source for this entry: `source = "decompiled"`, reason: "shipped
   build vs public source check of the find-safety best-hull scoring (crew bots inside a

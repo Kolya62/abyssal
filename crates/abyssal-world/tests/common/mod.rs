@@ -7,6 +7,9 @@
 
 #![allow(dead_code, clippy::unwrap_used)]
 
+pub mod journey;
+pub mod town;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -131,6 +134,28 @@ pub const WALKER_SWIM_FAST: &str = r#"<WalkerSwimFast animationtype="SwimFast" m
   steertorque="2" legtorque="12" legmoveamount="1.7" legcyclelength="5.2"
   footangle="65" handmoveamount="0.53,0.06" handcyclespeed="4" headangle="20"
   torsoangle="0" headtorque="10" torsotorque="40" foottorque="5"/>"#;
+
+/// The afflictions every body needs to have health.
+pub fn afflictions() -> abyssal_content::afflictions::AfflictionPrefabs {
+    let afflictions: &'static Document = Box::leak(Box::new(
+        Document::parse(
+            r#"<Afflictions><Affliction identifier="internaldamage" type="damage" limbspecific="true" maxstrength="200"/>
+          <Affliction identifier="bleeding" type="bleeding" limbspecific="true" maxstrength="100"/>
+          <Affliction identifier="burn" type="burn" limbspecific="true" maxstrength="200"/>
+          <Affliction identifier="oxygenlow" type="oxygenlow" maxstrength="200"/>
+          <Affliction identifier="bloodloss" type="bloodloss" maxstrength="200"/>
+          <Affliction identifier="pressure" type="pressure" maxstrength="100"/>
+          <Affliction identifier="stun" type="stun" maxstrength="30"/></Afflictions>"#,
+        )
+        .unwrap(),
+    ));
+    let file = abyssal_content::afflictions::AfflictionFile {
+        root: &afflictions.root,
+        priority: 0,
+        file: "afflictions.xml".into(),
+    };
+    abyssal_content::afflictions::AfflictionPrefabs::build(&[file])
+}
 
 pub fn characters() -> CharacterPrefabs {
     characters_with("Walker", WALKER)
@@ -277,6 +302,7 @@ pub fn content_with(characters: CharacterPrefabs) -> RoundContent {
     );
     assert!(crew.errors.is_empty(), "{:?}", crew.errors);
     RoundContent {
+        game_version: abyssal_core::TARGET_GAME_VERSION,
         events: None,
         prefabs: Arc::new(map_prefabs()),
         characters: Arc::new(characters),
@@ -389,5 +415,7 @@ pub fn session() -> GameSession {
         services: Default::default(),
         map_memory: Default::default(),
         home_harbor: None,
+        players: None,
+        kept_experience: Vec::new(),
     }
 }

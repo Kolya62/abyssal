@@ -71,6 +71,8 @@ pub(super) fn member(id: u16, name: &str, job: &str) -> MemberView {
         skills: vec![skill("helm", 70.0, 70.0), skill("weapons", 40.0, 50.4)],
         alive: true,
         talents: None,
+        wallet: None,
+        renaming: None,
     }
 }
 
@@ -162,6 +164,7 @@ pub(super) fn campaign_model() -> TabMenuModel {
         campaign: Some(CampaignView {
             factions: vec![faction("b", 1, 5.0, 2.0), faction("a", 0, -60.0, -58.0)],
             bank: 12345,
+            money: None,
         }),
         mission: Some(MissionTabView {
             round_duration: 630.0,

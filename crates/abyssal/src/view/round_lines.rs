@@ -77,14 +77,14 @@ fn mission_names(missions: &[&Mission], name: &dyn Fn(&Mission) -> String, none:
 
 /// The lines of the round; none outside a campaign.
 pub fn of_round(view: &RoundView<'_>, texts: &TextStore, language: &str) -> Vec<Line> {
-    let Some(session) = view.session.as_deref() else {
+    let Some(map) = abyssal_world::missions::places(view) else {
         return Vec::new();
     };
     let find = |key: &str| texts.get_pinned(key).map(abyssal_l10n::unescape);
     let word = |key: &str| find(key).unwrap_or_else(|| key.to_owned());
     let level = &view.campaign.level;
     let place = |i: Option<usize>| {
-        let l = i.and_then(|i| session.map.locations.get(i));
+        let l = i.and_then(|i| map.locations.get(i));
         l.map(|l| l.display_name.as_str())
     };
     let missions: Vec<&Mission> = view

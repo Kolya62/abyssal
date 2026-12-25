@@ -43,8 +43,8 @@ use abyssal_core::collections::HashMap;
 
 pub use catalog::{CatalogModel, Material as CatalogMaterial, Shelf, Ware, WareState};
 pub use circuit_box::{
-    BoxAction, BoxConnectorModel, BoxEnd, BoxLabelModel, BoxNodeModel, BoxTexts, BoxTileModel,
-    BoxWireModel, BoxWirePrefabModel, CircuitBoxModel,
+    BoxAction, BoxConnectorModel, BoxEnd, BoxLabelModel, BoxNodeModel, BoxTexts, BoxThing,
+    BoxTileModel, BoxWireModel, BoxWirePrefabModel, CircuitBoxModel,
 };
 pub use connection_panel::{
     ConnectionPanelModel, PanelConnectionModel, PanelGeometry, PanelWireModel, RewireTarget,
@@ -144,6 +144,11 @@ struct Open {
     allow_overlap: bool,
     locked: bool,
     close_outside: bool,
+    /// The offset and the lock as the item has them (`GuiFrameOffset`,
+    /// `LockGuiFramePosition`): another player can change them.
+    told: ([i32; 2], bool),
+    /// The player has moved it and still holds the button.
+    moving: bool,
     /// `LinkUIToComponent`: the open interface whose screen offset this
     /// frame copies (§2.4 step 4).
     link: Option<usize>,
@@ -195,10 +200,11 @@ pub struct MachineHud {
     key: Option<(ItemId, Vec<(usize, u8)>)>,
     screen: (u32, u32),
     time: f64,
-    /// Saved frame offsets by (item, component) (`GuiFrameOffset`).
-    offsets: HashMap<(ItemId, usize), [i32; 2]>,
-    /// Locked frames by (item, component) (`LockGuiFramePosition`).
-    locks: HashMap<(ItemId, usize), bool>,
+    /// The player's own frame offsets by (item, component), each with the one the item had then:
+    /// when the item has another one, that counts (`GuiFrameOffset`).
+    offsets: HashMap<(ItemId, usize), ([i32; 2], [i32; 2])>,
+    /// The same for locked frames (`LockGuiFramePosition`).
+    locks: HashMap<(ItemId, usize), (bool, bool)>,
     rng: fastrand::Rng,
     settings_menu: Option<(usize, NodeId)>,
     /// Launch computers whose lid is open.
@@ -428,8 +434,8 @@ impl MachineHud {
             let locked = self
                 .locks
                 .get(&(model.item, p.component))
-                .copied()
-                .unwrap_or(p.props.lock_position);
+                .filter(|(_, told)| *told == p.props.lock_position)
+                .map_or(p.props.lock_position, |(own, _)| *own);
             let handle = widgets::DragHandle::build(&mut self.ui, frame, &p.frame, locked);
             let panel =
                 match &p.kind {
@@ -543,8 +549,8 @@ impl MachineHud {
             let offset = self
                 .offsets
                 .get(&(model.item, p.component))
-                .copied()
-                .unwrap_or(p.props.frame_offset);
+                .filter(|(_, told)| *told == p.props.frame_offset)
+                .map_or(p.props.frame_offset, |(own, _)| *own);
             self.open.push(Open {
                 component: p.component,
                 frame,
@@ -554,6 +560,8 @@ impl MachineHud {
                 allow_overlap: p.props.allow_ui_overlap,
                 locked,
                 close_outside: p.props.close_by_clicking_outside,
+                told: (p.props.frame_offset, p.props.lock_position),
+                moving: false,
                 link: None,
             });
         }
@@ -775,6 +783,39 @@ impl MachineHud {
         out
     }
 
+    /// Tells where the player has let go of a window, and moves what another player has moved.
+    fn follow_windows(
+        &mut self,
+        input: &MachineInput,
+        model: &MachineModel,
+        out: &mut MachineOutput,
+    ) {
+        let mut moved = false;
+        for o in &mut self.open {
+            if o.moving && !input.primary_held {
+                o.moving = false;
+                let action = MachineAction::MoveWindow(model.item, o.component, o.offset);
+                out.actions.push(action);
+            }
+            let panel = model.panels.iter().find(|p| p.component == o.component);
+            let Some(props) = panel.map(|p| &p.props) else {
+                continue;
+            };
+            if o.told.0 != props.frame_offset && !o.moving {
+                o.told.0 = props.frame_offset;
+                moved |= o.offset != props.frame_offset;
+                o.offset = props.frame_offset;
+            }
+            if o.told.1 != props.lock_position {
+                o.told.1 = props.lock_position;
+                o.locked = props.lock_position;
+            }
+        }
+        if moved {
+            self.layout(model, true);
+        }
+    }
+
     /// Drag handles and their settings menus (§2.2).
     fn update_handles(
         &mut self,
@@ -808,19 +849,32 @@ impl MachineHud {
                         if option == 0 {
                             for o in &mut self.open {
                                 o.offset = [0, 0];
-                                self.offsets.insert((model.item, o.component), [0, 0]);
+                                let key = (model.item, o.component);
+                                self.offsets.insert(key, (o.offset, o.told.0));
+                                out.actions.push(MachineAction::MoveWindow(
+                                    model.item,
+                                    o.component,
+                                    o.offset,
+                                ));
                             }
                             self.layout(model, true);
                         } else if let Some(o) = self.open.get_mut(i) {
                             o.locked = !o.locked;
-                            self.locks.insert((model.item, o.component), o.locked);
-                            self.offsets.insert((model.item, o.component), o.offset);
+                            let key = (model.item, o.component);
+                            self.locks.insert(key, (o.locked, o.told.1));
+                            self.offsets.insert(key, (o.offset, o.told.0));
+                            let (item, k) = key;
+                            out.actions
+                                .push(MachineAction::MoveWindow(item, k, o.offset));
+                            out.actions
+                                .push(MachineAction::LockWindow(item, k, o.locked));
                         }
                     }
                 }
                 _ => {}
             }
         }
+        self.follow_windows(input, model, out);
         // Dragging.
         let hud_area = model.hud_area;
         let frames: Vec<(NodeId, Rect, bool)> = self
@@ -850,7 +904,9 @@ impl MachineHud {
             match r {
                 widgets::DragResult::None => {}
                 widgets::DragResult::Moved => {
-                    self.offsets.insert((model.item, o.component), o.offset);
+                    let key = (model.item, o.component);
+                    self.offsets.insert(key, (o.offset, o.told.0));
+                    o.moving = true;
                 }
                 widgets::DragResult::Refused => {
                     out.sounds.push(UiSound::PickItemFail);

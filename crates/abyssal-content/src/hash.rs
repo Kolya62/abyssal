@@ -201,6 +201,61 @@ pub fn expected_hash_applies(package: &ContentPackage) -> bool {
             .is_none_or(|v| v >= abyssal_core::GameVersion::new(1, 1, 0, 0))
 }
 
+/// The hash of a submarine, by which two machines tell that they have the same one: MD5 over the
+/// file's XML as the original's XML writer prints it, without any whitespace
+/// (`content-hash.md` §7).
+pub fn submarine_hash(root: &abyssal_xml::Element) -> Md5Hash {
+    let mut md5 = Md5::new();
+    hash_element(root, &mut md5);
+    Md5Hash(md5.finalize().into())
+}
+
+fn hash_element(e: &abyssal_xml::Element, md5: &mut Md5) {
+    md5.update("<");
+    hash_text(&e.name, false, md5);
+    for (name, value) in &e.attributes {
+        hash_text(name, false, md5);
+        md5.update("=\"");
+        hash_text(value, true, md5);
+        md5.update("\"");
+    }
+    let text = e.text.as_deref().unwrap_or_default();
+    if e.children.is_empty() && text.is_empty() {
+        md5.update("/>");
+        return;
+    }
+    md5.update(">");
+    hash_text(text, false, md5);
+    for child in &e.children {
+        hash_element(child, md5);
+        hash_text(child.tail.as_deref().unwrap_or_default(), false, md5);
+    }
+    md5.update("</");
+    hash_text(&e.name, false, md5);
+    md5.update(">");
+}
+
+fn hash_text(text: &str, attribute: bool, md5: &mut Md5) {
+    let mut plain = 0;
+    for (i, c) in text.char_indices() {
+        let entity = match c {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' if attribute => "&quot;",
+            '\t' if attribute => "&#x9;",
+            '\n' if attribute => "&#xA;",
+            '\r' => "&#xD;",
+            c if c.is_whitespace() => "",
+            _ => continue,
+        };
+        md5.update(&text[plain..i]);
+        md5.update(entity);
+        plain = i + c.len_utf8();
+    }
+    md5.update(&text[plain..]);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

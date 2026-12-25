@@ -6,7 +6,7 @@ original = "Barotrauma/BarotraumaClient/ClientSource/GUI/ChatBox.cs"
 status = "implemented"
 rust = "crates/abyssal-ui/src/hud/crew/chat.rs"
 source = "reference"
-notes = "Abyssal: partial (chat.md): layout, entries, pop-ups, input, history, sounds; radio channel panel not yet. Abyssal: radio channel panel, mode dropdown, chatopen persisted."
+notes = "Abyssal: partial (chat.md): layout, entries, pop-ups, input, history, sounds; radio channel panel not yet. Abyssal: radio channel panel, mode dropdown, chatopen persisted. The channel goes to the server as a changed property, the ten presets with the state of the radio. (spec: docs/specs/net-client-simulation.md 'Properties')"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/ComponentStyle.cs"
@@ -17,7 +17,10 @@ notes = "(spec: docs/specs/ui-style.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/DeathPrompt.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/hud/death/mod.rs"
+notes = "Question after death with its three panels, list of bots, music. (spec: docs/specs/net-campaign.md §14.5) Abyssal 2026-12-25: hud/death/, abyssal/src/view/death.rs; layout tests in three languages. The panel of a new character is the one of the lobby (net_lobby/new_character.rs)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/FileSelection.cs"
@@ -201,7 +204,7 @@ original = "Barotrauma/BarotraumaClient/ClientSource/GUI/HRManagerUI.cs"
 status = "implemented"
 rust = "crates/abyssal-ui/src/screens/crew_hiring/mod.rs"
 source = "reference"
-notes = "Crew tab layout, rows, sorting, pending, validate, fire, rename dialog, preview. (spec: docs/specs/campaign-ui/02-crew-hiring.md) Crew limit, hire validation, fire and rename rules (data). (spec: docs/specs/round-flow.md §16) Abyssal 2026-12-22: crew tab and its rules (services/hiring.rs); no reserve bench."
+notes = "Crew tab layout, rows, sorting, pending, validate, fire, rename dialog, preview. (spec: docs/specs/campaign-ui/02-crew-hiring.md) Crew limit, hire validation, fire and rename rules (data). (spec: docs/specs/round-flow.md §16) Abyssal 2026-12-22: crew tab and its rules (services/hiring.rs); Abyssal 2026-12-25: reserve bench, permission, hiring on a server (crew_hiring/buttons.rs, abyssal/src/view/services/hiring.rs). (spec: docs/specs/net-campaign.md §7.3.1) Not yet: hiring somebody to go on as them. Hiring in the place of a character that is dead for good (services/hiring/replace.rs). (spec: docs/specs/net-campaign.md §7.4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/HUDLayoutSettings.cs"
@@ -273,13 +276,13 @@ notes = "Shipyard and switch terminal screens. (spec: docs/specs/campaign-ui/03-
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/TabMenu.cs"
 status = "implemented"
 source = "reference"
-notes = "Abyssal: implemented (tab-menu.md): crew, submarine, character tabs; mission and reputation from fixtures; multiplayer boundary."
+notes = "Abyssal: implemented (tab-menu.md): crew, submarine, character tabs; mission and reputation from fixtures; multiplayer boundary. Abyssal 2026-12-25: wallets, salaries and transfers of a multiplayer crew (abyssal-ui/src/hud/tab_menu/wallets.rs, docs/specs/net-campaign.md §6.6); ping and the other multiplayer columns not."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/TalentMenu.cs"
 status = "implemented"
 source = "reference"
-notes = "Abyssal: stat panel, footer and locked tree layout (tab-menu.md §8); talent rules are phase 5. Talents: selection, showcase popups, apply, reset/refund popup. (spec: docs/specs/talents/06-ui.md) Abyssal: abyssal-ui/src/hud/tab_menu/talents.rs."
+notes = "Abyssal: stat panel, footer and locked tree layout (tab-menu.md §8); talent rules are phase 5. Talents: selection, showcase popups, apply, reset/refund popup. (spec: docs/specs/talents/06-ui.md) Abyssal: abyssal-ui/src/hud/tab_menu/talents.rs. New name after going on as a bot: hud/tab_menu/rename.rs (spec: docs/specs/net-campaign.md §14.5). Without the button for a new character in the tab menu."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/UISprite.cs"
@@ -303,7 +306,10 @@ notes = "Spec: docs/specs/video-playback.md §9 (playback, loop) and docs/specs/
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/VotingInterface.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-ui/src/hud/vote.rs"
+source = "reference"
+notes = "The question, counter, time and answers; texts and the result in the chat: abyssal/src/view/votes.rs. (spec: docs/specs/net-campaign.md §12)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GUI/Widget.cs"

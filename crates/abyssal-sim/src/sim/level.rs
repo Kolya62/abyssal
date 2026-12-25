@@ -170,6 +170,15 @@ pub struct LevelWallState {
     pub destroyed: bool,
 }
 
+/// Where an extra wall that can move is (`level-generation.md` §24.3).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MovingWall {
+    /// Its body (m).
+    pub position: [f32; 2],
+    /// The phase of its movement, 0–2π.
+    pub phase: f32,
+}
+
 /// A piece of a broken level wall (`level-generation.md` §24.2). It touches
 /// nothing, so the client moves it.
 #[derive(Debug, Clone, PartialEq)]
@@ -316,6 +325,42 @@ pub trait LevelRuntime: Send + Sync {
         let _ = wall;
         self.damage_walls_in_range(scene, bodies, position, 1.0, amount, unsynced)
             .pop()
+    }
+
+    /// A client hears from the server how damaged the extra wall `wall` is
+    /// (a fraction in 255 parts, §24.3). Returns where it broke, if it did.
+    fn tell_wall_damage(
+        &mut self,
+        scene: &mut PhysicsScene,
+        bodies: &[Option<BodyHandle>],
+        wall: usize,
+        damage: u8,
+        unsynced: &mut MtRandom,
+    ) -> Option<[f32; 2]> {
+        let _ = (scene, bodies, wall, damage, unsynced);
+        None
+    }
+
+    /// Whether damage does anything to the walls, or only splinters fly: on a client the server
+    /// says what breaks (§24.2).
+    fn set_decides(&mut self, decides: bool) {
+        let _ = decides;
+    }
+
+    /// Where the extra walls that can move are, in the order of the list (§24.3).
+    fn moving_walls(&self, scene: &PhysicsScene, bodies: &[Option<BodyHandle>]) -> Vec<MovingWall> {
+        let _ = (scene, bodies);
+        Vec::new()
+    }
+
+    /// A client hears from the server where they are (§24.3).
+    fn tell_moving_walls(
+        &mut self,
+        scene: &mut PhysicsScene,
+        bodies: &[Option<BodyHandle>],
+        told: &[MovingWall],
+    ) {
+        let _ = (scene, bodies, told);
     }
 
     /// The extra wall `wall` can be destroyed.

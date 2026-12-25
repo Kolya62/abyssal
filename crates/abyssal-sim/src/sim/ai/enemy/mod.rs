@@ -36,6 +36,7 @@ pub mod states;
 pub mod swarm;
 #[cfg(test)]
 mod tests;
+pub mod told;
 pub mod triggers;
 pub mod walls;
 mod weapon;
@@ -308,6 +309,8 @@ pub struct Enemy {
     pub regen_when_eating: f32,
     /// Seconds since the last "set attack target" (sound throttle hook).
     pub attack_event_timer: f32,
+    /// The attack a client shows.
+    shown: Option<told::Shown>,
     /// Targeting restriction state seen last (§3 step 9).
     restrictions_seen: u32,
     /// The movement margin of follow/observe states.
@@ -768,6 +771,7 @@ pub(crate) fn on_spawn(
         can_eat: prefab.params.can_eat,
         regen_when_eating,
         attack_event_timer: 0.0,
+        shown: None,
         restrictions_seen: 0,
         margin: 0.0,
         observe_timer: 0.0,

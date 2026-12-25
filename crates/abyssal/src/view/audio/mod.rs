@@ -20,6 +20,7 @@ pub mod muffle;
 pub mod out;
 pub mod repair;
 pub mod ropes;
+pub mod voices;
 pub mod weapons;
 
 use abyssal_core::collections::HashMap;
@@ -314,6 +315,8 @@ pub struct WorldAudio {
     /// Level objects and level flashes.
     level: level_objects::LevelObjectVoices,
     impacts: characters::ImpactTimes,
+    /// Weak radios of players who talk (`net-voice.md` §6.2).
+    noises: voices::Noises,
 }
 
 impl WorldAudio {
@@ -360,6 +363,7 @@ impl WorldAudio {
             line: repair::RepairLoops::default(),
             level: level_objects::LevelObjectVoices::default(),
             impacts: characters::ImpactTimes::default(),
+            noises: voices::Noises::default(),
         };
         audio.refresh_items(sim, prefabs, None);
         tracing::info!(

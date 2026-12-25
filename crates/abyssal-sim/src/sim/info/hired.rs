@@ -72,6 +72,18 @@ impl Simulation {
         }
     }
 
+    /// Somebody who is still in the round belongs to the crew again.
+    pub fn remember_crew_info(&mut self, character: EntityId) {
+        if entity_of(self.world(), character).is_none() {
+            return;
+        }
+        if let Some(mut crew) = self.world_mut().get_resource_mut::<CrewState>()
+            && !crew.infos.contains(&character)
+        {
+            crew.infos.push(character);
+        }
+    }
+
     /// Gives a character another name. Name tags of the old name on ID
     /// cards and duffel bags change with it.
     pub fn rename_character(&mut self, character: EntityId, name: &str) -> bool {

@@ -75,6 +75,20 @@ pub enum Predicate {
     Player(Requirements),
     /// AI-controlled humans.
     Bot(Requirements),
+    /// Traitors, or (`false`) players and bots of the crew who are none; `players`: only them.
+    Traitor {
+        /// Those who are, or those who are not.
+        are: bool,
+        /// No bots.
+        players: bool,
+        /// The filter.
+        filter: Requirements,
+    },
+    /// Whom a traitor event takes for loyal: of a team, or any player.
+    Loyal {
+        /// The traitor's team.
+        team: Option<abyssal_content::jobs::Team>,
+    },
     /// Structures with a prefab identifier.
     StructureIdentifier(String, Requirements),
     /// Structures with a special tag.
@@ -95,12 +109,11 @@ impl Predicate {
     /// Every entity of the predicate's kind that matches, in list order.
     pub fn evaluate(&self, world: &World, out: &mut Vec<Target>) {
         match self {
-            Self::Player(r) | Self::Bot(r) => {
+            Self::Player(_) | Self::Bot(_) | Self::Traitor { .. } | Self::Loyal { .. } => {
                 for e in w::characters(world) {
                     if self.matches(world, Target::Character(e)) {
                         out.push(Target::Character(e));
                     }
-                    let _ = r;
                 }
             }
             Self::StructureIdentifier(..) | Self::StructureSpecialTag(..) => {
@@ -143,6 +156,25 @@ impl Predicate {
             (Self::Bot(r), Target::Character(e)) => {
                 w::is_bot(world, e) && r.character_filter(world, e) && r.module_ok(world, t)
             }
+            (
+                Self::Traitor {
+                    are,
+                    players,
+                    filter,
+                },
+                Target::Character(e),
+            ) => {
+                let team = crate::sim::info::team_of(world, e);
+                let crew = matches!(
+                    team,
+                    abyssal_content::jobs::Team::Team1 | abyssal_content::jobs::Team::Team2
+                );
+                (w::is_player(world, e) || !players && w::is_bot(world, e))
+                    && super::traitors::is_traitor(world, e) == *are
+                    && (*are || crew)
+                    && filter.character_filter(world, e)
+            }
+            (Self::Loyal { team }, Target::Character(e)) => super::traitors::loyal(world, e, *team),
             (Self::StructureIdentifier(id, r), Target::Structure(e)) => {
                 w::structure_identifier(world, e).is_some_and(|s| s.eq_ignore_ascii_case(id))
                     && r.general(world, t)
@@ -189,8 +221,8 @@ pub struct Targets {
     players: usize,
     /// Bot count at the last cache check.
     bots: usize,
-    /// Controlled character at the last cache check.
-    controlled: Option<Entity>,
+    /// The players' characters when the cache was checked last.
+    known: Vec<Entity>,
     /// Whether the counts were recorded once.
     counted: bool,
     /// The cache must be dropped at the next check.
@@ -352,9 +384,9 @@ impl Targets {
     /// The cache check at the start of an event update (§9.4.3).
     pub fn check_cache(&mut self, world: &World) {
         let (players, bots) = w::player_and_bot_counts(world);
-        let controlled = w::controlled(world);
-        let changed = self.counted
-            && (players != self.players || bots != self.bots || controlled != self.controlled);
+        let known = w::players(world);
+        let changed =
+            self.counted && (players != self.players || bots != self.bots || known != self.known);
         let removed = self
             .cache
             .values()
@@ -366,7 +398,7 @@ impl Targets {
         }
         self.players = players;
         self.bots = bots;
-        self.controlled = controlled;
+        self.known = known;
         self.counted = true;
     }
 

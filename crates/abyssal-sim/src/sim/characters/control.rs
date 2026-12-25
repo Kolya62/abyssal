@@ -159,14 +159,24 @@ fn shared_part(
     }
     // 20. Control (`animation.md` §4).
     if let Some(input) = ch.input {
-        let cursor = ch.cursor.map(|c| {
-            Vec2::new(
-                (c[0] - offset[0]) * DISPLAY_TO_SIM,
-                (c[1] - offset[1]) * DISPLAY_TO_SIM,
-            )
-        });
-        let x = rd.collider_pose(solver).map_or(0.0, |p| p.position.x);
-        player_control(ch, rd, input, cursor, x);
+        if ch.net_remote {
+            // Client-remote (`net-character-control.md` §2, §6): the movement and facing were
+            // applied from the network, so do not re-derive them from keys here; only the crouch
+            // flag follows the sent key, matching the original's networked humanoid.
+            if ch.humanoid {
+                rd.anim.crouching = input.crouch
+                    || rd.anim.forced == Some(abyssal_content::characters::AnimationType::Crouch);
+            }
+        } else {
+            let cursor = ch.cursor.map(|c| {
+                Vec2::new(
+                    (c[0] - offset[0]) * DISPLAY_TO_SIM,
+                    (c[1] - offset[1]) * DISPLAY_TO_SIM,
+                )
+            });
+            let x = rd.collider_pose(solver).map_or(0.0, |p| p.position.x);
+            player_control(ch, rd, input, cursor, x);
+        }
     }
     rd.ignore_platforms = rd.target_movement.y < -0.1 || rd.anim.state.climbing();
 }

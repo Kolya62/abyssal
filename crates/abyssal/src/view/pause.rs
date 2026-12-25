@@ -67,6 +67,11 @@ pub struct PauseFrame {
     pub retry: bool,
     /// "Save and Quit" was confirmed (`round-flow.md` §14.1).
     pub save_quit: bool,
+    /// "Return to server lobby" was confirmed: the round goes on without
+    /// this player.
+    pub server_lobby: bool,
+    /// "End round" was confirmed (multiplayer).
+    pub end_round: bool,
 }
 
 /// The pause menu of the submarine view.
@@ -144,6 +149,11 @@ impl PauseView {
         self.menu.blocks_input()
     }
 
+    /// The settings overlay is open.
+    pub fn settings_open(&self) -> bool {
+        self.menu.settings_open()
+    }
+
     /// The world is paused (§4; the test mode is single player).
     pub fn pauses_game(&self) -> bool {
         self.menu.pauses_game()
@@ -215,6 +225,8 @@ impl PauseView {
             Some(Entry::QuitGame) => frame.quit_game = true,
             Some(Entry::Retry) => frame.retry = true,
             Some(Entry::SaveQuit) => frame.save_quit = true,
+            Some(Entry::ServerLobby) => frame.server_lobby = true,
+            Some(Entry::EndRound) => frame.end_round = true,
             Some(Entry::Resume) | None => {}
             Some(other) => tracing::warn!("pause menu entry {other:?} has no action here"),
         }

@@ -19,7 +19,9 @@ use abyssal_font::{FontDef, ResolvedFont};
 use abyssal_l10n::TextStore;
 use abyssal_l10n::fluent::Localizer;
 use abyssal_ui::console::window::{ConsoleWindow, WindowTexts};
-use abyssal_ui::console::{ConsoleConfig, ConsoleCore, Invocation, Memory, Stamp, colors};
+use abyssal_ui::console::{
+    ConsoleConfig, ConsoleCore, Invocation, Memory, SERVER_LINE, Stamp, colors,
+};
 use abyssal_ui::{UiDrawList, UiResources};
 
 use super::Content;
@@ -46,7 +48,7 @@ pub fn local_stamp() -> Stamp {
 /// The version line of `gameversion`: the `menu-version` message
 /// (`debug-console.md` §11.1).
 pub fn version_text(own: &Localizer) -> String {
-    let v = abyssal_core::version::SUPPORTED_GAME_VERSIONS[0].to_string();
+    let v = abyssal_core::TARGET_GAME_VERSION.to_string();
     own.tr_args(
         "menu-version",
         &[("version", abyssal_core::ENGINE_VERSION), ("game", &v)],
@@ -402,8 +404,8 @@ pub fn run_menu(
                 core.fail("console-clipboard-failed", &[("error", &e.to_string())]);
             }
         }
-        // Already in the main menu.
-        "mainmenu" => {}
+        // Already in the main menu; and the server's lines are on their way.
+        "mainmenu" | SERVER_LINE => {}
         "listtasks" | "listcoroutines" => {
             core.say("console-no-tasks", &[], colors::CYAN);
         }

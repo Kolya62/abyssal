@@ -5,7 +5,7 @@
 //! Rules: docs/specs/chat.md §10.
 
 use crate::color::Color;
-use crate::draw::{DrawCmd, UiDrawList};
+use crate::draw::{DrawCmd, TextureKey, UiDrawList};
 use crate::hud::character::paint;
 use crate::rect::Rect;
 use crate::style::State;
@@ -43,7 +43,14 @@ pub struct Textless {
     pub color: Color,
     /// Seconds left.
     pub lifetime: f32,
+    /// Position (world px).
+    pub position: [f32; 2],
+    /// Position one tick before.
+    pub previous: [f32; 2],
 }
+
+/// How far a textless bubble is below where a text would be: at the name tag, raised by 5 (§10.4).
+const TEXTLESS_BELOW: f32 = 100.0 - 78.0 - 5.0;
 
 /// Bubble duration for a text (§10.1): lerp(1, 8, min(len ÷ 100, 1)).
 pub fn duration(text: &str) -> f32 {
@@ -73,20 +80,7 @@ impl Bubbles {
         speech_bubbles: bool,
     ) {
         if !speech_bubbles {
-            if self.bubbles.iter().any(|b| b.entity == entity) {
-                return;
-            }
-            match self.textless.iter_mut().find(|t| t.entity == entity) {
-                Some(t) => {
-                    t.color = color;
-                    t.lifetime = t.lifetime.max(1.0);
-                }
-                None => self.textless.push(Textless {
-                    entity,
-                    color,
-                    lifetime: 1.0,
-                }),
-            }
+            self.show_textless(entity, color, 1.0, anchor);
             return;
         }
         self.textless.retain(|t| t.entity != entity);
@@ -109,13 +103,38 @@ impl Bubbles {
         });
     }
 
+    /// Shows that somebody speaks, without words (§10.4), e.g. through voice chat.
+    pub fn show_textless(&mut self, entity: u16, color: Color, duration: f32, anchor: [f32; 2]) {
+        if self.bubbles.iter().any(|b| b.entity == entity) {
+            return;
+        }
+        if let Some(t) = self.textless.iter_mut().find(|t| t.entity == entity) {
+            t.color = color;
+            t.lifetime = t.lifetime.max(duration);
+            return;
+        }
+        let position = [anchor[0], anchor[1] - TEXTLESS_BELOW];
+        self.textless.push(Textless {
+            entity,
+            color,
+            lifetime: duration,
+            position,
+            previous: position,
+        });
+    }
+
     /// One tick (§10.3). `anchor(entity)` = the desired position now, or
     /// `None` when the entity is gone.
     pub fn update(&mut self, dt: f32, anchor: &dyn Fn(u16) -> Option<[f32; 2]>) {
-        for t in &mut self.textless {
+        self.textless.retain_mut(|t| {
             t.lifetime -= dt;
-        }
-        self.textless.retain(|t| t.lifetime > 0.0);
+            t.previous = t.position;
+            match anchor(t.entity) {
+                Some([x, y]) => t.position = [x, y - TEXTLESS_BELOW],
+                None => return false,
+            }
+            t.lifetime > 0.0
+        });
         let n = self.bubbles.len();
         let mut keep = vec![true; n];
         for i in (0..n).rev() {
@@ -161,7 +180,7 @@ impl Bubbles {
         });
     }
 
-    /// Draws the text bubbles in world space (§10.3): `project` maps a
+    /// Draws the bubbles in world space (§10.3, §10.4): `project` maps a
     /// world point to the screen, `zoom` scales them.
     pub fn draw(
         &self,
@@ -172,6 +191,7 @@ impl Bubbles {
         mouse: [f32; 2],
         project: &dyn Fn([f32; 2]) -> [f32; 2],
     ) {
+        self.draw_textless(ui, list, alpha, zoom, project);
         let g = ui.scale().scale;
         let pad = (15.0 * g) as i32 as f32;
         for b in &self.bubbles {
@@ -221,6 +241,42 @@ impl Bubbles {
                     colors: None,
                 });
             }
+        }
+    }
+}
+
+impl Bubbles {
+    /// The icon over those who speak without words: it shrinks and fades in its last second.
+    fn draw_textless(
+        &self,
+        ui: &Ui,
+        list: &mut UiDrawList,
+        alpha: f32,
+        zoom: f32,
+        project: &dyn Fn([f32; 2]) -> [f32; 2],
+    ) {
+        let sprite = ui.resources().styles.sprite("SpeechBubbleIcon");
+        let Some((texture, source)) =
+            sprite.and_then(|s| Some((s.sprite.texture.clone()?, s.sprite.source?)))
+        else {
+            return;
+        };
+        for t in &self.textless {
+            let left = t.lifetime.min(1.0);
+            let at =
+                project([0, 1].map(|k| t.previous[k] + (t.position[k] - t.previous[k]) * alpha));
+            let size = [source[2], source[3]].map(|s| s as f32 * left * zoom);
+            list.quad(
+                TextureKey::File(texture.clone()),
+                [
+                    at[0] - size[0] / 2.0,
+                    at[1] - size[1] / 2.0,
+                    size[0],
+                    size[1],
+                ],
+                Some(source.map(|v| v as f32)),
+                t.color.mul_alpha(left).to_f32(),
+            );
         }
     }
 }

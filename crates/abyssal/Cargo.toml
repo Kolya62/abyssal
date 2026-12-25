@@ -23,6 +23,7 @@ abyssal-launcher = { version = "0.1.0", path = "../abyssal-launcher" }
 abyssal-platform = { version = "0.1.0", path = "../abyssal-platform" }
 abyssal-render = { version = "0.1.0", path = "../abyssal-render" }
 abyssal-sim = { version = "0.1.0", path = "../abyssal-sim" }
+abyssal-steam = { version = "0.1.0", path = "../abyssal-steam" }
 abyssal-ui = { version = "0.1.0", path = "../abyssal-ui" }
 abyssal-video = { version = "0.1.0", path = "../abyssal-video" }
 abyssal-world = { version = "0.1.0", path = "../abyssal-world" }
@@ -44,6 +45,7 @@ triple_buffer = "9.0.1"
 winit = "0.30"
 abyssal-audio = { version = "0.1.0", path = "../abyssal-audio" }
 fastrand = "2.5.0"
+abyssal-net = { version = "0.1.0", path = "../abyssal-net" }
 
 [lints]
 workspace = true

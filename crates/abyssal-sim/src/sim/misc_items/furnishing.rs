@@ -339,18 +339,23 @@ fn with<R>(
 
 /// One tick of a catalog.
 pub(crate) fn update(world: &mut World, e: Entity, index: usize) {
-    if vanishes(world, e, index) {
+    let client = crate::sim::net::is_client(world);
+    if !client && vanishes(world, e, index) {
         spawn::remove_item(world, e);
         return;
     }
     let Some(Some((target, user, left))) = with(world, e, index, |c| c.work) else {
         return;
     };
-    let goes_on = in_hands(world, user).is_some_and(|(i, _)| i == e)
-        && world.get::<ItemRef>(target).is_some()
-        && world.get::<Interactor>(user).is_some_and(|i| {
-            !i.input.aim.held && i.selected != Some(target) && i.focused_item == Some(target)
-        });
+    let looks = |i: &Interactor| {
+        !i.input.aim.held && i.selected != Some(target) && i.focused_item == Some(target)
+    };
+    // What other players look at a client does not know: the server says when they stop.
+    let other = client && !is_own_character(world, user);
+    let goes_on = world.get::<ItemRef>(target).is_some()
+        && (other
+            || in_hands(world, user).is_some_and(|(i, _)| i == e)
+                && world.get::<Interactor>(user).is_some_and(looks));
     if !goes_on {
         with(world, e, index, |c| c.work = None);
         return;
@@ -370,7 +375,16 @@ pub(crate) fn update(world: &mut World, e: Entity, index: usize) {
         return;
     }
     with(world, e, index, |c| c.work = None);
+    if client {
+        // The server gives the blueprint.
+        return;
+    }
     take_back(world, user, target);
+}
+
+fn is_own_character(world: &World, who: Entity) -> bool {
+    let crew = world.get_resource::<crate::sim::crew::CrewState>();
+    crew.is_some_and(|c| c.controlled.is_some() && c.controlled == gid(world, who))
 }
 
 /// In a campaign a catalog is only there for the outpost it was made in.
@@ -619,6 +633,78 @@ impl Simulation {
         let e = world.resource::<EntityIndex>().get(who)?;
         let new = give(world, e, &c, c.offers.get(offer)?, false)?;
         gid(world, new)
+    }
+
+    /// What somebody takes back with a catalog, and who; the outer `None`: the component is no
+    /// catalog.
+    #[must_use]
+    pub fn net_catalog_work(
+        &self,
+        item: EntityId,
+        component: usize,
+    ) -> Option<Option<(EntityId, EntityId)>> {
+        let world = self.world();
+        let parts = world.get::<MiscParts>(world.resource::<EntityIndex>().get(item)?)?;
+        let slot = parts.0.iter().find(|s| s.component == component)?;
+        let MiscKind::Catalog(c) = &slot.kind else {
+            return None;
+        };
+        let ids = |&(target, user, _): &(Entity, Entity, f32)| {
+            Some((gid(world, target)?, gid(world, user)?))
+        };
+        Some(c.work.as_ref().and_then(ids))
+    }
+
+    /// The server says what somebody takes back with a catalog; `None`: nothing any more.
+    pub fn net_set_catalog_work(
+        &mut self,
+        item: EntityId,
+        component: usize,
+        work: Option<(EntityId, EntityId)>,
+    ) {
+        let world = self.world_mut();
+        let all = world.resource::<EntityIndex>();
+        let work = work.and_then(|(target, user)| Some((all.get(target)?, all.get(user)?)));
+        let Some(e) = all.get(item) else {
+            return;
+        };
+        let slot = world
+            .get::<MiscParts>(e)
+            .and_then(|p| p.0.iter().position(|s| s.component == component));
+        let Some(slot) = slot else {
+            return;
+        };
+        with(world, e, slot, |c| {
+            // Somebody who has begun here already goes on.
+            let same = |old: (Entity, Entity, f32)| Some((old.0, old.1)) == work;
+            if !c.work.is_some_and(same) {
+                c.work = work.map(|(target, user)| (target, user, WORK));
+            }
+        });
+    }
+
+    /// The server says what a blueprint is for. Its catalog knows the rules; `rules` are the
+    /// server's, for a blueprint of no catalog.
+    pub fn net_set_blueprint(&mut self, item: EntityId, places: &str, rules: PlacingRules) {
+        let world = self.world_mut();
+        let Some(e) = world.resource::<EntityIndex>().get(item) else {
+            return;
+        };
+        let def = prefab_of(world, e).and_then(|p| BlueprintDef::read(p));
+        let (Some(def), Some(kind)) = (def, find(world, places)) else {
+            tracing::debug!("item {} is no blueprint of {places:?}", item.0);
+            return;
+        };
+        let told = world.get::<Blueprint>(e).map(|b| b.places.0);
+        if told == Some(kind) {
+            // The player may have turned it already.
+            return;
+        }
+        let catalog = find(world, &def.catalog);
+        let known = world.get_resource::<Furnishing>();
+        let known = catalog.and_then(|k| known?.catalogs.get(&k));
+        let own = known.and_then(|c| Some(c.offer(places)?.rules.clone()));
+        prepare(world, e, kind, own.unwrap_or(rules), def.anywhere, false);
     }
 
     /// What a blueprint is for (identifier).

@@ -3,6 +3,7 @@
 
 //! What the shipyard and the switch terminal show and ask for.
 
+use crate::screens::service_window::Funds;
 use std::path::PathBuf;
 
 use abyssal_formats::sub_info::SubInfo;
@@ -59,6 +60,8 @@ pub struct ShipyardModel {
     pub title: String,
     /// The campaign's money.
     pub balance: i32,
+    /// Whose money that is.
+    pub funds: Funds,
     /// The submarines, by price and name.
     pub ships: Vec<Ship>,
     /// The submarine the crew has.

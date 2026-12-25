@@ -253,7 +253,7 @@ impl Level {
     }
 
     /// The destructible extra wall an item at `p` would hang on.
-    fn host_wall(&self, p: Vec2) -> Option<usize> {
+    pub(crate) fn host_wall(&self, p: Vec2) -> Option<usize> {
         let cell = self.attach_cell(p)?;
         self.extra_walls.iter().position(|w| {
             w.kind != ExtraWallKind::SeaFloor && w.destructible.is_some() && w.cells.contains(&cell)

@@ -321,7 +321,7 @@ fn conversation_closed_elsewhere_reopens() {
 fn rng_and_unsupported_actions() {
     let mut s = sim(r#"<ScriptedEvent identifier="e">
         <RNGAction chance="0.999999"><Success><SetDataAction identifier="r" value="1"/></Success></RNGAction>
-        <AddScoreAction/>
+        <PersistentTagCharacterAction/>
         <CheckLocationAction><Failure><SetDataAction identifier="u" value="1"/></Failure></CheckLocationAction>
         <TutorialCompleteAction/></ScriptedEvent>"#);
     s.set_event_campaign(true);
@@ -403,7 +403,13 @@ fn campaign_actions_leave_as_requests() {
             event: "e".into(),
         }
     );
-    assert_eq!(got[1], CampaignRequest::Money { amount: -50 });
+    assert_eq!(
+        got[1],
+        CampaignRequest::Money {
+            amount: -50,
+            payee: Payee::Bank
+        }
+    );
     assert_eq!(got[2], CampaignRequest::UnlockPath);
     let CampaignRequest::Mission(m) = &got[3] else {
         panic!("{:?}", got[3]);
@@ -689,4 +695,19 @@ fn a_missing_bool_counts_as_false() {
         s.tick();
     }
     assert_eq!(s.event_metadata("r"), Some(MetaValue::Float(1.0)));
+}
+
+#[test]
+fn points_wait_until_somebody_can_have_them() {
+    use abyssal_content::jobs::Team;
+    let mut s = sim(r#"<ScriptedEvent identifier="e">
+        <AddScoreAction team="Team2" amount="-3"/>
+        <AddScoreAction targettag="nobody"/></ScriptedEvent>"#);
+    s.start_event("e").unwrap();
+    for _ in 0..5 {
+        s.tick();
+    }
+    assert_eq!(s.take_scores(), [(Team::Team2, -3)]);
+    assert!(!finished(&s, "e"), "nobody has the tag");
+    assert!(s.take_scores().is_empty());
 }

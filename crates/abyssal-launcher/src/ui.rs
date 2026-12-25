@@ -505,7 +505,7 @@ fn origin_text(state: &LauncherState, origin: PackageOrigin) -> String {
         PackageOrigin::Vanilla => "origin-vanilla",
         PackageOrigin::Dlc => "origin-dlc",
         PackageOrigin::Local => "origin-local",
-        PackageOrigin::Workshop => "origin-workshop",
+        PackageOrigin::Workshop | PackageOrigin::Downloaded => "origin-workshop",
     })
 }
 

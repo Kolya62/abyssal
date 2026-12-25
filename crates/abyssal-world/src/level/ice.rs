@@ -69,7 +69,12 @@ impl Gen<'_, '_> {
             wall.move_speed = self.rng.range_f(100.0, 200.0, "ice.speed");
             let index = self.add_extra_wall(wall);
             self.extra_wall_mesh(index);
-            candidates.remove(k);
+            // Matches original behaviour: the first equal position goes, which
+            // need not be the picked one (tunnels share cells, so positions
+            // repeat); the order of the rest decides the next pick.
+            if let Some(first) = candidates.iter().position(|q| *q == p) {
+                candidates.remove(first);
+            }
         }
     }
 

@@ -289,7 +289,7 @@ pub(super) fn recompute_type(b: &mut Branch) {
 }
 
 /// §7.8: breakthrough, flower shrapnel, the body, tile types.
-fn success_hooks(world: &mut World, f: &mut Flora, new: usize) {
+pub(super) fn success_hooks(world: &mut World, f: &mut Flora, new: usize) {
     if !f.props.has_broken_through {
         let o = origin(world, f);
         if f.list.len() as i64 > i64::from(f.props.breakthrough_point) {

@@ -455,6 +455,9 @@ pub struct SoundSystem {
     music: MusicPlayer,
     /// Volumes in effect (to skip repeated identical updates).
     applied: Option<[f32; 4]>,
+    /// How much quieter everything but voices is while somebody speaks:
+    /// 0 not at all, 1 silent (`net-voice.md` §6.3).
+    ducked: f32,
     focused: bool,
     muted_on_focus_lost: bool,
     compression: bool,
@@ -517,17 +520,33 @@ impl SoundSystem {
             a.music_volume,
             a.voice_chat_volume.min(1.0),
         ];
-        if self.applied != Some(volumes)
-            && let Some(engine) = &self.engine
-        {
-            engine.set_gain(Category::Default, volumes[0]);
-            engine.set_gain(Category::WaterAmbience, volumes[0]);
-            engine.set_gain(Category::Ui, volumes[1]);
-            engine.set_gain(Category::Music, volumes[2]);
-            engine.set_gain(Category::Voip, volumes[3]);
-            self.applied = Some(volumes);
+        if self.applied != Some(volumes) {
+            self.send_volumes(volumes);
         }
         self.update_listener();
+    }
+
+    fn send_volumes(&mut self, volumes: [f32; 4]) {
+        let Some(engine) = &self.engine else { return };
+        let left = 1.0 - self.ducked;
+        engine.set_gain(Category::Default, volumes[0] * left);
+        engine.set_gain(Category::WaterAmbience, volumes[0] * left);
+        engine.set_gain(Category::Ui, volumes[1] * left);
+        engine.set_gain(Category::Music, volumes[2] * left);
+        engine.set_gain(Category::Voip, volumes[3]);
+        self.applied = Some(volumes);
+    }
+
+    /// The volume (0–1) of everything but voices while players talk
+    /// (`net-voice.md` §6.3).
+    pub fn set_voice_attenuation(&mut self, gain: f32) {
+        let ducked = 1.0 - gain.clamp(0.0, 1.0);
+        if ducked != self.ducked {
+            self.ducked = ducked;
+            if let Some(volumes) = self.applied {
+                self.send_volumes(volumes);
+            }
+        }
     }
 
     /// Applies new settings: reopens the device if its name changed

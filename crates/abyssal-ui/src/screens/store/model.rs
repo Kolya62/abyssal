@@ -8,6 +8,7 @@
 
 use crate::color::Color;
 use crate::hud::inventory::Icon;
+use crate::screens::service_window::Funds;
 
 /// The store screen's tabs (§9.3 row 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -105,6 +106,8 @@ pub struct TabModel {
     /// The crate can be paid (Buy: bank ≥ total; sell: total ≤ store
     /// balance).
     pub affordable: bool,
+    /// The player may not trade here (permission).
+    pub refused: bool,
     /// Category flags of the tab's source entries (category buttons).
     pub categories: u32,
     /// The reputation effect: text ("+5%") and colour.
@@ -121,8 +124,13 @@ pub struct StoreModel {
     pub title: String,
     /// The store's balance.
     pub store_balance: i32,
-    /// The bank balance.
+    /// What the player can spend: alone the bank balance.
     pub bank: i32,
+    /// Whose money that is.
+    pub funds: Funds,
+    /// Goods go to the submarine without a question: the player may not have
+    /// them at once (`net-campaign.md` §4.1).
+    pub no_hurry: bool,
     /// The three tabs.
     pub tabs: [TabModel; 3],
     /// Category flags of items that can be bought anywhere (category

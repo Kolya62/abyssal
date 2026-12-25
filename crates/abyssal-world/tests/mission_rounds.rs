@@ -1316,26 +1316,8 @@ fn talents_change_what_a_mission_brings() {
     assert!(learned.errors.is_empty(), "{:?}", learned.errors);
     let mut content = Arc::into_inner(content_of(CRATES, "")).unwrap();
     // Temporary stats live with the health of a body.
-    let afflictions: &'static Document = Box::leak(Box::new(
-        Document::parse(
-            r#"<Afflictions><Affliction identifier="internaldamage" type="damage" limbspecific="true" maxstrength="200"/>
-          <Affliction identifier="bleeding" type="bleeding" limbspecific="true" maxstrength="100"/>
-          <Affliction identifier="burn" type="burn" limbspecific="true" maxstrength="200"/>
-          <Affliction identifier="oxygenlow" type="oxygenlow" maxstrength="200"/>
-          <Affliction identifier="bloodloss" type="bloodloss" maxstrength="200"/>
-          <Affliction identifier="pressure" type="pressure" maxstrength="100"/>
-          <Affliction identifier="stun" type="stun" maxstrength="30"/></Afflictions>"#,
-        )
-        .unwrap(),
-    ));
-    let file = abyssal_content::afflictions::AfflictionFile {
-        root: &afflictions.root,
-        priority: 0,
-        file: "afflictions.xml".into(),
-    };
-    let known = abyssal_content::afflictions::AfflictionPrefabs::build(&[file]);
     let mut people = characters_with("Human", HUMAN);
-    people.afflictions = Arc::new(known);
+    people.afflictions = Arc::new(afflictions());
     content.characters = Arc::new(people);
     let mut crew = Arc::into_inner(content.crew).unwrap();
     crew.talents = Arc::new(learned);

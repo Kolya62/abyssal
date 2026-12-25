@@ -26,7 +26,7 @@ use winit::event_loop::EventLoopProxy;
 
 pub use abyssal_world::flow::{FlowCommand, FlowEvent, FlowState, JobMode, RoundMode};
 
-use super::client::{MenuExit, System};
+use super::client::{MenuExit, System, Trouble};
 use super::sound::SoundSystem;
 use super::{Content, UserEvent};
 
@@ -73,6 +73,8 @@ pub struct Screens {
     pub rate_hz: super::GuiRate,
     /// The menu's sound system, if one runs.
     pub sound: Option<SoundSystem>,
+    /// Steam, once the player has gone online.
+    pub steam: super::steam::Seat,
     /// The picture behind the round summary.
     pub backdrop: Option<abyssal_content::prefabs::SpriteDef>,
     /// The summary of the last round, open over the one that starts
@@ -110,6 +112,7 @@ pub fn round_content(content: &Content, settings: &Settings) -> Arc<RoundContent
         .original
         .to_owned();
     Arc::new(RoundContent {
+        game_version: content.game_version,
         events: Some(Arc::clone(&content.events)),
         prefabs: Arc::clone(&content.shared.prefabs),
         characters: Arc::clone(&content.shared.characters),
@@ -187,6 +190,8 @@ pub enum ViewAction {
     EndRound(abyssal_world::campaign::TransitionKind),
     /// The crew-dead timer ran out (round-flow §7.8).
     CrewDead,
+    /// Back to the lobby of the server.
+    ServerLobby,
     /// The story of the Home & Harbor DLC is over: the game is saved, then
     /// come the video, the slideshow (its place in the content) and the
     /// credits.
@@ -210,6 +215,7 @@ pub fn run(
     mut screens: Screens,
     test: Option<TestSetup>,
     save: Option<PathBuf>,
+    join: Option<String>,
     mut loading: LoadingScreen,
     closing: Arc<AtomicBool>,
 ) {
@@ -219,7 +225,7 @@ pub fn run(
     )));
     let mut flow = Flow::new(builder, JobMode::Thread);
     let proxy = screens.proxy.clone();
-    let mut error_box: Option<String> = None;
+    let mut error_box: Option<Trouble> = None;
     let mut exit_error: Option<String> = None;
     let mut exit_sent = false;
     // The startup screen stays up for the test round (ADR 0021 §8).
@@ -236,11 +242,38 @@ pub fn run(
         };
         send_menu_request(&mut flow, request, &screens.content, &screens.settings);
     }
+    // `--join`: online without the main menu.
+    let mut online = join.and_then(|address| {
+        let found = abyssal_ui::screens::server_list::ServerAddress::parse(&address);
+        if found.is_none() {
+            error_box = Some(Trouble::Server(format!("{address}?")));
+        }
+        found.map(super::online::Start::Join)
+    });
     loop {
+        if let Some(start) = online.take() {
+            let mut new_content = |content| {
+                flow.set_builder(Arc::new(RoundBuilderImpl::new(content)));
+            };
+            match super::online::run(screens, start, &mut loading, &closing, &mut new_content) {
+                (Some(s), super::online::Exit::Menu(error)) => {
+                    screens = s;
+                    error_box = error.map(Trouble::Server);
+                }
+                (_, super::online::Exit::Closed(told)) => {
+                    exit_sent = told;
+                    break;
+                }
+                (None, super::online::Exit::Menu(error)) => {
+                    exit_error = error;
+                    break;
+                }
+            }
+        }
         flow.poll();
         for event in flow.take_events() {
             match event {
-                FlowEvent::ErrorBox(text) => error_box = Some(text),
+                FlowEvent::ErrorBox(text) => error_box = Some(Trouble::Round(text)),
                 FlowEvent::TestFailed(text) => exit_error = Some(text),
                 other => tracing::debug!("flow: {other:?}"),
             }
@@ -250,9 +283,10 @@ pub fn run(
         }
         match flow.state() {
             FlowState::MainMenu | FlowState::PreparingSession => {
-                let (back, exit) = super::client::run(screens, &mut flow, error_box.take());
+                let (back, exit) =
+                    super::client::run(screens, &mut flow, error_box.take(), &mut online);
                 match (back, exit) {
-                    (Some(s), MenuExit::Flow) => screens = s,
+                    (Some(s), MenuExit::Flow | MenuExit::Online) => screens = s,
                     (_, MenuExit::Failed(e)) => {
                         exit_error = Some(e);
                         break;
@@ -292,7 +326,7 @@ pub fn run(
                         };
                         let command = match action {
                             ViewAction::StoryEnding(_) => FlowCommand::SaveAndQuit,
-                            ViewAction::MainMenu => FlowCommand::Quit,
+                            ViewAction::MainMenu | ViewAction::ServerLobby => FlowCommand::Quit,
                             ViewAction::Retry => FlowCommand::Reload,
                             ViewAction::SaveAndQuit => FlowCommand::SaveAndQuit,
                             ViewAction::EndRound(kind) => FlowCommand::EndRound(kind),

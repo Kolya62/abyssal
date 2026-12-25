@@ -105,6 +105,9 @@ pub(super) fn console_infect(
 
 /// §3.2: one infection attempt of a submarine inside a spore trigger.
 pub(crate) fn attempt(world: &mut World, sub: usize, identifier: &str, chance: f32) {
+    if crate::sim::net::is_client(world) {
+        return;
+    }
     {
         let Some(mut floras) = world.get_resource_mut::<Floras>() else {
             return;
@@ -213,15 +216,17 @@ pub(super) fn infect_pump(
 
 /// §4 steps 1–3: a flora without branches (the root comes separately).
 pub(super) fn create(
-    world: &World,
+    world: &mut World,
     prefab_index: usize,
     hull: Entity,
     offset: [f32; 2],
 ) -> Option<Flora> {
-    let floras = world.get_resource::<Floras>()?;
-    let prefab = Arc::clone(floras.prefabs.prefabs.get(prefab_index)?);
     let sub = world.get::<HullState>(hull)?.sub;
     let hull_id = gid(world, hull).unwrap_or(EntityId::NULL);
+    let mut floras = world.get_resource_mut::<Floras>()?;
+    let prefab = Arc::clone(floras.prefabs.prefabs.get(prefab_index)?);
+    floras.serials += 1;
+    let serial = floras.serials;
     Some(Flora {
         prefab_index,
         props: prefab.properties.clone(),
@@ -250,6 +255,7 @@ pub(super) fn create(
         last: None,
         growth_warps: 0,
         gone: false,
+        serial,
         pending_targets: Vec::new(),
         extra: super::save::Extra::default(),
     })

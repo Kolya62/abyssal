@@ -239,6 +239,12 @@ fn use_components(
             continue;
         }
         any = true;
+        let name = { world.get::<ItemInteract>(item) }
+            .and_then(|i| i.components.get(k))
+            .map(|c| c.name.clone());
+        if let Some(name) = name {
+            crate::sim::events::effect_events::item_used(world, item, &name, user);
+        }
         let args = ApplyArgs {
             use_target,
             user: user.and_then(|u| gid(world, u)),

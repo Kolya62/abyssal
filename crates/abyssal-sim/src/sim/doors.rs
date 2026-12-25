@@ -408,6 +408,30 @@ fn disable_body(
     }
 }
 
+/// The broken flag as a server tells it (`IsBroken`): breaking opens the way, repairing closes it.
+pub(crate) fn set_broken(world: &mut World, e: Entity, broken: bool) {
+    let Some(id) = world.get::<GameId>(e).map(|g| g.0) else {
+        return;
+    };
+    let Some(mut door) = world.get_mut::<DoorState>(e) else {
+        return;
+    };
+    if door.broken == broken {
+        return;
+    }
+    door.broken = broken;
+    let (gap, impassable, enabled) = (door.gap, door.impassable, door.body_enabled);
+    if broken {
+        disable_body(world, id, gap, impassable, enabled);
+    } else {
+        world
+            .resource_mut::<Physics>()
+            .0
+            .set_door_physics(id, enabled, false, enabled);
+        super::door_push::push_characters(world, e);
+    }
+}
+
 /// §4.5 step 3: a hatch whose body just switched off makes every character
 /// standing (or climbing) over it look for its floor again at once, so it
 /// does not wait to move before noticing the floor is gone.

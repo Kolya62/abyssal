@@ -304,6 +304,8 @@ impl Builder<'_> {
                 return true;
             }
         };
+        self.wearables += crate::wearable_draws(&list.entities, self.prefabs);
+        self.draw_wearables(rng);
         let mut hall = Vec::new();
         for (e, src) in list.entities.into_iter().zip(list.sources) {
             self.elements.insert(e.id, (hm as u32, src as u32));

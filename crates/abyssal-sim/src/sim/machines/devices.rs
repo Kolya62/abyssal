@@ -718,6 +718,10 @@ fn update_reactor_dt(world: &mut EcsWorld, e: Entity, item: Option<usize>, dt: f
         Some(mut r) => r.failure_timers(dt, ratio, invulnerable),
         None => return,
     };
+    if let Some(r) = world.get::<ReactorState>(e).filter(|r| r.overheats) {
+        let by = r.blame;
+        crate::sim::net::deeds::reactor(world, e, by, false);
+    }
     if meltdown {
         melt_down(world, e, id);
     } else if fire
@@ -800,7 +804,9 @@ pub fn operate_reactor(
 
 /// Meltdown (§8.2) as the authority.
 fn melt_down(world: &mut EcsWorld, e: Entity, id: EntityId) {
-    if world.get::<ItemCondition>(e).is_none_or(|c| c.value <= 0.0) {
+    if crate::sim::net::must_wait(world)
+        || world.get::<ItemCondition>(e).is_none_or(|c| c.value <= 0.0)
+    {
         return;
     }
     let Some(damages_other_subs) = world
@@ -826,6 +832,8 @@ fn melt_down(world: &mut EcsWorld, e: Entity, id: EntityId) {
     if let Some(mut r) = world.get_mut::<ReactorState>(e) {
         r.melt_down();
     }
+    let by = world.get::<ReactorState>(e).and_then(|r| r.blame);
+    crate::sim::net::deeds::reactor(world, e, by, true);
     for c in contents {
         set_condition(world, c.entity, 0.0);
     }

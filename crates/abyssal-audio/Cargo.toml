@@ -13,8 +13,12 @@ description = "Audio output, mixing and OGG decoding for Abyssal"
 cpal = { version = "0.18.2", features = ["pulseaudio"] }
 crossbeam-channel = "0.5.17"
 lewton = "0.10.2"
+opus-pure = "=0.2.6"
 thiserror = "2.0.21"
 tracing = "0.1.45"
+
+[dev-dependencies]
+fastrand = "2.5.0"
 
 [lints]
 workspace = true

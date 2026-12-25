@@ -1273,7 +1273,8 @@ player list, editors). Only one menu tree exists at a time.
   selection callback clears the current menu (the whole tree, also for an option in a
   sub-menu), runs the option's action and accepts the selection; the list then plays
   `Select` and takes keyboard focus (lost one frame later, §10.7.1). Clicking an enabled
-  option that has sub-options also closes the menu (its action is empty).
+  option that has sub-options also closes the menu (its action is empty); Abyssal leaves
+  it open.
 - **Closing**, complete list: the mouse leaves the 20 px margin (so a click outside the
   margin always comes after the menu is gone); an enabled option is chosen; another menu
   is created; the selected screen changes (and some in-game events). There is **no**

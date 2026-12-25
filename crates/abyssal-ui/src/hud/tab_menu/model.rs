@@ -16,6 +16,9 @@ use abyssal_formats::sub_info::SubInfo;
 
 use crate::color::Color;
 use crate::hud::inventory::Icon;
+use crate::hud::portrait::Portrait;
+
+use super::wallets::{MoneyView, WalletView};
 
 /// The game mode kinds the menu cares about (§1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -72,8 +75,8 @@ pub struct MemberView {
     pub name: String,
     /// The job.
     pub job: Option<JobView>,
-    /// The head sprite (portraits).
-    pub head: Option<Icon>,
+    /// The head (portraits).
+    pub head: Option<Portrait>,
     /// The personality trait's display name.
     pub trait_name: Option<String>,
     /// Job skills in the info's order.
@@ -82,6 +85,11 @@ pub struct MemberView {
     pub alive: bool,
     /// The character's talents (`None`: nothing can be managed).
     pub talents: Option<MemberTalents>,
+    /// A player's own money, in a multiplayer campaign.
+    pub wallet: Option<WalletView>,
+    /// The player's own character in a campaign with permanent death: whether
+    /// it may get another name (`net-campaign.md` §14.5).
+    pub renaming: Option<bool>,
 }
 
 impl MemberView {
@@ -301,6 +309,8 @@ pub struct CampaignView {
     pub factions: Vec<FactionView>,
     /// Bank balance.
     pub bank: i64,
+    /// What else there is to the money when several play.
+    pub money: Option<MoneyView>,
 }
 
 /// Everything the menu reads in one frame.
@@ -316,6 +326,8 @@ pub struct TabMenuModel {
     pub controlled: Option<u16>,
     /// Crew characters in list order (§4.1).
     pub crew: Vec<MemberView>,
+    /// The teams of a round between two, the player's own first (`net-pvp.md` §6).
+    pub teams: Vec<DuelTeam>,
     /// The main sub.
     pub sub: Option<SubView>,
     /// Talent trees by job.
@@ -326,6 +338,19 @@ pub struct TabMenuModel {
     pub mission: Option<MissionTabView>,
     /// The text language (colon rule).
     pub language: String,
+}
+
+/// A team of a round between two.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DuelTeam {
+    /// Its name.
+    pub name: String,
+    /// It is the second one (the separatists).
+    pub second: bool,
+    /// Its colour.
+    pub color: Color,
+    /// Its people: the character, their kills and deaths.
+    pub members: Vec<(u16, [u32; 2])>,
 }
 
 impl TabMenuModel {

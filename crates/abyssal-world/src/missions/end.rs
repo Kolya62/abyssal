@@ -101,6 +101,21 @@ pub fn phase(state: i32, n: usize) -> Phase {
 }
 
 impl End {
+    /// The server's creatures are here.
+    pub(super) fn receive(
+        &mut self,
+        prefab: &MissionPrefab,
+        sim: &mut Simulation,
+        boss: Option<EntityId>,
+        minions: Vec<EntityId>,
+    ) {
+        self.last_position =
+            { boss.and_then(|b| sim.character_brief(b)) }.map_or([0.0; 2], |b| b.position);
+        sim.set_swarm(&minions);
+        (self.boss, self.minions) = (boss, minions);
+        self.pylons = sim.items_with_tag(text(&prefab.element, "destructibleitemtag"));
+    }
+
     /// §7.14 "Start".
     pub fn start(prefab: &MissionPrefab, sim: &mut Simulation, s: &Place<'_>) -> Self {
         let el = &prefab.element;

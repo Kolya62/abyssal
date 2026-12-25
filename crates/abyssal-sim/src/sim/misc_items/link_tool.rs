@@ -18,6 +18,7 @@ use crate::sim::characters::{Character, Ragdoll};
 use crate::sim::info::team_of;
 use crate::sim::interaction::{Interactor, ItemInteract};
 use crate::sim::items::RuntimePrefabs;
+use crate::sim::net::{NetAction, actions};
 use crate::sim::{EntityIndex, EntityOrder, ItemRef, LocalRect, Simulation, SubIndex};
 
 /// Things that can be linked, by identifier or tag.
@@ -140,8 +141,19 @@ fn links(world: &World, e: Entity) -> &[Entity] {
     world.get::<ItemInteract>(e).map_or(&[], |i| &i.links)
 }
 
-/// Links or unlinks two items; `Ok(true)`: they were linked.
-fn link(world: &mut World, who: Entity, a: Entity, b: Entity) -> Result<bool, LinkRefusal> {
+/// What linking or unlinking two items is for the network.
+fn link_action(world: &World, who: Entity, a: Entity, b: Entity) -> Option<NetAction> {
+    Some(NetAction::Link {
+        first: gid(world, a)?,
+        second: gid(world, b)?,
+        unlink: links(world, a).contains(&b),
+        user: gid(world, who)?,
+    })
+}
+
+/// Whether the tool of `who` can link these two now, or unlink them: whether they are linked, and
+/// whether linked ones are shown side by side.
+fn check(world: &World, who: Entity, a: Entity, b: Entity) -> Result<(bool, bool), LinkRefusal> {
     let Some(tool) = in_hands(world, who) else {
         return Err(LinkRefusal::Unfit);
     };
@@ -168,17 +180,28 @@ fn link(world: &mut World, who: Entity, a: Entity, b: Entity) -> Result<bool, Li
             }
         }
     }
+    Ok((linked, pair.together))
+}
+
+/// Links or unlinks two items; `Ok(true)`: they were linked.
+fn link(world: &mut World, who: Entity, a: Entity, b: Entity) -> Result<bool, LinkRefusal> {
+    let (linked, together) = check(world, who, a, b)?;
+    set_link(world, a, b, !linked, together);
+    Ok(!linked)
+}
+
+/// Links two items, or unlinks them, whoever does it.
+pub(crate) fn set_link(world: &mut World, a: Entity, b: Entity, linked: bool, together: bool) {
     for (e, other) in [(a, b), (b, a)] {
         if let Some(mut i) = world.get_mut::<ItemInteract>(e) {
             i.links.retain(|x| *x != other);
-            if !linked {
+            if linked {
                 i.links.push(other);
-                i.display_side_by_side |= pair.together;
+                i.display_side_by_side |= together;
             }
         }
         world.entity_mut(e).insert(Relinked);
     }
-    Ok(!linked)
 }
 
 impl Simulation {
@@ -240,7 +263,22 @@ impl Simulation {
         let (Some(who), Some(a), Some(b)) = (of(who), of(a), of(b)) else {
             return Err(LinkRefusal::Unfit);
         };
-        link(self.world_mut(), who, a, b)
+        let asked = link_action(self.world(), who, a, b);
+        if actions::asks(self.world()) {
+            // Refused here at once if it cannot be.
+            check(self.world(), who, a, b)?;
+            if let Some(asked) = asked {
+                actions::note(self.world_mut(), asked);
+            }
+            return Ok(!links(self.world(), a).contains(&b));
+        }
+        let linked = link(self.world_mut(), who, a, b)?;
+        if actions::tells(self.world())
+            && let Some(news) = asked
+        {
+            actions::note(self.world_mut(), news);
+        }
+        Ok(linked)
     }
 
     /// Whether `who` aims and presses the button now, and where to (world

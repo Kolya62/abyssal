@@ -264,3 +264,5 @@ console-campaign-teleport-on = 战役地图传送已开启。双击地点即可�
 console-campaign-teleport-off = 战役地图传送已关闭。
 # review
 console-no-campaign = 没有战役。
+# review
+console-server-command = 服务器命令：{ $line }

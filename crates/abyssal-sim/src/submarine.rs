@@ -7,6 +7,7 @@
 //! Rules: `docs/specs/submarine-format.md` §1–§8.
 
 use abyssal_core::collections::HashMap;
+use abyssal_core::random::GameRng;
 
 use abyssal_content::prefabs::{ItemPrefab, MapPrefabs, StructurePrefab};
 use abyssal_xml::{Element, color, values};
@@ -1133,6 +1134,30 @@ fn parse_nodes(value: &str) -> Vec<[f32; 2]> {
     numbers.as_chunks::<2>().0.to_vec()
 }
 
+/// How many of these entities' components are wearables.
+// Matches original behaviour: a wearable picks its look when it is made, with a draw from the synced
+// stream, also when there is nothing to choose from. Whatever is loaded while a level is generated
+// moves the stream on by this much.
+pub fn wearable_draws(entities: &[MapEntity], prefabs: &MapPrefabs) -> usize {
+    { entities.iter() }
+        .filter_map(|e| match &e.kind {
+            EntityKind::Item(i) => prefabs.items.get(i.prefab),
+            _ => None,
+        })
+        .map(|p| p.wearables.len())
+        .sum()
+}
+
+/// Draws what [`wearable_draws`] counts for the submarines from number `first` on: those a call of
+/// [`World::load_submarine`] has just loaded.
+pub fn draw_wearables(world: &World, first: usize, prefabs: &MapPrefabs, rng: &mut impl GameRng) {
+    let loaded = world.submarines.iter().skip(first);
+    let count: usize = loaded.map(|s| wearable_draws(&s.entities, prefabs)).sum();
+    for _ in 0..count {
+        rng.next_double();
+    }
+}
+
 impl World {
     /// An empty world (nothing loaded).
     pub fn new() -> Self {
@@ -1683,6 +1708,7 @@ mod tests {
               <Item identifier="lamp"><Sprite texture="l.png" sourcerect="0,0,16,16" depth="0.8"/><LightComponent range="200" ison="true"/></Item>
               <Item identifier="crate"><Sprite texture="c.png" sourcerect="0,0,32,32"/><ItemContainer hideitems="false"/></Item>
               <Item identifier="door"><Sprite texture="d.png" sourcerect="0,0,10,100"/><Door/></Item>
+              <Item identifier="mask"><Sprite texture="m.png" sourcerect="0,0,16,16"/><Wearable slots="Any,Head"/></Item>
             </Items>"#,
         )
         .unwrap();
@@ -1816,6 +1842,42 @@ mod tests {
         let tau = std::f32::consts::TAU;
         assert_eq!(rotations, vec![rad(225.0) - tau, rad(315.0) - tau]);
         assert_ne!(rotations[0], rad(-135.0));
+    }
+
+    /// `level-ruins-wrecks.md` §3.6: what is worn makes a synced draw when it is loaded.
+    #[test]
+    fn wearables_move_the_synced_stream_on() {
+        use abyssal_core::random::MtRandom;
+        let prefabs = prefabs();
+        let worn = Document::parse(
+            r#"<Submarine name="W" gameversion="1.15.40.0">
+                <Hull ID="1" rect="-96,64,192,128"/>
+                <Item ID="2" name="" identifier="mask" rect="0,0,16,16"/>
+                <Item ID="3" name="" identifier="lamp" rect="0,0,16,16"/>
+                <Item ID="4" name="" identifier="mask" rect="20,0,16,16"/>
+            </Submarine>"#,
+        )
+        .unwrap();
+        let mut world = World::new();
+        world
+            .load_submarine(&worn.root, &prefabs, [0.0; 2])
+            .unwrap();
+        let first = world.submarines.len();
+        let plain = Document::parse(SUB).unwrap();
+        world
+            .load_submarine(&plain.root, &prefabs, [0.0; 2])
+            .unwrap();
+        // After `skipped` draws the streams go on alike.
+        let after = |from: usize, skipped: usize| {
+            let (mut a, mut b) = (MtRandom::from_u32(7), MtRandom::from_u32(7));
+            draw_wearables(&world, from, &prefabs, &mut a);
+            for _ in 0..skipped {
+                b.next_double();
+            }
+            a.next_int() == b.next_int()
+        };
+        assert!(after(0, 2), "both masks");
+        assert!(after(first, 0), "only what was loaded last");
     }
 
     #[test]

@@ -384,7 +384,7 @@ Implemented: the tab, candidates, pending hires, validation, firing, nicknames, 
 - Abyssal's own choice (`AGENTS.md` §5): a list that will scroll gives its scroll bar room before its
   rows are built, so the bar does not cut the buttons.
 
-Not done: the hire price stats of talents (read as 0), the reserve bench (multiplayer).
+With a server (reserve bench, permission): `net-campaign.md` §7.3.1.
 
 ## Ledger notes (applied 2026-12-21)
 

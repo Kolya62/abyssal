@@ -10,6 +10,7 @@ use abyssal_content::characters::appearance::HeadChoice;
 
 use crate::color::Color;
 use crate::hud::inventory::Icon;
+use crate::screens::service_window::Funds;
 
 /// An affliction with its price.
 #[derive(Debug, Clone, PartialEq)]
@@ -58,6 +59,8 @@ pub struct Patient {
     pub afflictions: Vec<Treatable>,
     /// What is to be treated, at the price of when it was added.
     pub pending: Vec<Treatable>,
+    /// A server has told the afflictions; else they are what is seen here.
+    pub told: bool,
 }
 
 /// Everything the window shows.
@@ -69,6 +72,8 @@ pub struct ClinicModel {
     pub updates: u64,
     /// The campaign's money.
     pub balance: i32,
+    /// Whose money that is.
+    pub funds: Funds,
     /// Price of everything pending.
     pub total: i32,
     /// The crew, the weakest first.

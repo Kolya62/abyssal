@@ -9,7 +9,10 @@
 //! services -- --ignored --nocapture`; `ABYSSAL_SHOTS=<dir>` (and
 //! `ABYSSAL_SHOTS_GPU=1`) writes pictures. Saves go to a temporary folder.
 
+mod after_death;
 mod clinic;
+mod crew_money;
+mod crew_people;
 mod harbor;
 mod hiring;
 mod old_save;

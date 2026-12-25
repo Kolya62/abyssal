@@ -317,7 +317,11 @@ impl Late<'_, '_, '_, '_> {
             let pi = available[k];
             let prefab = &reg.prefabs[pi];
             if cache[pi].is_none() {
-                let (at_start, at_end) = (prefab.allow_at_start, prefab.allow_at_end);
+                let (mut at_start, mut at_end) = (prefab.allow_at_start, prefab.allow_at_end);
+                if self.req.duel {
+                    let both = at_start && at_end;
+                    (at_start, at_end) = (both, both);
+                }
                 let mut idx = Vec::new();
                 let mut w = Vec::new();
                 for (j, s) in positions.iter().enumerate() {

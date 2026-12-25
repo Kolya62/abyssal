@@ -329,6 +329,19 @@ pub(super) fn update(sim: &mut Simulation) {
 /// name, and the attributes.
 pub type SavedMaker = (String, usize, Vec<(&'static str, String)>);
 
+/// A maker as the network sees it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NetMaker {
+    /// Tells it apart in the whole campaign.
+    pub id: i32,
+    /// It works.
+    pub active: bool,
+    /// Hashes of the recipes switched on.
+    pub enabled: Vec<u32>,
+    /// Hashes of the recipes switched off.
+    pub disabled: Vec<u32>,
+}
+
 impl Simulation {
     /// The campaign has the DLC: from now on every such part has an id.
     /// `last_id` is the last one given so far, `steps` the world steps of
@@ -423,6 +436,42 @@ impl Simulation {
             }
         }
         false
+    }
+
+    /// The maker that the component `component` of an item is, for the network.
+    pub fn net_maker(&self, item: Entity, component: usize) -> Option<NetMaker> {
+        let m = self
+            .world()
+            .get::<Makers>(item)?
+            .0
+            .iter()
+            .find(|m| m.def.component == component)?;
+        let hashes = |on: bool| {
+            let of = m.switched.iter().filter(|s| s.1 == on);
+            of.map(|s| s.0).collect()
+        };
+        Some(NetMaker {
+            id: m.id,
+            active: m.active,
+            enabled: hashes(true),
+            disabled: hashes(false),
+        })
+    }
+
+    /// Changes what the network can change of a maker.
+    pub fn set_net_maker(&mut self, item: EntityId, component: usize, to: &NetMaker) {
+        let Some(e) = self.world().resource::<EntityIndex>().get(item) else {
+            return;
+        };
+        let Some(mut makers) = self.world_mut().get_mut::<Makers>(e) else {
+            return;
+        };
+        if let Some(m) = makers.0.iter_mut().find(|m| m.def.component == component) {
+            m.id = to.id;
+            m.active = to.active;
+            m.switched = to.enabled.iter().map(|&h| (h, true)).collect();
+            m.switched.extend(to.disabled.iter().map(|&h| (h, false)));
+        }
     }
 
     /// What a save keeps of the parts of an item.

@@ -1667,15 +1667,12 @@ fn a_seen_broken_device_is_reported_and_repaired() {
 
 /// A crew bot in the flooded ballast tank (lethal-pressure flag set, so it
 /// does not go for diving gear first, `ai-human.md` §14.3 step 2) climbs
-/// out through the hatch. With the Abyssal deviation
-/// (`AiTweaks::crew_seeks_safe_hull`) it walks to a safe hull found by the
-/// best-hull search; the original's crew rule (§23 item 1) finds none.
+/// out through the hatch and walks to the safe hull the search finds.
 #[test]
 #[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
 fn bot_leaves_a_flooded_ballast_tank() {
-    let run = |seek: bool| {
+    let left = || {
         let (mut sim, crew) = humpback(true);
-        sim.set_crew_seeks_safe_hull(seek);
         let mechanic = member(&sim, &crew, "mechanic");
         for _ in 0..60 {
             sim.tick();
@@ -1706,12 +1703,10 @@ fn bot_leaves_a_flooded_ballast_tank() {
         }
         (None, seen_goto)
     };
-    let on = run(true);
-    let off = run(false);
-    eprintln!("left the ballast (tick, safe-hull go-to): tweak {on:?}, original {off:?}");
-    assert!(on.0.is_some(), "the bot stayed in the flooded ballast tank");
-    assert!(on.1, "the safe-hull search gave no go-to");
-    assert!(!off.1, "the original rule found a hull");
+    let (tick, walked) = left();
+    eprintln!("left the ballast at tick {tick:?}, by a go-to: {walked}");
+    assert!(tick.is_some(), "the bot stayed in the flooded ballast tank");
+    assert!(walked, "the search for a safe hull gave no go-to");
 }
 
 /// Abyssal deviation (`AiTweaks::return_diving_gear`, `ai-human.md` §7.4):

@@ -14,6 +14,7 @@ use crate::color::Color;
 use crate::draw::{DrawCmd, TextureKey, UiDrawList};
 use crate::hud::character::paint;
 use crate::hud::inventory::layout::smooth_step;
+use crate::hud::portrait::Portrait;
 use crate::rect::Rect;
 use crate::style::State;
 use crate::ui::Ui;
@@ -42,15 +43,6 @@ pub struct EventSprite {
     /// The texture.
     pub texture: Arc<Path>,
     /// Source rectangle (x, y, w, h).
-    pub source: [f32; 4],
-}
-
-/// The speaker's head for the chat head column.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Portrait {
-    /// The texture.
-    pub texture: Arc<Path>,
-    /// Source rectangle.
     pub source: [f32; 4],
 }
 
@@ -532,20 +524,7 @@ pub fn draw(
             }
         };
         if let (Some(p), Some(r)) = (&row.portrait, rl.portrait) {
-            let r = geo.at(r);
-            let fit = (r.w as f32 / p.source[2]).min(r.h as f32 / p.source[3]);
-            let (w, h) = (p.source[2] * fit, p.source[3] * fit);
-            list.quad(
-                TextureKey::File(Arc::clone(&p.texture)),
-                [
-                    r.x as f32 + (r.w as f32 - w) / 2.0,
-                    r.y as f32 + (r.h as f32 - h) / 2.0,
-                    w,
-                    h,
-                ],
-                Some(p.source),
-                Color::WHITE.mul_alpha(text_alpha).to_f32(),
-            );
+            p.draw(list, geo.at(r).to_f32(), false, text_alpha);
         }
         let color = if row.greyed { grey } else { text_color };
         rich_block(

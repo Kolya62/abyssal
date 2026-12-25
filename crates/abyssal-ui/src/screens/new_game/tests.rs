@@ -44,11 +44,12 @@ fn seed_and_numbers() {
 
 use abyssal_core::collections::HashMap;
 
-use abyssal_content::characters::appearance::{AttachmentKind, LimbSprite};
+use abyssal_content::characters::appearance::{AttachmentKind, HeadChoice, LimbSprite};
 use abyssal_content::crew::{JobInfo, NamesFile};
 
 use super::crew::{CrewArt, Look, Member};
-use super::portrait::{Sheet, Sheets, compose, placement};
+use super::portrait::{HeadPainter, Sheet, Sheets, compose, placement};
+use crate::draw::{DrawCmd, UiDrawList};
 use crate::input::{InputEvent, MouseButton};
 use crate::rect::Rect;
 use crate::style::{StyleRegistry, StyleSource};
@@ -254,6 +255,40 @@ fn portrait_composition_follows_the_threshold_tint() {
         placement(&art, [w, h], [10.0, 20.0, 100.0, 40.0]),
         [40.0, 20.0, 40.0, 40.0]
     );
+}
+
+#[test]
+fn a_face_is_drawn_whole_and_can_look_the_other_way() {
+    let mut sheets = Sheets::default();
+    for (p, s) in fixture_sheets() {
+        sheets.insert(p, s);
+    }
+    let art = art();
+    let look = Look {
+        preset: 1,
+        indices: [2, 1, 0, 1],
+        colors: [[255; 4]; 3],
+    };
+    let choice = look.choice(&art);
+    let mut painter = HeadPainter::with_sheets(art, sheets);
+    let unknown = HeadChoice {
+        preset: 99,
+        ..choice
+    };
+    assert_eq!(painter.face(unknown), None);
+    let face = painter.face(choice).expect("a face");
+    assert_eq!(painter.face(choice), Some(face.clone()), "made once");
+    let mut list = UiDrawList::new((200, 100));
+    let place = [10.0, 20.0, 100.0, 40.0];
+    face.draw(&mut list, place, false, 1.0);
+    face.draw(&mut list, place, true, 1.0);
+    let drawn = list.cmds.iter().map(|c| match c {
+        DrawCmd::Quad { dst, src, .. } => (*dst, *src),
+        other => panic!("{other:?}"),
+    });
+    let at = [40.0, 20.0, 40.0, 40.0];
+    let expected = [(at, None), (at, Some([4.0, 0.0, -4.0, 4.0]))];
+    assert_eq!(drawn.collect::<Vec<_>>(), expected);
 }
 
 struct Fixture {

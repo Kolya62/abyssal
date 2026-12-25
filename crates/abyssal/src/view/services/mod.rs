@@ -34,6 +34,7 @@ use abyssal_ui::screens::crew_hiring::HiringScreen;
 use abyssal_ui::screens::harbor::{HarborScreen, Tab as HarborTab};
 use abyssal_ui::screens::medical_clinic::ClinicScreen;
 use abyssal_ui::screens::new_game::CrewArt;
+use abyssal_ui::screens::service_window::Funds;
 use abyssal_ui::screens::shipyard::ShipyardScreen;
 use abyssal_ui::screens::upgrade_store::RefitScreen;
 use abyssal_ui::{Color, InputEvent, State, StyleRegistry, UiDrawList, UiResources, UiSound};
@@ -147,6 +148,16 @@ fn location_name(view: &RoundView<'_>) -> String {
         .map_or_else(String::new, |l| l.display_name.clone())
 }
 
+/// Whose money the player can spend.
+pub(super) fn funds(view: &RoundView<'_>) -> Funds {
+    use abyssal_world::campaign::money;
+    let bank = view.campaign.actor.filter(|a| a.bank);
+    Funds {
+        wallet: money::own(view),
+        bank: bank.map(|_| money::bank(view)),
+    }
+}
+
 /// The service windows.
 pub struct Services {
     shared: Shared,
@@ -231,6 +242,26 @@ impl Services {
         true
     }
 
+    /// Opens the hiring window for a player who has to find somebody to go on
+    /// as, wherever they look (`net-campaign.md` §14.5).
+    pub fn find_character(&mut self, view: &mut RoundView<'_>) {
+        if self.open(InteractionType::Crew, view) {
+            self.hiring.from_afar = true;
+        }
+    }
+
+    /// The members of the crew one can go on as after permanent death, as the
+    /// hiring window would show them.
+    pub fn bots_to_be(
+        &mut self,
+        view: &RoundView<'_>,
+    ) -> Vec<abyssal_ui::screens::crew_hiring::Person> {
+        view.campaign
+            .content
+            .clone()
+            .map_or_else(Vec::new, |c| hiring::bots_to_be(view, &c, &mut self.shared))
+    }
+
     /// What the campaign map tells about the economy of a location.
     pub fn on_map(
         &mut self,
@@ -275,6 +306,18 @@ impl Services {
         self.upgrades.screen.close();
         self.shipyard.screen.close();
         self.harbor.screen.close();
+    }
+
+    /// The open window whose desk a server wants the player to stand at
+    /// (`net-campaign.md` §4.2).
+    pub fn desk(&self) -> Option<InteractionType> {
+        if self.hiring.screen.is_open() {
+            (!self.hiring.from_afar).then_some(InteractionType::Crew)
+        } else if self.upgrades.screen.is_open() {
+            Some(InteractionType::Upgrade)
+        } else {
+            None
+        }
     }
 
     /// A window is open: it has the mouse and draws the cursor.

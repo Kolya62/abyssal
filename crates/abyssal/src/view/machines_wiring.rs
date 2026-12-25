@@ -7,15 +7,17 @@
 //! §8 (a child module of the machine view).
 
 use abyssal_content::prefabs::{ItemPrefab, MapPrefabs};
+use abyssal_core::random::{NetRandom, string_to_int};
+use abyssal_sim::sim::wiring::circuit_box::net::BoxItems;
 use abyssal_sim::sim::wiring::circuit_box::{End, IoKind};
 use abyssal_sim::sim::wiring::{PanelWireView, WiringEvent};
 use abyssal_sim::{EntityId, Simulation};
 use abyssal_ui::Color;
 use abyssal_ui::hud::inventory::HudTexts;
 use abyssal_ui::hud::machines::{
-    BoxAction, BoxConnectorModel, BoxEnd, BoxLabelModel, BoxNodeModel, BoxTexts, BoxTileModel,
-    BoxWireModel, BoxWirePrefabModel, CircuitBoxModel, ConnectionPanelModel, PanelConnectionModel,
-    PanelKind, PanelWireModel, RewireTarget,
+    BoxAction, BoxConnectorModel, BoxEnd, BoxLabelModel, BoxNodeModel, BoxTexts, BoxThing,
+    BoxTileModel, BoxWireModel, BoxWirePrefabModel, CircuitBoxModel, ConnectionPanelModel,
+    PanelConnectionModel, PanelKind, PanelWireModel, RewireTarget,
 };
 
 use super::{MachineView, prefab_index};
@@ -94,6 +96,36 @@ fn tag_text(texts: &dyn HudTexts, t: &str) -> String {
 
 fn color(c: [u8; 4]) -> Color {
     Color::rgba(c[0], c[1], c[2], c[3])
+}
+
+fn io_kind(input: bool) -> IoKind {
+    if input { IoKind::Input } else { IoKind::Output }
+}
+
+/// The colour of a player in a circuit box (`circuit-box.md` §8.9): a hue drawn from their name.
+fn player_color(name: &str) -> Color {
+    let hue = NetRandom::new(string_to_int(name)).next_single() * 6.0;
+    // How far each channel is from its own place on the circle.
+    let channel = |at: f32| {
+        let d = (hue - at).abs();
+        ((2.0 - d.min(6.0 - d)).clamp(0.0, 1.0) * 255.0) as u8
+    };
+    Color::rgba(channel(0.0), channel(2.0), channel(4.0), 255)
+}
+
+/// What others have selected in a circuit box, in their colours.
+fn selected_by_others(sim: &Simulation, me: EntityId, item: EntityId) -> Vec<(BoxThing, Color)> {
+    let all = sim.circuit_box_selection(item);
+    let things = { all.components.iter() }
+        .map(|&(id, by)| (BoxThing::Component(id), by))
+        .chain({ all.nodes.iter() }.map(|&(k, by)| (BoxThing::Io(k == IoKind::Input), by)))
+        .chain(all.labels.iter().map(|&(id, by)| (BoxThing::Label(id), by)))
+        .chain(all.wires.iter().map(|&(id, by)| (BoxThing::Wire(id), by)));
+    let theirs = things.filter(|(_, by)| *by != me).map(|(thing, by)| {
+        let name = sim.character_info(by).map_or("", |i| i.name.as_str());
+        (thing, player_color(name))
+    });
+    theirs.collect()
 }
 
 impl MachineView {
@@ -349,6 +381,7 @@ impl MachineView {
             indicator: format!("{}/{}", view.used, view.capacity),
             wire_prefabs,
             selected_wire: self.wiring.selected_wire,
+            theirs: selected_by_others(sim, controlled, item),
             texts: BoxTexts {
                 filter: self.wiring.filter.clone(),
                 locked: locked_text,
@@ -408,10 +441,7 @@ impl MachineView {
                 if sim.circuit_box(item).is_some_and(|b| b.is_locked()) {
                     return;
                 }
-                let io: Vec<IoKind> = io
-                    .iter()
-                    .map(|&i| if i { IoKind::Input } else { IoKind::Output })
-                    .collect();
+                let io: Vec<IoKind> = io.iter().map(|&i| io_kind(i)).collect();
                 sim.circuit_box_move(item, components, &io, labels, *amount)
             }
             BoxAction::AddWire { a, b, prefab } => {
@@ -431,6 +461,19 @@ impl MachineView {
             }
             BoxAction::SelectWirePrefab(p) => {
                 self.wiring.selected_wire = Some(*p);
+                Ok(())
+            }
+            BoxAction::Select(things) => {
+                let mut items = BoxItems::default();
+                for thing in things {
+                    match *thing {
+                        BoxThing::Component(id) => items.components.push(id),
+                        BoxThing::Io(input) => items.nodes.push(io_kind(input)),
+                        BoxThing::Label(id) => items.labels.push(id),
+                        BoxThing::Wire(id) => items.wires.push(id),
+                    }
+                }
+                sim.circuit_box_select(controlled, item, &items);
                 Ok(())
             }
         };

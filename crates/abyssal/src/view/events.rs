@@ -12,7 +12,6 @@
 //! §5.6, §10.33, §11.2–§11.6, `docs/specs/npc-interactions.md` §6–§8.
 
 use abyssal_core::collections::HashMap;
-use std::path::Path;
 use std::sync::Arc;
 
 use abyssal_config::{ControlSettings, Settings};
@@ -22,10 +21,9 @@ use abyssal_sim::sim::events::EventUi;
 use abyssal_sim::{EntityId, Simulation};
 use abyssal_ui::hud::crew::objectives::SyncRow;
 use abyssal_ui::hud::events::markers::{self, Bubble, IconTarget};
-use abyssal_ui::hud::events::{
-    CloseOn, EventHud, EventInput, EventSprite, Portrait, Row, TutorialBox,
-};
+use abyssal_ui::hud::events::{CloseOn, EventHud, EventInput, EventSprite, Row, TutorialBox};
 use abyssal_ui::hud::inventory::{HudTexts, InvKey, SlotRef};
+use abyssal_ui::hud::portrait::Portrait;
 use abyssal_ui::{Color, Ui, UiDrawList, UiResources, UiSound};
 
 /// Game texts of the active language (pinned: the HUD resolves them
@@ -279,7 +277,7 @@ impl EventView {
         size: (u32, u32),
         hits: &mut Vec<String>,
         held: &mut Vec<String>,
-        head: &dyn Fn(EntityId) -> Option<(Arc<Path>, [f32; 4])>,
+        head: &dyn Fn(EntityId) -> Option<Portrait>,
     ) -> EventFrame {
         let mut out = EventFrame::default();
         if self.ui.screen() != size {
@@ -401,7 +399,7 @@ impl EventView {
         sim: &mut Simulation,
         crew: &mut super::crew::CrewView,
         m: EventUi,
-        head: &dyn Fn(EntityId) -> Option<(Arc<Path>, [f32; 4])>,
+        head: &dyn Fn(EntityId) -> Option<Portrait>,
     ) {
         match m {
             EventUi::Conversation {
@@ -418,9 +416,7 @@ impl EventView {
             } => {
                 let sprite = self.sprite(&sprite);
                 let portrait = if sprite.is_none() {
-                    speaker
-                        .and_then(head)
-                        .map(|(texture, source)| Portrait { texture, source })
+                    speaker.and_then(head)
                 } else {
                     None
                 };

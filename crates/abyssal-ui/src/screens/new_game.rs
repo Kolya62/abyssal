@@ -7,6 +7,7 @@
 //! session; the panel ends in [`NewGameAction::Start`]. The crew page
 //! (portraits, appearance menu) is in `new_game/crew.rs` (§6).
 
+mod appearance;
 mod crew;
 mod portrait;
 #[cfg(test)]
@@ -17,12 +18,14 @@ use std::sync::Arc;
 
 use abyssal_config::campaign::{CampaignPresets, CampaignSettings};
 use abyssal_content::crew::{JobInfo, NamesFile, StartItemSet};
+use abyssal_formats::save::name::{DEFAULT_NAME, filter_save_name, numbered_save_name};
 use abyssal_formats::sub_info::SubInfo;
 
+pub use appearance::AppearanceMenu;
 use crew::CrewPage;
 pub(crate) use crew::sanitize_name;
 pub use crew::{CrewArt, CrewChoice};
-pub use portrait::HeadPainter;
+pub use portrait::{Face, HeadPainter};
 
 use crate::color::Color;
 use crate::rect::{Anchor, ScaleBasis};
@@ -124,31 +127,6 @@ pub enum NewGameAction {
     /// Show the full-screen preview of this submarine
     /// ([`NewGameData::subs`]).
     Preview(usize),
-}
-
-/// Characters removed from save names (§4.2).
-fn filter_save_name(text: &str) -> String {
-    text.chars()
-        .filter(|c| {
-            !matches!(
-                c,
-                '"' | '<' | '>' | '|' | '\0' | ':' | '*' | '?' | '\\' | '/' | ';'
-            )
-        })
-        .filter(|c| !('\u{1}'..='\u{1f}').contains(c))
-        .collect()
-}
-
-/// `<base>`, else `<base> <i>` for the smallest free i (§2.4).
-pub fn numbered_save_name(folder: &Path, base: &str) -> String {
-    let free = |name: &str| !folder.join(format!("{name}.save")).exists();
-    if free(base) {
-        return base.to_owned();
-    }
-    (0..)
-        .map(|i| format!("{base} {i}"))
-        .find(|n| free(n))
-        .unwrap_or_else(|| base.to_owned())
 }
 
 /// A random map seed: 8 characters of A–Z, a–z, 0–9 (§2.5).
@@ -291,13 +269,12 @@ pub(crate) fn fill_spec_rows(
     font: &'static str,
     crush: Option<f32>,
 ) {
-    let mut rows: Vec<(String, String, bool)> = Vec::new();
+    let mut rows: Vec<(String, String)> = Vec::new();
     if sub.price > 0 {
         rows.push((
             t.game("subeditor.price"),
             t.game("currencyformat")
                 .replace("[credits]", &group_thousands(i64::from(sub.price))),
-            false,
         ));
     }
     if sub.dimensions != [0.0, 0.0] {
@@ -309,7 +286,6 @@ pub(crate) fn fill_spec_rows(
                     "[height]",
                     &((sub.dimensions[1] / 100.0) as i32).to_string(),
                 ),
-            true,
         ));
     }
     rows.push((
@@ -320,37 +296,33 @@ pub(crate) fn fill_spec_rows(
             t.game("cargocapacityformat")
                 .replace("[cratecount]", &sub.cargo_capacity.to_string())
         },
-        true,
     ));
     if let Some(k) = crush {
         let depth = group_thousands(k.round() as i64);
         rows.push((
             t.game("CrushDepth"),
             t.game("meterformat").replace("[meters]", &depth),
-            true,
         ));
     }
     if sub.crew_size[1] > 0 {
         rows.push((
             t.game("RecommendedCrewSize"),
             format!("{} - {}", sub.crew_size[0], sub.crew_size[1]),
-            true,
         ));
     }
     if let Some(e) = sub.experience {
-        rows.push((t.game("RecommendedCrewExperience"), t.game(e.key()), true));
+        rows.push((t.game("RecommendedCrewExperience"), t.game(e.key())));
     }
     if !sub.required_packages.is_empty() {
         rows.push((
             t.game("RequiredContentPackages"),
             sub.required_packages.join(", "),
-            true,
         ));
     }
     if !vanilla {
-        rows.push((t.game("serverlistversion"), sub.game_version.clone(), true));
+        rows.push((t.game("serverlistversion"), sub.game_version.clone()));
     }
-    for (label, value, grow) in rows {
+    for (label, value) in rows {
         let l = spec_text(ui, content, 0.6, &label, font, true);
         let v = ui.text(
             Some(l),
@@ -364,17 +336,127 @@ pub(crate) fn fill_spec_rows(
         ui.set_text_options(v, Some(font), true, None);
         let vh = ui.fit_text_height(v);
         ui.set_focusable(v, false);
-        if grow {
-            let r = ui.rect(l);
-            ui.set_abs_size(l, [r.w, r.h.max(vh)]);
-        }
+        let r = ui.rect(l);
+        ui.set_abs_size(l, [r.w, r.h.max(vh)]);
     }
+}
+
+/// The preview window of a submarine (§4.6): the picture (a button that
+/// opens the large preview, returned) over the list of its name, class,
+/// specifications and description.
+pub fn sub_window(
+    ui: &mut Ui,
+    parent: NodeId,
+    t: &dyn MenuTexts,
+    sub: &SubInfo,
+    vanilla: bool,
+    preview: Option<&Path>,
+) -> NodeId {
+    let window = ui.frame(Some(parent), Layout::rel(1.0, 1.0), StyleRef::None);
+    ui.set_focusable(window, false);
+    let image_button = ui.button(
+        Some(window),
+        Layout::rel(1.0, 0.5),
+        "",
+        Alignment::CENTER,
+        StyleRef::None,
+    );
+    ui.set_tooltip(image_button, Some(t.game("previewsubmarine")));
+    preview_image(
+        ui,
+        image_button,
+        preview,
+        &t.game("SubPreviewImageNotFound"),
+    );
+    ui.recompute();
+    let edge = (0.03 * ui.rect(image_button).h as f32) as i32;
+    let expand = ui.image(
+        Some(image_button),
+        Layout::rel(0.12, 0.12)
+            .basis(ScaleBasis::BothHeight)
+            .anchor(Anchor::BottomRight)
+            .offset(edge, edge),
+        StyleRef::Named("ExpandButton"),
+    );
+    ui.set_focusable(expand, false);
+
+    let specs = ui.list_box(
+        Some(window),
+        Layout::rel(1.0, 0.5).anchor(Anchor::BottomCenter),
+        StyleRef::Default,
+    );
+    ui.set_list_spacing(specs, 5);
+    ui.set_list_selectable(specs, false);
+    ui.recompute();
+    let small = ui.rect(parent).w < 350;
+    let width = fill_sub_text(ui, specs, t, sub, vanilla, small);
+    // A long text brings the scroll bar, which takes some of the width the
+    // lines were wrapped for.
+    ui.recompute();
+    ui.recompute();
+    let content = ui.list_content(specs);
+    if ui.rect(content).w != width {
+        for old in ui.children(content) {
+            ui.remove(old);
+        }
+        ui.set_list_scroll_always(specs, true);
+        ui.recompute();
+        fill_sub_text(ui, specs, t, sub, vanilla, small);
+    }
+    image_button
+}
+
+/// Name, class, specifications and description of a submarine as the rows
+/// of a list; returns the width they were made for.
+fn fill_sub_text(
+    ui: &mut Ui,
+    specs: NodeId,
+    t: &dyn MenuTexts,
+    sub: &SubInfo,
+    vanilla: bool,
+    small: bool,
+) -> i32 {
+    let content = ui.list_content(specs);
+    let width = ui.rect(content).w;
+    let font = if small { "SmallFont" } else { "Font" };
+    let name = ui.text(
+        Some(content),
+        Layout::abs(width, 0),
+        &sub_display_name(t, sub),
+        Alignment::CENTER_LEFT,
+        StyleRef::Default,
+    );
+    ui.set_text_options(name, Some("LargeFont"), false, None);
+    ui.set_auto_scale(name, true, false);
+    let h = ui.fit_text_height(name);
+    let scale = ui.scale().scale;
+    ui.set_abs_size(name, [width, h + (11.0 * scale) as i32 / 2]);
+    ui.set_focusable(name, false);
+    let class = spec_text(
+        ui,
+        content,
+        0.6,
+        &class_text(t, sub),
+        "SubHeadingFont",
+        false,
+    );
+    ui.set_auto_scale(class, true, false);
+    ui.set_tooltip(
+        class,
+        Some(format!(
+            "{}\n\n{}",
+            t.game("submarinetierandclass.description"),
+            t.game(&format!("submarineclass.{}.description", sub.class.key()))
+        )),
+    );
+    fill_specs(ui, content, t, sub, vanilla, font);
+    width
 }
 
 /// Internal-name tie order (§4.4, §10.2): ordinal, i.e. UTF-16 code unit
 /// order, as the original's culture comparison is under invariant
 /// globalization (uppercase before lowercase).
-fn compare_names(a: &str, b: &str) -> std::cmp::Ordering {
+pub(crate) fn compare_names(a: &str, b: &str) -> std::cmp::Ordering {
     a.encode_utf16().cmp(b.encode_utf16())
 }
 
@@ -890,16 +972,6 @@ impl NewGamePanel {
     fn build_preview(&mut self, ui: &mut Ui, t: &dyn MenuTexts, index: usize) {
         let entry = &self.data.subs[index];
         let sub = &entry.info;
-        let window = ui.frame(Some(self.preview), Layout::rel(1.0, 1.0), StyleRef::None);
-        ui.set_focusable(window, false);
-        let image_button = ui.button(
-            Some(window),
-            Layout::rel(1.0, 0.5),
-            "",
-            Alignment::CENTER,
-            StyleRef::None,
-        );
-        ui.set_tooltip(image_button, Some(t.game("previewsubmarine")));
         let preview = entry.preview.clone().or_else(|| {
             self.data
                 .subs
@@ -907,70 +979,8 @@ impl NewGamePanel {
                 .find(|s| s.info.name.eq_ignore_ascii_case(&sub.name) && s.preview.is_some())
                 .and_then(|s| s.preview.clone())
         });
-        preview_image(
-            ui,
-            image_button,
-            preview.as_deref(),
-            &t.game("SubPreviewImageNotFound"),
-        );
-        ui.recompute();
-        let edge = (0.03 * ui.rect(image_button).h as f32) as i32;
-        let expand = ui.image(
-            Some(image_button),
-            Layout::rel(0.12, 0.12)
-                .basis(ScaleBasis::BothHeight)
-                .anchor(Anchor::BottomRight)
-                .offset(edge, edge),
-            StyleRef::Named("ExpandButton"),
-        );
-        ui.set_focusable(expand, false);
-
-        let specs = ui.list_box(
-            Some(window),
-            Layout::rel(1.0, 0.5).anchor(Anchor::BottomCenter),
-            StyleRef::Default,
-        );
-        ui.set_list_spacing(specs, 5);
-        ui.set_list_selectable(specs, false);
-        ui.recompute();
-        let content = ui.list_content(specs);
-        let width = ui.rect(content).w;
-        let font = if ui.rect(self.preview).w < 350 {
-            "SmallFont"
-        } else {
-            "Font"
-        };
-        let name = ui.text(
-            Some(content),
-            Layout::abs(width, 0),
-            &sub_display_name(t, sub),
-            Alignment::CENTER_LEFT,
-            StyleRef::Default,
-        );
-        ui.set_text_options(name, Some("LargeFont"), false, None);
-        ui.set_auto_scale(name, true, false);
-        let h = ui.fit_text_height(name);
-        let scale = ui.scale().scale;
-        ui.set_abs_size(name, [width, h + (11.0 * scale) as i32 / 2]);
-        ui.set_focusable(name, false);
-        let class = spec_text(
-            ui,
-            content,
-            0.6,
-            &class_text(t, sub),
-            "SubHeadingFont",
-            false,
-        );
-        ui.set_tooltip(
-            class,
-            Some(format!(
-                "{}\n\n{}",
-                t.game("submarinetierandclass.description"),
-                t.game(&format!("submarineclass.{}.description", sub.class.key()))
-            )),
-        );
-        fill_specs(ui, content, t, sub, entry.vanilla, font);
-        self.preview_button = Some(image_button);
+        let button = sub_window(ui, self.preview, t, sub, entry.vanilla, preview.as_deref());
+        self.preview_button = Some(button);
     }
 
     /// The button that opens the preview of the shown submarine.
@@ -1020,7 +1030,7 @@ impl NewGamePanel {
             self.selected = None;
             return Vec::new();
         }
-        let base = if typed == "Save_Default" {
+        let base = if typed == DEFAULT_NAME {
             t.game_opt("SaveFile.DefaultName")
                 .unwrap_or_else(|| "Save".to_owned())
         } else {

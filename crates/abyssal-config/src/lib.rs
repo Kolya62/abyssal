@@ -47,6 +47,8 @@ pub struct Settings {
     pub controls: ControlSettings,
     /// Single-player campaign settings last used in the New Game panel.
     pub campaign: CampaignSettings,
+    /// What the player is like on servers.
+    pub online: OnlineSettings,
     /// Logging and validation.
     pub diagnostics: DiagnosticsSettings,
     /// The applied mod list (`[content_packages]`). `None` = follow the
@@ -57,6 +59,44 @@ pub struct Settings {
     pub content_packages: Option<ContentPackageList>,
     /// True once values were imported from the original's config.
     pub imported_original_config: bool,
+}
+
+/// The player on servers, and the servers they know.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OnlineSettings {
+    /// Steam may be used in multiplayer. While this is off its library is not even loaded
+    /// (`docs/specs/net-steam.md` §11).
+    pub use_steam: bool,
+    /// The name; empty: "Player".
+    pub name: String,
+    /// The tags of the chosen head; empty: none is chosen yet.
+    pub head_tags: Vec<String>,
+    /// Hair, beard, moustache and face attachment by their place in the lists.
+    pub attachments: [u8; 4],
+    /// The colours of skin, hair and beard.
+    pub colors: [[u8; 3]; 3],
+    /// Preferred jobs with their variants, best first.
+    pub jobs: Vec<(String, u8)>,
+    /// Favourite servers: address and name.
+    pub favorites: Vec<(String, String)>,
+    /// The servers joined last: address and name, the last one first.
+    pub recent: Vec<(String, String)>,
+}
+
+impl Default for OnlineSettings {
+    fn default() -> Self {
+        Self {
+            use_steam: true,
+            name: String::new(),
+            head_tags: Vec::new(),
+            attachments: [0; 4],
+            colors: [[0; 3]; 3],
+            jobs: Vec::new(),
+            favorites: Vec::new(),
+            recent: Vec::new(),
+        }
+    }
 }
 
 /// The enabled content packages as Abyssal stores them: the core package and

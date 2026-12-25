@@ -9,6 +9,14 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+abyssal-audio = { path = "../crates/abyssal-audio" }
+abyssal-config = { path = "../crates/abyssal-config" }
+abyssal-core = { version = "0.1.0", path = "../crates/abyssal-core" }
+abyssal-net = { path = "../crates/abyssal-net" }
+abyssal-platform = { path = "../crates/abyssal-platform" }
+abyssal-sim = { path = "../crates/abyssal-sim" }
+abyssal-steam = { path = "../crates/abyssal-steam" }
+abyssal-world = { path = "../crates/abyssal-world" }
 anyhow = "1.0.105"
 serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"

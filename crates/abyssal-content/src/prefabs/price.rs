@@ -61,6 +61,9 @@ pub struct ItemPrices {
     pub pools: Vec<PriceInfo>,
     /// `allowsellingwhenbroken` of the item (§6.1 rule 3).
     pub allow_selling_when_broken: bool,
+    /// `allowasextracargo` of the item: whether a server may add it to a
+    /// round's cargo; without it whatever can be bought.
+    pub allow_as_extra_cargo: Option<bool>,
     /// Content errors (the original refuses the package).
     pub errors: Vec<String>,
     /// Warnings.
@@ -203,6 +206,8 @@ impl ItemPrices {
     pub fn parse(item: &Element, identifier: &str) -> Self {
         let mut out = Self {
             allow_selling_when_broken: boolean(item, &["allowsellingwhenbroken"], false),
+            allow_as_extra_cargo: { item.attr("allowasextracargo") }
+                .and_then(|v| parse_bool(v).ok()),
             ..Self::default()
         };
         let mut legacy: Vec<PriceInfo> = Vec::new();

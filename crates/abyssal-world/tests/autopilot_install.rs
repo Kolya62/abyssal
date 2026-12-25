@@ -82,6 +82,7 @@ fn content() -> RoundContent {
         .map(|d| abyssal_config::campaign::CampaignPresets::parse(&d.root))
         .expect("Data/campaignsettings.xml");
     RoundContent {
+        game_version: abyssal_core::TARGET_GAME_VERSION,
         events: None,
         prefabs: Arc::new(prefabs),
         characters: Arc::new(characters),

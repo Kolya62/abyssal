@@ -8,7 +8,7 @@
 //! are cut out when reading and written into their places again.
 
 use abyssal_xml::lossless::RawNode;
-use abyssal_xml::{RawElement, values};
+use abyssal_xml::{RawDocument, RawElement, values};
 
 use super::id_eq;
 use super::model::{LifetimeStock, LocationStores, StockEntry, StoreRecord};
@@ -108,6 +108,59 @@ fn read_store(
     }
     r.source = Some(source);
     Some(r)
+}
+
+/// The stores of a location as one XML element `stores` without line breaks
+/// (`net-campaign.md` §5).
+pub fn stores_to_xml(stores: &LocationStores) -> String {
+    let mut root = RawElement::new("stores");
+    for el in write_location_stores(stores) {
+        root.push(el);
+    }
+    let doc = RawDocument {
+        prolog: String::new(),
+        root,
+        epilog: String::new(),
+        newline: "\n".to_owned(),
+        indent: String::new(),
+    };
+    doc.write().lines().map(str::trim).collect()
+}
+
+/// Reads what [`stores_to_xml`] or the original wrote. `known`: the stores of
+/// the location so far, for what is not saved.
+pub fn stores_from_xml(
+    xml: &str,
+    known: &LocationStores,
+    initial_balance: i32,
+) -> Result<LocationStores, String> {
+    let doc = RawDocument::parse_bytes(xml.as_bytes()).map_err(|e| e.to_string())?;
+    let all = |name| -> Vec<RawElement> {
+        let children = doc.root.elements().map(|(_, e)| e);
+        children.filter(|e| e.is(name)).cloned().collect()
+    };
+    let mut issues = Vec::new();
+    let read = read_location_stores(
+        &all("store"),
+        &all("lifetimestock"),
+        initial_balance,
+        None,
+        &mut issues,
+    );
+    for issue in issues {
+        tracing::warn!("the server's stores: {issue}");
+    }
+    let mut out = LocationStores {
+        records: read.records,
+        lifetime: read.lifetime,
+        ..known.clone()
+    };
+    for r in out.records.iter_mut().flatten() {
+        if let Some(old) = known.get(&r.key) {
+            r.merchant_faction.clone_from(&old.merchant_faction);
+        }
+    }
+    Ok(out)
 }
 
 /// Reads a location's stores from its `store` and `lifetimestock`

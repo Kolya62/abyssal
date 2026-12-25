@@ -159,6 +159,14 @@ pub enum HealthEffect {
     Damaged(Box<LastDamage>),
     /// A husk infection wants to tell the character something (§7.2).
     HuskMessage(super::instance::HuskStage),
+    /// An affliction has grown so much that it weighs on whoever gave it
+    /// (§7.4).
+    Weighs {
+        /// Who.
+        source: EntityId,
+        /// The flat karma change.
+        change: f32,
+    },
     /// The character imploded (`character-health.md` §12.3): each
     /// non-severed limb gets an impulse 50 × (centre of mass − limb).
     Implode,
@@ -344,6 +352,8 @@ pub struct CharacterHealth {
     pub unkillable: bool,
     /// God mode: no health changes at all.
     pub god_mode: bool,
+    /// This machine is a multiplayer client: the server says who dies.
+    pub told_when_dead: bool,
     /// Dead.
     pub dead: bool,
     /// Why, once dead.
@@ -360,6 +370,8 @@ pub struct CharacterHealth {
     pub is_machine: bool,
     /// The species uses a husk appendage (`usehuskappendage`).
     pub uses_husk_appendage: bool,
+    /// How much of a stun is not felt (0–1): a rule of duels.
+    pub stun_resist: f32,
     /// The job's vitality modifier; `None` without a job.
     pub job_vitality_modifier: Option<f32>,
     /// NPC prefab health multiplier.
@@ -473,6 +485,7 @@ impl CharacterHealth {
             was_in_full_health: true,
             unkillable: false,
             god_mode: false,
+            told_when_dead: false,
             dead: false,
             cause_of_death: None,
             species: species.to_owned(),
@@ -481,6 +494,7 @@ impl CharacterHealth {
             needs_water,
             is_machine,
             uses_husk_appendage: false,
+            stun_resist: 0.0,
             job_vitality_modifier: None,
             prefab_health_multiplier: 1.0,
             campaign_multiplier: 1.0,
@@ -1031,7 +1045,7 @@ impl CharacterHealth {
     /// afflictions above their transformation threshold report a
     /// transformation unless an active effect blocks it (§7.2 on death).
     pub fn kill(&mut self, reg: &AfflictionPrefabs, cause: CauseOfDeath, out: &mut HealthOut) {
-        if self.dead || self.unkillable || self.god_mode {
+        if self.dead || self.unkillable || self.god_mode || self.told_when_dead {
             return;
         }
         self.dead = true;
@@ -1084,6 +1098,11 @@ impl CharacterHealth {
         if new > 0.0 && self.params.stun_immunity && !self.emp_exception(reg) {
             return;
         }
+        let new = if new > 0.0 {
+            (new - new * self.stun_resist).max(0.0)
+        } else {
+            new
+        };
         if (new <= current && !allow_decrease) || !new.is_finite() {
             return;
         }

@@ -22,8 +22,9 @@ impl Level {
             let bx = (p.x / size).floor() as i32;
             let by = (p.y / size).floor() as i32;
             let (wx, wy) = (g.width as i32 - 1, g.height as i32 - 1);
-            let (x0, x1) = ((bx - depth).clamp(0, wx), (bx + depth).clamp(0, wx));
-            let (y0, y1) = ((by - depth).clamp(0, wy), (by + depth).clamp(0, wy));
+            // Beyond an edge the range is empty, not the edge row (the abyss lies below the grid).
+            let (x0, x1) = ((bx - depth).max(0), (bx + depth).min(wx));
+            let (y0, y1) = ((by - depth).max(0), (by + depth).min(wy));
             for y in y0..=y1 {
                 for x in x0..=x1 {
                     out.extend_from_slice(g.bucket(x as usize, y as usize));

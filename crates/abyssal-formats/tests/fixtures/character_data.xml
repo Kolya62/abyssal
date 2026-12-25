@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CharacterData>
+  <CharacterCampaignData name="Ann" address="192.0.2.7" accountid="STEAM_1:1:21" waitingforshuttle="false" pluginflag="kept">
+    <Character name="Ann Test" originalname="Ann Test" speciesname="human" salary="1500" experiencepoints="250" additionaltalentpoints="1" talentResetCount="0" startitemsgiven="true" personality="calm" refundpoints="2" lastrewarddistribution="25" permanentlydead="false" IsOnReserveBench="false" renamingenabled="false" tags="female,head2" hairindex="3" beardindex="-1" moustacheindex="-1" faceattachmentindex="1" skincolor="200,150,120,255" haircolor="40,30,20,255" facialhaircolor="0,0,0,0" missionscompletedsincedeath="1" hull="12">
+      <job name="Mechanic" identifier="mechanic">
+        <skill identifier="mechanical" level="55.5" />
+      </job>
+      <savedstatvalues />
+      <Talents version="1.15.41.0">
+        <Talent identifier="talenta" resettable="false" />
+      </Talents>
+    </Character>
+    <inventory>
+      <Item name="" identifier="toolbelt" ID="20" rect="0,0,16,16" i="7">
+        <ItemContainer contained="21" />
+        <inventory>
+          <Item name="" identifier="wrench" ID="21" rect="0,0,16,16" i="0" />
+        </inventory>
+      </Item>
+    </inventory>
+    <health severedjoints="">
+      <LimbHealth i="0" />
+    </health>
+    <orders />
+    <Wallet balance="321" rewarddistribution="25" />
+    <pluginpart number="1" />
+  </CharacterCampaignData>
+  <CharacterCampaignData name="Bo" address="PIPE" accountid="UNAUTHENTICATED_Bo" waitingforshuttle="true">
+    <Character name="Bo Test" originalname="Bo Test" speciesname="human" salary="1000" experiencepoints="0" additionaltalentpoints="0" talentResetCount="0" startitemsgiven="false" personality="" refundpoints="0" lastrewarddistribution="-1" permanentlydead="true" IsOnReserveBench="false" renamingenabled="false" missionscompletedsincedeath="0">
+      <savedstatvalues />
+      <Talents version="1.15.41.0" />
+    </Character>
+    <orders />
+  </CharacterCampaignData>
+</CharacterData>

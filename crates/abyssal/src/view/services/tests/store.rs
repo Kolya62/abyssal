@@ -30,14 +30,10 @@ fn the_store_fits_in_every_language() {
             )
             .expect("the store");
             let prefabs = &content.prefabs;
-            let me = round.sim.controlled();
             let key = Some("merchantcity");
-            let session = round.session.as_mut();
-            store
-                .open(key, session, &round.sim, prefabs, me)
-                .expect("opens");
+            store.open(key, &round.view(), prefabs).expect("opens");
             for _ in 0..3 {
-                store.update(DT, round.session.as_mut(), &mut round.sim, prefabs, me);
+                store.update(DT, &mut round.view(), prefabs);
             }
             let problems = store.layout_problems();
             assert!(problems.is_empty(), "{language} {size:?}: {problems:#?}");
@@ -54,7 +50,7 @@ fn the_store_fits_in_every_language() {
             store.event(&InputEvent::PointerMoved([420.0 * k, 320.0 * k]));
             for pressed in [true, false] {
                 let button = MouseButton::Left;
-                store.update(DT, round.session.as_mut(), &mut round.sim, prefabs, me);
+                store.update(DT, &mut round.view(), prefabs);
                 store.event(&InputEvent::Button { button, pressed });
             }
             let word = match language {
@@ -62,10 +58,10 @@ fn the_store_fits_in_every_language() {
                 "German" => "munition",
                 _ => "ammo",
             };
-            store.update(DT, round.session.as_mut(), &mut round.sim, prefabs, me);
+            store.update(DT, &mut round.view(), prefabs);
             store.event(&InputEvent::Text(word.to_owned()));
             for _ in 0..3 {
-                store.update(DT, round.session.as_mut(), &mut round.sim, prefabs, me);
+                store.update(DT, &mut round.view(), prefabs);
             }
             picture(&mut store, "store-ammo");
             // All of them into the crate, whose rows are narrower.
@@ -74,14 +70,14 @@ fn the_store_fits_in_every_language() {
                 store.event(&InputEvent::PointerMoved([column, y * k]));
                 for pressed in [true, false] {
                     let button = MouseButton::Left;
-                    store.update(DT, round.session.as_mut(), &mut round.sim, prefabs, me);
+                    store.update(DT, &mut round.view(), prefabs);
                     store.event(&InputEvent::Button { button, pressed });
                 }
                 // Before the pointer goes on: a click ends where it began.
-                store.update(DT, round.session.as_mut(), &mut round.sim, prefabs, me);
+                store.update(DT, &mut round.view(), prefabs);
             }
             for _ in 0..3 {
-                store.update(DT, round.session.as_mut(), &mut round.sim, prefabs, me);
+                store.update(DT, &mut round.view(), prefabs);
             }
             let trade = &round.session.as_ref().expect("a campaign").trade;
             let lines = trade.crate_lines("merchantcity", abyssal_world::store::Tab::Buy);

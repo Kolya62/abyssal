@@ -373,8 +373,8 @@ fn d7_saved_stat_without_identifier() {
 #[test]
 fn refused_documents() {
     let no_version = full().replace(
-        " version=\"1.15.40.0\" submarine",
-        " Version=\"1.15.40.0\" submarine",
+        " version=\"1.15.41.0\" submarine",
+        " Version=\"1.15.41.0\" submarine",
     );
     assert!(matches!(
         Session::parse(no_version.as_bytes()),
@@ -563,8 +563,8 @@ fn r6_version_stamps() {
     old.stamp_versions(TARGET_VERSION);
     new.stamp_versions(TARGET_VERSION);
     let out = write(&old);
-    assert!(out.contains("<Gamesession version=\"1.15.40.0\""));
-    assert!(out.contains("<Talents version=\"1.15.40.0\" />"));
+    assert!(out.contains("<Gamesession version=\"1.15.41.0\""));
+    assert!(out.contains("<Talents version=\"1.15.41.0\" />"));
     assert!(
         out.contains("<map version=\"1.13.4.0\" />"),
         "opaque map keeps its stamp"
@@ -613,7 +613,7 @@ fn new_records_follow_the_write_order() {
         "    <unlockedrecipe identifier=\"widget\" team=\"Team1\" />\n    <unlockedrecipe identifier=\"gizmo\" team=\"Team1\" />\n    <creatures>"
     ));
     assert!(out.contains("      </Character>\n      <Character name=\"Bo\" originalname=\"Ann Test\" speciesname=\"human\" salary=\"1500\""));
-    assert!(out.contains("missionscompletedsincedeath=\"1\" crewlistindex=\"0\">\n        <savedstatvalues />\n        <Talents version=\"1.15.40.0\" />\n      </Character>\n    </crew>"));
+    assert!(out.contains("missionscompletedsincedeath=\"1\" crewlistindex=\"0\">\n        <savedstatvalues />\n        <Talents version=\"1.15.41.0\" />\n      </Character>\n    </crew>"));
     assert!(out.contains(
         "      <Data key=\"new.key\" value=\"1\" type=\"System.Int32\" />\n    </Metadata>"
     ));
@@ -670,7 +670,7 @@ fn fresh_session_layout() {
     let nl = abyssal_xml::lossless::platform_newline();
     let out = write(&s);
     let expected_start = format!(
-        "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>{nl}<Gamesession savetime=\"1766300000\" currentlocation=\"\" currentlocationnameformatindex=\"-1\" locationtype=\"\" nextleveltype=\"Outpost\" ismultiplayer=\"false\" version=\"1.15.40.0\" submarine=\"Tug\" mapseed=\"m\" selectedcontentpackagenames=\"Vanilla\" respawnmode=\"None\">{nl}  <ownedsubmarines>{nl}    <sub name=\"Tug\" />{nl}  </ownedsubmarines>{nl}  <permadeaths />{nl}  <SinglePlayerCampaign purchasedlostshuttles=\"false\" purchasedhullrepairs=\"false\" purchaseditemrepairs=\"false\" cheatsenabled=\"false\">{nl}    <campaignsettings PresetName=\"Normal\" TutorialEnabled=\"True\""
+        "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>{nl}<Gamesession savetime=\"1766300000\" currentlocation=\"\" currentlocationnameformatindex=\"-1\" locationtype=\"\" nextleveltype=\"Outpost\" ismultiplayer=\"false\" version=\"1.15.41.0\" submarine=\"Tug\" mapseed=\"m\" selectedcontentpackagenames=\"Vanilla\" respawnmode=\"None\">{nl}  <ownedsubmarines>{nl}    <sub name=\"Tug\" />{nl}  </ownedsubmarines>{nl}  <permadeaths />{nl}  <SinglePlayerCampaign purchasedlostshuttles=\"false\" purchasedhullrepairs=\"false\" purchaseditemrepairs=\"false\" cheatsenabled=\"false\">{nl}    <campaignsettings PresetName=\"Normal\" TutorialEnabled=\"True\""
     );
     assert!(out.starts_with(&expected_start), "{out}");
     assert!(out.ends_with(&format!(
@@ -679,4 +679,111 @@ fn fresh_session_layout() {
     let (again, issues) = parse(&out);
     assert!(issues.is_empty());
     assert_eq!(write(&again), out);
+}
+
+const MULTIPLAYER: &str = include_str!("../../../tests/fixtures/session_multiplayer.xml");
+
+/// `net-campaign.md` §15.1: the same records in another element and order.
+#[test]
+fn a_multiplayer_session_is_read_and_written_back() {
+    let (mut s, issues) = parse(MULTIPLAYER);
+    assert!(issues.is_empty(), "{issues:?}");
+    assert!(s.is_multiplayer);
+    assert_eq!(s.campaign_id, Some(3));
+    assert_eq!(s.respawn_mode, "BetweenRounds");
+    assert_eq!(s.permadeaths[0].count, 2);
+    let c = campaign(&s);
+    assert_eq!(c.kind, CampaignKind::MultiPlayer);
+    assert!(c.traitors.is_some());
+    assert_eq!((c.wallet.balance, c.wallet.reward_distribution), (5000, 20));
+    assert!(c.crew.has_bots);
+    assert!(c.crew.characters[0].is_on_reserve_bench);
+    assert_eq!(write(&s), MULTIPLAYER);
+
+    s.campaign_id = Some(4);
+    campaign_mut(&mut s).wallet.set_balance(4000);
+    campaign_mut(&mut s).crew.has_bots = false;
+    let expected = MULTIPLAYER
+        .replace("campaignid=\"3\"", "campaignid=\"4\"")
+        .replace("balance=\"5000\"", "balance=\"4000\"")
+        .replace("hasbots=\"true\"", "hasbots=\"false\"");
+    assert_eq!(write(&s), expected);
+}
+
+/// The parts of one kind mean nothing in the other and are kept.
+#[test]
+fn the_campaign_kinds_do_not_mix() {
+    let text = "<Gamesession version=\"1.15.41.0\"><SinglePlayerCampaign><bots hasbots=\"true\"><Character name=\"a\" speciesname=\"human\" /></bots><TraitorManager x=\"1\" /><map /></SinglePlayerCampaign></Gamesession>";
+    let (s, _) = parse(text);
+    let c = campaign(&s);
+    assert_eq!(c.kind, CampaignKind::SinglePlayer);
+    assert!(c.crew.characters.is_empty() && c.traitors.is_none());
+    let out = write(&s);
+    assert!(out.contains("<bots hasbots=\"true\">") && out.contains("<TraitorManager x=\"1\" />"));
+    let (s, _) = parse(&text.replace("SinglePlayer", "MultiPlayer"));
+    assert_eq!(campaign(&s).crew.characters.len(), 1);
+}
+
+/// A campaign Abyssal's server begins has the original's order.
+#[test]
+fn a_fresh_multiplayer_campaign_is_in_the_original_order() {
+    let mut s = Session::new();
+    s.is_multiplayer = true;
+    s.campaign_id = Some(1);
+    s.campaign = Some(Campaign::multiplayer());
+    let out = write(&s);
+    assert!(
+        out.contains("respawnmode=\"None\" campaignid=\"1\">"),
+        "{out}"
+    );
+    let names = [
+        "<MultiPlayerCampaign ",
+        "<campaignsettings",
+        "<stats",
+        "<TraitorManager version=\"1.15.41.0\"",
+        "<Wallet",
+        "<eventmanager",
+        "<eventlog",
+        "<Metadata",
+        "<map",
+        "<cargo",
+        "<upgrademanager",
+        "<bots hasbots=\"false\"",
+    ];
+    let at: Vec<usize> = names
+        .iter()
+        .map(|n| out.find(n).unwrap_or_else(|| panic!("{n} in {out}")))
+        .collect();
+    assert!(at.is_sorted(), "{out}");
+    assert!(!out.contains("<creatures"), "{out}");
+    let (again, issues) = parse(&out);
+    assert!(issues.is_empty());
+    assert_eq!(write(&again), out);
+}
+
+/// `net-campaign.md` §13.4: what a server sends is a save and nothing else.
+#[test]
+fn a_downloaded_save_holds_only_what_belongs_in_it() {
+    let entry = |name: &str, data: &[u8]| Entry {
+        name: name.into(),
+        data: data.to_vec(),
+    };
+    let session = entry("gamesession.xml", MULTIPLAYER.as_bytes());
+    let pack = |more: &[Entry]| {
+        let mut all = vec![entry("Tug.sub", b"sub"), session.clone()];
+        all.extend_from_slice(more);
+        write_archive(&all).expect("archive")
+    };
+    let (archive, _) = SaveArchive::read_download(&pack(&[])).expect("a good save");
+    assert_eq!(archive.session.campaign_id, Some(3));
+    for name in [
+        "x.dll",
+        "../Tug.sub",
+        "a/Tug.sub",
+        "C:evil.sub",
+        "..\\b.sub",
+    ] {
+        let bytes = pack(&[entry(name, b"x")]);
+        assert!(SaveArchive::read_download(&bytes).is_err(), "{name}");
+    }
 }

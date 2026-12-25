@@ -59,8 +59,36 @@ enum Command {
         #[arg(long, default_value = "play")]
         tab: String,
     },
+    /// Run a server without a window. Type `quit` to stop it.
+    Server {
+        /// The UDP port (default: the server settings').
+        #[arg(long, value_name = "PORT")]
+        port: Option<u16>,
+        /// The server's name.
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+        /// The password players have to give.
+        #[arg(long, value_name = "PASSWORD")]
+        password: Option<String>,
+        /// How many players fit in (1–16).
+        #[arg(long, value_name = "N")]
+        max_players: Option<i32>,
+        /// The submarine, by its name.
+        #[arg(long, value_name = "SUB")]
+        sub: Option<String>,
+        /// Start a round as soon as the players say that they are ready.
+        #[arg(long)]
+        start_when_ready: bool,
+        /// Use Steam: players prove who they are with a ticket, and a public server appears in
+        /// Steam's list for everybody.
+        #[arg(long)]
+        steam: bool,
+    },
     /// Start the game window.
     Play {
+        /// Join this server (`host` or `host:port`) at once.
+        #[arg(long, value_name = "ADDRESS")]
+        join: Option<String>,
         /// Save the first frames to this PNG file and quit.
         #[arg(long, value_name = "FILE")]
         screenshot: Option<PathBuf>,
@@ -253,6 +281,8 @@ fn original_spellings(
 }
 
 fn main() -> ExitCode {
+    // Before there is a second thread. By itself it starts nothing (`net-steam.md` §11).
+    abyssal_steam::announce_game();
     memory::return_at_once();
     let cli = Cli::parse_from(original_spellings(std::env::args_os()));
     // The game feeds its debug console from `tracing` too
@@ -277,7 +307,47 @@ fn main() -> ExitCode {
         Some(Command::VideoFrame { frame, out, videos }) => {
             video_frame::run(cli.game_dir.as_deref(), frame, &out, &videos)
         }
+        Some(Command::Server {
+            port,
+            name,
+            password,
+            max_players,
+            sub,
+            start_when_ready,
+            steam,
+        }) => {
+            let options = play::online::ServerOptions {
+                port,
+                name,
+                password,
+                max_players,
+                sub,
+                start_when_ready,
+                steam,
+            };
+            let done = abyssal_platform::GameInstall::discover(
+                cli.game_dir
+                    .clone()
+                    .or_else(|| {
+                        abyssal_config::Settings::load(&config)
+                            .settings
+                            .game
+                            .install_dir
+                    })
+                    .as_deref(),
+            )
+            .map_err(anyhow::Error::from)
+            .and_then(|install| play::online::run_server(&install, &config, options));
+            match done {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    tracing::error!("{e:#}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some(Command::Play {
+            join,
             screenshot,
             screenshot_frame,
             click,
@@ -333,6 +403,7 @@ fn main() -> ExitCode {
                 event,
                 save,
                 skip_intro,
+                join,
                 video_test: match (video_panel, dlc_ending_test) {
                     (Some(path), _) => Some(play::VideoTest::Panel {
                         path,

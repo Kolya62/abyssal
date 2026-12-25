@@ -76,6 +76,8 @@ impl MessageBox {
         );
         ui.set_text_options(head, Some("SubHeadingFont"), true, None);
         let header_h = ui.fit_text_height(head);
+        // The frame gets its height below; the header keeps its own.
+        ui.set_fixed_size(head, true);
         let mut texts = vec![head];
         let body_h = if body.is_empty() {
             0
@@ -271,6 +273,14 @@ impl MessageBox {
             },
             content,
         )
+    }
+
+    /// Changes the header of a box made by [`MessageBox::build`], for
+    /// headers that run (dots); it must need no more lines than before.
+    pub fn set_header(&self, ui: &mut Ui, header: &str) {
+        if let Some(id) = self.texts.first() {
+            ui.set_text(*id, header);
+        }
     }
 
     /// Enables or disables a button.

@@ -68,6 +68,7 @@ fn model() -> HiringModel {
     HiringModel {
         revision: 1,
         balance: 1000,
+        funds: Default::default(),
         candidates: Some(vec![
             person(1, "Cid", "Mechanic", 300, 40.0),
             person(2, "Ann", "Mechanic", 500, 60.0),
@@ -333,4 +334,117 @@ fn escape_and_the_right_button_close() {
         out.extend(frame(&mut s, &m).0);
     }
     assert_eq!(out, [HiringAction::Closed]);
+}
+
+/// `net-campaign.md` §7.3.1.
+#[test]
+fn a_bench_has_its_own_buttons() {
+    let mut m = model();
+    m.benches = true;
+    m.crew.push(Person {
+        bench: true,
+        ..person(1, "Abe", "Captain", 100, 20.0)
+    });
+    m.pending.push(Person {
+        bench: true,
+        ..person(8, "Yan", "Medic", 0, 10.0)
+    });
+    let mut s = screen((1280, 720));
+    frame(&mut s, &m);
+    assert_eq!(s.layout_problems(), Vec::<String>::new());
+    let bench = |s: &HiringScreen, list, id| s.bench_button(list, id).expect("a button");
+    let at = bench(&s, List::Candidates, 3);
+    let (row, add) = s.row(List::Candidates, 3).expect("row");
+    assert!(
+        add.right() <= at.x && at.right() <= row.right(),
+        "side by side"
+    );
+    assert_eq!(
+        click(&mut s, &m, at),
+        (vec![HiringAction::AddToBench(3)], vec![UiSound::Cart])
+    );
+    for (list, id) in [
+        (List::Pending, 9),
+        (List::Pending, 8),
+        (List::Crew, 0),
+        (List::Crew, 1),
+    ] {
+        let at = bench(&s, list, id);
+        assert_eq!(
+            click(&mut s, &m, at).0,
+            [HiringAction::Bench(id)],
+            "{list:?}"
+        );
+    }
+    // Whoever sits is below the others.
+    let y = |s: &HiringScreen, id| s.row(List::Crew, id).expect("row").0.y;
+    assert!(y(&s, 0) < y(&s, 1));
+
+    // Active service is full with the one who is to join it: there is still room on the bench.
+    m.revision = 2;
+    m.crew_size = 15;
+    frame(&mut s, &m);
+    let (_, add) = s.row(List::Candidates, 3).expect("row");
+    assert_eq!(click(&mut s, &m, add).0, []);
+    let at = bench(&s, List::Candidates, 3);
+    assert_eq!(click(&mut s, &m, at).0, [HiringAction::AddToBench(3)]);
+    for (list, id, moves) in [
+        (List::Pending, 9, true),
+        (List::Pending, 8, false),
+        (List::Crew, 0, true),
+        (List::Crew, 1, false),
+    ] {
+        let at = bench(&s, list, id);
+        let done = click(&mut s, &m, at).0;
+        assert_eq!(done == [HiringAction::Bench(id)], moves, "{list:?} {id}");
+    }
+
+    // The last one in active service stays, the others can go.
+    m.revision = 3;
+    m.crew_size = 1;
+    frame(&mut s, &m);
+    let (_, fire) = s.row(List::Crew, 0).expect("row");
+    click(&mut s, &m, fire);
+    assert!(s.first_answer().is_none());
+    let (_, fire) = s.row(List::Crew, 1).expect("row");
+    click(&mut s, &m, fire);
+    assert!(s.first_answer().is_some());
+}
+
+#[test]
+fn whoever_may_not_hire_only_looks() {
+    let mut m = model();
+    m.benches = true;
+    m.looks_on = true;
+    let mut s = screen((1920, 1080));
+    frame(&mut s, &m);
+    let mut all = Vec::new();
+    for (list, id) in [(List::Candidates, 2), (List::Pending, 9), (List::Crew, 0)] {
+        let (row, last) = s.row(list, id).expect("row");
+        all.push(last);
+        all.push(s.bench_button(list, id).expect("a button"));
+        all.push(Rect::new(row.x + 20, row.y + 10, 40, 20));
+    }
+    all.push(s.validate_button().expect("button"));
+    for at in all {
+        assert_eq!(click(&mut s, &m, at).0, []);
+        assert!(s.first_answer().is_none() && s.name_box().is_none());
+    }
+}
+
+#[test]
+fn both_ways_of_joining_are_told_in_one_box() {
+    let mut m = model();
+    let mut s = screen((1920, 1080));
+    s.hired(
+        "Here",
+        &["crewhiredmessage", "crewhiredmessage.reservebench"],
+        &Keys,
+    );
+    m.revision = 2;
+    frame(&mut s, &m);
+    let ok = s.first_answer().expect("the box");
+    assert_eq!(s.layout_problems(), Vec::<String>::new());
+    assert_eq!(click(&mut s, &m, ok).0, []);
+    assert!(s.first_answer().is_none());
 }

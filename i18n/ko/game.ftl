@@ -14,6 +14,18 @@ settings-remote-content = 게임 웹사이트에서 뉴스 불러오기
 # review
 settings-remote-content-tooltip = 메인 메뉴에 뉴스 열을 표시하고 게임 웹사이트의 스팸 서버 목록을 사용합니다. 기본값은 꺼짐이며, 허락 없이 abyssal은 어떤 서버에도 연결하지 않습니다.
 # review
+settings-use-steam = 멀티플레이에서 Steam 사용
+# review
+settings-use-steam-tooltip = 공개 서버, 친구, 다른 플레이어의 서버에 필요합니다. Steam은 멀티플레이 화면을 열 때 시작됩니다. 그때부터 게임을 종료할 때까지 플레이 중으로 표시되고 시간이 기록됩니다. 끄면 Abyssal은 Steam을 전혀 불러오지 않으며, 서버에는 주소로 참가합니다.
+# review
+steam-off-by-setting = 설정에서 Steam이 꺼져 있습니다. 공개 서버와 친구가 표시되지 않습니다. 주소로 참가할 수 있습니다.
+# review
+steam-off-no-library = 이 게임에는 이 시스템용 Steam 라이브러리가 없습니다. 공개 서버와 친구가 표시되지 않습니다. 주소로 참가할 수 있습니다.
+# review
+steam-off-failed = Steam을 시작하지 못했습니다. 공개 서버와 친구가 표시되지 않습니다. 주소로 참가할 수 있습니다.
+# review
+steam-off-logged-off = Steam에 로그온하지 않았습니다. 공개 서버와 친구가 표시되지 않습니다. 주소로 참가할 수 있습니다.
+# review
 settings-recommended = { $name } (권장)
 # review
 settings-texture-compression-tooltip = 텍스처가 차지하는 비디오 메모리가 약 4분의 1로 줄고, 눈에 띄는 차이는 없습니다. 압축본은 백그라운드에서 만들어지므로 다음 실행부터 효과가 나타납니다.
@@ -77,3 +89,32 @@ gfx-world-resolution-window = 창과 같음
 gfx-mipmaps = 밉맵
 # review
 gfx-mipmaps-tooltip = 카메라가 멀 때 작은 부분이 깜박이는 현상을 줄입니다. 그래픽 메모리를 3분의 1 더 사용합니다. 원작 게임에는 없는 기능입니다.
+
+# review
+server-start-failed = 서버를 시작할 수 없습니다: { $error }
+
+# review
+net-mods-code-note = 모드의 코드(C#, Lua, WebAssembly)는 설치되지도 실행되지도 않습니다.
+# review
+net-mods-code-found = 다음 모드에는 실행되지 않는 코드가 있어 서버의 게임과 다를 수 있습니다: { $mods }
+# review
+net-mods-other-game = 서버의 게임 파일이 내 파일과 다릅니다. 양쪽 모두 같은 버전의 게임이 필요합니다.
+# review
+net-mods-failed = 모드 "{ $mod }"을(를) 다운로드할 수 없습니다. { $reason }
+# review
+net-mods-error-disk = 파일을 읽거나 쓸 수 없습니다.
+# review
+net-mods-error-large = 너무 큽니다.
+# review
+net-mods-error-broken = 서버가 보낸 파일이 손상되었거나 허용되지 않습니다.
+# review
+net-mods-error-manifest = 불러올 수 없습니다.
+# review
+net-mods-error-plugin = 서버가 보내서는 안 되는 플러그인이 들어 있습니다.
+# review
+net-mods-error-hash = 서버가 사용하는 모드와 다른 것을 보냈습니다.
+# review
+net-mods-content-failed = 서버의 모드로 게임을 불러올 수 없습니다: { $reason }
+
+# review
+server-settings-without-effect = * Abyssal 서버에서는 아직 효과가 없습니다.

@@ -297,7 +297,7 @@ fn set_relation(world: &mut World, holder: Entity, new: Option<Entity>) {
     };
     raise(world, holder, Trigger::OnLootCharacter, &mut about);
     if let Some(body) = new {
-        crate::sim::corpses::loot(world, holder, body);
+        crate::sim::purse::loot(world, holder, body);
     }
 }
 
@@ -1219,6 +1219,7 @@ mod tests {
             removed: false,
             input: None,
             cursor: None,
+            net_remote: false,
             ragdoll_lock: 0.0,
             armour: Default::default(),
         }

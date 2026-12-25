@@ -384,14 +384,14 @@ impl IsType for Location {
     }
 }
 
-const SUB_DOC: &str = "<Submarine name=\"Box\" gameversion=\"1.15.40.0\">\n  <Hull ID=\"1\" rect=\"-100,100,200,200\" />\n  <Item name=\"\" identifier=\"crate\" ID=\"3\" rect=\"0,0,32,32\" conditionpercentage=\"100\">\n    <ItemContainer contained=\"4\" />\n  </Item>\n  <Item name=\"\" identifier=\"tank\" ID=\"4\" rect=\"0,0,8,8\" conditionpercentage=\"100\" />\n  <Item name=\"\" identifier=\"rod\" ID=\"7\" rect=\"10,10,8,8\" conditionpercentage=\"80\" />\n</Submarine>";
+const SUB_DOC: &str = "<Submarine name=\"Box\" gameversion=\"1.15.41.0\">\n  <Hull ID=\"1\" rect=\"-100,100,200,200\" />\n  <Item name=\"\" identifier=\"crate\" ID=\"3\" rect=\"0,0,32,32\" conditionpercentage=\"100\">\n    <ItemContainer contained=\"4\" />\n  </Item>\n  <Item name=\"\" identifier=\"tank\" ID=\"4\" rect=\"0,0,8,8\" conditionpercentage=\"100\" />\n  <Item name=\"\" identifier=\"rod\" ID=\"7\" rect=\"10,10,8,8\" conditionpercentage=\"80\" />\n</Submarine>";
 
 fn record_sub() -> Submarine {
     Submarine {
         id: EntityId(65_532),
         name: "Box".to_owned(),
         sub_type: "Player".to_owned(),
-        game_version: [1, 15, 40, 0],
+        game_version: [1, 15, 41, 0],
         entities: Vec::new(),
         position: [0.0; 2],
         issues: Vec::new(),

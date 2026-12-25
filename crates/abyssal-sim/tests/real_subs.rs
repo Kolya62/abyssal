@@ -93,6 +93,76 @@ fn every_install_sub_loads() {
     );
 }
 
+/// Every submarine file stores the size the original measured when it was saved
+/// (`outpost-generation.md` §16.5.1). Files of the current versions store the solid size, which
+/// level generation uses: ours must be exact. Older versions counted walls without a body too, so
+/// their files must match one of the two sizes, up to the few whose prefabs changed since.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn borders_match_the_saved_dimensions() {
+    /// The first version that stores the solid size.
+    const SOLID_SINCE: [u32; 2] = [15, 24];
+    let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
+    let prefabs = vanilla_prefabs(&install);
+    let mut files = Vec::new();
+    sub_files(&install.root, &mut files);
+    files.sort();
+    let (mut exact, mut old) = (0, 0);
+    let (mut wrong, mut changed) = (Vec::new(), Vec::new());
+    for path in &files {
+        let doc = abyssal_formats::sub_file::read_submarine_file(path).expect("readable");
+        let Some(saved) = doc.root.attr("dimensions") else {
+            continue;
+        };
+        let saved: Vec<i32> = saved
+            .split(',')
+            .filter_map(|v| v.trim().parse::<f32>().ok())
+            .map(|v| v as i32)
+            .collect();
+        let version: Vec<u32> = doc
+            .root
+            .attr("gameversion")
+            .unwrap_or_default()
+            .split('.')
+            .filter_map(|v| v.parse().ok())
+            .collect();
+        let mut world = World::new();
+        let index = world
+            .load_submarine(&doc.root, &prefabs, [0.0; 2])
+            .expect("loads");
+        let sub = &world.submarines[index];
+        let solid = abyssal_sim::outpost::dock::own_borders(sub, &prefabs);
+        let visible = abyssal_sim::outpost::dock::visible_borders(sub, &prefabs);
+        let line = format!(
+            "{} {version:?}: saved {saved:?}, solid [{}, {}], visible [{}, {}]",
+            path.file_name().unwrap_or_default().to_string_lossy(),
+            solid.w,
+            solid.h,
+            visible.w,
+            visible.h
+        );
+        let is_solid = saved == [solid.w, solid.h];
+        if version.get(1..3) >= Some(&SOLID_SINCE[..]) {
+            if is_solid {
+                exact += 1;
+            } else {
+                wrong.push(line);
+            }
+        } else if is_solid || saved == [visible.w, visible.h] {
+            old += 1;
+        } else {
+            changed.push(line);
+        }
+    }
+    eprintln!(
+        "{exact} current files exact, {old} older ones match, {} do not:\n{}",
+        changed.len(),
+        changed.join("\n")
+    );
+    assert!(wrong.is_empty(), "current files:\n{}", wrong.join("\n"));
+    assert!(exact >= 40 && changed.len() * 10 < old, "{exact} {old}");
+}
+
 #[test]
 #[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
 fn worked_id_examples() {
@@ -155,10 +225,20 @@ fn physics_items_stay_inside_the_hulls() {
             .expect("loads");
         let mut scene = PhysicsScene::new(&world, &prefabs);
         let dynamic: Vec<EntityId> = scene.dynamic_items().collect();
+        // Submarine id enumeration matches the loaded submarines, in load order.
+        assert_eq!(
+            scene.submarine_ids().collect::<Vec<_>>(),
+            world.submarines.iter().map(|s| s.id).collect::<Vec<_>>()
+        );
         for _ in 0..600 {
             scene.step();
         }
         for (index, sub) in world.submarines.iter().enumerate() {
+            // The by-id submarine body lookup matches the load-index one (networked lookup).
+            assert_eq!(
+                scene.submarine_body_by_id(sub.id),
+                scene.submarine_body(index)
+            );
             let Some(bounds) = hull_bounds(sub) else {
                 continue;
             };

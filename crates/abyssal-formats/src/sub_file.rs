@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use abyssal_xml::{Document, XmlError};
+use abyssal_xml::{Document, RawDocument, XmlError};
 
 use crate::save::{SaveError, inflate};
 
@@ -51,25 +51,41 @@ pub fn parse_submarine_bytes(
     bytes: &[u8],
     compressed: bool,
 ) -> Result<Document, SubFileError> {
-    let xml = if compressed {
+    let xml = text_of(path, bytes, compressed)?;
+    Document::parse_bytes(&xml).map_err(|e| SubFileError::Xml(path.to_path_buf(), e))
+}
+
+fn text_of(path: &Path, bytes: &[u8], compressed: bool) -> Result<Vec<u8>, SubFileError> {
+    if compressed {
         inflate(bytes).map_err(|e| match e {
             SaveError::Inflate(m) | SaveError::Corrupt(m) | SaveError::NameTooLong(m) => {
                 SubFileError::Decompress(path.to_path_buf(), m)
             }
             SaveError::Io(p, e) => SubFileError::Io(p, e),
-        })?
+        })
     } else {
-        bytes.to_vec()
-    };
-    Document::parse_bytes(&xml).map_err(|e| SubFileError::Xml(path.to_path_buf(), e))
+        Ok(bytes.to_vec())
+    }
+}
+
+fn bytes_of(path: &Path) -> Result<(PathBuf, Vec<u8>, bool), SubFileError> {
+    let (path, compressed) =
+        effective_path(path).ok_or_else(|| SubFileError::Extension(path.to_path_buf()))?;
+    let bytes = std::fs::read(&path).map_err(|e| SubFileError::Io(path.clone(), e))?;
+    Ok((path, bytes, compressed))
 }
 
 /// Reads a submarine file from disk (the caller resolves letter case).
 pub fn read_submarine_file(path: &Path) -> Result<Document, SubFileError> {
-    let (path, compressed) =
-        effective_path(path).ok_or_else(|| SubFileError::Extension(path.to_path_buf()))?;
-    let bytes = std::fs::read(&path).map_err(|e| SubFileError::Io(path.clone(), e))?;
+    let (path, bytes, compressed) = bytes_of(path)?;
     parse_submarine_bytes(&path, &bytes, compressed)
+}
+
+/// [`read_submarine_file`] for somebody who wants to change the document.
+pub fn read_submarine_raw(path: &Path) -> Result<RawDocument, SubFileError> {
+    let (path, bytes, compressed) = bytes_of(path)?;
+    let xml = text_of(&path, &bytes, compressed)?;
+    RawDocument::parse_bytes(&xml).map_err(|e| SubFileError::Xml(path, e))
 }
 
 #[cfg(test)]

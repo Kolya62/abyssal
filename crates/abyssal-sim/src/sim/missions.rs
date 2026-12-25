@@ -548,7 +548,18 @@ impl Simulation {
         let id = id_of(world, e)?;
         crate::sim::supplies::item_loaded(world, id);
         crate::sim::item_bodies::ensure_body(world, id, None, angle);
-        if sub.is_none()
+        if sub.is_none() {
+            self.hang_still(id);
+        }
+        Some(id)
+    }
+
+    /// Lets a loose item outside of the submarines hang where it is until
+    /// somebody takes it.
+    pub fn hang_still(&mut self, id: EntityId) {
+        let world = self.world_mut();
+        let outside = entity_of(world, id).is_some_and(|e| world.get::<SubIndex>(e).is_none());
+        if outside
             && let Some(mut physics) = world.get_resource_mut::<crate::sim::Physics>()
             && let Some(b) = physics.0.body(id)
             && let Err(e) = physics.0.solver_mut().set_body_type(
@@ -559,7 +570,6 @@ impl Simulation {
         {
             tracing::warn!("item {}: it cannot hang still: {e}", id.0);
         }
-        Some(id)
     }
 
     /// Adds tags to an item.
@@ -599,6 +609,23 @@ impl Simulation {
         let ids: Vec<EntityId> = items.iter().map(|i| i.id).collect();
         self.add_mineral_cluster(ids.clone());
         ids
+    }
+
+    /// The same on a client: with the ids the server gave them.
+    pub fn grow_told_resources(
+        &mut self,
+        mut items: Vec<crate::sim::level_items::LevelItemRecord>,
+    ) {
+        items.retain(|i| {
+            let mut ids = self.world_mut().resource_mut::<crate::sim::walls::Ids>();
+            let free = ids.0.take(i.id);
+            if let Err(e) = &free {
+                tracing::warn!("a mission's resource: {e}");
+            }
+            free.is_ok()
+        });
+        self.add_level_items(&items);
+        self.add_mineral_cluster(items.iter().map(|i| i.id).collect());
     }
 
     /// The items of a prefab that nobody took from the open level yet:
@@ -679,6 +706,18 @@ impl Simulation {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// The submarine a waypoint is in and its world position.
+    pub fn waypoint_place(&self, id: EntityId) -> Option<(usize, [f32; 2])> {
+        let world = self.world();
+        let points = &world
+            .get_resource::<crate::sim::events::world::EventWorld>()?
+            .waypoints;
+        let p = points.iter().find(|w| w.id == id)?;
+        let sub = p.sub?;
+        let o = crate::sim::weapons::sub_origin(world, sub);
+        Some((sub, [o[0] + p.local[0], o[1] + p.local[1]]))
     }
 
     /// World positions of a submarine's cargo waypoints.

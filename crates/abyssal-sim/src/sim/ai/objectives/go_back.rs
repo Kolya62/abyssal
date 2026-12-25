@@ -92,7 +92,7 @@ fn choose(cx: &Cx<'_>, giver: Entity) -> Option<usize> {
         .world
         .get_resource::<crate::sim::crew::CrewState>()
         .is_some_and(|c| c.members.contains(&cx.id()));
-    let main: Vec<usize> = crate::sim::events::actions::main_sub(cx.world)
+    let main: Vec<usize> = crate::sim::pvp::home_of(cx.world, home_team)
         .into_iter()
         .collect();
     let mut all: Vec<usize> = (0..sub_count(cx)).collect();

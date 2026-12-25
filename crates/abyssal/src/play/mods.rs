@@ -44,7 +44,7 @@ pub fn mods_data(
                 PackageOrigin::Vanilla => ModSource::Vanilla,
                 PackageOrigin::Dlc => ModSource::Dlc,
                 PackageOrigin::Local => ModSource::Local,
-                PackageOrigin::Workshop => ModSource::Workshop,
+                PackageOrigin::Workshop | PackageOrigin::Downloaded => ModSource::Workshop,
             };
             let accent = match source {
                 ModSource::Local => named("TextColorBright"),

@@ -1043,15 +1043,15 @@ fn a_corpse_at_rest_wakes_when_grabbed() {
 #[test]
 fn a_body_gives_up_its_money() {
     use abyssal_sim::sim::campaign::CampaignEvent;
-    use abyssal_sim::sim::corpses::Purse;
     use abyssal_sim::sim::events::CampaignRequest;
+    use abyssal_sim::sim::purse::Purse;
     let chars = characters(true);
     let mut sim = room();
     let h = walker(&mut sim, &chars, -60.0, true, false);
     let t = walker(&mut sim, &chars, 0.0, false, false);
     sim.fill_purse(t, [10, 50]);
     let e = entity(&sim, t);
-    let carried = sim.world().get::<Purse>(e).expect("purse").0;
+    let carried = sim.world().get::<Purse>(e).expect("purse").money;
     assert!((10..50).contains(&carried), "{carried}");
     let grab = |sim: &mut Simulation| -> Vec<i32> {
         sim.set_selected_character(h, Some(t));
@@ -1060,7 +1060,7 @@ fn a_body_gives_up_its_money() {
         sim.take_campaign_events()
             .into_iter()
             .filter_map(|e| match e {
-                CampaignEvent::Request(CampaignRequest::Money { amount }) => Some(amount),
+                CampaignEvent::Request(CampaignRequest::Money { amount, .. }) => Some(amount),
                 _ => None,
             })
             .collect()

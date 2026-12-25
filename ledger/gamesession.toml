@@ -6,7 +6,7 @@ original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/CargoManager.cs
 status = "implemented"
 rust = "crates/abyssal-world/src/store/sellable.rs"
 source = "reference"
-notes = "Sellable items of the character, selling, sold-entity confirmation. (spec: docs/specs/store.md §6) Abyssal 2026-12-21: sellable item rule and the Sell / Sell-from-sub lists (store/sellable.rs over the item scan of abyssal-sim sim/trade.rs)."
+notes = "Sellable items of the character, selling, sold-entity confirmation. (spec: docs/specs/store.md §6) Abyssal 2026-12-21: sellable item rule and the Sell / Sell-from-sub lists (store/sellable.rs over the item scan of abyssal-sim sim/trade.rs). Sales of a client that wait for the server. (spec: docs/specs/net-campaign.md §4.3) Abyssal 2026-12-25: abyssal-world/src/store/desk.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/CrewManager.cs"
@@ -21,7 +21,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/Data/Wallet.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/client_session/campaign_trade.rs"
+source = "reference"
+notes = "Changes shown above the characters (abyssal/src/view/campaign.rs). (spec: docs/specs/net-campaign.md §6.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/GameMode.cs"
@@ -36,9 +39,10 @@ notes = "Overlay show/hide, NPC tab opening. (spec: docs/specs/campaign-ui/READM
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/GameModes/MultiPlayerCampaign.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-net/src/campaign/"
 source = "reference"
-notes = "Campaign interaction distance 250 / client store close 225. (spec: docs/specs/npc-interactions.md §5.3, §12)"
+notes = "Campaign interaction distance 250 / client store close 225. (spec: docs/specs/npc-interactions.md §5.3, §12) When a client uses a part, pending save, stores kept for a save. (spec: docs/specs/net-campaign.md §2.2, §3.2, §5) Abyssal 2026-12-25: numbered parts, campaign block, wish, stores and crew messages (update.rs, request.rs, trade.rs, crew.rs) with byte tests. Abyssal 2026-12-25 (ADR 0034 steps 1 and 2): when a client uses a part, its copy from the server's save, setting up from the lobby (abyssal-net/src/client_session/campaign.rs, bridge/campaign.rs). Steps 3 to 5: rounds from the client's own map (round_build.rs), news during a round, the way and the missions as a wish, own character and giving it up. Step 6: trade, upgrades, exchanges, repairs, money, stores, votes (client_session/campaign_trade.rs). Not yet: crew, clinic, news of the map. End of the campaign for clients: abyssal/src/play/ending.rs (spec: docs/specs/net-campaign.md §13.5)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/GameModes/SinglePlayerCampaign.cs"
@@ -69,7 +73,7 @@ notes = "Tutorial game mode. (spec: docs/specs/tutorial-runtime.md §2.4, §3.2)
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/GameSession.cs"
 status = "studying"
 source = "reference"
-notes = "Abyssal: tab menu toggle, keys and talent dot implemented (tab-menu.md §2). Talent dot rules. (spec: docs/specs/talents/02-trees-and-unlocking.md §8) Tutorial-mode round start differences and tab menu. (spec: docs/specs/tutorial-runtime.md §2.5, §3.4) Round summary holder. (spec: docs/specs/round-flow.md §5.2, §12)"
+notes = "Abyssal: tab menu toggle, keys and talent dot implemented (tab-menu.md §2). Talent dot rules. (spec: docs/specs/talents/02-trees-and-unlocking.md §8) Tutorial-mode round start differences and tab menu. (spec: docs/specs/tutorial-runtime.md §2.5, §3.4) Round summary holder. (spec: docs/specs/round-flow.md §5.2, §12) Controls of the dead at the top left: abyssal-ui/src/hud/death/corner.rs (spec: docs/specs/net-campaign.md §14.5)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/HintManager.cs"
@@ -83,7 +87,7 @@ original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/MedicalClinic.c
 status = "implemented"
 rust = "crates/abyssal-world/src/services/clinic.rs"
 source = "reference"
-notes = "Healable test, prices with 16-bit casts, pending heals, heal-all and refusal; single-player double call. (spec: docs/specs/campaign-ui/04-medical-clinic.md §3, §6) Abyssal 2026-12-22: single player."
+notes = "Healable test, prices with 16-bit casts, pending heals, heal-all and refusal; single-player double call. (spec: docs/specs/campaign-ui/04-medical-clinic.md §3, §6) Abyssal 2026-12-22: single player. Abyssal 2026-12-25: messages in crates/abyssal-net/src/campaign/clinic.rs; the client of a server: services/clinic/told.rs, client_session/campaign_people.rs; no queue of requests of its own. (spec: docs/specs/net-campaign.md §8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/ObjectiveManager.cs"
@@ -94,11 +98,15 @@ notes = "Abyssal: list only (objectives-hud.md); debug hook ABYSSAL_OBJECTIVES u
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/PvPMode.cs"
-status = "todo"
+status = "implemented"
+notes = "Abyssal: hud/crew/score.rs. (spec: docs/specs/net-pvp.md §6)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/ReadyCheck.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-ui/src/hud/ready.rs"
+source = "reference"
+notes = "Messages and cooldown. (spec: docs/specs/net-campaign.md §9) Abyssal 2026-12-25: messages with byte tests; button, question, list, sound (hud/ready.rs, abyssal/src/view/ready.rs, client_session/campaign_people.rs). The boxes cannot be moved."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/GameSession/RoundSummary.cs"
@@ -115,41 +123,66 @@ notes = "NPC speech. (spec: docs/specs/campaign-ui/03-upgrades-shipyard.md §3.8
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/GameSession/CargoManager.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/server_session/campaign_requests.rs"
 source = "reference"
-notes = "Multiplayer pointer only. (spec: docs/specs/store.md §12)"
+notes = "Multiplayer pointer only. (spec: docs/specs/store.md §12) Buying back and selling for a client. (spec: docs/specs/net-campaign.md §4 step 6) Abyssal 2026-12-25: abyssal-world/src/store/desk.rs, abyssal-net/src/server_session/campaign_requests.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/GameSession/CrewManager.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-world/src/services/hiring/bench.rs"
+source = "reference"
+notes = "Saved bots, reserve bench. (spec: docs/specs/net-campaign.md §7, §15) Abyssal 2026-12-25: moving bots, who is saved (hiring/bench.rs, campaign/round_end.rs), server_session/campaign_people.rs; checked against recorded answers. Abyssal: the element bots with hasbots is read and written (abyssal-formats/src/save/session/character.rs)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/GameSession/Data/Wallet.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/campaign/money.rs"
+source = "reference"
+notes = "Collected changes, forced updates. (spec: docs/specs/net-campaign.md §6.1) Abyssal 2026-12-25: abyssal-sim/src/sim/purse.rs, abyssal-net/src/server_session/campaign_money.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/GameSession/GameModes/CampaignMode.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/server_session/campaign_requests.rs"
+source = "reference"
+notes = "Who may manage the campaign, immediate delivery. (spec: docs/specs/net-campaign.md §4.1) Abyssal 2026-12-25: both sides (server_session/campaign_requests.rs, client_session/campaign.rs)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/GameSession/GameModes/CharacterCampaignData.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-formats/src/save/session/players.rs"
+source = "reference"
+notes = "Matching a client, what is saved and restored, permanent death. (spec: docs/specs/net-campaign.md §14) Abyssal 2026-12-25: records read and written, matching by account and address, reset; given out at the round start and written back by fate (abyssal-world/src/campaign/players.rs). Not yet: permanent death, resistance to losing skills. Permanent death, a record that waits for a shuttle: abyssal-world/src/campaign/death.rs, takeover.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/GameSession/GameModes/MissionMode.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/server_missions.rs"
+source = "reference"
+notes = "The mission is named in the log. (spec: docs/specs/net-missions.md §2, §4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/GameSession/GameModes/MultiPlayerCampaign.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-net/src/campaign/"
+source = "reference"
+notes = "What the server takes from a wish, money, crew, transitions, players' records, save. (spec: docs/specs/net-campaign.md) Abyssal 2026-12-25: numbered parts, campaign block, wish, stores and crew messages (update.rs, request.rs, trade.rs, crew.rs) with byte tests. Abyssal 2026-12-25 (ADR 0034 steps 1 and 2): beginning, loading, numbers, block, the save on its way to clients, backups (abyssal-net/src/server_campaign/, server_session/campaign.rs), save element (abyssal-formats/src/save/session/campaign.rs). Steps 3 to 5: rounds, transitions, saving, ending, going on (server_session/campaign_round.rs), the way and the missions (campaign_requests.rs), players' characters (abyssal-world/src/campaign/players.rs). Step 6: trade, upgrades, exchanges, repairs, wallets, salaries, transfers, stores (campaign_requests.rs, campaign_money.rs). Step 7: hiring, firing, renaming, what is told of the crew (campaign_people.rs). Not yet: coming back during a round, kept experience, permanent death. Experience kept for the next character, one record written at once (ironman): abyssal-world/src/campaign/death.rs, session/multiplayer.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/GameSession/MedicalClinic.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/server_session/clinic.rs"
+source = "reference"
+notes = "Requests, subscriptions, limit, who is told. (spec: docs/specs/net-campaign.md §8) Abyssal 2026-12-25: one list for all, news of patients, limit; checked against recorded answers."
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/GameSession/ReadyCheck.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/server_session/ready_check.rs"
+source = "reference"
+notes = "Start, answers, end, whom it asks. (spec: docs/specs/net-campaign.md §9) Abyssal 2026-12-25: server side; start and end checked against a recording. The console command is missing."
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/GameSession/UpgradeManager.cs"
@@ -199,13 +232,13 @@ original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/Data/Wallet.cs"
 status = "implemented"
 rust = "crates/abyssal-formats/src/save/session/campaign.rs"
 source = "reference"
-notes = "Save data: docs/specs/save-format.md §5.14. Abyssal: stored values, types, clamps and save element implemented (crates/abyssal-formats/src/save/session/campaign.rs). Runtime paying/receiving. (spec: docs/specs/store.md §8) Clamp and deduct rules. (spec: docs/specs/round-flow.md §17) Abyssal: new campaign balance and sub price deduction (crates/abyssal-world/src/session/). Abyssal 2026-12-21: store paying/receiving with the clamp (crates/abyssal-world/src/store/trade.rs)."
+notes = "Save data: docs/specs/save-format.md §5.14. Abyssal: stored values, types, clamps and save element implemented (crates/abyssal-formats/src/save/session/campaign.rs). Runtime paying/receiving. (spec: docs/specs/store.md §8) Clamp and deduct rules. (spec: docs/specs/round-flow.md §17) Abyssal: new campaign balance and sub price deduction (crates/abyssal-world/src/session/). Abyssal 2026-12-21: store paying/receiving with the clamp (crates/abyssal-world/src/store/trade.rs). Abyssal 2026-12-25: messages about wallets in crates/abyssal-net/src/campaign/money.rs; wallets and salaries of players in crates/abyssal-world/src/campaign/money.rs. (spec: docs/specs/net-campaign.md §6)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameModes/CampaignMode.cs"
 status = "studying"
 source = "reference"
-notes = "Bought hull repair sets wall damage of the main and docked player subs to 0 without events; repair cost min(damage × 0.1, 600). (spec: docs/specs/wall-damage.md §4.5, §8) Save data: docs/specs/save-format.md §5.2, §5.4, §5.8, §8.2. Abyssal: save element read/write implemented (crates/abyssal-formats/src/save/session/campaign.rs); runtime behaviour not. Random faction, transitions, world steps per round, end of campaign. (spec: campaign-map.md §3.7, §10) Abyssal: random faction in crates/abyssal-world/src/map/rules.rs; the rest todo. SaveCreatures effective rule incl. hostile monsters in the player sub. (spec: docs/specs/level-creatures.md §11; docs/specs/save-format.md §5.8) TryPurchase, UpdateStoreStock, crate clearing, save-and-quit store steps. (spec: docs/specs/store.md §7, §8) Interaction types, hostility/blocking rules, NPC interaction handler and wait routine, menu interaction assignment. (spec: docs/specs/npc-interactions.md §1–§4) Transitions, leaving sub, subs left behind, mode start and end, save-and-quit, campaign end, hiring, creatures at round start. (spec: docs/specs/round-flow.md §5.4, §7.4–§7.5, §9.1, §14.1, §15, §16.1) Abyssal: mode start partial (on-load save, crew spawn; round-flow §28). Abyssal 2026-12-21: TryPurchase / UpdateStoreStock / crate clearing as Trade::purchase / end_round (crates/abyssal-world/src/store/trade.rs); round-start delivery (store/campaign.rs deliver_round_cargo, called from round/mod.rs §5.4 step 3a). Abyssal 2026-12-21 (outpost NPCs): interaction types, hostility rule, NPC interaction handler and wait routine (crates/abyssal-sim/src/sim/npcs.rs); outpost NPC spawn at round start and killed NPCs at save and quit (crates/abyssal-world/src/round/npcs.rs). Abyssal 2026-12-21: available transition, leaving sub, subs left behind, world steps per round, OutpostNPCAttacked, End() taken items/stock/killed NPCs: crates/abyssal-world/src/campaign/ (round-flow §28, reputation.md §4.1)."
+notes = "Bought hull repair sets wall damage of the main and docked player subs to 0 without events; repair cost min(damage × 0.1, 600). (spec: docs/specs/wall-damage.md §4.5, §8) Save data: docs/specs/save-format.md §5.2, §5.4, §5.8, §8.2. Abyssal: save element read/write implemented (crates/abyssal-formats/src/save/session/campaign.rs); runtime behaviour not. Random faction, transitions, world steps per round, end of campaign. (spec: campaign-map.md §3.7, §10) Abyssal: random faction in crates/abyssal-world/src/map/rules.rs; the rest todo. SaveCreatures effective rule incl. hostile monsters in the player sub. (spec: docs/specs/level-creatures.md §11; docs/specs/save-format.md §5.8) TryPurchase, UpdateStoreStock, crate clearing, save-and-quit store steps. (spec: docs/specs/store.md §7, §8) Interaction types, hostility/blocking rules, NPC interaction handler and wait routine, menu interaction assignment. (spec: docs/specs/npc-interactions.md §1–§4) Transitions, leaving sub, subs left behind, mode start and end, save-and-quit, campaign end, hiring, creatures at round start. (spec: docs/specs/round-flow.md §5.4, §7.4–§7.5, §9.1, §14.1, §15, §16.1) Abyssal: mode start partial (on-load save, crew spawn; round-flow §28). Abyssal 2026-12-21: TryPurchase / UpdateStoreStock / crate clearing as Trade::purchase / end_round (crates/abyssal-world/src/store/trade.rs); round-start delivery (store/campaign.rs deliver_round_cargo, called from round/mod.rs §5.4 step 3a). Abyssal 2026-12-21 (outpost NPCs): interaction types, hostility rule, NPC interaction handler and wait routine (crates/abyssal-sim/src/sim/npcs.rs); outpost NPC spawn at round start and killed NPCs at save and quit (crates/abyssal-world/src/round/npcs.rs). Abyssal 2026-12-21: available transition, leaving sub, subs left behind, world steps per round, OutpostNPCAttacked, End() taken items/stock/killed NPCs: crates/abyssal-world/src/campaign/ (round-flow §28, reputation.md §4.1). Abyssal 2026-12-25: who may manage a campaign, paying with several wallets, SaveInfo message. (spec: docs/specs/net-campaign.md §4.1, §6.3, §11.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameModes/CampaignModePresets.cs"
@@ -219,15 +252,21 @@ original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameModes/Campa
 status = "implemented"
 rust = "crates/abyssal-config/src/campaign.rs"
 source = "reference"
-notes = "Fields, parsing, config attributes, initial money; settings window in crates/abyssal-ui/src/screens/campaign_settings.rs. (spec: docs/specs/campaign-setup.md §2.2, §5) Save element: docs/specs/save-format.md §5.3 (read/write in crates/abyssal-formats/src/save/session/campaign.rs). Effects table. (spec: docs/specs/campaign-ui/07-campaign-settings.md)"
+notes = "Fields, parsing, config attributes, initial money; settings window in crates/abyssal-ui/src/screens/campaign_settings.rs. (spec: docs/specs/campaign-setup.md §2.2, §5) Save element: docs/specs/save-format.md §5.3 (read/write in crates/abyssal-formats/src/save/session/campaign.rs). Effects table. (spec: docs/specs/campaign-ui/07-campaign-settings.md) Abyssal 2026-12-25: its form on the wire (no preset name, no tutorial) in crates/abyssal-net/src/campaign/setup.rs. (spec: docs/specs/net-campaign.md §11.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameModes/CharacterCampaignData.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-formats/src/save/session/players.rs"
+source = "reference"
+notes = "Record of a player's character. (spec: docs/specs/net-campaign.md §14) Abyssal: read and written, unknown parts kept."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameModes/CoOpMode.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-world/src/round/mission_mode.rs"
+source = "reference"
+notes = "The draw and the places. (spec: docs/specs/net-missions.md §2, §3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameModes/GameMode.cs"
@@ -243,17 +282,22 @@ notes = "Preset `tutorial`. (spec: docs/specs/tutorial-runtime.md §2.4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameModes/MissionMode.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-world/src/round/mission_mode.rs"
+source = "reference"
+notes = "The draw and the places. (spec: docs/specs/net-missions.md §2, §3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameModes/MultiPlayerCampaign.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-net/src/campaign/"
 source = "reference"
-notes = "Campaign interaction distance 250 / client store close 225. (spec: docs/specs/npc-interactions.md §5.3, §12)"
+notes = "Campaign interaction distance 250 / client store close 225. (spec: docs/specs/npc-interactions.md §5.3, §12) Numbered parts, goods lists and their limits, companion file, load. (spec: docs/specs/net-campaign.md §2–§5, §15) Abyssal 2026-12-25: numbered parts, campaign block, wish, stores and crew messages (update.rs, request.rs, trade.rs, crew.rs) with byte tests. Abyssal 2026-12-25 (ADR 0034 steps 1 and 2): new and loaded sessions, the file of the characters (abyssal-world/src/session/multiplayer.rs, abyssal-formats/src/save/session/players.rs). Steps 3 to 5: the round on both sides (abyssal-world/src/round/campaign_plan.rs, campaign_round.rs)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameModes/PvPMode.cs"
-status = "todo"
+status = "implemented"
+notes = "Abyssal: round/{duel,mission_mode}.rs. (spec: docs/specs/net-pvp.md §2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/GameModes/TestGameMode.cs"
@@ -280,18 +324,21 @@ original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/HireManager.cs"
 status = "implemented"
 rust = "crates/abyssal-world/src/services/hiring.rs"
 source = "reference"
-notes = "(spec: campaign-map.md §9.3) (spec: docs/specs/campaign-ui/02-crew-hiring.md §1, §10) Hire price with talent multiplier, 6 hireables, pending-hire rename. (spec: docs/specs/round-flow.md §16.1) Abyssal 2026-12-22: talent stats read as 0."
+notes = "(spec: campaign-map.md §9.3) (spec: docs/specs/campaign-ui/02-crew-hiring.md §1, §10) Hire price with talent multiplier, 6 hireables, pending-hire rename. (spec: docs/specs/round-flow.md §16.1) Abyssal 2026-12-25: in a multiplayer campaign the server has it and a client keeps what it is told (hiring/told.rs). (spec: docs/specs/net-campaign.md §7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/MedicalClinic.cs"
 status = "implemented"
 rust = "crates/abyssal-world/src/services/clinic.rs"
 source = "reference"
-notes = "Healable test, prices with 16-bit casts, pending heals, heal-all and refusal; single-player double call. (spec: docs/specs/campaign-ui/04-medical-clinic.md §3, §6) Abyssal 2026-12-22: single player; no instigator mark."
+notes = "Healable test, prices with 16-bit casts, pending heals, heal-all and refusal; single-player double call. (spec: docs/specs/campaign-ui/04-medical-clinic.md §3, §6) Abyssal 2026-12-22: single player; no instigator mark. Abyssal 2026-12-25: with a server: services/clinic/told.rs, messages in crates/abyssal-net/src/campaign/clinic.rs. (spec: docs/specs/net-campaign.md §8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/ReadyCheck.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/server_session/ready_check.rs"
+source = "reference"
+notes = "Duration, answers. (spec: docs/specs/net-campaign.md §9) Abyssal 2026-12-25: both sides."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/GameSession/SlideshowPrefab.cs"

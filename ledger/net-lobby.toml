@@ -1,0 +1,138 @@
+# Port ledger: the multiplayer screens (network lobby, server list, join dialogs). Kept by hand: parts (`file::part`) of files whose own entries are in screens.toml and networking.toml; `cargo xtask ledger sync` does not list them.
+# status: todo | studying | implemented | parity | wontfix
+
+[[entry]]
+original = "Barotrauma/BarotraumaClient/ClientSource/Screens/NetLobbyScreen.cs::layout"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/net_lobby/mod.rs"
+notes = "docs/specs/net-lobby-screen.md §1, §11: panels, data changes in place, boxes. The background portrait is the caller's."
+
+[[entry]]
+original = "Barotrauma/BarotraumaClient/ClientSource/Screens/NetLobbyScreen.cs::server-info"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/net_lobby/banner.rs"
+notes = "docs/specs/net-lobby-screen.md §2"
+
+[[entry]]
+original = "Barotrauma/BarotraumaClient/ClientSource/Screens/NetLobbyScreen.cs::modes"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/net_lobby/modes.rs"
+notes = "docs/specs/net-lobby-screen.md §3; without the DLC mission hint icons"
+
+[[entry]]
+original = "Barotrauma/BarotraumaClient/ClientSource/Screens/NetLobbyScreen.cs::submarines"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/net_lobby/subs.rs"
+notes = "docs/specs/net-lobby-screen.md §4; preview shared with new_game.rs (sub_window). The caller matches local files and hides hidden submarines."
+
+[[entry]]
+original = "Barotrauma/BarotraumaClient/ClientSource/Screens/NetLobbyScreen.cs::submarine-visibility"
+status = "todo"
+
+[[entry]]
+original = "Barotrauma/BarotraumaClient/ClientSource/Screens/NetLobbyScreen.cs::mission-types"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/net_lobby/missions.rs"
+notes = "docs/specs/net-lobby-screen.md §5; without the DLC mission hint icons"
+
+[[entry]]
+original = "Barotrauma/BarotraumaClient/ClientSource/Screens/NetLobbyScreen.cs::settings"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/net_lobby/settings.rs"
+notes = "docs/specs/net-lobby-screen.md §6, §7; building blocks in net_lobby/widgets.rs"
+
+[[entry]]
+original = "Barotrauma/BarotraumaClient/ClientSource/Screens/NetLobbyScreen.cs::disembark-perks"
+status = "studying"
+source = "reference"
+notes = "docs/specs/campaign-ui/06-disembark-perks.md; the tab is shown disabled"
+
+[[entry]]
+original = "Barotrauma/BarotraumaClient/ClientSource/Screens/NetLobbyScreen.cs::character"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/net_lobby/character.rs"
+notes = "docs/specs/net-lobby-screen.md §8; jobs in net_lobby/jobs.rs, look in new_game/appearance.rs. The campaign character's panel: net_lobby/kept.rs (docs/specs/net-campaign.md §14.4)."
+
+[[entry]]
+original = "Barotrauma/BarotraumaClient/ClientSource/Screens/NetLobbyScreen.cs::social"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/net_lobby/social.rs"
+notes = "docs/specs/net-lobby-screen.md §9; chat, players. Voice loudness by net-voice.md §7.2. Without the server log tab and clickable names in the chat."
+
+[[entry]]
+original = "Barotrauma/BarotraumaClient/ClientSource/Screens/NetLobbyScreen.cs::player-window"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/net_lobby/dialogs.rs"
+notes = "docs/specs/net-lobby-screen.md §9; mute, voice volume, votes, kick, ban with reason and duration. Without ranks, permissions, unban and profile link."
+
+[[entry]]
+original = "Barotrauma/BarotraumaClient/ClientSource/Screens/NetLobbyScreen.cs::bottom-bar"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/net_lobby/bottom.rs"
+notes = "docs/specs/net-lobby-screen.md §10"
+
+[[entry]]
+original = "Barotrauma/BarotraumaClient/ClientSource/Screens/NetLobbyScreen.cs::campaign-setup"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/net_lobby/campaign.rs"
+notes = "docs/specs/net-lobby-screen.md §5.1; new, load, backups, quit. Without deleting saves on the server."
+
+[[entry]]
+original = "Barotrauma/BarotraumaClient/ClientSource/Screens/ServerListScreen/ServerListScreen.cs::screen"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/server_list/mod.rs"
+notes = "docs/specs/net-lobby-screen.md §12, §13; servers from the caller, not from Steam. Without language, tag and offensive name filters, reports and hidden servers."
+
+[[entry]]
+original = "Barotrauma/BarotraumaClient/ClientSource/Screens/ServerListScreen/PanelAnimator.cs::folding"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/server_list/mod.rs"
+notes = "docs/specs/net-lobby-screen.md §12; the panels fold at once instead of sliding"
+
+[[entry]]
+original = "Barotrauma/BarotraumaClient/ClientSource/Networking/ServerList/ServerInfo.cs::preview-window"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/server_list/info.rs"
+notes = "docs/specs/net-lobby-screen.md §12"
+
+[[entry]]
+original = "Barotrauma/BarotraumaShared/SharedSource/Networking/Primitives/Endpoint/LidgrenEndpoint.cs::parse"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/server_list/model.rs"
+notes = "docs/specs/net-lobby-screen.md §13; host names are looked up by the caller"
+
+[[entry]]
+original = "Barotrauma/BarotraumaClient/ClientSource/Networking/GameClient.cs::join-boxes"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/server_list/joining.rs"
+notes = "docs/specs/net-lobby-screen.md §14; connecting and disconnect boxes. Without the server queue."
+
+[[entry]]
+original = "Barotrauma/BarotraumaClient/ClientSource/Networking/Primitives/Peers/ClientPeer.cs::password-prompt"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/server_list/joining.rs"
+notes = "docs/specs/net-lobby-screen.md §14; the packet's RetriesLeft counts wrong attempts"
+
+[[entry]]
+original = "Barotrauma/BarotraumaClient/ClientSource/GUI/GUISelectionCarousel.cs::lobby"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/net_lobby/widgets.rs"
+notes = "docs/specs/net-lobby-screen.md §6"

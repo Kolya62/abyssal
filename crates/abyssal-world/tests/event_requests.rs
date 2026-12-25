@@ -12,8 +12,9 @@ use std::sync::Arc;
 use abyssal_content::events::{EventContent, EventSource};
 use abyssal_content::missions::{MissionContent, MissionPackage, MissionSource};
 use abyssal_l10n::{TextFile, TextStore};
+use abyssal_world::campaign::map_news::{MapNews, follow};
 use abyssal_world::campaign::reputation;
-use abyssal_world::campaign::round_state::{BoxIcon, NoticeBox, RoundNotice, update};
+use abyssal_world::campaign::round_state::{BoxIcon, CampaignRole, NoticeBox, RoundNotice, update};
 use abyssal_world::flow::JobContext;
 use abyssal_world::map::{Connection, Location, MapContent, MapContentFiles};
 use abyssal_world::round::{BuiltRound, RoundContent, RoundTexts, start_campaign_round};
@@ -264,6 +265,90 @@ fn unlocked_paths_and_gains() {
             .iter()
             .any(|n| matches!(n, RoundNotice::Skill { skill, .. } if skill == "mechanical"))
     );
+}
+
+/// `net-campaign.md` §10: what the server's events change on its map becomes news for the clients, and
+/// a client that takes it over has the same map.
+#[test]
+fn the_news_of_a_server_make_a_clients_map_the_same() {
+    let actions = r#"<MissionAction missiontag="cargo"/><UnlockPathAction/>
+        <ModifyLocationAction type="Wild"/>
+        <ModifyLocationAction faction="raiders" secondaryfaction="guild"/>
+        <SetDataAction identifier="deeds" value="2"/>
+        <SetDataAction identifier="deeds" value="3" operation="Add"/>
+        <SetDataAction identifier="brave" value="true"/>"#;
+    let (mut server, c) = build(actions);
+    server.campaign.role = CampaignRole::Server;
+    run(&mut server, &c, 20);
+    let news = std::mem::take(&mut server.campaign.map_news);
+    let MapNews::Mission {
+        mission,
+        ends,
+        index,
+        name,
+        ..
+    } = &news[0]
+    else {
+        panic!("{news:?}");
+    };
+    assert_eq!((mission.as_str(), ends[0], *index), ("crates", 0, 0));
+    assert!(name.starts_with("Crates"));
+    assert_eq!(news[1], MapNews::Path(0), "only the locked one");
+    assert_eq!(news.len(), 7, "{news:?}");
+
+    let (mut client, c) = build("");
+    client.campaign.role = CampaignRole::Client;
+    for n in news {
+        follow(&mut client.view(), &c, n);
+    }
+    let facts = |round: &BuiltRound| {
+        let s = round.session.as_ref().unwrap();
+        let l = &s.map.locations[0];
+        let missions: Vec<_> = { l.missions.available() }
+            .map(|m| (m.prefab.identifier.clone(), m.locations))
+            .collect();
+        let memory = |key: &str| s.campaign().unwrap().metadata.get(key).cloned();
+        (
+            l.location_type.clone(),
+            [l.faction.clone(), l.secondary_faction.clone()],
+            s.map
+                .connections
+                .iter()
+                .map(|c| c.locked)
+                .collect::<Vec<_>>(),
+            [memory("deeds"), memory("brave")],
+            missions,
+        )
+    };
+    assert_eq!(facts(&client), facts(&server));
+    assert_eq!(facts(&client).0, "Wild");
+    assert_eq!(facts(&client).1[0].as_deref(), Some("raiders"));
+    // Its player reads of the mission and the path, once each.
+    let boxes = client.campaign.take_notices();
+    let boxes = boxes.iter().filter(|n| matches!(n, RoundNotice::Box(_)));
+    assert_eq!(boxes.count(), 2);
+
+    // What does not exist here changes nothing.
+    let before = facts(&client);
+    for n in [
+        MapNews::Path(77),
+        MapNews::Place {
+            location: 99,
+            kind: "Wild".into(),
+            factions: Default::default(),
+        },
+        MapNews::Mission {
+            mission: "unheard-of".into(),
+            ends: [0, 1],
+            index: 0,
+            notify: true,
+            name: "?".into(),
+            discovered: true,
+        },
+    ] {
+        follow(&mut client.view(), &c, n);
+    }
+    assert_eq!(facts(&client), before);
 }
 
 /// `SetPriceMultiplierAction` (`event-actions.md` §10.20): the multipliers

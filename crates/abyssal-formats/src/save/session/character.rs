@@ -7,15 +7,18 @@
 use abyssal_xml::RawElement;
 
 use super::record::{self, Ctx, Issue, Out, Source};
-use super::{ContentIndex, GameVersion, SessionError, put_version};
+use super::{CampaignKind, ContentIndex, GameVersion, SessionError, put_version};
 
-/// `crew` (§5.9).
+/// `crew` (§5.9), in a multiplayer campaign `bots`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Crew {
     /// Crew members in crew-list order (reserve bench included).
     pub characters: Vec<CharacterInfo>,
     /// Legacy `activeorders`: read for the first round, never written (§9.3).
     pub legacy_active_orders: Option<RawElement>,
+    /// `hasbots` of a multiplayer campaign: the bots of the server's
+    /// settings have joined already (`net-campaign.md` §15.1).
+    pub has_bots: bool,
     /// Source form.
     pub source: Source,
     /// Position in the source parent; `None` for records created by Abyssal.
@@ -27,7 +30,9 @@ impl Crew {
         ctx: &mut Ctx,
         el: RawElement,
         slot: Option<usize>,
+        name: &str,
     ) -> Result<Self, SessionError> {
+        let has_bots = record::boolean(ctx, &el, "hasbots", false);
         let (source, cuts) = record::split(el, |c| {
             if c.is("character") {
                 Some(0)
@@ -40,6 +45,7 @@ impl Crew {
         let mut crew = Self {
             source,
             slot,
+            has_bots,
             ..Self::default()
         };
         for (i, cut) in cuts.into_iter().enumerate() {
@@ -47,7 +53,7 @@ impl Crew {
                 crew.legacy_active_orders = Some(cut.el);
                 continue;
             }
-            ctx.enter(format!("crew/Character[{i}]"));
+            ctx.enter(format!("{name}/Character[{i}]"));
             crew.characters
                 .push(CharacterInfo::parse(ctx, cut.el, Some(cut.slot))?);
             ctx.leave();
@@ -55,8 +61,15 @@ impl Crew {
         Ok(crew)
     }
 
-    pub(super) fn write(&self) -> RawElement {
-        let mut out = Out::new(&self.source, "crew");
+    pub(super) fn write(&self, kind: CampaignKind) -> RawElement {
+        let mut out = match kind {
+            CampaignKind::SinglePlayer => Out::new(&self.source, "crew"),
+            CampaignKind::MultiPlayer => {
+                let mut out = Out::new(&self.source, "bots");
+                out.bool_x("hasbots", self.has_bots);
+                out
+            }
+        };
         for c in &self.characters {
             let (slot, el) = c.write();
             out.child(0, slot, el);
@@ -127,6 +140,9 @@ pub struct CharacterInfo {
     pub missions_completed_since_death: i32,
     /// `factionId` and `minreputation`.
     pub faction: Option<(String, f32)>,
+    /// The number of the character's info while the game runs, for somebody of a multiplayer crew who is
+    /// not in the round (0: none yet). Neither read nor written.
+    pub info_id: u16,
     /// `hull`: runtime id of the hull the character stands in (write-only).
     pub hull: Option<i32>,
     /// `crewlistindex` (−1 = none).
@@ -414,7 +430,11 @@ impl CharacterInfo {
             }
         }
         out.opt("hull", self.hull.map(i64::from), Out::int);
-        out.int("crewlistindex", i64::from(self.crew_list_index));
+        // Only a client knows the crew list: a server's records are without it.
+        let of_server = self.source.element().is_some() && out.el.attr("crewlistindex").is_none();
+        if self.crew_list_index != -1 || !of_server {
+            out.int("crewlistindex", i64::from(self.crew_list_index));
+        }
         if self.last_controlled {
             out.bool_x("lastcontrolled", true);
         } else {
@@ -1061,7 +1081,7 @@ fn uint(el: &RawElement, name: &str) -> Option<u32> {
 }
 
 impl Orders {
-    fn parse(ctx: &mut Ctx, el: RawElement, slot: Option<usize>) -> Self {
+    pub(super) fn parse(ctx: &mut Ctx, el: RawElement, slot: Option<usize>) -> Self {
         let (source, cuts) = record::split(el, |c| c.is("order").then_some(0));
         let orders = cuts
             .into_iter()
@@ -1107,7 +1127,7 @@ impl Orders {
         }
     }
 
-    fn write(&self) -> RawElement {
+    pub(super) fn write(&self) -> RawElement {
         let mut out = Out::new(&self.source, "orders");
         for o in &self.orders {
             let mut w = Out::new(&o.source, "order");

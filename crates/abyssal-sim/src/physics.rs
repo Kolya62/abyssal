@@ -147,6 +147,23 @@ pub fn to_display(p: Vec2) -> [f32; 2] {
     [p.x * SIM_TO_DISPLAY, p.y * SIM_TO_DISPLAY]
 }
 
+/// Where a submarine put at `position` is: a whole number can end up just below itself.
+#[must_use]
+pub fn placed_at(position: [f32; 2]) -> [f32; 2] {
+    to_display(to_sim(position))
+}
+
+/// Where a point of a submarine (px from its origin) is in the level.
+///
+/// Matches original behaviour: the submarine's position comes from the physics world, and its things
+/// are in its `hidden` space, so what is added up is not exact. Where the result is cut off to whole
+/// pixels, one pixel can be lost (`outpost-generation.md` §16.6).
+#[must_use]
+pub fn point_in_level(position: [f32; 2], hidden: [f32; 2], local: [f32; 2]) -> [f32; 2] {
+    let at = placed_at(position);
+    [0, 1].map(|k| (at[k] - hidden[k]) + (hidden[k] + local[k]))
+}
+
 /// Where an item body is, for drawing.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ItemTransform {
@@ -174,6 +191,8 @@ pub struct SceneOptions {
 
 #[derive(Debug, Clone)]
 struct SubState {
+    /// The submarine entity's id (for networked lookup by id, not just load index).
+    id: EntityId,
     body: Option<BodyHandle>,
     /// Hidden position H in display units.
     hidden: [f32; 2],
@@ -279,9 +298,11 @@ struct BoxGeom {
 }
 
 /// The hidden position of every loaded sub, in load order
-/// (submarine-format.md §5 step 3, physics.md §3.11).
-pub fn hidden_positions(world: &World, level_height: f32) -> Vec<[f32; 2]> {
-    let borders: Vec<f32> = world.submarines.iter().map(border_height).collect();
+/// (submarine-format.md §5 step 3, physics.md §3.11). A server tells places aboard in this space:
+/// it has to be the same everywhere.
+pub fn hidden_positions(world: &World, prefabs: &MapPrefabs, level_height: f32) -> Vec<[f32; 2]> {
+    let height = |sub: &Submarine| crate::outpost::dock::own_borders(sub, prefabs).h as f32;
+    let borders: Vec<f32> = world.submarines.iter().map(height).collect();
     (0..world.submarines.len())
         .map(|i| {
             let mut x = -50_000.0f32;
@@ -294,11 +315,6 @@ pub fn hidden_positions(world: &World, level_height: f32) -> Vec<[f32; 2]> {
             [x, y]
         })
         .collect()
-}
-
-/// Height of the hulls' bounding box (0 without hulls).
-fn border_height(sub: &Submarine) -> f32 {
-    hull_bounds(sub).map_or(0.0, |r| r.h as f32)
 }
 
 /// Bounding box of the sub's hulls in sub-local display units.
@@ -646,7 +662,7 @@ impl PhysicsScene {
             limb_masses: HashMap::default(),
             level: None,
         };
-        let hidden = hidden_positions(world, options.level_height);
+        let hidden = hidden_positions(world, prefabs, options.level_height);
         for (index, sub) in world.submarines.iter().enumerate() {
             let h = hidden.get(index).copied().unwrap_or([0.0; 2]);
             scene.build_submarine(index, sub, h, prefabs);
@@ -671,7 +687,7 @@ impl PhysicsScene {
     ) -> (Self, Vec<Option<BodyHandle>>) {
         use crate::level_bodies::BodyStep;
         let mut scene = Self::with_options(&World::default(), prefabs, options);
-        let hidden = hidden_positions(world, options.level_height);
+        let hidden = hidden_positions(world, prefabs, options.level_height);
         let mut handles = vec![None; level.len()];
         let order = crate::level_bodies::body_order(world.submarines.len(), level.len(), slots);
         for step in order {
@@ -766,6 +782,7 @@ impl PhysicsScene {
         };
         let borders = crate::outpost::dock::own_borders(sub, prefabs);
         self.subs.push(SubState {
+            id: sub.id,
             body,
             hidden: h,
             is_static,
@@ -1106,6 +1123,7 @@ impl PhysicsScene {
                     && p.body
                     && !p.platform
                     && !p.is_stairs()
+                    && !s.disable_collision
                 {
                     let shape = rotated(submarine_wall_box(e, s, p)).map_err(|e| e.to_string());
                     shapes.push((shape, SUB_WALL_DENSITY, filter, e.id));
@@ -1113,7 +1131,11 @@ impl PhysicsScene {
             }
             for e in &sub.entities {
                 if matches!(e.kind, EntityKind::Hull(_)) {
-                    let shape = rotated(rect_box(&e.rect)).map_err(|e| e.to_string());
+                    let r = &e.rect;
+                    let mut geom = rect_box(r);
+                    // Matches original behaviour: halves of a pixel are cut off.
+                    geom.center = [(r.x + r.w / 2) as f32, (r.y - r.h / 2) as f32];
+                    let shape = rotated(geom).map_err(|e| e.to_string());
                     shapes.push((shape, SUB_HULL_DENSITY, filter, e.id));
                 }
             }
@@ -1721,6 +1743,11 @@ impl PhysicsScene {
         self.dynamic.iter().copied()
     }
 
+    /// The entity ids of the loaded submarines, in load order (for networked position enumeration).
+    pub fn submarine_ids(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.subs.iter().map(|s| s.id)
+    }
+
     /// Current transform of an item body (dynamic, kinematic or static) in
     /// its sub's local display units; `None` for items without a body.
     pub fn item_transform(&self, id: EntityId) -> Option<ItemTransform> {
@@ -1746,6 +1773,12 @@ impl PhysicsScene {
     /// The body of the submarine with this load index.
     pub fn submarine_body(&self, index: usize) -> Option<BodyHandle> {
         self.subs.get(index)?.body
+    }
+
+    /// The body of the submarine with this entity id, for networked position lookup by id
+    /// (submarines are not in the item-body map; they are keyed by load index internally).
+    pub fn submarine_body_by_id(&self, id: EntityId) -> Option<BodyHandle> {
+        self.subs.iter().find(|s| s.id == id)?.body
     }
 
     /// Hidden position H of a submarine in display units.
@@ -2014,6 +2047,15 @@ impl PhysicsScene {
         }
     }
 
+    /// Puts a submarine's body at exactly this place.
+    pub fn place_submarine(&mut self, index: usize, position: [f32; 2]) {
+        if let Some(b) = self.submarine_body(index)
+            && let Err(e) = self.solver.set_transform(b, to_sim(position), 0.0)
+        {
+            tracing::warn!("submarine move: {e}");
+        }
+    }
+
     /// Adds a rectangle fixture to a submarine body (sub-local px centre
     /// and size), e.g. the docking outside blocker (`docking-port.md` §8.5).
     pub fn add_submarine_box(
@@ -2205,6 +2247,17 @@ mod tests {
         assert_eq!(category::from_name("all"), Some(category::ALL));
         assert_eq!(category::from_name("lagcompensation"), None);
         assert_eq!(category::DEFAULT_ITEM_COLLIDES_WITH, 0x185);
+    }
+
+    /// `outpost-generation.md` §16.6: 200.02 is not a single precision number, so a submarine put at
+    /// 20 002 is a hair to the left of it, unless the way through its hidden space rounds that away.
+    #[test]
+    fn a_whole_number_can_lose_a_pixel() {
+        assert!(placed_at([20_002.0, 0.0])[0] < 20_002.0);
+        assert_eq!(placed_at([20_000.0, 0.0]), [20_000.0, 0.0]);
+        let gap = |hidden: f32| point_in_level([20_002.0, 0.0], [hidden, 0.0], [128.0, 0.0])[0];
+        assert_eq!(gap(50_000.0) as i32, 20_129);
+        assert_eq!(gap(-50_000.0) as i32, 20_130);
     }
 
     #[test]

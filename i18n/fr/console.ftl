@@ -253,3 +253,5 @@ console-campaign-teleport-on = La téléportation sur la carte de campagne est a
 console-campaign-teleport-off = La téléportation sur la carte de campagne est désactivée.
 # review
 console-no-campaign = Il n'y a pas de campagne.
+# review
+console-server-command = Commande au serveur : { $line }

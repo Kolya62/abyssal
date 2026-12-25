@@ -17,13 +17,16 @@ use abyssal_l10n::TextStore;
 use abyssal_platform::CaseInsensitiveResolver;
 use abyssal_sim::{EntityId, Simulation};
 use abyssal_ui::hud::inventory::Icon;
+use abyssal_ui::hud::portrait::Portrait;
+use abyssal_ui::hud::tab_menu::model::DuelTeam;
 use abyssal_ui::hud::tab_menu::{
-    GameMode, JobView, MemberTalents, MemberView, SkillView, SubTreeView, SubView, TabMenu,
-    TabMenuInput, TabMenuModel, TalentAction, TalentTreeView, TalentView,
+    GameMode, JobView, MemberTalents, MemberView, MoneyAction, SkillView, SubTreeView, SubView,
+    TabMenu, TabMenuInput, TabMenuModel, TalentAction, TalentTreeView, TalentView, WalletView,
 };
 use abyssal_ui::screens::main_menu::MenuTexts;
 use abyssal_ui::screens::sub_preview::PreviewKeys;
 use abyssal_ui::{Color, InputEvent, Key, Rect, UiDrawList, UiResources, UiSound};
+use abyssal_world::missions::{RoundMissions, combat};
 use abyssal_xml::Element;
 
 use super::sub_preview::{PreviewSource, SubPreview};
@@ -66,6 +69,10 @@ pub struct TabFrame {
     pub sounds: Vec<UiSound>,
     /// The menu is open: no gameplay input, the mouse is the menu's.
     pub open: bool,
+    /// What the player wants done with money.
+    pub money: Vec<MoneyAction>,
+    /// Another name for somebody.
+    pub rename: Option<(EntityId, String)>,
 }
 
 /// The tab menu of the submarine view.
@@ -78,6 +85,11 @@ pub struct TabMenuView {
     escape: bool,
     /// Seconds since the model was built.
     age: f32,
+    /// The characters that have money of their own.
+    wallets: Vec<EntityId>,
+    /// On a server with permanent death: whether the player's own character may
+    /// get another name.
+    renaming: Option<bool>,
     model: TabMenuModel,
     trees: Vec<TalentTreeView>,
     talents: Arc<TalentContent>,
@@ -134,6 +146,8 @@ impl TabMenuView {
             hits: Vec::new(),
             escape: false,
             age: CLOSED_INTERVAL,
+            wallets: Vec::new(),
+            renaming: None,
             model: TabMenuModel::default(),
             trees: Vec::new(),
             talents: Arc::clone(&content.talents),
@@ -329,6 +343,7 @@ impl TabMenuView {
         if !self.is_open() && !button && !self.hit(&self.binding) {
             return;
         }
+        self.wallets.clone_from(&round.campaign.player_characters);
         let Self {
             texts,
             language,
@@ -361,12 +376,13 @@ impl TabMenuView {
             },
         );
         model.level_loaded = views.is_some();
-        model.mode = if views.is_some() {
-            GameMode::Campaign
-        } else {
-            GameMode::Test
+        model.mode = match &views {
+            Some((Some(_), _)) => GameMode::Campaign,
+            Some((None, _)) => GameMode::Mission,
+            None => GameMode::Test,
         };
-        (model.campaign, model.mission) = views.unzip();
+        let (campaign, mission) = views.unzip();
+        (model.campaign, model.mission) = (campaign.flatten(), mission);
     }
 
     /// The campaign tabs' data (tests).
@@ -397,7 +413,7 @@ impl TabMenuView {
     pub fn update(
         &mut self,
         sim: &mut Simulation,
-        heads: &dyn Fn(EntityId) -> Option<(Arc<Path>, [f32; 4])>,
+        heads: &dyn Fn(EntityId) -> Option<Portrait>,
         text_focus: bool,
         paused: bool,
         hud_disabled: bool,
@@ -427,12 +443,14 @@ impl TabMenuView {
         self.hits.clear();
         self.escape = false;
         let out = self.menu.update(&self.model, &input, &self.texts);
+        let mut rename = None;
         for action in &out.talents {
             match action {
+                TalentAction::Rename { character, name } => {
+                    rename = Some((EntityId(*character), name.clone()));
+                }
                 TalentAction::Unlock { character, talents } => {
-                    for t in talents {
-                        sim.give_talent(EntityId(*character), t);
-                    }
+                    sim.choose_talents(EntityId(*character), talents);
                 }
                 TalentAction::Reset { character } => {
                     sim.reset_talents(EntityId(*character));
@@ -446,7 +464,23 @@ impl TabMenuView {
         TabFrame {
             sounds,
             open: out.open,
+            money: out.money,
+            rename,
         }
+    }
+
+    /// Somebody types into the menu.
+    pub fn has_text_focus(&self) -> bool {
+        self.menu.has_text_focus()
+    }
+
+    /// Learns whether the player's own character may get another name
+    /// (`net-campaign.md` §14.5).
+    pub fn set_renaming(&mut self, link: &crate::play::online::link::Link) {
+        let [forever, ironman] = link.session.permadeath();
+        let own = link.session.campaign().and_then(|c| c.own_character());
+        let may = own.is_some_and(|c| c.renaming && !c.permanently_dead);
+        self.renaming = (forever && !ironman && own.is_some()).then_some(may);
     }
 
     /// Opens the full-screen preview of the submarine (§5.1a).
@@ -517,7 +551,7 @@ impl TabMenuView {
     fn build_model(
         &mut self,
         sim: &Simulation,
-        heads: &dyn Fn(EntityId) -> Option<(Arc<Path>, [f32; 4])>,
+        heads: &dyn Fn(EntityId) -> Option<Portrait>,
         shown: bool,
     ) {
         let crew = sim.crew_content();
@@ -569,11 +603,7 @@ impl TabMenuView {
                 id: id.0,
                 name: info.display_name().to_owned(),
                 job,
-                head: heads(id).map(|(texture, source)| Icon {
-                    texture,
-                    source,
-                    origin: [0.5, 0.5],
-                }),
+                head: heads(id),
                 // CI §5.5: the legacy name, else the text, else the id.
                 trait_name: info.personality.as_ref().map(|p| {
                     crew.traits.get(p).map_or_else(
@@ -589,12 +619,55 @@ impl TabMenuView {
                 alive: state.alive && !state.removed,
                 // Closed, the menu needs them only for the dot.
                 talents: (shown || sim.controlled() == Some(id)).then(|| self.member_talents(info)),
+                wallet: self.wallets.contains(&id).then(|| {
+                    let purse = sim.purse(id);
+                    WalletView {
+                        money: purse.money,
+                        salary: purse.salary,
+                    }
+                }),
+                renaming: self.renaming.filter(|_| sim.controlled() == Some(id)),
             });
         }
         self.model.controlled = sim.controlled().map(|c| c.0);
         self.model.crew = members;
         self.model.trees.clone_from(&self.trees);
         self.model.language.clone_from(&self.language);
+    }
+
+    /// The teams of a round between two: the player's own first, with everybody's kills and deaths.
+    pub fn set_fight(&mut self, sim: &Simulation, missions: &RoundMissions) {
+        self.model.teams.clear();
+        let Some((prefab, _)) = missions.combat() else {
+            return;
+        };
+        let me = sim.controlled().and_then(|c| sim.character_info(c));
+        let own = me.map(|i| i.team);
+        let mut teams = combat::TEAMS;
+        teams.sort_by_key(|t| Some(*t) != own);
+        for team in teams {
+            let second = team == combat::TEAMS[1];
+            let sign = abyssal_ui::hud::crew::score::SIGNS[usize::from(second)];
+            let color = self
+                .resources
+                .styles
+                .style(sign)
+                .map_or(Color::WHITE, |s| s.color);
+            let of_team = |id: &EntityId| sim.character_info(*id).is_some_and(|i| i.team == team);
+            let members = { sim.crew_members().into_iter().filter(of_team) }
+                .map(|id| {
+                    let tally = missions.tally_of(sim, id);
+                    (id.0, tally.map_or([0; 2], |t| [t.kills, t.deaths]))
+                })
+                .collect();
+            let name = combat::team_name(&|k| self.texts.game_opt(k), prefab, team);
+            self.model.teams.push(DuelTeam {
+                name,
+                second,
+                color,
+                members,
+            });
+        }
     }
 
     /// Draws the menu (after the crew HUD, before C's own HUD frames).

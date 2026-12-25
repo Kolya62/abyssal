@@ -630,6 +630,10 @@ file had any section damage (§10.1). Rebuilding changes body creation order (`p
 
 ### 7.4 The submarine body is not changed
 
+The centre of a wall's fixture in it is X + W div 2, Y − H div 2 in whole pixels, plus the body offset
+*without* the structure's scale (`physics.md` §3.3); the wall's own body inside the submarine (§7.2)
+uses the scaled offset.
+
 The submarine's outer collision body (`physics.md` §3.3) gets one fixture per wall at load
 (full body size, density 50) and is **never** updated for damage: holes and gaps do not
 change its shape, mass or collisions with the level, other subs or creatures.
@@ -1201,8 +1205,8 @@ Assumptions (flag if wrong):
   known overlapping gaps").
 - The nearby-gap reduction (§6.7 step 1) reads the other gaps' open amount as others read
   it (0 when disabled).
-- `DisableCollision` walls get no interior body (§2); their submarine-body fixture is
-  unchanged.
+- `DisableCollision` walls get no interior body (§2) and no fixture of the submarine body
+  (`physics.md` §3.3).
 
 Questions, answered from the source (spec updated in the same change):
 - 315° in the band table: the table is for the attribute value after the `Rotation`

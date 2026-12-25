@@ -22,12 +22,12 @@ use abyssal_ui::Color;
 use abyssal_ui::hud::machines::frame::label_value;
 use abyssal_ui::screens::main_menu::MenuTexts;
 use abyssal_ui::screens::round_summary::{
-    BLUE, DARK_ORANGE, DARK_RED, GREEN, RoundSummaryUi, SpriteDef, SummaryAction, SummaryCrewRow,
-    SummaryMissionRow, SummaryModel,
+    BLUE, DARK_ORANGE, DARK_RED, GREEN, RED, RoundSummaryUi, SpriteDef, SummaryAction,
+    SummaryCrewRow, SummaryMissionRow, SummaryModel, SummaryTeam,
 };
 use abyssal_ui::{InputEvent, UiDrawList, UiResources};
 use abyssal_world::campaign::RoundSummary;
-use abyssal_world::campaign::summary::CrewStatus;
+use abyssal_world::campaign::summary::{CrewRow, CrewStatus};
 use crossbeam_channel::TryRecvError;
 
 use super::flow::{Flow, FlowCommand, FlowState, Screens};
@@ -79,36 +79,61 @@ fn model(s: &RoundSummary, t: &Texts, content: &super::Content, language: &str) 
         .replace("[sub]", &s.header.sub)
         .replace("[location]", &s.header.location)
         .replace("[worldsteps]", &s.world_steps.to_string());
-    let crew = s
-        .crew
-        .iter()
-        .map(|r| {
-            let (status, color) = match &r.status {
-                CrewStatus::Ok => (t.game("StatusOK"), slot("Green", GREEN)),
-                CrewStatus::Injured => (t.game("Injured"), DARK_ORANGE),
-                CrewStatus::Unconscious => (t.game("Unconscious"), DARK_ORANGE),
-                CrewStatus::NewHire => (t.game("CampaignCrew.NewHire"), slot("Blue", BLUE)),
-                CrewStatus::Unknown => (t.game("CauseOfDeathDescription.Unknown"), DARK_RED),
-                CrewStatus::Dead(k) => (t.game(k), DARK_RED),
-            };
-            let job = r.job.as_deref().and_then(|j| content.crew.jobs.get(j));
-            let [red, green, blue, alpha] = job.map_or([255; 4], |j| j.ui_color);
-            let icon = job.and_then(|j| j.icon.as_ref());
-            SummaryCrewRow {
-                name: r.name.clone(),
-                job: r
-                    .job
-                    .as_deref()
-                    .map(|j| t.game(&format!("JobName.{j}")))
-                    .unwrap_or_default(),
-                icon: icon.and_then(|el| crate::view::crew::sprite_icon(el, &find, &mut sizes)),
-                name_color: Color::rgba(red, green, blue, alpha),
-                status,
-                status_color: color,
-                own: r.controlled,
+    let accused = s.traitor.as_ref().and_then(|t| t.accused.clone());
+    let blamed = |name: String| t.game("traitor.blameresult").replace("[name]", &name);
+    let mut row = |r: &CrewRow| {
+        let (status, color) = match &r.status {
+            CrewStatus::Ok => (t.game("StatusOK"), slot("Green", GREEN)),
+            CrewStatus::Injured => (t.game("Injured"), DARK_ORANGE),
+            CrewStatus::Unconscious => (t.game("Unconscious"), DARK_ORANGE),
+            CrewStatus::NewHire => (t.game("CampaignCrew.NewHire"), slot("Blue", BLUE)),
+            CrewStatus::Unknown => (t.game("CauseOfDeathDescription.Unknown"), DARK_RED),
+            CrewStatus::Dead(k) => (t.game(k), DARK_RED),
+        };
+        let job = r.job.as_deref().and_then(|j| content.crew.jobs.get(j));
+        let [red, green, blue, alpha] = job.map_or([255; 4], |j| j.ui_color);
+        let icon = job.and_then(|j| j.icon.as_ref());
+        SummaryCrewRow {
+            name: r.name.clone(),
+            job: r
+                .job
+                .as_deref()
+                .map(|j| t.game(&format!("JobName.{j}")))
+                .unwrap_or_default(),
+            icon: icon.and_then(|el| crate::view::crew::sprite_icon(el, &find, &mut sizes)),
+            name_color: Color::rgba(red, green, blue, alpha),
+            status,
+            status_color: color,
+            own: r.controlled,
+            counts: None,
+            accused: accused.clone().filter(|a| *a == r.name).map(blamed),
+        }
+    };
+    let crew = s.crew.iter().map(&mut row).collect();
+    let teams = s.duel.as_ref().map(|duel| {
+        duel.teams.each_ref().map(|team| {
+            let result = team.won.map(|won| {
+                if won {
+                    (t.game("pvpmode.victory"), slot("Green", GREEN))
+                } else {
+                    (t.game("pvpmode.defeat"), slot("Red", RED))
+                }
+            });
+            SummaryTeam {
+                title: team.name.clone(),
+                result,
+                counts: duel.counts,
+                crew: { team.crew.iter() }
+                    .map(|f| SummaryCrewRow {
+                        counts: duel
+                            .counts
+                            .then(|| [f.kills, f.deaths].map(|n| n.to_string())),
+                        ..row(&f.row)
+                    })
+                    .collect(),
             }
         })
-        .collect();
+    });
     let mut sources = Sources {
         text: &|k| t.game_opt(k),
         icon: &mut |el| crate::view::crew::sprite_icon(el, &find, &mut sizes),
@@ -156,15 +181,65 @@ fn model(s: &RoundSummary, t: &Texts, content: &super::Content, language: &str) 
                     Some((sprite, Color::rgba(r, g, b, a)))
                 }),
                 state: m.state,
+                traitor: None,
             }
         })
         .collect();
+    let red = slot("Red", DARK_RED);
+    let events = s
+        .events
+        .iter()
+        .filter_map(|e| {
+            let p = content.events.prefab(&e.event)?;
+            let [r, g, b, a] = p.icon_color;
+            let ended = s
+                .traitor
+                .as_ref()
+                .filter(|t| t.event.eq_ignore_ascii_case(&e.event));
+            Some(SummaryMissionRow {
+                header: event_name(p, &|k| t.game_opt(k)),
+                difficulty: event_difficulty(p),
+                texts: e.texts.clone(),
+                icon: p.icon.as_ref().map(|el| {
+                    let sprite = SpriteDef::parse(el, &find);
+                    (sprite, Color::rgba(r, g, b, a))
+                }),
+                state: ended.map(|t| t.done).or(e.state),
+                traitor: Some(red),
+            })
+        })
+        .collect();
+    let accusation = s.traitor.as_ref().and_then(|told| {
+        let name = told.accused.as_ref()?;
+        let how = match (told.right, told.done) {
+            (true, true) => "traitor.blameresult.correct.objectivesuccessful",
+            (true, false) => "traitor.blameresult.correct.objectivefailed",
+            (false, _) => "traitor.blameresult.failure",
+        };
+        let mut texts = vec![blamed(name.clone()), t.game(how)];
+        if told.penalty > 0 {
+            let cost = abyssal_ui::screens::new_game::group_thousands(i64::from(told.penalty));
+            texts.push(
+                t.game("traitor.blameresult.failure.penalty")
+                    .replace("[money]", &cost),
+            );
+        }
+        Some(SummaryMissionRow {
+            texts,
+            state: Some(told.right),
+            traitor: Some(red),
+            ..SummaryMissionRow::default()
+        })
+    });
     SummaryModel {
         header,
         missions,
+        events,
+        accusation,
         crew_title: t.game("crew"),
         reputation_title: t.game("reputation"),
         crew,
+        teams,
         factions,
         steps,
         no_mission: t.game("nomission"),
@@ -173,6 +248,24 @@ fn model(s: &RoundSummary, t: &Texts, content: &super::Content, language: &str) 
         quit: t.game("QuitButton"),
         load: t.game("LoadGameButton"),
     }
+}
+
+/// An event's name (`events.md` §2.3).
+pub(crate) fn event_name(
+    p: &abyssal_content::events::EventPrefab,
+    text: &dyn Fn(&str) -> Option<String>,
+) -> String {
+    { Some(&p.name).filter(|n| !n.is_empty()) }
+        .and_then(|n| text(n))
+        .or_else(|| text(&format!("eventname.{}", p.identifier)))
+        .unwrap_or_else(|| p.identifier.clone())
+}
+
+/// How many skulls an event has (`events.md` §12.5).
+pub(crate) fn event_difficulty(p: &abyssal_content::events::EventPrefab) -> u32 {
+    let own = u32::try_from(p.difficulty_icon_count).ok();
+    let danger = || p.traitor().map_or(0, |d| d.danger.max(0) as u32);
+    own.unwrap_or_else(danger)
 }
 
 /// The open summary of a round; the second value is

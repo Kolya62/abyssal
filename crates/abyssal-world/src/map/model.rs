@@ -58,6 +58,31 @@ pub struct LevelData {
 }
 
 impl LevelData {
+    /// The record of a level that only one round knows.
+    pub fn of_generation(data: &crate::level::LevelData) -> Self {
+        Self {
+            seed: data.seed.clone(),
+            level_type: data.level_type,
+            difficulty: data.difficulty,
+            biome: data.biome.identifier.clone(),
+            generation_params: data.params.identifier.clone(),
+            size: [data.size.0, data.size.1],
+            initial_depth: data.initial_depth,
+            has_beacon_station: data.has_beacon_station,
+            is_beacon_active: data.is_beacon_active,
+            has_hunting_grounds: data.has_hunting_grounds,
+            originally_had_hunting_grounds: data.originally_had_hunting_grounds,
+            forced_outpost_params: None,
+            event_history: Vec::new(),
+            non_repeatable_events: Vec::new(),
+            finished_events: Vec::new(),
+            exhausted_event_sets: Vec::new(),
+            events_exhausted: false,
+            finished_source: None,
+            source: None,
+        }
+    }
+
     /// The record as level generation takes it (`level-generation.md` §2.1
     /// item 4): the parameter set by identifier or old identifier (missing:
     /// reported, then the first set of the same type, else the first at
@@ -416,6 +441,35 @@ pub struct CampaignMap {
 }
 
 impl CampaignMap {
+    /// A map that only knows these places: a lobby round has no campaign, but
+    /// its missions still name where they lead.
+    pub fn of_places(locations: Vec<Location>) -> Self {
+        Self {
+            seed: String::new(),
+            width: 0,
+            height: 0,
+            locations,
+            connections: Vec::new(),
+            start_location: None,
+            end_locations: Vec::new(),
+            current_location: None,
+            selected_location: None,
+            selected_connection: None,
+            current_location_connection: None,
+            world_step_count: 0,
+            discovered: Vec::new(),
+            visited: Vec::new(),
+            visited_remotely: Vec::new(),
+            furthest_discovered: None,
+            order_tracking_unknown: false,
+            radiation: None,
+            loaded_version: None,
+            discovered_source: None,
+            visited_source: None,
+            source: None,
+        }
+    }
+
     /// The connection between two locations, if any.
     pub fn connection_between(&self, a: usize, b: usize) -> Option<usize> {
         self.locations

@@ -20,7 +20,7 @@ use bevy_ecs::prelude::{Entity, World};
 
 use super::get_item::{GetItem, ItemPriority};
 use super::goto::{GoTo, GoToTarget};
-use super::safety::FindSafety;
+use super::safety::{Choice, FindSafety};
 use super::{aim_at, face, lerp};
 use crate::sim::ai::arms::{self, Arm, ArmKind, Load, Situation};
 use crate::sim::ai::conduct;
@@ -572,7 +572,7 @@ impl Combat {
             .body
             .sub
             .is_some_and(|s| conduct::sub_team(cx.world, s) == team);
-        if !home && team == Team::Team1 {
+        if !home && crate::sim::pvp::plays(cx.world, team) {
             cx.say("dialogcombatnoweapons", &[], 0.0, 30.0);
         }
         self.mode = Mode::Retreat;
@@ -907,7 +907,7 @@ impl Combat {
             .body
             .sub
             .is_some_and(|s| conduct::sub_team(cx.world, s) == team);
-        if !human && !home && team == Team::Team1 {
+        if !human && !home && crate::sim::pvp::plays(cx.world, team) {
             let delay = cx.rand(0.0, 1.0);
             cx.say("dialogcombatretreating", &[], delay, 20.0);
         }
@@ -934,7 +934,11 @@ impl Combat {
             if self.shelter_timer > 0.0 {
                 self.shelter_timer -= cx.dt;
             } else {
-                let Some(found) = self.search.best_hull(cx) else {
+                let choice = Choice {
+                    other_subs: team != Team::FriendlyNpc,
+                    visible: false,
+                };
+                let Some(found) = self.search.best_hull(cx, choice) else {
                     self.search.escape(cx);
                     return;
                 };

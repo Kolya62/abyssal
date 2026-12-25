@@ -23,6 +23,7 @@ use abyssal_ui::screens::upgrade_store::{
     Category, Choice, Material, Module, Plan, PlanItem, RefitAction, RefitModel, RefitScreen,
     Repair, RepairOffer, Slot, SlotState, SubLabel,
 };
+use abyssal_world::campaign::round_state::CampaignRole;
 use abyssal_world::round::{RoundContent, RoundView};
 use abyssal_world::services::refit::{self, Offer, swaps};
 use abyssal_world::services::shipyard;
@@ -96,8 +97,9 @@ impl UpgradesView {
                 }
                 RefitAction::Closed => false,
             };
-            if bought {
-                acted = true;
+            acted |= bought;
+            // On a server that is the server's business.
+            if bought && view.campaign.role != CampaignRole::Client {
                 super::npc_says(
                     view,
                     InteractionType::Upgrade,
@@ -119,6 +121,8 @@ impl UpgradesView {
         let mut model = RefitModel {
             revision: self.model.revision,
             balance: abyssal_world::services::balance(view),
+            funds: super::funds(view),
+            refused: !view.campaign.rights.refit,
             sub: label(view, &sh.texts),
             categories: categories(view, content, &plan.ids, &have, sh),
             slots: slots(view, content, &plan.ids, sh),
@@ -579,7 +583,7 @@ fn module(
         level,
         max,
         applies: refit::applies(view, content, offer),
-        can_buy: refit::can_buy(view, content, offer, have),
+        can_buy: view.campaign.rights.refit && refit::can_buy(view, content, offer, have),
         increase: m.increase_on_tooltip,
         materials: refit::costs(m, level + 1)
             .filter_map(|c| material(content, c, have, white, sh))

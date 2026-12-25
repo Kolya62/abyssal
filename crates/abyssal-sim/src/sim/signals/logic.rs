@@ -830,6 +830,14 @@ impl LogicSlot {
         }
     }
 
+    /// Changes one property during a round (its name in lower case). Returns whether that has made
+    /// a difference.
+    pub(crate) fn change(&mut self, name: &str, value: &str) -> bool {
+        let before = self.clone();
+        self.apply(name, value, false);
+        *self != before
+    }
+
     /// Applies one property (prefab then saved attributes; truncation is off
     /// while loading, §1.1).
     fn apply(&mut self, name: &str, value: &str, _prefab_only: bool) {

@@ -115,6 +115,7 @@ fn request<'a>(c: &'a OutpostContent, p: &'a MapPrefabs, params: &str) -> Outpos
         level_height: None,
         unnamed_sub_name: "Unnamed".into(),
         factions: Vec::new(),
+        choice: None,
     }
 }
 
@@ -373,4 +374,30 @@ fn filler_outposts_and_hidden_position() {
     let sub2 = &world.submarines[out2.submarine];
     assert_eq!(sub2.id, EntityId(65_531));
     assert_eq!(sub2.entities[0].id.0, first_max + 1);
+}
+
+#[test]
+fn hidden_places_leave_room_for_walls_too() {
+    // The wall reaches 200 px above the only hull; the place of the next submarine depends on it.
+    let xml = r#"<Submarine name="Tower">
+      <Hull ID="1" rect="0,100,100,100"/>
+      <Structure name="wall" identifier="wall" ID="2" rect="0,300,64,64"/>
+    </Submarine>"#;
+    let doc = Document::parse(xml).unwrap();
+    let prefabs = prefabs();
+    let mut world = World::default();
+    for _ in 0..3 {
+        world
+            .load_submarine(&doc.root, &prefabs, [0.0; 2])
+            .expect("a submarine");
+    }
+    let places = crate::physics::hidden_positions(&world, &prefabs, 1000.0);
+    assert_eq!(
+        places,
+        [
+            [50_000.0, 16_000.0],
+            [-50_000.0, 21_300.0],
+            [50_000.0, 26_600.0]
+        ]
+    );
 }

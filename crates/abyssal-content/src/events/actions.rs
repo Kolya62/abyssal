@@ -311,6 +311,42 @@ pub struct TagDef {
     pub residents: Option<harbor::Residents>,
 }
 
+/// `WaitForItemFabricatedAction` (§10.25).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FabricatedDef {
+    /// `CharacterTag`: who has to make it; empty: anybody.
+    pub character_tag: String,
+    /// `ItemIdentifier`.
+    pub identifier: String,
+    /// `ItemTag`: a tag of the item itself.
+    pub tag: String,
+    /// `Amount`.
+    pub amount: i32,
+    /// `ApplyTagToItem`.
+    pub apply_tag: String,
+}
+
+/// `WaitForItemUsedAction` (§10.26).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UsedDef {
+    /// `ItemTag`: the event's targets that are waited for.
+    pub item_tag: String,
+    /// `UserTag`; empty: anybody.
+    pub user_tag: String,
+    /// `TargetItemComponent`; empty: any.
+    pub component: String,
+    /// `ApplyTagToItem`.
+    pub tag_item: String,
+    /// `ApplyTagToUser`.
+    pub tag_user: String,
+    /// `ApplyTagToHull`.
+    pub tag_hull: String,
+    /// `ApplyTagToLinkedHulls`.
+    pub tag_linked_hulls: String,
+    /// `RequiredUseCount`.
+    pub count: i32,
+}
+
 /// `TriggerAction` (§7.1).
 #[derive(Debug, Clone)]
 pub struct TriggerDef {
@@ -343,7 +379,7 @@ pub struct TriggerDef {
 }
 
 /// `MessageBoxAction` (§11.4).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessageBoxDef {
     /// `Type`: 0 Create, 1 ConnectObjective, 2 Close, 3 Clear.
     pub op: u8,
@@ -437,6 +473,16 @@ pub enum DataOp {
 /// The condition of a binary-option action (§2.4, §9).
 #[derive(Debug, Clone)]
 pub enum Check {
+    /// `CheckTraitorEventStateAction` (`net-traitors.md`).
+    TraitorState {
+        /// `State`.
+        state: EventState,
+    },
+    /// `CheckTraitorVoteAction`: whether one of the targets is accused.
+    TraitorVote {
+        /// `Target`.
+        target_tag: String,
+    },
     /// `CheckAfflictionAction` (§9.1).
     Affliction {
         /// `Identifier`.
@@ -890,6 +936,8 @@ pub enum ActionKind {
     SetEventState {
         /// `State`.
         state: EventState,
+        /// `TargetTag`: whose log shows it; empty: everybody's.
+        target_tag: String,
     },
     /// `ClearTagAction` (§9.24).
     ClearTag {
@@ -974,6 +1022,15 @@ pub enum ActionKind {
     },
     /// `CombatAction` (§10.3).
     Combat(Box<CombatDef>),
+    /// `AddScoreAction` (`net-pvp.md` §3.1).
+    AddScore {
+        /// `Team`, unless a target decides.
+        team: TeamId,
+        /// `TargetTag`: the first character with it decides whose points they are.
+        target_tag: String,
+        /// `Amount`.
+        amount: i32,
+    },
     /// `GiveExpAction` (§10.7).
     GiveExp {
         /// `Amount`.
@@ -1125,6 +1182,10 @@ pub enum ActionKind {
     },
     /// `TriggerAction` (§7).
     Trigger(Box<TriggerDef>),
+    /// `WaitForItemFabricatedAction` (§10.25).
+    WaitFabricated(Box<FabricatedDef>),
+    /// `WaitForItemUsedAction` (§10.26).
+    WaitUsed(Box<UsedDef>),
     /// `ConversationAction` (§5).
     Conversation(Box<ConversationDef>),
     /// `MessageBoxAction` (§11.4).
@@ -1142,6 +1203,8 @@ pub enum ActionKind {
         can_be_completed: bool,
         /// `ParentObjectiveId`.
         parent: String,
+        /// `TargetTag`: whose players see it (multiplayer only).
+        target_tag: String,
         /// `TextTag`.
         text_tag: String,
         /// `AutoPlayVideo` (obsolete, `Trigger` only).
@@ -1292,14 +1355,9 @@ pub(crate) fn parse_list<'a>(
 
 /// Base-game action names Abyssal does not run yet (lower-case), and
 /// whether they are binary options.
-const UNSUPPORTED: [(&str, bool); 8] = [
-    ("addscoreaction", false),
+const UNSUPPORTED: [(&str, bool); 3] = [
     ("persistenttagcharacteraction", false),
-    ("waitforitemfabricatedaction", false),
-    ("waitforitemusedaction", false),
     ("checklocationaction", true),
-    ("checktraitoreventstateaction", true),
-    ("checktraitorvoteaction", true),
     ("checktalentaction", true),
 ];
 
@@ -1470,12 +1528,44 @@ fn parse_action(
             identifier: id(el, "identifier"),
         },
         "seteventstateaction" | "settraitoreventstateaction" => ActionKind::SetEventState {
-            state: match enum_or(el, "state", &["incomplete", "completed", "failed"], 1) {
-                0 => EventState::Incomplete,
-                2 => EventState::Failed,
-                _ => EventState::Completed,
-            },
+            state: event_state(el),
+            target_tag: id(el, "targettag"),
         },
+        "waitforitemfabricatedaction" => {
+            let def = FabricatedDef {
+                character_tag: id(el, "charactertag"),
+                identifier: id(el, "itemidentifier"),
+                tag: id(el, "itemtag"),
+                amount: i32_or(el, "amount", 1),
+                apply_tag: id(el, "applytagtoitem"),
+            };
+            if def.identifier.is_empty() && def.tag.is_empty() {
+                issues.error(format!(
+                    "line {}: WaitForItemFabricatedAction without an item's identifier or tag",
+                    el.line
+                ));
+            }
+            ActionKind::WaitFabricated(Box::new(def))
+        }
+        "waitforitemusedaction" => {
+            let def = UsedDef {
+                item_tag: id(el, "itemtag"),
+                user_tag: id(el, "usertag"),
+                component: id(el, "targetitemcomponent"),
+                tag_item: id(el, "applytagtoitem"),
+                tag_user: id(el, "applytagtouser"),
+                tag_hull: id(el, "applytagtohull"),
+                tag_linked_hulls: id(el, "applytagtolinkedhulls"),
+                count: i32_or(el, "requiredusecount", 1),
+            };
+            if def.item_tag.is_empty() {
+                issues.error(format!(
+                    "line {}: WaitForItemUsedAction without an item",
+                    el.line
+                ));
+            }
+            ActionKind::WaitUsed(Box::new(def))
+        }
         "cleartagaction" => ActionKind::ClearTag { tag: id(el, "tag") },
         "tagaction" => ActionKind::Tag(Box::new(parse_tag(el, issues))),
         "setdataaction" => ActionKind::SetData {
@@ -1601,6 +1691,24 @@ fn parse_action(
                 cooldown: f32_or(el, "cooldown", 120.0),
                 abandon_on_reset: bool_or(el, "abandononreset", true),
             }))
+        }
+        "addscoreaction" => {
+            let amount = i32_or(el, "amount", 1);
+            if amount == 0 {
+                issues.error(format!("line {}: {} gives no points", el.line, el.name));
+            }
+            let (team, target_tag) = (team(el, TeamId::None, issues), id(el, "targettag"));
+            if target_tag.is_empty() && team == TeamId::None {
+                issues.error(format!(
+                    "line {}: {} without a team or target",
+                    el.line, el.name
+                ));
+            }
+            ActionKind::AddScore {
+                team,
+                target_tag,
+                amount,
+            }
         }
         "giveexpaction" | "giveskillexpaction" => {
             let target_tag = id(el, "targettag");
@@ -1795,6 +1903,7 @@ fn parse_action(
                 objective_tag: id(el, "objectivetag"),
                 can_be_completed: bool_or(el, "canbecompleted", true),
                 parent: id(el, "parentobjectiveid"),
+                target_tag: id(el, "targettag"),
                 text_tag,
                 autoplay_video: bool_or(el, "autoplayvideo", false),
                 video_file: s(el, "videofile"),
@@ -2101,6 +2210,12 @@ fn parse_check(el: &Element, lower: &str, issues: &mut Issues) -> Option<Check> 
             }
             Check::Item(Box::new(def))
         }
+        "checktraitoreventstateaction" => Check::TraitorState {
+            state: event_state(el),
+        },
+        "checktraitorvoteaction" => Check::TraitorVote {
+            target_tag: id(el, "target"),
+        },
         "checkselectedaction" => Check::Selected {
             character_tag: id(el, "charactertag"),
             target_tag: id(el, "targettag"),
@@ -2224,6 +2339,14 @@ fn parse_check(el: &Element, lower: &str, issues: &mut Issues) -> Option<Check> 
         }
         _ => return None,
     })
+}
+
+fn event_state(el: &Element) -> EventState {
+    match enum_or(el, "state", &["incomplete", "completed", "failed"], 1) {
+        0 => EventState::Incomplete,
+        2 => EventState::Failed,
+        _ => EventState::Completed,
+    }
 }
 
 fn parse_tag(el: &Element, issues: &mut Issues) -> TagDef {

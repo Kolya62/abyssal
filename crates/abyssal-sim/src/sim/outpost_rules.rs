@@ -19,7 +19,8 @@ use super::info::crew::WayPoints;
 use super::interaction::ItemInteract;
 use super::machines::reactor::ReactorState;
 use super::wiring::PanelState;
-use super::{EntityOrder, ItemRef, Simulation, SubIndex};
+use super::{EntityIndex, EntityOrder, ItemRef, Simulation, SubIndex};
+use crate::EntityId;
 
 /// What the ID cards of outpost people have besides the tags of their spawn
 /// points.
@@ -81,6 +82,21 @@ impl Simulation {
                 world.entity_mut(e).insert(Fastened);
             }
         }
+    }
+
+    /// The character is in a submarine or an outpost whose team is friendly to
+    /// theirs (`round-flow.md` §7.6).
+    pub fn on_friendly_sub(&self, character: EntityId) -> bool {
+        let world = self.world();
+        let Some(e) = world.resource::<EntityIndex>().get(character) else {
+            return false;
+        };
+        let sub = self.character_brief(character).and_then(|b| b.sub);
+        sub.is_some_and(|s| {
+            let own = super::info::team_of(world, e);
+            let theirs = super::ai::conduct::sub_team(world, s);
+            super::ai::hulls::teams_friendly(own, theirs)
+        })
     }
 
     /// Tells whose an outpost is, with all that is docked to it except the

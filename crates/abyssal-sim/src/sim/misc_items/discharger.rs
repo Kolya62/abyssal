@@ -27,6 +27,7 @@ use bevy_ecs::prelude::{Entity, Resource, World};
 use super::{ArcNode, BuildCx, MiscEvent, MiscKind, MiscParts, STEP, bool_attr, f32_attr};
 use crate::Rect;
 use crate::sim::characters::{Character, Ragdoll};
+use crate::sim::net::{NetAction, actions, is_client};
 use crate::sim::power::{PowerNet, Role};
 use crate::sim::walls::{WallGeometry, WallState};
 use crate::sim::water::HullState;
@@ -755,10 +756,11 @@ pub(crate) fn power_check(world: &mut World, e: Entity, k: usize) -> bool {
 
 /// The energy draw (§2.6): shared over the batteries on `power_in`'s
 /// recipients with output enabled and charge left, whatever their
-/// condition.
-pub(crate) fn draw(net: &mut PowerNet, d: usize, need: f32) {
+/// condition. Returns the batteries that gave some.
+pub(crate) fn draw(net: &mut PowerNet, d: usize, need: f32) -> Vec<usize> {
+    let mut tapped = Vec::new();
     let Some(pin) = net.devices().get(d).and_then(|dev| dev.power_in) else {
-        return;
+        return tapped;
     };
     let mut need = need;
     // Every round empties a battery or the need; the bound only guards
@@ -806,9 +808,11 @@ pub(crate) fn draw(net: &mut PowerNet, d: usize, need: f32) {
                 need -= share;
                 let c = bt.charge() - share / CHARGE_TO_ENERGY;
                 bt.set_charge(c);
+                tapped.push(b);
             }
         }
     }
+    tapped
 }
 
 // ---------------------------------------------------------------------------
@@ -844,10 +848,25 @@ pub(crate) fn use_discharger(
     let Some(d) = get(world, e, index) else {
         return false;
     };
-    // 1, 3.
-    if d.active || (user.is_some() && !d.character_usable) {
+    // 1, 3.; the server lets it discharge.
+    if d.active || (user.is_some() && !d.character_usable) || is_client(world) {
         return false;
     }
+    begin(world, e, index, user);
+    false
+}
+
+/// A server told that the component `k` begins to charge.
+pub(crate) fn charge(world: &mut World, e: Entity, k: usize, user: Option<Entity>) {
+    let parts = world.get::<MiscParts>(e);
+    let index = parts.and_then(|p| p.0.iter().position(|s| s.component == k));
+    if let Some(index) = index.filter(|&i| get(world, e, i).is_some()) {
+        begin(world, e, index, user);
+    }
+}
+
+/// It charges, and discharges as soon as there is the power for it.
+fn begin(world: &mut World, e: Entity, index: usize, user: Option<Entity>) {
     let k = world
         .get::<MiscParts>(e)
         .and_then(|p| p.0.get(index))
@@ -875,8 +894,15 @@ pub(crate) fn use_discharger(
                 user: user_id,
             },
         );
+        if actions::tells(world) {
+            let news = NetAction::Discharging {
+                item,
+                component: k,
+                user: user.and_then(|u| super::gid(world, u)),
+            };
+            actions::note(world, news);
+        }
     }
-    false
 }
 
 /// The update (§2.5), while active.
@@ -947,7 +973,8 @@ fn discharge(world: &mut World, e: Entity, index: usize, k: usize) {
     if let Some(dev) = device(world, e, k) {
         let need = world.resource::<PowerNet>().devices()[dev].power_consumption;
         if need > 0.0 {
-            draw(&mut world.resource_mut::<PowerNet>(), dev, need);
+            let tapped = draw(&mut world.resource_mut::<PowerNet>(), dev, need);
+            turret::note_tapped(world, &tapped);
         }
     }
     // 5.

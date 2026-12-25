@@ -22,6 +22,7 @@ mod damage;
 mod growth;
 mod infect;
 pub(crate) use infect::attempt as attempt_infection;
+pub mod net;
 mod save;
 mod state;
 mod targets;
@@ -377,6 +378,8 @@ pub struct Flora {
     pub growth_warps: i32,
     /// Removed from the game (§13.4).
     gone: bool,
+    /// Tells apart the floras that have grown from the same hull.
+    serial: u32,
     /// Saved claimed targets waiting for the map (§18.3).
     pending_targets: Vec<(EntityId, i32)>,
     /// Unknown attributes and children of the saved elements (§18.5).
@@ -477,6 +480,8 @@ pub struct Floras {
     /// Draw infected item sprites before breakthrough
     /// (`showballastflorasprite`).
     pub show_infected_sprites: bool,
+    /// How many floras there have been.
+    serials: u32,
 }
 
 /// The unsynced stream.
@@ -611,8 +616,9 @@ pub(crate) fn update_hull(world: &mut World, hull: Entity) {
 }
 
 fn update(world: &mut World, f: &mut Flora) {
-    // 1.
-    if f.list.is_empty() {
+    // 1. What becomes of a client's flora the server says.
+    let client = super::net::is_client(world);
+    if f.list.is_empty() && !client {
         damage::remove_flora(world, f);
         return;
     }
@@ -626,6 +632,10 @@ fn update(world: &mut World, f: &mut Flora) {
     client_damage(world, f, &o);
     // 4.
     damage::drain_power(world, f);
+    // 5.
+    if client {
+        return;
+    }
     // 6.
     damage::regenerate(f);
     // 7.

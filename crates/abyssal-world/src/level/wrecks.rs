@@ -12,8 +12,8 @@ use abyssal_core::collections::HashSet;
 use abyssal_content::level_subs::{LevelSubFile, is_thalamus};
 use abyssal_content::outposts::modules::id_eq;
 use abyssal_core::random::shuffle;
-use abyssal_sim::EntityKind;
 use abyssal_sim::outpost::dock::move_with_docked;
+use abyssal_sim::{EntityKind, draw_wearables};
 
 use super::generate::LevelGenError;
 use super::math::Vec2;
@@ -38,6 +38,8 @@ pub struct WreckRequest {
     pub thalamus: bool,
     /// Wrecks are off (PvP servers).
     pub disabled: bool,
+    /// Nothing lives in them (duels without monsters).
+    pub no_thalamus: bool,
 }
 
 /// What the round's missions want of the beacon station (§7.1).
@@ -181,6 +183,7 @@ impl Late<'_, '_, '_, '_> {
     fn load_level_sub(&mut self, file: &LevelSubFile, kind: &str, at: Vec2) -> Option<usize> {
         self.flush_ids();
         let hidden = [0.0, self.g.level.height as f32 + 100_000.0];
+        let first = self.world.submarines.len();
         let s = match self
             .world
             .load_submarine(&file.file.root(), self.content.prefabs, hidden)
@@ -191,6 +194,7 @@ impl Late<'_, '_, '_, '_> {
                 return None;
             }
         };
+        draw_wearables(self.world, first, self.content.prefabs, &mut *self.g.rng);
         self.world.submarines[s].sub_type = kind.to_owned();
         self.g.level.positions_of_interest.push(PositionOfInterest {
             position: at.trunc(),
@@ -234,7 +238,8 @@ impl Late<'_, '_, '_, '_> {
             matches!(&e.kind, EntityKind::Item(i)
                 if is_thalamus(super::thalamus::item_subcategory(prefabs, i.prefab)))
         });
-        let ai = if (force_thalamus || by_chance) && inhabited {
+        let wanted = !self.req.wrecks.no_thalamus && (force_thalamus || by_chance);
+        let ai = if wanted && inhabited {
             self.create_thalamus(s)
         } else {
             None

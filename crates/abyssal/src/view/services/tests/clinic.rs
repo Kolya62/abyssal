@@ -204,7 +204,7 @@ fn a_fight_closes_the_clinic_but_not_for_the_attacked() {
         }
     }
     assert!(!fighters(sim).is_empty(), "nobody fights");
-    assert_eq!(heal(&mut g.round.view(), &c), Healed::Refused);
+    assert_eq!(heal(&mut g.round.view(), &c), Some(Healed::Refused));
     let sim = &mut g.round.sim;
     let angry = fighters(sim);
     eprintln!("{} fight", angry.len());
@@ -218,5 +218,5 @@ fn a_fight_closes_the_clinic_but_not_for_the_attacked() {
         };
         set_event_combat(world, e.expect("it"), began);
     }
-    assert_ne!(heal(&mut g.round.view(), &c), Healed::Refused);
+    assert_ne!(heal(&mut g.round.view(), &c), Some(Healed::Refused));
 }

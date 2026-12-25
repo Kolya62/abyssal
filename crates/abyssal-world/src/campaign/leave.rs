@@ -10,13 +10,16 @@
 
 use abyssal_content::characters::ai::choose as choose_ai;
 use abyssal_content::jobs::Team;
-use abyssal_sim::EntityKind;
+use abyssal_content::talents::stats::StatType;
 use abyssal_sim::sim::sub_level::SubDepths;
+use abyssal_sim::{EntityKind, Simulation};
 
 use super::round_state::{exit_input, refresh_transition};
 use super::transition::{self, Available, LoadedLevel, TransitionKind};
 use crate::map::{CampaignMap, LevelType};
 use crate::round::{RoundContent, RoundView};
+use crate::session::GameSession;
+use crate::store::CrewStats;
 
 // Matches original behaviour: `round-flow.md` §7.6.
 /// Summed condition of the reactor fuel below which it counts as low.
@@ -116,6 +119,12 @@ fn player_subs(round: &RoundView<'_>) -> Vec<usize> {
         }
     }
     subs
+}
+
+/// The mission limit (`missions.md` §5.1) with what the crew's talents add.
+pub fn mission_limit(session: &GameSession, sim: &Simulation) -> usize {
+    let extra = CrewStats::of(sim).best(StatType::ExtraMissionCount) as i32;
+    usize::try_from(session.settings().max_mission_count.saturating_add(extra)).unwrap_or(0)
 }
 
 /// The submarine is low on reactor fuel in a friendly outpost and none was
@@ -284,6 +293,25 @@ pub fn depart(round: &mut RoundView<'_>, content: &RoundContent) -> Departure {
         0 => Departure::Ready(kind),
         n => Departure::LeavesBehind(n, kind),
     }
+}
+
+/// The transition a player's command carries out on a server
+/// (`net-campaign.md` §13.5), if there is one that leads somewhere.
+pub fn depart_on_command(
+    round: &mut RoundView<'_>,
+    content: &RoundContent,
+) -> Option<TransitionKind> {
+    refresh_transition(round, content);
+    // The way back to a place without an outpost: the crew turns around there.
+    if round.campaign.available.kind == TransitionKind::BackEmpty
+        && let Some(end) = round.campaign.level.end
+        && let Some(s) = round.session.as_deref_mut()
+    {
+        transition::select_location(&mut s.map, end);
+        refresh_transition(round, content);
+    }
+    let a = &round.campaign.available;
+    (a.kind != TransitionKind::None && a.next.is_some()).then_some(a.kind)
 }
 
 #[cfg(test)]

@@ -54,6 +54,9 @@ pub struct CameraUi {
     pub pan: [f32; 2],
 }
 
+/// Display units in a unit of the physics.
+const DISPLAY_PER_SIM: f32 = 100.0;
+
 /// Per-view state of the camera connection.
 #[derive(Debug)]
 pub struct CameraLink {
@@ -66,6 +69,8 @@ pub struct CameraLink {
     borders: Vec<[f32; 2]>,
     /// `enablemouselook`.
     pub mouse_look: bool,
+    /// The free camera goes with the submarine that is closest to it (§3.1).
+    pub follow_sub: bool,
 }
 
 impl CameraLink {
@@ -92,7 +97,22 @@ impl CameraLink {
             no_shadow,
             borders,
             mouse_look,
+            follow_sub: true,
         }
+    }
+
+    /// How the free camera is carried along, in the drawn frame: that is the main submarine's, so
+    /// what stays with the main submarine has no velocity.
+    fn carried(&self, sim: &Simulation, centre: [f32; 2]) -> [f32; 2] {
+        let physics = sim.physics();
+        let velocity = |sub: usize| {
+            let v = physics.submarine_velocity(sub);
+            [v.x * DISPLAY_PER_SIM, v.y * DISPLAY_PER_SIM]
+        };
+        let closest = { self.follow_sub.then(|| sim.closest_submarine(centre)) }.flatten();
+        let [x, y] = closest.map_or([0.0; 2], velocity);
+        let frame = velocity(0);
+        [x - frame[0], y - frame[1]]
     }
 
     /// One camera tick (`game-loop.md` step 11), after the simulation tick
@@ -234,7 +254,11 @@ impl CameraLink {
                 camera.target = target;
             }
             // No controlled character: the free camera (§2, §9.3).
-            None => camera.release(),
+            None => {
+                camera.release();
+                let centre = [camera.position[0] + drift[0], camera.position[1] + drift[1]];
+                input.follow_velocity = Some(self.carried(sim, centre));
+            }
         }
         // Inventory freeze (§3.5).
         input.freeze =

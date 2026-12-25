@@ -21,14 +21,16 @@ use abyssal_ui::screens::campaign_map::{CampaignMapScreen, MapAction, MapModel, 
 use abyssal_ui::screens::round_summary::EndRoundUi;
 use abyssal_ui::{InputEvent, UiDrawList, UiResources, UiSound};
 use abyssal_world::campaign::leave::{self, Departure};
-use abyssal_world::campaign::round_state::{self, NoticeBox, RoundNotice, SessionSignal};
+use abyssal_world::campaign::round_state::{
+    self, CampaignRole, NoticeBox, RoundNotice, SessionSignal,
+};
 use abyssal_world::campaign::teleport;
 use abyssal_world::campaign::transition::TransitionKind;
 use abyssal_world::map::LevelType;
 use abyssal_world::map::selection::{self, MissionRef};
 use abyssal_world::round::RoundView;
 
-use super::campaign_map::{MapSource, MapTexts, mission_limit, remember, restore};
+use super::campaign_map::{MapSource, MapTexts, remember, restore};
 use super::round_lines::Line;
 use crate::play::flow::ViewAction;
 
@@ -316,11 +318,12 @@ impl CampaignHud {
         {
             self.read(view);
         }
-        self.model.can_start = view
-            .sim
-            .controlled()
-            .and_then(|c| view.sim.character_brief(c))
-            .is_some_and(|b| b.alive && !b.incapacitated && !b.removed);
+        self.model.can_start = !view.campaign.looks_on
+            && view
+                .sim
+                .controlled()
+                .and_then(|c| view.sim.character_brief(c))
+                .is_some_and(|b| b.alive && !b.incapacitated && !b.removed);
         let texts = MapTexts {
             game: &self.texts,
             own: &self.own,
@@ -383,13 +386,24 @@ impl CampaignHud {
     }
 
     fn act(&mut self, view: &mut RoundView<'_>, action: MapAction) -> Option<ViewAction> {
+        let decides = matches!(
+            action,
+            MapAction::Select(_)
+                | MapAction::Tick(..)
+                | MapAction::Start
+                | MapAction::Shortcut(_)
+                | MapAction::Teleport { .. }
+        );
+        if view.campaign.looks_on && decides {
+            return None;
+        }
         match action {
             MapAction::Select(to) => self.choose(view, to),
             MapAction::Tick((location, index), on) => {
                 if let Some(s) = view.session.as_deref_mut()
                     && let Some(to) = s.map.selected_location
                 {
-                    let max = mission_limit(s, view.sim);
+                    let max = leave::mission_limit(s, view.sim);
                     let r = MissionRef { location, index };
                     selection::select_mission(&mut s.map, r, to, on, max);
                 }
@@ -672,6 +686,22 @@ impl CampaignHud {
             kind: None,
             lifetime: 3.0,
         };
+        let texts = &self.texts;
+        let money_notice = |change: i32| {
+            let amount = abyssal_ui::screens::new_game::group_thousands(i64::from(change).abs());
+            let money = text(texts, "currencyformat").replace("[credits]", &amount);
+            let (key, color) = if change > 0 {
+                ("moneygainformat", yellow)
+            } else {
+                ("moneyloseformat", red)
+            };
+            Notice {
+                // Matches original behaviour: the number adds up, the text
+                // keeps the first amount.
+                kind: Some(("money".to_owned(), change)),
+                ..plain(text(texts, key).replace("[money]", &money), color)
+            }
+        };
         let crew = view.info.crew.clone();
         let mut out: Vec<(Option<EntityId>, Notice)> = Vec::new();
         for n in view.campaign.take_notices() {
@@ -719,6 +749,9 @@ impl CampaignHud {
                         out.extend(crew.iter().map(|&c| (Some(c), notice.clone())));
                         return None;
                     }
+                    RoundNotice::Money { character, amount } => {
+                        (Some(character), money_notice(amount))
+                    }
                     // The reset popup tells of it.
                     RoundNotice::RefundPoint { .. } => return None,
                     RoundNotice::Skill {
@@ -764,27 +797,13 @@ impl CampaignHud {
             .as_deref()
             .and_then(|s| s.campaign())
             .map(|c| c.wallet.balance);
+        // With others the bank's money is no news, only what somebody gets.
+        let alone = view.campaign.role != CampaignRole::Client;
         if let (Some(old), Some(new)) = (self.balance, balance)
             && old != new
+            && alone
         {
-            let amount = abyssal_ui::screens::new_game::group_thousands(i64::from(new - old).abs());
-            let money = text(&self.texts, "currencyformat").replace("[credits]", &amount);
-            let (key, color) = if new > old {
-                ("moneygainformat", yellow)
-            } else {
-                ("moneyloseformat", red)
-            };
-            let line = text(&self.texts, key).replace("[money]", &money);
-            // Matches original behaviour: the number adds up, the text keeps
-            // the first amount.
-            let kind = Some(("money".to_owned(), new - old));
-            out.push((
-                None,
-                Notice {
-                    kind,
-                    ..plain(line, color)
-                },
-            ));
+            out.push((None, money_notice(new - old)));
         }
         self.balance = balance;
         let lines = if std::mem::replace(&mut self.greeted, true) {

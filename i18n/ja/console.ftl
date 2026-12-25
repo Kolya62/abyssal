@@ -264,3 +264,5 @@ console-campaign-teleport-on = キャンペーンマップでのテレポート�
 console-campaign-teleport-off = キャンペーンマップでのテレポートは無効です。
 # review
 console-no-campaign = キャンペーンがありません。
+# review
+console-server-command = サーバーコマンド: { $line }

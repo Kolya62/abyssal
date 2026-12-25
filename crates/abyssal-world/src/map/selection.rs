@@ -129,6 +129,32 @@ pub fn select_mission(
     true
 }
 
+/// Ticks exactly these missions of the current location, given by their places
+/// in its list, as far as they can be ticked and `max` allows for each
+/// destination: the choice of a client in multiplayer.
+pub fn choose_missions(map: &mut CampaignMap, chosen: &[usize], max: usize) {
+    let Some(here) = map.current_location.filter(|l| *l < map.locations.len()) else {
+        return;
+    };
+    let mut counts: Vec<(usize, usize)> = Vec::new();
+    let list = map.locations[here].missions.available_mut();
+    for (i, m) in list.iter_mut().enumerate() {
+        if !m.prefab.show_in_menus || m.prefab.side_objective || m.in_location() {
+            continue;
+        }
+        let to = m.locations[1];
+        let at = counts
+            .iter()
+            .position(|(d, _)| *d == to)
+            .unwrap_or_else(|| {
+                counts.push((to, 0));
+                counts.len() - 1
+            });
+        m.selected = chosen.contains(&i) && counts[at].1 < max;
+        counts[at].1 += usize::from(m.selected);
+    }
+}
+
 /// The list offers a mission of the current location but none is ticked:
 /// leaving asks first (`round-flow.md` §7.6 step 2).
 pub fn forgot_missions(map: &CampaignMap, here: usize, destination: usize) -> bool {

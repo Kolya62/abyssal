@@ -13,6 +13,7 @@
 
 pub mod campaign;
 mod content;
+pub mod desk;
 mod model;
 pub mod own_shop;
 mod price;
@@ -30,7 +31,7 @@ pub use price::{
     CrewMemberStats, CrewStats, EffectColor, FactionStanding, Pricing, StatType, effect_text,
     liked_most,
 };
-pub use save::{read_location_stores, write_location_stores};
+pub use save::{read_location_stores, stores_from_xml, stores_to_xml, write_location_stores};
 pub use sellable::{
     ContainerFacts, EQUIPMENT_SLOTS, ItemFacts, ItemPlace, SellableGroup, sellable_groups,
 };

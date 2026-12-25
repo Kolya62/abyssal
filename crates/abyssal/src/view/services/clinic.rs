@@ -24,12 +24,16 @@ use super::Shared;
 
 /// Seconds between looks at the crew.
 const INTERVAL: f32 = 1.0;
+/// Seconds after which a server is asked again; it forgets after a minute.
+const RENEW: f32 = 50.0;
 
 /// The clinic window and what it shows.
 pub struct ClinicView {
     pub(super) screen: ClinicScreen,
     pub(super) model: ClinicModel,
     clock: f32,
+    /// Seconds until the server is asked again about the patient who is shown.
+    renew: f32,
     prefabs: HashMap<String, Arc<AfflictionPrefab>>,
 }
 
@@ -39,6 +43,7 @@ impl ClinicView {
             screen,
             model: ClinicModel::default(),
             clock: INTERVAL,
+            renew: 0.0,
             prefabs: HashMap::default(),
         }
     }
@@ -46,6 +51,7 @@ impl ClinicView {
     /// Shows the window.
     pub(super) fn open(&mut self, view: &mut RoundView<'_>, sh: &mut Shared) {
         clinic::prune(view);
+        clinic::told::ask_list(view);
         self.read(view, sh, false);
         self.screen.open();
     }
@@ -66,8 +72,15 @@ impl ClinicView {
             changed = clinic::prune(view);
         }
         if !self.screen.is_open() {
+            clinic::told::watch(view, None, false);
             return Vec::new();
         }
+        self.watch(view, dt);
+        if let Some(result) = clinic::told::outcome(view) {
+            self.tell(result, sh);
+        }
+        let pending = clinic::pending(view).map_or(0, clinic::Clinic::total);
+        changed |= self.model.total != pending;
         changed |= self.model.balance != abyssal_world::services::balance(view);
         if look || changed {
             self.read(view, sh, changed);
@@ -97,14 +110,11 @@ impl ClinicView {
         };
         match action {
             ClinicAction::TreatEveryone => clinic::add_everybody(view, &content),
-            ClinicAction::Heal => match clinic::heal(view, &content) {
-                Healed::Done => {}
-                Healed::Refused => self.screen.notify("medicalclinic.healrefused", &sh.texts),
-                Healed::TooExpensive => {
-                    self.screen
-                        .notify("medicalclinic.insufficientfunds", &sh.texts);
+            ClinicAction::Heal => {
+                if let Some(result) = clinic::heal(view, &content) {
+                    self.tell(result, sh);
                 }
-            },
+            }
             ClinicAction::Add(patient, list) => {
                 let list: Vec<Treatment> = list
                     .into_iter()
@@ -115,22 +125,35 @@ impl ClinicView {
                         vitality: t.vitality,
                     })
                     .collect();
-                if let Some(s) = view.session.as_deref_mut() {
-                    s.services.clinic.add(patient, &list);
-                }
+                clinic::add(view, patient, &list);
             }
             ClinicAction::Remove(patient, affliction) => {
-                if let Some(s) = view.session.as_deref_mut() {
-                    s.services.clinic.remove(patient, &affliction);
-                }
+                clinic::remove(view, patient, &affliction);
             }
-            ClinicAction::Clear => {
-                if let Some(s) = view.session.as_deref_mut() {
-                    s.services.clinic.pending.clear();
-                }
-            }
+            ClinicAction::Clear => clinic::clear(view),
             ClinicAction::Closed => {}
         }
+    }
+
+    /// Says what came of healing.
+    fn tell(&mut self, result: Healed, sh: &Shared) {
+        let text = match result {
+            Healed::Done => return,
+            Healed::Refused => "medicalclinic.healrefused",
+            Healed::TooExpensive => "medicalclinic.insufficientfunds",
+        };
+        self.screen.notify(text, &sh.texts);
+    }
+
+    /// The server knows better than this client what the patient suffers from whose afflictions are
+    /// shown.
+    fn watch(&mut self, view: &mut RoundView<'_>, dt: f32) {
+        self.renew -= dt;
+        let again = self.renew <= 0.0;
+        if again {
+            self.renew = RENEW;
+        }
+        clinic::told::watch(view, self.screen.shown(), again);
     }
 
     /// Reads the crew for the window; `updated`: the pending list is
@@ -145,7 +168,12 @@ impl ClinicView {
             let Some(info) = view.sim.character_info(p.character).cloned() else {
                 continue;
             };
-            let offered = clinic::treatments(view, &content, p.character);
+            let told = clinic::told::known(view, p.identity);
+            let known = told.is_some();
+            let offered = match told {
+                Some(told) => told.to_vec(),
+                None => clinic::treatments(view, &content, p.character),
+            };
             let wanted = pending.entry(p.identity).map_or(&[][..], |e| &e.treatments);
             let job = info.job.as_ref();
             crew.push(Patient {
@@ -162,6 +190,7 @@ impl ClinicView {
                 health: p.health,
                 afflictions: self.treatables(&offered, view, sh),
                 pending: self.treatables(wanted, view, sh),
+                told: known,
             });
         }
         crew.sort_by(|a, b| a.health.total_cmp(&b.health));
@@ -169,6 +198,7 @@ impl ClinicView {
             revision: self.model.revision,
             updates: self.model.updates + u64::from(updated),
             balance: abyssal_world::services::balance(view),
+            funds: super::funds(view),
             total: pending.total(),
             waiting: pending
                 .pending

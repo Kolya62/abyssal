@@ -26,7 +26,7 @@ use super::outpost::raw;
 use crate::campaign::capture::{self, IdMap, ItemIndex, Written};
 use crate::campaign::live::Live;
 use crate::round::RoundContent;
-use crate::services::refit::document::{self, Marks};
+use crate::services::refit::document::{self, Marks, Supplies};
 
 /// The element in a save.
 pub(crate) const ELEMENT: &str = "Outpost";
@@ -152,7 +152,7 @@ pub fn build(
     if !marks.is_empty() {
         document::write_marks(&mut root, &marks, prefabs);
         let mut issues = Vec::new();
-        document::swap_items(&mut root, prefabs, &mut issues);
+        document::swap_items(&mut root, prefabs, Supplies::InDocument, &mut issues);
         for i in issues {
             tracing::error!("the player's outpost: {i}");
         }

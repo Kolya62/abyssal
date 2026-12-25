@@ -11,7 +11,7 @@ use abyssal_content::prefabs::upgrades::{UpgradeFile, UpgradePrefabs, UpgradePri
 use abyssal_content::prefabs::{MapPrefabs, PrefabFile, PrefabKind};
 use abyssal_xml::{Document, RawDocument, RawElement};
 
-use super::document::{Level, Marks, set_levels, swap_items, write_marks};
+use super::document::{Level, Marks, Supplies, Supply, set_levels, swap_items, write_marks};
 use super::*;
 
 const ITEMS: &str = r#"<Items>
@@ -262,7 +262,10 @@ fn an_exchanged_turret_keeps_its_place_and_wires() {
     let p = prefabs();
     let mut d = ordered(&p, "biggun");
     let mut issues = Vec::new();
-    assert_eq!(swap_items(&mut d.root, &p, &mut issues), 2);
+    assert_eq!(
+        swap_items(&mut d.root, &p, Supplies::InDocument, &mut issues).count,
+        2
+    );
     assert!(issues.is_empty(), "{issues:?}");
     let gun = item(&d.root, "4");
     assert_eq!(gun.attr("identifier"), Some("biggun"));
@@ -294,17 +297,42 @@ fn an_exchanged_turret_keeps_its_place_and_wires() {
 }
 
 #[test]
+fn a_server_makes_what_a_new_loader_comes_with_later() {
+    let p = prefabs();
+    let mut d = ordered(&p, "biggun");
+    let highest = |root: &RawElement| {
+        let ids = root.elements().filter_map(|(_, e)| e.attr("ID"));
+        ids.filter_map(|v| v.parse::<i64>().ok()).max()
+    };
+    let before = (highest(&d.root), d.root.elements().count());
+    let mut issues = Vec::new();
+    let done = swap_items(&mut d.root, &p, Supplies::Later, &mut issues);
+    assert!(issues.is_empty(), "{issues:?}");
+    assert_eq!(done.count, 2);
+    let expected = Supply {
+        into: 5,
+        items: vec!["box".to_owned()],
+    };
+    assert_eq!(done.later, [expected]);
+    let after = (highest(&d.root), d.root.elements().count());
+    assert_eq!(after, before, "no id has moved");
+    let held = item(&d.root, "5").child("ItemContainer");
+    let held = held.and_then(|c| c.attr("contained")).unwrap_or("");
+    assert_eq!(held.trim_end_matches(','), "8", "only what was in it");
+}
+
+#[test]
 fn what_was_set_before_comes_back() {
     let p = prefabs();
     let mut d = ordered(&p, "biggun");
     let mut issues = Vec::new();
-    swap_items(&mut d.root, &p, &mut issues);
+    swap_items(&mut d.root, &p, Supplies::InDocument, &mut issues);
     let marks = Marks {
         pending: Some("gun".to_owned()),
         ..Marks::default()
     };
     write_marks(&mut d.root, &BTreeMap::from([(4, marks)]), &p);
-    swap_items(&mut d.root, &p, &mut issues);
+    swap_items(&mut d.root, &p, Supplies::InDocument, &mut issues);
     let gun = item(&d.root, "4");
     assert_eq!(gun.attr("identifier"), Some("gun"));
     assert_eq!(gun.attr("rect"), Some("100,200,50,30"), "where it was");
@@ -324,12 +352,15 @@ fn the_empty_mount_takes_everything_off() {
     let p = prefabs();
     let mut d = ordered(&p, "mount");
     let mut issues = Vec::new();
-    swap_items(&mut d.root, &p, &mut issues);
+    swap_items(&mut d.root, &p, Supplies::InDocument, &mut issues);
     let mount = item(&d.root, "4");
     assert_eq!(mount.attr("identifier"), Some("mount"));
     assert!(mount.child("Turret").is_none());
     let mut d = ordered(&p, "nothing like it");
-    assert_eq!(swap_items(&mut d.root, &p, &mut issues), 0);
+    assert_eq!(
+        swap_items(&mut d.root, &p, Supplies::InDocument, &mut issues).count,
+        0
+    );
     assert_eq!(issues.len(), 1);
 }
 

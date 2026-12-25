@@ -348,7 +348,8 @@ pub fn draw_others(
                 "Font",
                 name,
                 at,
-                o.name_color.mul_alpha(alpha),
+                o.name_color
+                    .mul_alpha(if o.clear_name { 1.0 } else { alpha }),
                 1.0,
             );
         }

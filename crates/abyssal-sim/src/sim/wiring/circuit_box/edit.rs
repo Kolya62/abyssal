@@ -6,12 +6,14 @@
 //! Rules: `docs/specs/circuit-box.md` §3, §5, §6, §7.
 //!
 //! Single player: changes apply at once (the original spawns in game
-//! through the entity spawner on its next flush, in the same tick).
+//! through the entity spawner on its next flush, in the same tick). On a
+//! client nothing changes: the server is asked ([`super::net`]).
 
 use abyssal_xml::Element;
 use bevy_ecs::prelude::{Entity, World};
 
 use super::load::{apply_overrides, connect_backing};
+use super::net::{BoxRequest, asks};
 use super::spawn::{despawn_wired, spawn_wired};
 use super::{
     BoxComponent, BoxLabel, BoxWire, CircuitBox, End, IoKind, box_entity, clamp_position, free_id,
@@ -221,6 +223,14 @@ impl Simulation {
         if !fits(world, inv, prefab) {
             return Err(CircuitBoxError::ContainerFull);
         }
+        if asks(
+            world,
+            id,
+            &bx,
+            BoxRequest::AddComponent { prefab, position },
+        ) {
+            return Ok(limits::NO_ID);
+        }
         let resource = if editor(world) {
             limits::FPGA.to_owned()
         } else {
@@ -274,6 +284,9 @@ impl Simulation {
         if bx.is_locked() {
             return Err(CircuitBoxError::Locked);
         }
+        if asks(world, id, &bx, BoxRequest::RemoveComponents(ids.to_vec())) {
+            return Ok(());
+        }
         let removed: Vec<BoxComponent> = bx
             .components
             .iter()
@@ -315,6 +328,15 @@ impl Simulation {
         amount: [f32; 2],
     ) -> R<()> {
         let (e, mut bx) = get_box(self.world(), id)?;
+        let wish = BoxRequest::Move {
+            components: components.to_vec(),
+            nodes: io.to_vec(),
+            labels: labels.to_vec(),
+            amount,
+        };
+        if asks(self.world_mut(), id, &bx, wish) {
+            return Ok(());
+        }
         let add = |p: [f32; 2]| clamp_position([p[0] + amount[0], p[1] + amount[1]]);
         for c in bx
             .components
@@ -366,6 +388,14 @@ impl Simulation {
         {
             return Err(CircuitBoxError::NoWireSlot);
         }
+        let wish = BoxRequest::AddWire {
+            a: a.clone(),
+            b: b.clone(),
+            prefab: prefab.to_owned(),
+        };
+        if asks(world, id, &bx, wish) {
+            return Ok(limits::NO_ID);
+        }
         let (from, to) = if ra.2 { (a, b) } else { (b, a) };
         let wire_id = free_id(bx.wires.iter().map(|w| w.id)).ok_or(CircuitBoxError::NoFreeId)?;
         let identifier = world.resource::<WiringLibrary>().prefabs[&prefab_index]
@@ -405,6 +435,9 @@ impl Simulation {
         if bx.is_locked() {
             return Err(CircuitBoxError::Locked);
         }
+        if asks(world, id, &bx, BoxRequest::RemoveWires(ids.to_vec())) {
+            return Ok(());
+        }
         remove_wires(world, &mut bx, ids);
         store_box(world, e, bx);
         Ok(())
@@ -420,6 +453,10 @@ impl Simulation {
         let (e, mut bx) = get_box(self.world(), id)?;
         if bx.is_locked() {
             return Err(CircuitBoxError::Locked);
+        }
+        let wish = BoxRequest::AddLabel { position, color };
+        if asks(self.world_mut(), id, &bx, wish) {
+            return Ok(limits::NO_ID);
         }
         let label = free_id(bx.labels.iter().map(|l| l.id)).ok_or(CircuitBoxError::NoFreeId)?;
         bx.labels.push(BoxLabel {
@@ -447,6 +484,15 @@ impl Simulation {
         if bx.is_locked() {
             return Err(CircuitBoxError::Locked);
         }
+        let wish = BoxRequest::EditLabel {
+            label,
+            color,
+            header: header.to_owned(),
+            body: body.to_owned(),
+        };
+        if asks(self.world_mut(), id, &bx, wish) {
+            return Ok(());
+        }
         if let Some(l) = bx.labels.iter_mut().find(|l| l.id == label) {
             l.color = [color[0], color[1], color[2], l.color[3]];
             l.header = header.chars().take(limits::LABEL_TEXT).collect();
@@ -468,6 +514,14 @@ impl Simulation {
         if bx.is_locked() {
             return Err(CircuitBoxError::Locked);
         }
+        let wish = BoxRequest::ResizeLabel {
+            label,
+            position,
+            size,
+        };
+        if asks(self.world_mut(), id, &bx, wish) {
+            return Ok(());
+        }
         if let Some(l) = bx.labels.iter_mut().find(|l| l.id == label) {
             l.position = position;
             l.size = [
@@ -484,6 +538,10 @@ impl Simulation {
         let (e, mut bx) = get_box(self.world(), id)?;
         if bx.is_locked() {
             return Err(CircuitBoxError::Locked);
+        }
+        let wish = BoxRequest::RemoveLabels(ids.to_vec());
+        if asks(self.world_mut(), id, &bx, wish) {
+            return Ok(());
         }
         bx.labels.retain(|l| !ids.contains(&l.id));
         store_box(self.world_mut(), e, bx);
@@ -507,6 +565,13 @@ impl Simulation {
             .any(|(_, v)| v.chars().count() > limits::OVERRIDE_TEXT)
         {
             return Err(CircuitBoxError::LabelTooLong);
+        }
+        let wish = BoxRequest::RenamePins {
+            node: kind,
+            names: set.to_vec(),
+        };
+        if asks(self.world_mut(), id, &bx, wish) {
+            return Ok(());
         }
         let node = bx.io_mut(kind);
         for (name, value) in set {

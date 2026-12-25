@@ -15,10 +15,8 @@ use abyssal_content::campaign_map::{CampaignMapContent, SUB_CLASSES, unlock_path
 use abyssal_content::events::EventContent;
 use abyssal_content::factions::FactionPrefabs;
 use abyssal_content::missions::MissionClass;
-use abyssal_content::talents::stats::StatType;
 use abyssal_l10n::TextStore;
 use abyssal_platform::CaseInsensitiveResolver;
-use abyssal_sim::Simulation;
 use abyssal_ui::hud::inventory::Icon;
 use abyssal_ui::hud::machines::frame::label_value;
 use abyssal_ui::hud::tab_menu::rules::{ReputationTier, format_reputation};
@@ -37,7 +35,6 @@ use abyssal_world::map::{CampaignMap, Connection, Location};
 use abyssal_world::missions::texts as mission_texts;
 use abyssal_world::round::{RoundContent, RoundView};
 use abyssal_world::session::GameSession;
-use abyssal_world::store::CrewStats;
 use abyssal_xml::Element;
 
 /// Where the map's texts and pictures come from.
@@ -65,12 +62,6 @@ fn text(t: &TextStore, key: &str) -> Option<String> {
 fn resolved(raw: &str) -> Option<PathBuf> {
     let p = Path::new(raw);
     p.is_absolute().then(|| p.to_path_buf())
-}
-
-/// The mission limit (`missions.md` §5.1) with what the crew's talents add.
-pub fn mission_limit(session: &GameSession, sim: &Simulation) -> usize {
-    let extra = CrewStats::of(sim).best(StatType::ExtraMissionCount) as i32;
-    usize::try_from(session.settings().max_mission_count + extra).unwrap_or(0)
 }
 
 /// What every part of the model reads.
@@ -605,7 +596,7 @@ impl MapSource {
     /// The destination's missions (§7.2) and their count.
     fn panel(&mut self, h: &Here<'_>, here: usize, to: usize, playing: bool) -> PanelModel {
         let map: &CampaignMap = &h.session.map;
-        let max = mission_limit(h.session, h.round.sim);
+        let max = leave::mission_limit(h.session, h.round.sim);
         let missions = selection::listed(map, here, to)
             .into_iter()
             .filter_map(|(r, kind)| {

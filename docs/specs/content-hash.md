@@ -182,7 +182,21 @@ It is **not cached on disk**. The only stored copy is `expectedhash`.
   the names of enabled packages that have multiplayer-synced content, joined with `|`
   (a `|` inside a name is written `\|`). Loading compares by name/alt names and order.
 
-## 7. Test plan notes
+## 7. The hash of a submarine
+
+Two machines tell by it that they have the same submarine (`net-lobby.md` §2). It is not the hash of
+the file: the unpacked XML is written the way the original's XML writer prints a document without
+declaration, all whitespace is left out, and MD5 is taken over the UTF-8 text.
+
+- An element without children and text is `<name a="…"/>`, any other has a closing tag.
+- Text escapes `&`, `<`, `>`; attribute values also `"` and line breaks, tabs as character references.
+- Attributes and elements keep their order; comments are not part of it.
+
+Sources: `BarotraumaShared/SharedSource/Map/SubmarineInfo.cs` (hash), `Utils/Md5Hash.cs`.
+Verified: in every live round on an original server the client found its submarine and shuttle by the
+server's hash (`xtask net-play`).
+
+## 8. Test plan notes
 
 - **VERIFIED** (2026-12-20) against a real value: Workshop mod *DynamicEuropa*
   (id 2532991202, mod version 2.0.286, 350 files incl. `FileGroup`s, `.sub` files,

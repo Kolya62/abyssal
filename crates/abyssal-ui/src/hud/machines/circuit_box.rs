@@ -188,8 +188,31 @@ pub struct CircuitBoxModel {
     pub wire_prefabs: Vec<BoxWirePrefabModel>,
     /// The selected wire prefab.
     pub selected_wire: Option<usize>,
+    /// What other players have selected, in their colours.
+    pub theirs: Vec<(BoxThing, Color)>,
     /// Texts.
     pub texts: BoxTexts,
+}
+
+/// Something in a circuit box that can be selected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoxThing {
+    /// A component.
+    Component(u16),
+    /// The input (true) or the output (false) node.
+    Io(bool),
+    /// A label.
+    Label(u16),
+    /// A wire.
+    Wire(u16),
+}
+
+impl CircuitBoxModel {
+    /// The colour of the other player who has selected it.
+    fn theirs(&self, what: BoxThing) -> Option<Color> {
+        let mut all = self.theirs.iter();
+        all.find(|(w, _)| *w == what).map(|(_, color)| *color)
+    }
 }
 
 /// A circuit box edit.
@@ -242,6 +265,8 @@ pub enum BoxAction {
     },
     /// Select a wire prefab (§6.1, global per client).
     SelectWirePrefab(usize),
+    /// The player has selected these things and nothing else.
+    Select(Vec<BoxThing>),
 }
 
 /// A text drawn over the circuit area: font, text, origin, colour.
@@ -258,6 +283,16 @@ enum NodeRef {
     Label(u16),
     Component(u16),
     Io(bool),
+}
+
+impl NodeRef {
+    fn thing(self) -> BoxThing {
+        match self {
+            Self::Label(id) => BoxThing::Label(id),
+            Self::Component(id) => BoxThing::Component(id),
+            Self::Io(input) => BoxThing::Io(input),
+        }
+    }
 }
 
 /// A node's laid-out geometry (world, y up).
@@ -411,6 +446,8 @@ pub struct CircuitBoxUi {
     menu_open: bool,
     selected: Vec<NodeRef>,
     selected_wires: Vec<u16>,
+    /// The selection as it was last said.
+    said: Vec<BoxThing>,
     held: Option<usize>,
     press: Option<[f32; 2]>,
     press_screen: [f32; 2],
@@ -522,6 +559,7 @@ impl CircuitBoxUi {
             menu_open: true,
             selected: Vec::new(),
             selected_wires: Vec::new(),
+            said: Vec::new(),
             held: None,
             press: None,
             press_screen: [0.0; 2],
@@ -674,7 +712,8 @@ impl CircuitBoxUi {
     }
 
     fn wire_at(geoms: &[NodeGeom], m: &CircuitBoxModel, p: [f32; 2]) -> Option<u16> {
-        for w in m.wires.iter().rev() {
+        let free = |w: &&BoxWireModel| m.theirs(BoxThing::Wire(w.id)).is_none();
+        for w in m.wires.iter().rev().filter(free) {
             let (Some(a), Some(b)) = (
                 Self::end_anchor(geoms, &w.from),
                 Self::end_anchor(geoms, &w.to),
@@ -775,6 +814,7 @@ impl CircuitBoxUi {
             }
             return;
         }
+        self.say_selection(ctx, m);
         let on_area = r.contains(mouse);
         if on_area {
             *ctx.disable_controls = true;
@@ -831,6 +871,7 @@ impl CircuitBoxUi {
                     .iter()
                     .filter(|g| contains(g.full(), world))
                     .map(|g| g.node)
+                    .filter(|n| m.theirs(n.thing()).is_none())
                     .collect();
                 let border = geoms.iter().rev().find_map(|g| match g.node {
                     NodeRef::Label(id) => {
@@ -846,6 +887,7 @@ impl CircuitBoxUi {
                     }
                     _ => None,
                 });
+                let border = border.filter(|(id, _)| m.theirs(BoxThing::Label(*id)).is_none());
                 if let Some((e, c, s)) = connector {
                     self.gesture = Gesture::Wiring(e, c, s);
                 } else if let Some((id, b)) = border {
@@ -926,6 +968,7 @@ impl CircuitBoxUi {
                                 .iter()
                                 .filter(|g| intersects(g.full(), sel))
                                 .map(|g| g.node)
+                                .filter(|n| m.theirs(n.thing()).is_none())
                                 .collect();
                             if !shift {
                                 self.selected.clear();
@@ -943,15 +986,15 @@ impl CircuitBoxUi {
         // Context menu (§8.6).
         if input.secondary_clicked && on_area {
             let mut options = vec![MenuOption {
-                label: m.texts.add_label.clone(),
                 enabled: !m.locked,
-                tooltip: None,
+                ..MenuOption::new(m.texts.add_label.clone())
             }];
             let mut choices = vec![ContextChoice::AddLabel(world)];
             let wire = Self::wire_at(&geoms, m, world);
             let node = geoms
                 .iter()
                 .rev()
+                .filter(|g| m.theirs(g.node.thing()).is_none())
                 .find(|g| contains(g.full(), world) && !matches!(g.node, NodeRef::Io(_)))
                 .map(|g| g.node);
             if wire.is_some() || node.is_some() {
@@ -979,9 +1022,8 @@ impl CircuitBoxUi {
                     (None, None) => (Vec::new(), Vec::new()),
                 };
                 options.push(MenuOption {
-                    label: m.texts.delete.clone(),
                     enabled: !m.locked,
-                    tooltip: None,
+                    ..MenuOption::new(m.texts.delete.clone())
                 });
                 choices.push(ContextChoice::Delete(nodes, wires));
             }
@@ -1024,6 +1066,28 @@ impl CircuitBoxUi {
         self.selected_wires.retain(|w| !wires.contains(w));
     }
 
+    /// Says what is selected when that has changed, without what is gone or what somebody else was
+    /// faster to select.
+    fn say_selection(&mut self, ctx: &mut Ctx<'_>, m: &CircuitBoxModel) {
+        self.selected.retain(|n| m.theirs(n.thing()).is_none());
+        self.selected_wires
+            .retain(|&w| m.theirs(BoxThing::Wire(w)).is_none());
+        self.selected.retain(|n| match n {
+            NodeRef::Component(id) => m.components.iter().any(|c| c.id == *id),
+            NodeRef::Label(id) => m.labels.iter().any(|l| l.id == *id),
+            NodeRef::Io(_) => true,
+        });
+        self.selected_wires
+            .retain(|w| m.wires.iter().any(|x| x.id == *w));
+        let nodes = self.selected.iter().map(|n| n.thing());
+        let wires = self.selected_wires.iter().map(|&w| BoxThing::Wire(w));
+        let now: Vec<BoxThing> = nodes.chain(wires).collect();
+        if now != self.said {
+            self.said.clone_from(&now);
+            push(ctx, BoxAction::Select(now));
+        }
+    }
+
     fn click_select(
         &mut self,
         geoms: &[NodeGeom],
@@ -1035,7 +1099,7 @@ impl CircuitBoxUi {
         let top = geoms
             .iter()
             .rev()
-            .filter(|g| contains(g.full(), world))
+            .filter(|g| contains(g.full(), world) && m.theirs(g.node.thing()).is_none())
             .find(|g| !(matches!(g.node, NodeRef::Label(_)) && wire.is_some()))
             .map(|g| g.node);
         if !shift {
@@ -1321,16 +1385,19 @@ impl CircuitBoxUi {
             }
         };
         let alpha = |c: Color, k: f32| Color::rgba(c.r, c.g, c.b, (f32::from(c.a) * k) as u8);
+        let highlight = |own: bool, what: BoxThing| {
+            if own { Some(yellow) } else { m.theirs(what) }
+        };
         // 1. Labels.
         for g in geoms.iter().filter(|g| matches!(g.node, NodeRef::Label(_))) {
-            if self.selected.contains(&g.node) {
+            if let Some(color) = highlight(self.selected.contains(&g.node), g.node.thing()) {
                 let f = g.full();
                 let inf = (8.0 * s).trunc() / z;
                 let sr = screen_rect(
                     self,
                     [f[0] - inf, f[1] - inf, f[2] + 2.0 * inf, f[3] + 2.0 * inf],
                 );
-                list.rect(sr.to_f32(), alpha(yellow, NODE_ALPHA).to_f32());
+                list.rect(sr.to_f32(), alpha(color, NODE_ALPHA).to_f32());
             }
             draw_node(self, ui, list, g, g.color, [0.0; 2]);
             if let NodeRef::Label(id) = g.node
@@ -1351,8 +1418,9 @@ impl CircuitBoxUi {
             ) else {
                 continue;
             };
-            if self.selected_wires.contains(&w.id) {
-                self.draw_curve(list, r, a, b, WIRE_WIDTH + 10.0, yellow);
+            let own = self.selected_wires.contains(&w.id);
+            if let Some(color) = highlight(own, BoxThing::Wire(w.id)) {
+                self.draw_curve(list, r, a, b, WIRE_WIDTH + 10.0, color);
             }
             self.draw_curve(list, r, a, b, WIRE_WIDTH, w.color);
         }
@@ -1361,14 +1429,14 @@ impl CircuitBoxUi {
             .iter()
             .filter(|g| !matches!(g.node, NodeRef::Label(_)))
         {
-            if self.selected.contains(&g.node) {
+            if let Some(color) = highlight(self.selected.contains(&g.node), g.node.thing()) {
                 let f = g.full();
                 let inf = (8.0 * s).trunc() / z;
                 let sr = screen_rect(
                     self,
                     [f[0] - inf, f[1] - inf, f[2] + 2.0 * inf, f[3] + 2.0 * inf],
                 );
-                list.rect(sr.to_f32(), alpha(yellow, NODE_ALPHA).to_f32());
+                list.rect(sr.to_f32(), alpha(color, NODE_ALPHA).to_f32());
             }
             draw_node(self, ui, list, g, alpha(g.color, NODE_ALPHA), [0.0; 2]);
             if let NodeRef::Component(id) = g.node

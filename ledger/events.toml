@@ -58,27 +58,35 @@ notes = "Entries kept by the manager; UI and saves todo. (spec: events.md §12)"
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/EventManager.cs"
 status = "studying"
+rust = "crates/abyssal-net/src/event_messages.rs"
 source = "reference"
-notes = "Active/queued events, activation, round-end actions, set selection, level events, history done; network todo. (spec: events.md §3–§8) Abyssal 2026-12-21 (outpost NPCs): round start for outpost levels: settings, round seed, set selection, CreateEvents, outpost trigger events, pending sets with threshold/cooldown (crates/abyssal-sim/src/sim/events/round_start.rs); intensity, crew-away, allowatstart distances, reset time, per-area filters, history and saves not yet."
+notes = "Active/queued events, activation, round-end actions, set selection, level events, history done. (spec: events.md §3–§8) Abyssal 2026-12-21 (outpost NPCs): round start for outpost levels: settings, round seed, set selection, CreateEvents, outpost trigger events, pending sets with threshold/cooldown (crates/abyssal-sim/src/sim/events/round_start.rs); intensity, crew-away, allowatstart distances, reset time, per-area filters, history and saves not yet. Eventaction messages are read and shown in lobby rounds. (spec: docs/specs/net-missions.md §7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/AbandonedOutpostMission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-world/src/missions/told.rs"
+source = "reference"
+notes = "A client takes what the server tells. (spec: docs/specs/net-missions.md §4, §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/BeaconMission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-world/src/missions/told.rs"
+source = "reference"
+notes = "A client takes what the server tells. (spec: docs/specs/net-missions.md §4, §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/CargoMission.cs"
 status = "implemented"
 rust = "crates/abyssal-world/src/missions/texts.rs"
 source = "reference"
-notes = "Reward line per crate; no network part. (spec: missions.md §7.3, §9)"
+notes = "Reward line per crate. (spec: missions.md §7.3, §9) Network: a client takes what the server tells. (spec: docs/specs/net-missions.md §4, §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/CombatMission.cs"
-status = "todo"
+status = "implemented"
+notes = "Abyssal: missions/combat.rs, told.rs (abyssal-world), hud/crew/score.rs (abyssal-ui). (spec: docs/specs/net-pvp.md §3, §6)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/CustomMission.cs"
@@ -89,21 +97,24 @@ notes = "Display state. (spec: missions.md §7.13)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/EliminateTargetsMission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-world/src/missions/told.rs"
+source = "reference"
+notes = "A client takes what the server tells. (spec: docs/specs/net-missions.md §4, §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/EndMission.cs"
 status = "implemented"
 rust = "crates/abyssal/src/view/end_scene.rs"
 source = "reference"
-notes = "Camera looks, shake, flashes, sound, the ruin falling into the boss. (spec: missions.md §7.14, level-rendering.md)"
+notes = "Camera looks, shake, flashes, sound, the ruin falling into the boss. (spec: missions.md §7.14, level-rendering.md) Network: a client takes what the server tells. (spec: docs/specs/net-missions.md §4, §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/EscortMission.cs"
 status = "implemented"
 rust = "crates/abyssal-world/src/missions/escort.rs"
 source = "reference"
-notes = "Display state; no network part. (spec: missions.md §7.8)"
+notes = "Display state. (spec: missions.md §7.8) Network: a client takes what the server tells. (spec: docs/specs/net-missions.md §4, §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/GoToMission.cs"
@@ -115,15 +126,16 @@ notes = "Display state. (spec: missions.md §7.12)"
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/MineralMission.cs"
 status = "studying"
+rust = "crates/abyssal-world/src/missions/told.rs"
 source = "reference"
-notes = "Mineral mission resource hooks only; mission spec todo. (spec: docs/specs/level-resources.md §10, §12)"
+notes = "Mineral mission resource hooks only; mission spec todo. (spec: docs/specs/level-resources.md §10, §12) Network: a client takes what the server tells. (spec: docs/specs/net-missions.md §4, §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/Mission.cs"
 status = "implemented"
 rust = "crates/abyssal-world/src/missions/texts.rs"
 source = "reference"
-notes = "Reward, reputation, message boxes, start message, summary and tab entries (view/tab_campaign.rs); no network part, no HUD icons. (spec: missions.md §6.6, §9)"
+notes = "Reward, reputation, message boxes, start message, summary and tab entries (view/tab_campaign.rs), no HUD icons. (spec: missions.md §6.6, §9) Network: a client takes what the server tells. (spec: docs/specs/net-missions.md §4, §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/MissionMode.cs"
@@ -141,44 +153,56 @@ original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/MonsterMiss
 status = "implemented"
 rust = "crates/abyssal-world/src/missions/monster.rs"
 source = "reference"
-notes = "Display state; no network part. (spec: missions.md §7.2)"
+notes = "Display state; . (spec: missions.md §7.2) Network: a client takes what the server tells. (spec: docs/specs/net-missions.md §4, §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/NestMission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-world/src/missions/told.rs"
+source = "reference"
+notes = "A client takes what the server tells. (spec: docs/specs/net-missions.md §4, §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/SalvageMission.cs"
-status = "studying"
+status = "implemented"
 rust = "crates/abyssal-world/src/missions/salvage.rs"
 source = "reference"
-notes = "Display state of the playable part. (spec: missions.md §7.1)"
+notes = "Display state of the playable part. (spec: missions.md §7.1) Network: a client takes what the server tells. (spec: docs/specs/net-missions.md §4, §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/ScanMission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-world/src/missions/told.rs"
+source = "reference"
+notes = "A client takes what the server tells. (spec: docs/specs/net-missions.md §4, §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Events/Missions/SubmarineEncounterMission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-world/src/missions/told.rs"
+source = "reference"
+notes = "A client takes what the server tells. (spec: docs/specs/net-missions.md §4, §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/EventActions/ConversationAction.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/events/conversation_net.rs"
 source = "reference"
-notes = "Single player only; speaker follow order, facing and objective restore not modelled; multiplayer messages todo. Server part (multiplayer) todo. (spec: event-actions.md §5)"
+notes = "Single player only; speaker follow order, facing and objective restore not modelled. (spec: event-actions.md §5) Several players, answers, ignoring. (spec: docs/specs/net-missions.md §7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/EventActions/EventLogAction.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/events/news.rs"
 source = "reference"
-notes = "Single player. Server part (multiplayer) todo. (spec: event-actions.md §11.1)"
+notes = "Single player. (spec: event-actions.md §11.1) (spec: docs/specs/net-missions.md §7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/EventActions/EventObjectiveAction.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/events/news.rs"
 source = "reference"
-notes = "Objective list state in the simulation, drawn by the client. Server part (multiplayer) todo. (spec: event-actions.md §11.2)"
+notes = "Objective list state in the simulation, drawn by the client. (spec: event-actions.md §11.2) (spec: docs/specs/net-missions.md §7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/EventActions/HighlightAction.cs"
@@ -188,87 +212,127 @@ notes = "Emits client messages. Server part (multiplayer) todo. (spec: event-act
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/EventActions/MessageBoxAction.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/events/news.rs"
 source = "reference"
-notes = "Emits client messages; auto-close conditions evaluated by the client. Server part (multiplayer) todo. (spec: event-actions.md §11.4)"
+notes = "Emits client messages; auto-close conditions evaluated by the client. (spec: event-actions.md §11.4) (spec: docs/specs/net-missions.md §7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/EventActions/MissionAction.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-net/src/server_session/campaign_news.rs"
 source = "reference"
-notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §8)"
+notes = "Who is told of an unlocked mission, late comers too. (spec: docs/specs/net-campaign.md §10)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/EventActions/StatusEffectAction.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/events/news.rs"
 source = "reference"
-notes = "NearbyCharacters path not modelled; no STATUSEFFECT message. Server part (multiplayer) todo. (spec: event-actions.md §10.21)"
+notes = "NearbyCharacters path not modelled. (spec: event-actions.md §10.21) (spec: docs/specs/net-missions.md §7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/EventLog.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/events/news.rs"
 source = "reference"
-notes = "Entries kept by the manager; UI and saves todo. Server part (multiplayer) todo. (spec: events.md §12)"
+notes = "Entries kept by the manager; UI and saves todo. (spec: events.md §12) Told to the clients; saves need the campaign. (spec: docs/specs/net-missions.md §7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/EventManager.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-net/src/event_messages.rs"
 source = "reference"
-notes = "Active/queued events, activation, round-end actions done; set selection, intensity, monster events, history and saves todo. Server part (multiplayer) todo. (spec: events.md §3–§8)"
+notes = "Active/queued events, activation, round-end actions done; set selection, intensity, monster events, history and saves todo. (spec: events.md §3–§8) Lobby rounds: runs on the server, answers of the players. Campaign messages are read but never sent. (spec: docs/specs/net-missions.md §6, §7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/Missions/AbandonedOutpostMission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/missions.rs"
+source = "reference"
+notes = "Initial data and state in multiplayer. (spec: docs/specs/net-missions.md §4, §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/Missions/CargoMission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/missions.rs"
+source = "reference"
+notes = "Initial data and state in multiplayer. (spec: docs/specs/net-missions.md §4, §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/Missions/CombatMission.cs"
-status = "todo"
+status = "implemented"
+notes = "Abyssal: missions/combat.rs (abyssal-world), mission_messages.rs, server_missions.rs (abyssal-net). (spec: docs/specs/net-pvp.md §3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/Missions/EliminateTargetsMission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/missions.rs"
+source = "reference"
+notes = "Initial data and state in multiplayer. (spec: docs/specs/net-missions.md §4, §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/Missions/EndMission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/missions.rs"
+source = "reference"
+notes = "Initial data and state in multiplayer. (spec: docs/specs/net-missions.md §4, §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/Missions/EscortMission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/missions.rs"
+source = "reference"
+notes = "Initial data and state in multiplayer. (spec: docs/specs/net-missions.md §4, §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/Missions/MineralMission.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/missions.rs"
 source = "reference"
-notes = "Mineral mission resource hooks only; mission spec todo. (spec: docs/specs/level-resources.md §10, §12)"
+notes = "(spec: docs/specs/level-resources.md §10, §12) Initial data and state in multiplayer. (spec: docs/specs/net-missions.md §4, §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/Missions/Mission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/server_missions.rs"
+source = "reference"
+notes = "Mission message and results. (spec: docs/specs/net-missions.md §5, §8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/Missions/MonsterMission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/missions.rs"
+source = "reference"
+notes = "Initial data and state in multiplayer. (spec: docs/specs/net-missions.md §4, §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/Missions/NestMission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/missions.rs"
+source = "reference"
+notes = "Initial data and state in multiplayer. (spec: docs/specs/net-missions.md §4, §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/Missions/SalvageMission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/missions.rs"
+source = "reference"
+notes = "Initial data and state in multiplayer. (spec: docs/specs/net-missions.md §4, §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/Missions/ScanMission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/missions.rs"
+source = "reference"
+notes = "Initial data and state in multiplayer. (spec: docs/specs/net-missions.md §4, §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Events/Missions/SubmarineEncounterMission.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/bridge/missions.rs"
+source = "reference"
+notes = "Initial data and state in multiplayer. (spec: docs/specs/net-missions.md §4, §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/ArtifactEvent.cs"
@@ -284,9 +348,9 @@ notes = "(spec: events.md §9.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/AddScoreAction.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §10.1)"
+notes = "Abyssal: sim/events/actions.rs, sim/pvp.rs. (spec: docs/specs/net-pvp.md §3.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/AfflictionAction.cs"
@@ -367,7 +431,7 @@ original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckMo
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/events/actions.rs"
 source = "reference"
-notes = "Single player: the campaign bank. (spec: event-actions.md §9.12)"
+notes = "Single player: the campaign bank. (spec: event-actions.md §9.12) On a server a target means a player's wallet. (spec: docs/specs/net-campaign.md §6.4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckObjectiveAction.cs"
@@ -408,15 +472,17 @@ notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §9.17)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckTraitorEventStateAction.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §9.18)"
+notes = "net-traitors.md; the event's own state."
+rust = "crates/abyssal-sim/src/sim/events/actions.rs"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckTraitorVoteAction.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §9.19)"
+notes = "net-traitors.md §5; the server tells whom the crew accuses."
+rust = "crates/abyssal-sim/src/sim/events/actions.rs"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/CheckVisibilityAction.cs"
@@ -561,14 +627,14 @@ original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/ModifyL
 status = "implemented"
 rust = "crates/abyssal-world/src/campaign/event_requests.rs"
 source = "reference"
-notes = "Hires do not exist yet. (spec: event-actions.md §10.12)"
+notes = "Told to the clients: campaign/map_news.rs (spec: docs/specs/net-campaign.md §10); another type or faction brings other candidates. (spec: event-actions.md §10.12)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/MoneyAction.cs"
 status = "implemented"
 rust = "crates/abyssal-world/src/campaign/event_requests.rs"
 source = "reference"
-notes = "Single player: the bank. (spec: event-actions.md §10.11)"
+notes = "Single player: the bank. (spec: event-actions.md §10.11) On a server a target means a player's wallet (abyssal-world/src/campaign/money.rs). (spec: docs/specs/net-campaign.md §6.4)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/NPCChangeTeamAction.cs"
@@ -630,7 +696,7 @@ original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/SetData
 status = "implemented"
 rust = "crates/abyssal-world/src/campaign/facts.rs"
 source = "reference"
-notes = "Single player; written to the campaign metadata and its save; no SETCAMPAIGNMETADATA message. (spec: event-actions.md §9.5)"
+notes = "Written to the campaign metadata and its save; told to the clients as the resulting value (campaign/map_news.rs, docs/specs/net-campaign.md §10). (spec: event-actions.md §9.5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/SetEventStateAction.cs"
@@ -716,7 +782,7 @@ original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/UnlockP
 status = "implemented"
 rust = "crates/abyssal-world/src/campaign/event_requests.rs"
 source = "reference"
-notes = "Single player. (spec: event-actions.md §10.24)"
+notes = "Told to the clients: campaign/map_news.rs (spec: docs/specs/net-campaign.md §10). (spec: event-actions.md §10.24)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/WaitAction.cs"
@@ -726,15 +792,17 @@ notes = "(spec: event-actions.md §3.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/WaitForItemFabricatedAction.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §10.25)"
+notes = "event-actions.md §10.25."
+rust = "crates/abyssal-sim/src/sim/events/actions.rs"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventActions/WaitForItemUsedAction.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Parsed; does nothing yet (reported). (spec: event-actions.md §10.26)"
+notes = "event-actions.md §10.26."
+rust = "crates/abyssal-sim/src/sim/events/actions.rs"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/EventLog.cs"
@@ -800,7 +868,8 @@ notes = "Planning, reward per crate, spawn with synced draws, delivery. No pendi
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/Missions/CombatMission.cs"
-status = "todo"
+status = "implemented"
+notes = "Abyssal: missions/combat.rs, round/duel.rs (abyssal-world). (spec: docs/specs/net-pvp.md §2, §3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/Missions/CustomMission.cs"
@@ -897,4 +966,4 @@ notes = "(spec: events.md §10.1–§10.8) Per-area placement summary, ruin LOS 
 original = "Barotrauma/BarotraumaShared/SharedSource/Events/ScriptedEvent.cs"
 status = "implemented"
 source = "reference"
-notes = "Runner, targets, cache, labels; destination requirements (sim/events/round_start.rs); traitor text variables not yet. (spec: events.md §9)"
+notes = "Runner, targets, cache, labels; destination requirements (sim/events/round_start.rs); traitor text variables: sim/events/traitors.rs. (spec: events.md §9)"

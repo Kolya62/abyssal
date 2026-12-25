@@ -1249,7 +1249,9 @@ the attacker); only encounters use them (§7.9).
   x + synced `Range(−20, 20)`, hull bottom + item prefab height / 2); the item's submarine
   = the hull's submarine.
 - **Submarine by tags and difficulty** (wrecks §7.1, beacons §7.4): generator
-  `MTRandom(SH(level seed))`; candidates = saved submarines (saved-submarine list order)
+  `MTRandom(SH(level seed))`; candidates = saved submarines (in the order of their file
+  paths as the game writes them, `Content/Map/…`, `DLC/…`, compared by code units: the list
+  is sorted again whenever a submarine file is loaded; not the order of the content files)
   of the wanted kind that have extra info and (no tags given, or share a tag with its
   mission tags); matching = those with min level difficulty ≤ level difficulty ≤ max;
   none → (error if tagged candidates existed) none; else matching[G.Next(count)].
@@ -2066,17 +2068,8 @@ sound `endcollapse`.
 
 ### 7.15 Combat (PvP, multiplayer only)
 
-Summary for completeness (multiplayer phase): starting it without a network session is an
-error. Two teams (main sub `Team1`, the other main sub `Team2`, placed at the level end and
-flipped if `FlipSecondSub` (true)); `AllowRespawning` (false) and `WinCondition`
-(`LastManStanding` without respawning, else `KillCount`; also `ControlSubmarine`),
-`PointsPerKill` (0), `TargetSubmarineType`, `targetSubmarineSonarLabel`; win score = the
-server's PvP win score (10). Descriptions `MissionDescriptionNeutral/1/2.<textid>` (fallback
-attributes `descriptionneutral`, `description1`, `description2`), team names
-`MissionTeam1/2.<textid>` (fallback `teamname1/2`, default `missionteam1/2.pvpmission`),
-variables `[location1/2]`, `[winscore]`, `[winner]`, `[loser]`. Completion = a winning team
-exists. Server rules (kill counting, control timer, 5 s round end) belong to the multiplayer
-spec.
+Two teams against each other: attributes, conditions, score, texts and the end of the round are in
+`net-pvp.md` §3. Starting it without a network session is an error.
 
 ---
 
@@ -2335,10 +2328,8 @@ sorted by type).
    Check: start `killhammerhead2` (wave 1: one golden hammerhead; wave 2: hammerheads) in
    the original, watch the sonar/console (`debugdraw`) whether both waves move before the
    first one dies.
-2. **Saved-submarine list order** used by encounter sub choice and wreck/beacon-by-tags
-   picks (§6.9, §7.9): derived as content-package file order (enabled packages, then file
-   order, first refresh). Check: with two AI submarines having equal applicability (same
-   preferred difficulty, commonness, tags) compare which spawns for a fixed level seed.
+2. Settled 2026-12-25: the **saved-submarine list order** is the order of the file paths
+   (§6.9).
 3. **Text fallbacks for missing tags** (§2.5 headers loop, empty `name`) follow
    `texts.md`; check: a go-to mission with `name=""` shows no name in the round summary.
 4. **Unstable sorts** (§12 item 17): the original's results for equal keys depend on

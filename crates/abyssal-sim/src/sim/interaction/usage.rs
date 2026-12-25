@@ -174,6 +174,7 @@ pub(crate) fn use_item(world: &mut World, e: Entity, item: Entity) {
             },
         };
         if ok {
+            crate::sim::events::effect_events::item_used(world, item, &c.name, Some(e));
             emit(
                 world,
                 InteractionEvent::Used {

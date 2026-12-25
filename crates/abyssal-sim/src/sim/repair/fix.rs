@@ -27,6 +27,7 @@ use crate::sim::interaction::reach::{self, Spaces};
 use crate::sim::interaction::{Interactor, act};
 use crate::sim::inventory::{Inventories, InventoryDefs, Placements};
 use crate::sim::machines::{PumpState, ReactorState};
+use crate::sim::net::deeds::{self, What};
 use crate::sim::power::{PowerNet, PoweredKind};
 use crate::sim::talents::{AbilityObject, raise, raise_plain};
 use crate::sim::{EntityIndex, GameId, ItemCondition, ItemRef, Unsynced};
@@ -493,6 +494,25 @@ fn fix_animation(world: &mut World, e: Entity, character: Entity) {
     );
 }
 
+/// How far beyond the usual maximum a character of these talents can repair (§7.4).
+fn limit_of(u: &RepairUnit, s: &RepairStats) -> f32 {
+    if u.def.requires_skill("mechanical") {
+        1.0 + s.max_repair_mechanical
+    } else if u.def.requires_skill("electrical") {
+        1.0 + s.max_repair_electrical
+    } else {
+        1.0
+    }
+}
+
+/// Raises the maximum condition to what this fixer can reach.
+pub(crate) fn raise_limit(world: &mut World, e: Entity, k: usize, fixer: Entity) {
+    if let Some(u) = unit(world, e, k) {
+        let m = limit_of(&u, &stats(world, fixer));
+        set_repair_multiplier(world, e, m);
+    }
+}
+
 /// §3 step 7: the update while a fixer is present.
 pub(crate) fn fixer_update(world: &mut World, e: Entity, k: usize, character: Entity, dt: f32) {
     // 7.1: the fix animation.
@@ -557,14 +577,7 @@ fn prepare(world: &mut World, e: Entity, k: usize, character: Entity) -> Option<
     let tool = u.repair_item.map(|t| added_repair_speed(world, t));
     let quality = crate::sim::weapons::quality_modifier(world, e, "repairspeed");
     let f = math::fix_duration(&u.def, degree, talents, tool, quality);
-    let m = if u.def.requires_skill("mechanical") {
-        1.0 + s.max_repair_mechanical
-    } else if u.def.requires_skill("electrical") {
-        1.0 + s.max_repair_electrical
-    } else {
-        1.0
-    };
-    set_repair_multiplier(world, e, m);
+    set_repair_multiplier(world, e, limit_of(&u, &s));
     Some(f)
 }
 
@@ -629,7 +642,14 @@ fn repair_step(world: &mut World, e: Entity, k: usize, character: Entity, dt: f3
         // Matches original behaviour: repair.md §7.4 step 6, dt ÷ (F ÷ H) in f32.
         set_condition(world, e, c.value + math::repair_increment(dt, f, h));
     }
-    // Karma hook with the added amount (server).
+    if f > 0.0 {
+        let by = u.def.skill_requirement_multiplier;
+        let skilled = u.def.skills.iter().all(|s| {
+            crate::sim::info::skill_level(world, character, &s.identifier) >= s.level * by
+        });
+        let what = What::Repaired(math::repair_increment(dt, f, h), skilled);
+        deeds::plain(world, Some(character), what);
+    }
     if world
         .get::<ItemCondition>(e)
         .is_some_and(ItemCondition::is_full)

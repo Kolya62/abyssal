@@ -3,15 +3,17 @@
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Physics/PhysicsBody.cs"
-status = "studying"
+status = "parity"
+rust = "crates/abyssal-net/src/replication.rs"
 source = "reference"
-notes = "Draw transform and sprite helpers, last server state, client read of body states (validation, re-quantization, stale check), debug draw as hook only. (spec: docs/specs/physics-body-net.md §2, §4.4-4.5, §9) Consumers: items, submarines, characters (spec: docs/specs/physics-body-net.md §6-8)."
+notes = "Draw transform and sprite helpers, last server state, client read of body states (validation, re-quantization, stale check), debug draw as hook only. (spec: docs/specs/physics-body-net.md §2, §4.4-4.5, §9) Consumers: items, submarines, characters (spec: docs/specs/physics-body-net.md §6-8). Client read as PhysicsBodyState::read in abyssal-net/src/replication.rs; byte-parity against a real in-game capture (1177/1177 real EntityPosition bodies, `cargo xtask net-decode`, 2026-12-24). Draw/validation/stale-check belong to the renderer/simulation, future."
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Physics/PhysicsBody.cs"
-status = "studying"
+status = "parity"
+rust = "crates/abyssal-net/src/replication.rs"
 source = "reference"
-notes = "Server write of body states: fields, bit widths, ranged-float truncation, padding; velocity/angular-velocity clamps and enabled flag as side effects on the live body. (spec: docs/specs/physics-body-net.md §4.2-4.3, §4.6) Send schedule for items and submarines (spec: docs/specs/physics-body-net.md §5)."
+notes = "Server write of body states: fields, bit widths, ranged-float truncation, padding; velocity/angular-velocity clamps and enabled flag as side effects on the live body. (spec: docs/specs/physics-body-net.md §4.2-4.3, §4.6) Send schedule for items and submarines (spec: docs/specs/physics-body-net.md §5). Wire codec as PhysicsBodyState in abyssal-net/src/replication.rs: SimPosition f32 x2, awake+fixedRotation bits, ranged rotation (8b), linear velocity (12b x2, ±64), angular velocity (8b, ±16), pad. Byte-parity against a real in-game capture: 1177/1177 submarine/item EntityPosition bodies re-encode exactly (`cargo xtask net-decode`, 2026-12-24). The live-body side effects (clamp, Enabled) belong to the simulation, future."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Physics/Physics.cs"

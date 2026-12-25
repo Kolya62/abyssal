@@ -223,6 +223,21 @@ impl Escort {
         out
     }
 
+    /// The server's passengers are here.
+    pub(super) fn receive(
+        &mut self,
+        prefab: &MissionPrefab,
+        sim: &mut Simulation,
+        s: &Setting<'_>,
+        people: Vec<EntityId>,
+        terrorists: Vec<EntityId>,
+    ) {
+        (self.characters, self.terrorists) = (people, terrorists);
+        if let Some(config) = prefab.element.child("characters") {
+            self.mark(prefab, config, count(prefab, s.crew_size), sim);
+        }
+    }
+
     /// Step 5.
     fn pick_terrorists(&mut self, prefab: &MissionPrefab, sim: &mut Simulation, s: &Setting<'_>) {
         let chance = float(&prefab.element, "terroristchance", 0.0);

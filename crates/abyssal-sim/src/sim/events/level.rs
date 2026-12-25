@@ -159,7 +159,8 @@ pub(crate) fn bottom_at(world: &World, x: f32) -> f32 {
 }
 
 /// The entity whose place counts (§7.1): a submarine, or the controlled
-/// character outside the player's submarines.
+/// character outside the player's submarines. A server asks for all players and
+/// knows no controlled character: there it is always a submarine.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Reference {
     pub sub: Option<usize>,
@@ -187,11 +188,10 @@ pub(crate) fn reference(world: &World, remote: bool) -> Option<Reference> {
         })
     };
     let mut best = super::actions::main_sub(world).and_then(of);
-    let Some(me) = w::controlled(world) else {
-        return best;
-    };
-    let own = conduct::sub_of(world, me).filter(|&s| is_type(world, s, "player"));
-    if own.is_none() {
+    let own_sub = |me| conduct::sub_of(world, me).filter(|&s| is_type(world, s, "player"));
+    if let Some(me) = w::controlled(world)
+        && own_sub(me).is_none()
+    {
         return conduct::position(world, me)
             .map(|position| Reference {
                 sub: None,
@@ -199,8 +199,15 @@ pub(crate) fn reference(world: &World, remote: bool) -> Option<Reference> {
             })
             .or(best);
     }
-    let mut candidates = vec![own];
-    if remote && let Some(i) = world.get::<crate::sim::interaction::Interactor>(me) {
+    let mut candidates = Vec::new();
+    for me in w::players(world) {
+        candidates.push(own_sub(me));
+        let Some(i) = world
+            .get::<crate::sim::interaction::Interactor>(me)
+            .filter(|_| remote)
+        else {
+            continue;
+        };
         candidates.push(i.view_target.and_then(|t| {
             world
                 .get::<crate::sim::SubIndex>(t)
@@ -292,11 +299,21 @@ pub(crate) fn left_the_ends(world: &World) -> bool {
         .all(|s| segment_distance(at.position, s) * 0.01 >= FROM_ENDS)
 }
 
-/// The controlled character is away from the submarine (§7.2).
+/// The crew is away from the submarine (§7.2): the controlled character, on a
+/// server more than half of the players who can do something.
 pub(crate) fn crew_away(world: &World) -> bool {
-    let Some(me) = w::controlled(world) else {
-        return false;
-    };
+    if let Some(me) = w::controlled(world) {
+        return is_away(world, me);
+    }
+    let able: Vec<_> = w::players(world)
+        .into_iter()
+        .filter(|&c| !w::dead(world, c) && !w::incapacitated(world, c))
+        .collect();
+    let away = able.iter().filter(|&&c| is_away(world, c)).count();
+    away * 2 > able.len()
+}
+
+fn is_away(world: &World, me: bevy_ecs::prelude::Entity) -> bool {
     if let Some(sub) = conduct::sub_of(world, me) {
         let is = |t: &str| is_type(world, sub, t);
         if is("wreck") || is("beaconstation") || is("ruin") {

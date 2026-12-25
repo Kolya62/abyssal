@@ -31,6 +31,7 @@ pub mod container;
 pub mod instance;
 pub mod saved;
 pub mod tick;
+pub mod told;
 pub mod treatment;
 
 use abyssal_core::collections::HashMap;
@@ -123,6 +124,16 @@ pub enum HealthEvent {
         character: EntityId,
         /// The stage.
         stage: HuskStage,
+    },
+    /// An affliction has reached the strength that weighs on whoever gave it
+    /// (`character-health.md` §7.4).
+    Weighs {
+        /// Who has it.
+        character: EntityId,
+        /// Who gave it.
+        source: EntityId,
+        /// The flat karma change.
+        change: f32,
     },
     /// A hit that wounds or bleeds, for the client's particles
     /// (`character-health.md` §5.5 step 4); also bites into a dead body,
@@ -305,6 +316,9 @@ pub(crate) fn on_spawn(
     match health {
         Ok(mut h) => {
             h.uses_husk_appendage = prefab.params.use_husk_appendage;
+            if prefab.identifier.eq_ignore_ascii_case("human") {
+                h.stun_resist = crate::sim::pvp::duel(world).map_or(0.0, |d| d.stun_resist);
+            }
             let m = h.max_vitality;
             world.resource_mut::<Healths>().0.insert(id, h);
             Some(m)
@@ -430,6 +444,11 @@ fn apply_out(
             HealthEffect::Damaged(damage) => events.push(HealthEvent::Damaged {
                 character: ch.id,
                 damage,
+            }),
+            HealthEffect::Weighs { source, change } => events.push(HealthEvent::Weighs {
+                character: ch.id,
+                source,
+                change,
             }),
             HealthEffect::HuskMessage(stage) => events.push(HealthEvent::HuskMessage {
                 character: ch.id,
@@ -756,8 +775,24 @@ fn push_events(world: &mut World, events: Vec<HealthEvent>) {
             _ => None,
         })
         .collect();
+    let weighs: Vec<(EntityId, EntityId, f32)> = events
+        .iter()
+        .filter_map(|e| match e {
+            HealthEvent::Weighs {
+                character,
+                source,
+                change,
+            } => Some((*character, *source, *change)),
+            _ => None,
+        })
+        .collect();
     if let Some(mut ev) = world.get_resource_mut::<HealthEvents>() {
         ev.0.extend(events);
+    }
+    for (character, source, change) in weighs {
+        if let Some(e) = world.resource::<EntityIndex>().get(character) {
+            crate::sim::net::deeds::grown(world, e, source, change);
+        }
     }
     for (victim, killer, disconnected) in deaths {
         let index = world.resource::<EntityIndex>();
@@ -784,13 +819,6 @@ pub(crate) struct Blow<'a> {
     pub recalc: bool,
     /// Penetration, hit point and source.
     pub hit: LimbHit,
-}
-
-/// Deals a blow without a stun of its own; returns the damage.
-pub(crate) fn deal(world: &mut World, target: Entity, blow: &Blow<'_>) -> f32 {
-    let mut damage = 0.0;
-    deal_with(world, target, blow, 0.0, |_, r, _| damage = r.damage);
-    damage
 }
 
 /// Deals a blow with the attack's stun; `then` sees the result and whether
@@ -1130,7 +1158,7 @@ impl Simulation {
             .map(|r| &*r.0)
     }
 
-    fn health_call<R>(
+    pub(crate) fn health_call<R>(
         &mut self,
         id: EntityId,
         f: impl FnOnce(&mut HealthCx<'_>, &Character, &Ragdoll) -> R,
@@ -1189,6 +1217,11 @@ impl Simulation {
     /// The player gives in: the character dies of what it suffers from most
     /// (`character-health.md` §11.1).
     pub fn give_in(&mut self, id: EntityId) {
+        if crate::sim::net::actions::asks(self.world()) {
+            let asked = crate::sim::net::NetAction::GiveIn { character: id };
+            crate::sim::net::actions::note(self.world_mut(), asked);
+            return;
+        }
         self.health_call(id, |hc, _, _| {
             let cause = hc.health.cause_of_death(hc.reg, hc.rng);
             hc.health.kill(hc.reg, cause, hc.out);

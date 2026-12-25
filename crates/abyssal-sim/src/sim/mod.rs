@@ -57,6 +57,7 @@ pub mod minimap;
 pub mod misc_items;
 pub mod missions;
 pub mod music;
+pub mod net;
 pub mod npcs;
 pub mod occupant;
 pub(crate) mod outpost_rules;
@@ -64,6 +65,8 @@ pub mod pets;
 pub mod power;
 pub mod presentation;
 pub mod psychosis;
+pub mod purse;
+pub mod pvp;
 pub(crate) mod relocation;
 pub mod remote;
 pub mod repair;
@@ -97,7 +100,8 @@ use bevy_ecs::schedule::Schedule;
 pub use bevy_ecs::world::World as EcsWorld;
 
 pub use characters::{
-    BodySnapshot, Character, CharacterEvent, CharacterSnapshot, LimbSnapshot, Ragdoll, SpawnError,
+    BodySnapshot, Character, CharacterEvent, CharacterNetState, CharacterSnapshot, LimbSnapshot,
+    Ragdoll, SpawnError,
 };
 pub use clock::{FixedClock, STEP};
 pub use components::{
@@ -448,21 +452,30 @@ impl Simulation {
         item_contacts::begin(&mut self.world);
         // How tense it is (`events.md` §5.1 step 3).
         music::update(&mut self.world, STEP as f32);
-        // The event manager runs first (`events` module docs).
-        events::update(self, STEP as f32);
-        // Campaign NPC interactions (`npc-interactions.md` §4.1).
-        npcs::update(self);
-        thalamus::update(self);
-        // Who takes part this tick (`game-loop.md` §4.1).
-        creatures::update(self);
-        // Commanders of AI crews give their orders (`ship-command.md` §2).
-        ship_command::update(self);
-        // Small talk (`ai-human.md` §17.2).
-        crew::chatter::update(self);
+        // What a multiplayer client hears of from the server
+        // (`net-client-simulation.md` §1).
+        let decides = !net::is_client(&self.world);
+        if decides {
+            creatures::hand_out(&mut self.world);
+            // The event manager runs first (`events` module docs).
+            events::update(self, STEP as f32);
+            // Campaign NPC interactions (`npc-interactions.md` §4.1).
+            npcs::update(self);
+            thalamus::update(self);
+            // Who takes part this tick (`game-loop.md` §4.1).
+            creatures::update(self);
+            // Commanders of AI crews give their orders (`ship-command.md`
+            // §2).
+            ship_command::update(self);
+            // Small talk (`ai-human.md` §17.2).
+            crew::chatter::update(self);
+        }
         having::refresh(&mut self.world);
         self.schedule.run(&mut self.world);
         scanner::update(&mut self.world);
-        makers::update(self);
+        if decides {
+            makers::update(self);
+        }
         occupant::update(&mut self.world);
         effects::speak_forced_lines(self);
         missions::note_interactions(&mut self.world);

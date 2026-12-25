@@ -76,9 +76,14 @@ pub struct Setting<'a> {
     pub characters: &'a CharacterPrefabs,
 }
 
-fn entries(el: &Element, mission: &str, characters: &CharacterPrefabs) -> Vec<(String, [i32; 2])> {
+fn entries(
+    el: &Element,
+    mission: &str,
+    characters: &CharacterPrefabs,
+    multiplayer: bool,
+) -> Vec<(String, [i32; 2])> {
     el.children_named("monster")
-        .filter(|m| !flag(m, "multiplayeronly", false))
+        .filter(|m| multiplayer || !flag(m, "multiplayeronly", false))
         .filter_map(|m| {
             let species = text(m, "character");
             if characters.get(species).is_none() {
@@ -102,7 +107,7 @@ fn wave(entries: Vec<(String, [i32; 2])>, force_after: f32, delay: f32) -> Wave 
 }
 
 /// The waves of a prefab (§7.2 "Configuration").
-fn waves(prefab: &MissionPrefab, characters: &CharacterPrefabs) -> Vec<Wave> {
+fn waves(prefab: &MissionPrefab, characters: &CharacterPrefabs, multiplayer: bool) -> Vec<Wave> {
     let el = &prefab.element;
     let id = &prefab.identifier;
     let mut out = Vec::new();
@@ -117,14 +122,14 @@ fn waves(prefab: &MissionPrefab, characters: &CharacterPrefabs) -> Vec<Wave> {
     }
     if el.child("monster").is_some() {
         out.push(wave(
-            entries(el, id, characters),
+            entries(el, id, characters, multiplayer),
             float(el, "forcespawnafter", 0.0),
             float(el, "delayafterpreviouswave", 0.0),
         ));
     }
     for w in el.children_named("monsterwave") {
         out.push(wave(
-            entries(w, id, characters),
+            entries(w, id, characters, multiplayer),
             float(w, "forcespawnafter", 10.0),
             float(w, "delayafterpreviouswave", 1.0),
         ));
@@ -169,13 +174,23 @@ fn spawn_position(prefab: &MissionPrefab, s: &Setting<'_>, rng: &mut MtRandom) -
     found.map(|p| [p.position.x as f32, p.position.y as f32])
 }
 
+/// The place the markers are for: the submarine of the controlled character,
+/// else the main one.
+pub fn reference(sim: &Simulation, main_sub: usize) -> Option<[f32; 2]> {
+    let sub = sim
+        .controlled()
+        .and_then(|c| sim.character_brief(c))
+        .and_then(|b| b.sub)
+        .unwrap_or(main_sub);
+    sim.physics().submarine_world_position(sub)
+}
+
 impl Monster {
-    /// Creates the monsters of every wave (§7.2 "Start").
-    pub fn start(prefab: &MissionPrefab, sim: &mut Simulation, s: &Setting<'_>) -> Self {
+    /// What a client expects before the server tells of the monsters.
+    pub fn expected(prefab: &MissionPrefab) -> Self {
         let el = &prefab.element;
-        let separate = flag(el, "separatespawnpositionforeachmonster", false);
-        let mut out = Self {
-            waves: waves(prefab, s.characters),
+        Self {
+            waves: Vec::new(),
             current: 0,
             positions: Vec::new(),
             monsters: Vec::new(),
@@ -186,6 +201,63 @@ impl Monster {
             marker_distance: float(el, "maxsonarmarkerdistance", 10_000.0),
             releases: Vec::new(),
             fail_if_alive: flag(el, "failifmonstersnotkilled", false),
+        }
+    }
+
+    /// The server's monsters are here.
+    pub(super) fn receive(
+        &mut self,
+        sim: &mut Simulation,
+        outpost_level: bool,
+        monsters: Vec<EntityId>,
+    ) {
+        self.monsters = monsters;
+        // Whether one is held back until its wave comes, the server says.
+        sim.init_mission_creatures(&self.monsters, outpost_level, false);
+        self.scatter_markers(sim);
+    }
+
+    /// Puts a marker somewhere around every monster.
+    fn scatter_markers(&mut self, sim: &mut Simulation) {
+        for &m in &self.monsters {
+            let p = sim.mission_creature(m).position;
+            let mut u = sim.world_mut().resource_mut::<Unsynced>();
+            let d = vector(&mut u.0, self.marker_distance);
+            self.markers.push([p[0] + d[0], p[1] + d[1]]);
+        }
+    }
+
+    /// What a client shows: the markers drift as on the server.
+    pub(super) fn show(
+        &mut self,
+        sim: &Simulation,
+        state: i32,
+        reference: Option<[f32; 2]>,
+        dt: f32,
+    ) {
+        if self.start_timer < self.start_delay {
+            self.start_timer += dt;
+            return;
+        }
+        if state != 0 {
+            self.shown.clear();
+            return;
+        }
+        let states: Vec<MissionCreatureState> = self
+            .monsters
+            .iter()
+            .map(|&m| sim.mission_creature(m))
+            .collect();
+        self.move_markers(&states, reference);
+    }
+
+    /// Creates the monsters of every wave (§7.2 "Start").
+    pub fn start(prefab: &MissionPrefab, sim: &mut Simulation, s: &Setting<'_>) -> Self {
+        let el = &prefab.element;
+        let separate = flag(el, "separatespawnpositionforeachmonster", false);
+        let mut out = Self {
+            waves: waves(prefab, s.characters, sim.is_multiplayer()),
+            ..Self::expected(prefab)
         };
         for w in 0..out.waves.len() {
             for (species, [min, max]) in out.waves[w].entries.clone() {
@@ -226,12 +298,7 @@ impl Monster {
             }
         }
         sim.init_mission_creatures(&out.monsters, s.outpost_level, out.start_delay > 0.0);
-        for &m in &out.monsters {
-            let p = sim.mission_creature(m).position;
-            let mut u = sim.world_mut().resource_mut::<Unsynced>();
-            let d = vector(&mut u.0, out.marker_distance);
-            out.markers.push([p[0] + d[0], p[1] + d[1]]);
-        }
+        out.scatter_markers(sim);
         out
     }
 

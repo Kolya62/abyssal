@@ -20,14 +20,17 @@ pub mod hiding;
 pub mod layout;
 pub mod list;
 pub mod objectives;
+pub mod score;
 #[cfg(test)]
 mod tests;
+pub mod voice;
 
 use crate::color::Color;
 use crate::draw::UiDrawList;
 use crate::hud::character::HudLayout;
 use crate::hud::character::paint;
 use crate::hud::inventory::Icon;
+use crate::hud::portrait::Portrait;
 use crate::rect::Rect;
 use crate::style::State;
 use crate::ui::{TooltipPlacement, Ui, UiEvent, UiSound};
@@ -40,6 +43,7 @@ pub use command::{
 pub use layout::{ChannelLayout, ChatLayout, CrewListLayout, RowLayout};
 pub use list::{CrewList, Row};
 pub use objectives::ObjectiveList;
+pub use score::{Score, ScoreBoard, TeamHeading};
 
 /// A tooltip to draw at the end: target rectangle and text.
 #[derive(Debug, Clone, PartialEq)]
@@ -90,8 +94,8 @@ pub struct MemberModel {
     pub job_color: Color,
     /// Job icon.
     pub job_icon: Option<Icon>,
-    /// Head sprite for portraits (command interface centre).
-    pub head: Option<Icon>,
+    /// The head for portraits (command interface centre).
+    pub head: Option<Portrait>,
     /// Alive.
     pub alive: bool,
     /// Unconscious or paralysed.
@@ -112,6 +116,19 @@ pub struct MemberModel {
     /// The order the bot's current objective comes from (identifier,
     /// option): that order icon glows (§4.4 step 3).
     pub highlight: Option<(String, String)>,
+    /// The voice, if a player on the server has this character.
+    pub voice: Option<voice::MemberVoice>,
+    /// The tick box that accuses them of being the traitor, if there is one.
+    pub accuse: Option<Accuse>,
+}
+
+/// The tick box of a row that accuses a player (`net-traitors.md` §5).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Accuse {
+    /// They are accused by this player.
+    pub on: bool,
+    /// The tool tip.
+    pub tooltip: String,
 }
 
 /// The objective icon of a crew row (§4.4, `ai-human.md` §20.1).
@@ -194,6 +211,13 @@ pub struct CrewModel {
     pub time: f32,
     /// C's radio for the channel panel (jamming ignored).
     pub radio: Option<channel::RadioModel>,
+    /// The line beside the top buttons, and how red it is (0–1): when players come back
+    /// (`net-respawn.md` §7).
+    pub notice: Option<(String, f32)>,
+    /// How two teams stand (`net-pvp.md` §6).
+    pub score: Option<Score>,
+    /// C's team in a round between two.
+    pub team: Option<TeamHeading>,
 }
 
 impl CrewModel {
@@ -312,6 +336,13 @@ pub enum CrewAction {
         /// The order.
         order: OrderIcon,
     },
+    /// Accuse a player of being the traitor, or no longer.
+    Accuse {
+        /// The character.
+        character: u16,
+        /// Accuse them.
+        on: bool,
+    },
     /// A report button was clicked (§9.4).
     Report(String),
     /// Crew list indices after rearranging (§4.7).
@@ -340,6 +371,15 @@ pub enum CrewAction {
         index: usize,
         /// Channel.
         channel: i32,
+    },
+    /// Open the menu of the player of a character (right click on the row).
+    PlayerMenu(u16),
+    /// Turn the voice of the player of a character off or on.
+    Mute {
+        /// The character.
+        character: u16,
+        /// Off.
+        muted: bool,
     },
     /// Play a UI sound.
     Sound(UiSound),
@@ -449,6 +489,9 @@ pub struct CrewHud {
     pub chat: ChatBox,
     /// The objective list.
     pub objectives: ObjectiveList,
+    /// The score of two teams.
+    pub score: ScoreBoard,
+    team: Option<TeamHeading>,
     /// Speech bubbles.
     pub bubbles: Bubbles,
     /// Wheel content.
@@ -468,6 +511,7 @@ pub struct CrewHud {
     scales: (u32, u32, f32, f32),
     tip: Option<Tip>,
     mouse: [f32; 2],
+    player_menu: Option<voice::PlayerMenu>,
 }
 
 impl CrewHud {
@@ -495,6 +539,8 @@ impl CrewHud {
             command: CommandWheel::default(),
             chat: ChatBox::new(chat_open),
             objectives: ObjectiveList::default(),
+            score: ScoreBoard::default(),
+            team: None,
             bubbles: Bubbles::default(),
             data: WheelData::default(),
             art: Art::default(),
@@ -505,6 +551,7 @@ impl CrewHud {
             scales: (w, h, hud_scale, inventory_scale),
             tip: None,
             mouse: [0.0; 2],
+            player_menu: None,
         }
     }
 
@@ -519,7 +566,12 @@ impl CrewHud {
 
     /// The crew list geometry.
     pub fn list_layout(&self) -> CrewListLayout {
-        CrewListLayout::new(&self.layout)
+        let layout = CrewListLayout::new(&self.layout);
+        if self.team.is_some() {
+            layout.below(TeamHeading::height(self.layout.g))
+        } else {
+            layout
+        }
     }
 
     /// The row geometry.
@@ -694,12 +746,20 @@ impl CrewHud {
         if self.command.open || model.map_open {
             self.list.clear_hover();
         } else {
+            // The mouse on a menu above the list is not on the list.
+            let mut input = *input;
+            if self.player_menu.is_some() {
+                input.mouse = [-1.0; 2];
+                input.primary_down = false;
+                input.primary_clicked = false;
+                input.secondary_clicked = false;
+            }
             self.list.update(
                 &ll,
                 &rl,
                 self.layout.p,
                 model,
-                input,
+                &input,
                 &mut out.actions,
                 &mut mouse_on,
             );
@@ -720,6 +780,11 @@ impl CrewHud {
             }
         }
         self.objectives.update(input.dt);
+        self.score.update(input.dt);
+        self.team.clone_from(&model.team);
+        if self.score.set(model.score) {
+            out.actions.push(CrewAction::Sound(UiSound::UiMessage));
+        }
         // Opening by the row command button.
         let opens: Vec<Option<u16>> = out
             .actions
@@ -731,6 +796,19 @@ impl CrewHud {
             .collect();
         for c in opens {
             self.command.open(self.layout.g, c, &self.data, model);
+        }
+        // The menu of a player on a server (`net-voice.md` §7.4).
+        if let Some(menu) = self.player_menu {
+            out.actions.extend(menu.chosen(events));
+            mouse_on = true;
+            if !ui.context_menu_open() {
+                self.player_menu = None;
+            }
+        }
+        for a in &out.actions {
+            if let CrewAction::PlayerMenu(id) = *a {
+                self.player_menu = voice::PlayerMenu::open(ui, model, id);
+            }
         }
         out.mouse_on_ui = mouse_on;
         out.typing = self.chat.typing(ui);
@@ -762,9 +840,13 @@ impl CrewHud {
             mouse,
             &model.texts.objective_tooltip,
         );
+        self.score.draw(ui, list, self.layout.tutorial);
         if model.list_shown && !model.map_open {
             let ll = self.list_layout();
             let rl = self.row_layout();
+            if let Some(team) = &self.team {
+                team.draw(ui, list, self.layout.crew);
+            }
             self.list.draw(
                 ui,
                 list,
@@ -774,7 +856,8 @@ impl CrewHud {
                 model,
                 &self.art,
                 &mut tip,
-                mouse,
+                // Under an open menu nothing explains itself.
+                self.player_menu.map_or(mouse, |_| [-1.0; 2]),
             );
         }
         let mut buttons = layout::top_buttons(&self.layout, self.toggle_sprite_size(ui)).to_vec();
@@ -801,6 +884,14 @@ impl CrewHud {
             if hover {
                 tip = Some(Tip(*b, model.texts.buttons[i].clone()));
             }
+        }
+        if let (Some((text, red)), Some(last)) = (&model.notice, buttons.last()) {
+            let warning = paint::named(ui, "gui.Red", Color::rgba(255, 0, 0, 255));
+            let color = Color::WHITE.lerp(warning, *red);
+            let r = layout::notice(&self.layout, *last);
+            let text = super::events::wrap_rich(ui, "Font", text, r.w);
+            let y = r.y + (r.h - text.size[1]) / 2;
+            super::events::rich_block(ui, list, &text, [r.x, y], color);
         }
         let cl = self.chat_layout();
         if model.controlled.is_some() {
@@ -866,8 +957,11 @@ impl CrewHud {
 
     /// Draws the chat input (the GUI tree) — call after [`Self::draw`].
     pub fn draw_input(&mut self, ui: &mut Ui, list: &mut UiDrawList, model: &CrewModel) {
-        if model.hud_shown && model.controlled.is_some() && self.chat.amount > 0.0 {
+        let chat = model.controlled.is_some() && self.chat.amount > 0.0;
+        if model.hud_shown && (chat || ui.context_menu_open()) {
             ui.draw_layers(list, &mut |_, _, _| {});
+        }
+        if model.hud_shown && chat {
             let cl = self.chat_layout();
             let mouse = self.mouse;
             self.chat.draw_send(ui, list, &cl, mouse);

@@ -71,11 +71,9 @@ impl GenPhysics {
         let Some(sub) = world.submarines.get(index) else {
             return;
         };
-        if let Some(cur) = self.scene.submarine_world_position(index) {
-            let delta = [sub.position[0] - cur[0], sub.position[1] - cur[1]];
-            if delta != [0.0, 0.0] {
-                self.scene.move_submarine(index, delta);
-            }
+        let now = abyssal_sim::physics::placed_at(sub.position);
+        if { self.scene.submarine_world_position(index) }.is_some_and(|at| at != now) {
+            self.scene.place_submarine(index, sub.position);
         }
     }
 

@@ -16,7 +16,7 @@ Architecture Decision Record in `docs/adr/` before code depends on them.
 ### Goals
 
 1. **Behavioural parity** with the original game version we target
-   (pinned: **1.15.40.0**). Same content, same rules, same UI.
+   (pinned: **1.15.41.0**, §1.1). Same content, same rules, same UI.
 2. **Multithreading everywhere it pays off**: simulation systems run in
    parallel, asset loading and decoding are parallel, rendering command
    recording is parallel.
@@ -48,6 +48,22 @@ Architecture Decision Record in `docs/adr/` before code depends on them.
 - Consoles, mobile. (macOS, BSD and ARM64 are planned for phase 9.)
 - Shipping or redistributing any original file.
 
+### 1.1 Target version, and stepping to a new one
+
+The target is `TARGET_GAME_VERSION` in `abyssal-core`; `SUPPORTED_GAME_VERSIONS` lists what can be
+played with. Saves are stamped with the target. In multiplayer we name the version of the
+installed game, because both sides need the same version and the same files.
+
+A step to a new version: compare the reference source at both commits and the `Content/` of both
+installs, correct specs, code and tests, change the constants, run every test against the new
+install, and add a line here. The header of a spec names the version it was written from; it holds
+for later versions unless this list says otherwise.
+
+| Version | Reference commit | What changed for us |
+|---|---|---|
+| 1.15.40.0 | `0ff1b79` | first target |
+| 1.15.41.0 | `acc7321` | bots inside a submarine look for a safe room (`ai-human.md` §14.4); `Content/` differs only in the version number, so the hash of the core package does too; the DLC (1.29.6.0) changes numbers and one event, in forms already supported |
+
 ---
 
 ## 2. Source of truth and porting model
@@ -72,9 +88,8 @@ Porting follows a ledger-driven model (inspired by the Horizon project):
 - **Parity harness** (`crates/abyssal-parity` + `tools/parity-probe`): runs the
   original game's logic on the developer machine, dumps results as JSON, and
   compares them with ours. Format in §11.
-- **Version porting**: when the game updates, `cargo xtask version-diff <old> <new>`
-  diffs both the reference source and the install's `Content/` and produces a
-  task list (new/changed ledger entries, changed XML schemas).
+- **Version porting**: when the game updates, both the reference source and the
+  install's `Content/` are compared between the versions (§1.1).
 
 ---
 
@@ -248,14 +263,14 @@ links them without a GPU. Presentation data (sprites, sounds) is referenced by
 | Physics | own `abyssal-physics`: Box2D-2.x-style sequential-impulse solver matching Farseer 3.5 | islands solved in parallel; see §8.5 |
 | XML | `roxmltree` for parsing → own owned tree | needs case-insensitive names, overrides |
 | Images | `image` / `png`, decoded on workers | BC7 compression at load *(later, optional)* |
-| Audio | `cpal` + own mixer; `lewton`/`symphonia` for OGG; `audiopus` for voice | low-pass muffling, reverb as in the original |
+| Audio | `cpal` + own mixer; `lewton`/`symphonia` for OGG; `opus-pure` for voice | low-pass muffling, reverb as in the original |
 | Fonts / text | `swash` + `rustybuzz`, GPU glyph atlas | CJK, line breaking rules for JA/KO/ZH |
 | Video | pure Rust: `matroska-demuxer`, `rusty_vp9` (chosen by the benchmark gate), `vp8-decoder`, `opus-pure`; YUV→RGB in a WGSL pass | intro videos, Home & Harbor ending, obsolete tutorial panel; `docs/adr/0022-video-playback.md`, `docs/specs/video-playback.md` |
 | Networking | own Rust implementation of the Lidgren 2012 wire protocol (UDP) + Steam P2P | must interoperate with original clients/servers; see §12 |
 | Code mods | .NET 8 hosted via `netcorehost`; HarmonyX (MIT); MoonSharp (BSD-3) for Lua | loaded only when a code mod is enabled; see §7.4 |
 | Localization | game: original `Content/Texts`; ours: `fluent-bundle` | |
 | Launcher UI | `egui` 0.38 with `egui-winit` + `egui-wgpu` on our surface code | the launcher is our own UI, not the original's |
-| Steam | `steamworks` crate in `abyssal-steam`; allowed by the Steamworks exception (`LICENSE-EXCEPTIONS.md`) | auth tickets and P2P are required for multiplayer with original clients; Workshop; DLC ownership |
+| Steam | the flat C interface through `libloading` in `abyssal-steam` (ADR 0019; no crate, no SDK); allowed by the Steamworks exception (`LICENSE-EXCEPTIONS.md`) | auth tickets and P2P are required for multiplayer with original clients; Workshop; DLC ownership |
 | Errors / logs | `thiserror` (libs), `anyhow` (bin), `tracing` | |
 | Serialization | `serde`, `toml` (our configs), `serde_json` (parity dumps) | |
 
@@ -638,7 +653,10 @@ cap. MSAA is not needed for 2D sprites.
   original (which uses no reverb or other effects, `docs/specs/audio.md` §7.6).
 - Mixing currently runs inside the `cpal` callback on the audio thread; music is
   decoded by one streaming thread per track (`docs/adr/0009-audio-engine.md`).
-- Voice chat: Opus encode/decode, voice activity detection, radio and local modes.
+- Voice chat (`docs/specs/net-voice.md`): a thread records, converts to 48 kHz and encodes
+  (`voice-in`), another decodes, filters and feeds one stream per speaker to the mixer
+  (`voice-out`). They exchange packets and knobs with the client thread through channels, once per
+  frame; the crate knows neither the protocol nor the round.
 
 ---
 
@@ -646,7 +664,7 @@ cap. MSAA is not needed for 2D sprites.
 
 **Requirement**: original clients and Abyssal clients play together on either
 an original server or an Abyssal server, as long as everyone runs the same game
-version (1.15.40.0) and the same content packages. This means Abyssal speaks the
+version (1.15.41.0) and the same content packages. This means Abyssal speaks the
 original's protocol bit for bit; there is no protocol of our own.
 
 ### 12.1 Layers
@@ -672,13 +690,26 @@ original's protocol bit for bit; there is no protocol of our own.
   licensed (verify in the reference repo), so close porting with attribution is
   allowed; record it in `THIRD_PARTY_NOTICES.md`.
 - **Steam transport**: for Steam-hosted games and friends joining through
-  Steam. Requires the Steam client running and a genuine copy of the game.
-- **Steam authentication**: original servers validate a Steam auth ticket,
-  and original clients send one. Abyssal does the same through Steamworks (server:
-  `SteamGameServer` validation; client: ticket creation). Never bypassed.
+  Steam. It goes through whatever Steam library the install provides, loaded by
+  file name without a genuine-Valve or emulator check (ADR 0019). On a genuine
+  copy with the Steam client running, full P2P and friend joins work; with a
+  Steam emulator, only what that emulator offers works (typically LAN lobbies and
+  P2P between copies of the same emulator). When Steam P2P is unavailable, direct
+  IP over the Lidgren transport is the fallback and needs no Steam.
+- **Steam authentication**: original servers can validate a Steam auth ticket,
+  and original clients send one. Abyssal creates and validates the ticket through
+  the install's Steam library exactly as that library returns it — genuine or
+  emulated (ADR 0019, phase-6 ADR) — and does not inspect whether the library is
+  Valve's. With an emulator the ticket is the emulator's and is accepted by a
+  server running a matching emulator. Abyssal never forges a ticket for genuine
+  Steam and never turns off a server's own authentication; a server with
+  `RequireAuthentication` off accepts connections with no ticket, which is how
+  direct-IP play works without Steam.
 - **Server listing**: published the same way the original publishes servers
-  (Steam game server / lobby data with the same keys), so Abyssal servers appear
-  in the original's server browser and vice versa.
+  (Steam game server / lobby data with the same keys). The official master
+  server browser needs genuine Steam, so on a genuine copy Abyssal servers appear
+  in the original's browser and vice versa; with an emulator only direct-IP
+  connections and the emulator's own LAN/lobby discovery are available.
 
 ### 12.2 Replication
 
@@ -691,7 +722,10 @@ original's protocol bit for bit; there is no protocol of our own.
 - Voice: Opus frames in the original's packet format (the original uses
   Concentus, a C# port of libopus; the bitstream is standard Opus).
 - File transfer: subs, mods and campaign saves are sent the way the original
-  sends them (needed for joining with missing mods/subs).
+  sends them (needed for joining with missing mods/subs). A client plays with the
+  server's packages in the server's order; the content is built anew for the session
+  and again for the player's own selection afterwards. Downloaded mods are not trusted:
+  limits, hash, no code (`docs/specs/net-mods.md`).
 - Listen server: when a player hosts from the client, the original starts its
   dedicated server as a child process. Abyssal starts `abyssal server` the same
   way, so an Abyssal host can be joined by original clients.
@@ -726,7 +760,7 @@ Two sources:
 2. **Our own strings** — launcher, new settings, errors, diagnostics — in
    `i18n/<lang>/*.ftl` (Fluent). English is the source language.
 
-Supported languages = the UI languages of the original (1.15.40.0), i.e. the
+Supported languages = the UI languages of the original (1.15.41.0), i.e. the
 text languages its Vanilla package loads: English, Russian, German, French,
 Polish, Turkish, Japanese, Korean, Simplified Chinese, Traditional Chinese,
 Brazilian Portuguese, Castilian Spanish, Latin American Spanish (13). The list

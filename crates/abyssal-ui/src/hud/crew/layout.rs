@@ -37,6 +37,13 @@ pub fn top_buttons(l: &HudLayout, sprite: [i32; 2]) -> [Rect; 3] {
     out
 }
 
+/// The line of text beside the top buttons, the last of which is `last` (`net-respawn.md` §7).
+pub fn notice(l: &HudLayout, last: Rect) -> Rect {
+    let area = l.top_buttons;
+    let w = (area.w / 2).min(area.w / 3) / 2;
+    Rect::new(last.x + last.w + l.p, area.y, w, area.h)
+}
+
 /// Size of a crew list row (§4.2): width and height.
 pub fn row_size(content_w: i32, content_h: i32, p: i32, g: f32) -> (i32, i32) {
     let sp = int(10.0 * g);
@@ -84,6 +91,16 @@ impl CrewListLayout {
         }
     }
 
+    /// The same with a heading of this height above the list; the rows stay as they are.
+    #[must_use]
+    pub fn below(mut self, heading: i32) -> Self {
+        for r in [&mut self.area, &mut self.scroll_bar, &mut self.content] {
+            r.y += heading;
+            r.h -= heading;
+        }
+        self
+    }
+
     /// Row `i` at scroll offset `scroll` (px), without the slide.
     pub fn row(&self, i: usize, scroll: i32) -> Rect {
         Rect::new(
@@ -127,6 +144,13 @@ pub struct RowLayout {
 }
 
 impl RowLayout {
+    /// The tick box that accuses a player: at the right of the extra icons.
+    #[must_use]
+    pub fn accuse(&self) -> Rect {
+        let side = self.objective.w;
+        Rect::new(self.extra.right() - side, self.objective.y, side, side)
+    }
+
     /// The row elements for a row of `rw`×`rh`; `line_w` is the
     /// `VerticalLine` style's width (2 in vanilla).
     pub fn new(rw: i32, rh: i32, line_w: i32) -> Self {

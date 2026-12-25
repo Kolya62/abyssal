@@ -82,6 +82,8 @@ pub(super) struct TextBox {
     mouse_selecting: bool,
     press_inside: bool,
     masked: bool,
+    /// Enter begins a new line.
+    multiline: bool,
     /// Limit in UTF-16 units.
     max_len: Option<usize>,
     blink: f32,
@@ -121,6 +123,28 @@ fn mask(s: &str) -> String {
     s.chars()
         .flat_map(|c| std::iter::repeat_n('\u{2022}', c.len_utf16()))
         .collect()
+}
+
+/// Where the lines of a wrapped text begin in the text itself: wrapping adds
+/// line breaks that are not in it.
+fn line_starts(text: &str, lines: &[String]) -> Vec<usize> {
+    let mut rest = text.chars();
+    let mut at = 0;
+    let starts = lines.iter().map(|line| {
+        let start = at;
+        let n = char_len(line);
+        if n > 0 {
+            rest.nth(n - 1);
+        }
+        at += n;
+        let mut next = rest.clone();
+        if next.next() == Some('\n') {
+            rest = next;
+            at += 1;
+        }
+        start
+    });
+    starts.collect()
 }
 
 impl TextBox {
@@ -225,6 +249,7 @@ impl Ui {
                 mouse_selecting: false,
                 press_inside: false,
                 masked: false,
+                multiline: false,
                 max_len: None,
                 blink: 0.0,
                 history: History::default(),
@@ -349,6 +374,34 @@ impl Ui {
             tb.masked = masked;
         }
         self.show_text_box_text(id);
+    }
+
+    /// Several lines: the text wraps, starts at the top left, and Enter
+    /// begins a new line instead of reporting [`UiEvent::Submitted`].
+    pub fn set_text_box_multiline(&mut self, id: NodeId) {
+        let Some(tb) = self.text_box_mut(id) else {
+            return;
+        };
+        tb.multiline = true;
+        let block = tb.block;
+        self.set_text_align(block, Alignment::TOP_LEFT);
+        self.set_text_options(block, None, true, None);
+    }
+
+    /// The height a text box needs to show all its lines.
+    pub fn text_box_height(&self, id: NodeId) -> i32 {
+        let block = self.text_box_ref(id).map(|tb| tb.block);
+        block.map_or(0, |b| self.text_height(b).ceil() as i32)
+    }
+
+    /// Where the caret of the focused text box is: its top and bottom on the
+    /// screen.
+    pub fn caret_line(&mut self) -> Option<[f32; 2]> {
+        let tb = self.text_box_ref(self.focus?)?;
+        let (block, caret) = (tb.block, tb.shown_index(tb.caret));
+        let frame = self.caret_frame(block)?;
+        let top = self.caret_pos(&frame, caret)[1];
+        Some([top, top + frame.line_h * frame.scale])
     }
 
     /// Maximum length in UTF-16 units; longer text is cut at the end.
@@ -537,7 +590,8 @@ impl Ui {
         let font_slot = b.font;
         let shift = b.shift;
         let padding = b.params.padding;
-        let text = layout.wrapped.clone();
+        let lines: Vec<String> = layout.wrapped.split('\n').map(str::to_owned).collect();
+        let starts = line_starts(&b.params.text, &lines);
         let font = self.font(font_slot)?;
         let line_h = self.text.measure(&font, "A").map(|(_, h)| h).unwrap_or(0.0);
         Some(CaretFrame {
@@ -548,7 +602,8 @@ impl Ui {
             scale: layout.scale,
             line_h,
             align: layout.line_align,
-            lines: text.split('\n').map(str::to_owned).collect(),
+            lines,
+            starts,
             font,
             rect,
             padding,
@@ -564,18 +619,15 @@ impl Ui {
 
     /// Screen position (x, line top) of a shown-text index.
     fn caret_pos(&mut self, f: &CaretFrame, index: usize) -> [f32; 2] {
-        let mut rest = index;
-        let mut line = f.lines.len().saturating_sub(1);
-        for (i, l) in f.lines.iter().enumerate() {
-            let n = char_len(l);
-            if rest <= n {
-                line = i;
-                break;
-            }
-            rest -= n + 1;
-        }
+        let line = f.starts.iter().rposition(|s| *s <= index).unwrap_or(0);
+        let start = f.starts.get(line).copied().unwrap_or(0);
+        self.place_on(f, line, index.saturating_sub(start))
+    }
+
+    /// Screen position (x, line top) of a column of a line.
+    fn place_on(&mut self, f: &CaretFrame, line: usize, col: usize) -> [f32; 2] {
         let text = f.lines.get(line).cloned().unwrap_or_default();
-        let col = rest.min(char_len(&text));
+        let col = col.min(char_len(&text));
         let line_w = self.width_of(&f.font, &text) * f.scale;
         let prefix = self.width_of(&f.font, &text[..byte_at(&text, col)]) * f.scale;
         let align = match f.align {
@@ -595,8 +647,12 @@ impl Ui {
         let lh = (f.line_h * f.scale).max(1.0);
         let line = (((pos[1] - f.origin[1]) / lh).floor().max(0.0) as usize)
             .min(f.lines.len().saturating_sub(1));
-        let start: usize = f.lines[..line].iter().map(|l| char_len(l) + 1).sum();
-        let len = f.lines.get(line).map_or(0, |l| char_len(l));
+        let start = f.starts.get(line).copied().unwrap_or(0);
+        let mut len = f.lines.get(line).map_or(0, |l| char_len(l));
+        // The end of a wrapped line is the beginning of the next one.
+        if f.starts.get(line + 1) == Some(&(start + len)) {
+            len = len.saturating_sub(1);
+        }
         let mut best = (start, f32::INFINITY);
         for col in 0..=len {
             let x = self.caret_pos(f, start + col)[0];
@@ -818,6 +874,11 @@ impl Ui {
                     let text = tb.text.clone();
                     tb.history.record(&text);
                 }
+                Key::Enter if tb.multiline => {
+                    tb.insert("\n");
+                    let text = tb.text.clone();
+                    tb.history.record(&text);
+                }
                 Key::Enter => self.events.push(UiEvent::Submitted(id)),
                 Key::Character(c) if command => match c.as_str() {
                     "c" => {
@@ -915,13 +976,12 @@ impl Ui {
         let lh = f.line_h * f.scale;
         if let Some((a, b)) = selection {
             let min_w = (5.0 * self.scale.scale).trunc();
-            let mut start = 0;
-            for line in &f.lines {
-                let end = start + char_len(line);
+            for (i, &start) in f.starts.iter().enumerate() {
+                let end = start + f.lines.get(i).map_or(0, |l| char_len(l));
                 let (s, e) = (a.max(start), b.min(end));
                 if s < e || (s == e && a < start && b > end) {
-                    let p0 = self.caret_pos(&f, s);
-                    let p1 = self.caret_pos(&f, e);
+                    let p0 = self.place_on(&f, i, s - start);
+                    let p1 = self.place_on(&f, i, e - start);
                     let x0 = p0[0].max(box_left);
                     let w = (p1[0] - x0).max(min_w);
                     list.rect(
@@ -935,7 +995,6 @@ impl Ui {
                         .to_f32(),
                     );
                 }
-                start = end + 1;
             }
         }
         if blink < 0.5 {
@@ -955,6 +1014,8 @@ pub(super) struct CaretFrame {
     line_h: f32,
     align: abyssal_font::LineAlign,
     lines: Vec<String>,
+    /// The index of each line's first character in the text.
+    starts: Vec<usize>,
     font: Arc<ResolvedFont>,
     rect: Rect,
     padding: [f32; 4],
@@ -963,6 +1024,16 @@ pub(super) struct CaretFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lines_know_where_they_begin_in_the_text() {
+        let lines = |s: &str| s.split('\n').map(str::to_owned).collect::<Vec<_>>();
+        // "one two" wrapped after the space, then a real line break.
+        assert_eq!(line_starts("one two\nx", &lines("one \ntwo\nx")), [0, 4, 8]);
+        assert_eq!(line_starts("a\n\nb", &lines("a\n\nb")), [0, 2, 3]);
+        assert_eq!(line_starts("", &lines("")), [0]);
+        assert_eq!(line_starts("é\n", &lines("é\n")), [0, 2]);
+    }
 
     fn tb(text: &str) -> TextBox {
         TextBox {
@@ -976,6 +1047,7 @@ mod tests {
             mouse_selecting: false,
             press_inside: false,
             masked: false,
+            multiline: false,
             max_len: None,
             blink: 0.0,
             history: History::default(),

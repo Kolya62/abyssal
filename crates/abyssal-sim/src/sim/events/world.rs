@@ -195,6 +195,20 @@ pub fn entity(world: &World, id: EntityId) -> Option<Entity> {
     world.get_resource::<EntityIndex>()?.get(id)
 }
 
+/// An entity as a target; `None` for what events cannot target.
+pub fn target_of(world: &World, e: Entity) -> Option<Target> {
+    if world.get::<Character>(e).is_some() {
+        Some(Target::Character(e))
+    } else if world.get::<ItemRef>(e).is_some() {
+        Some(Target::Item(e))
+    } else if world.get::<HullState>(e).is_some() {
+        Some(Target::Hull(e))
+    } else {
+        let wall = world.get::<StructureRef>(e).is_some();
+        wall.then_some(Target::Structure(e))
+    }
+}
+
 /// The game id of an entity.
 pub fn game_id(world: &World, e: Entity) -> Option<EntityId> {
     world.get::<GameId>(e).map(|g| g.0)
@@ -208,10 +222,8 @@ pub fn controlled(world: &World) -> Option<Entity> {
     entity(world, id)
 }
 
-/// A player character (single player: the controlled one).
-pub fn is_player(world: &World, e: Entity) -> bool {
-    controlled(world) == Some(e)
-}
+/// The players' characters (single player: the controlled one).
+pub use crate::sim::net::players::{is_player, players};
 
 /// A bot: an AI-controlled human that is not a player.
 pub fn is_bot(world: &World, e: Entity) -> bool {
@@ -233,6 +245,12 @@ pub fn player_and_bot_counts(world: &World) -> (usize, usize) {
         }
     }
     (p, b)
+}
+
+/// The hulls one can walk to from a hull without a door between.
+pub fn linked_hulls(world: &World, hull: Entity) -> Vec<Entity> {
+    let state = world.get::<HullState>(hull);
+    state.map(|s| s.linked.clone()).unwrap_or_default()
 }
 
 /// Dead, unconscious or paralysed (the incapacitation rule of §9.25).

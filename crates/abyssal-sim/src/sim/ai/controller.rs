@@ -433,8 +433,7 @@ fn react(cx: &mut Cx<'_>) {
         let me = cx.me();
         let pos = cx.body.pos;
         let visible = cx.brain.visible.clone();
-        let player_team =
-            crate::sim::info::team_of(cx.world, me) == abyssal_content::jobs::Team::Team1;
+        let player_team = crate::sim::pvp::plays(cx.world, crate::sim::info::team_of(cx.world, me));
         for &h in &visible {
             cx.brain.refresh(cx.world, me, h, pos);
             cx.brain.dirty.retain(|d| *d != h);
@@ -1094,7 +1093,16 @@ pub(crate) fn dismiss_abandoned(world: &mut World) {
 /// Player reports (§5.4): the report's hull feeds the crew's targets.
 pub(crate) fn player_report(world: &mut World, identifier: &str, hull: Entity) {
     // Propagation of the hull's safety to the player's crew (§5.4, §4.4).
-    propagate(world, None, abyssal_content::jobs::Team::Team1, &[hull]);
+    use abyssal_content::jobs::Team;
+    let sub = world.get::<HullState>(hull).map(|h| h.sub);
+    let theirs = sub.map_or(Team::None, |s| super::conduct::sub_team(world, s));
+    let duel = crate::sim::pvp::duel(world).is_some();
+    let team = if duel && theirs == Team::Team2 {
+        Team::Team2
+    } else {
+        Team::Team1
+    };
+    propagate(world, None, team, &[hull]);
     let kind = match identifier {
         "reportfire" => LoopKind::Extinguish,
         "reportbreach" => LoopKind::FixLeaks { prioritized: None },

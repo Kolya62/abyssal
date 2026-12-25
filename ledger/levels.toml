@@ -3,6 +3,6 @@
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Levels/Level.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Level wall network events (server write, client read). (spec: docs/specs/level-generation.md §24.3)"
+notes = "Level wall network events (server write, client read). (spec: docs/specs/level-generation.md §24.3) Abyssal: both events, abyssal-net map_watch.rs, bridge/map.rs. (spec: docs/specs/net-client-simulation.md 'The map')"

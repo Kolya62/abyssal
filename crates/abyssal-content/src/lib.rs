@@ -38,6 +38,7 @@ pub mod orders;
 pub mod outposts;
 mod package;
 mod path;
+pub mod perks;
 pub mod prefab_files;
 pub mod prefabs;
 pub mod presets;
@@ -56,7 +57,7 @@ pub use enabled::{EnabledSet, PLAYER_CONFIG, PackageRef, StoredList};
 pub use hash::Md5Hash;
 pub use load::{
     FileLoadResult, LoadedFile, PackageLoadReport, load_package_files,
-    load_package_files_with_progress,
+    load_package_files_with_progress, package_hash_of,
 };
 pub use markers::{Marker, MarkerColor, MarkerLine, has_code, markers};
 pub use order::{OrderCycle, auto_order};

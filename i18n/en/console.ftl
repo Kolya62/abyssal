@@ -140,3 +140,4 @@ console-tainted-off = The genetic material is clean now.
 console-campaign-teleport-on = Teleporting on the campaign map is on. Double-click a location to go there; hold Alt to load it at once.
 console-campaign-teleport-off = Teleporting on the campaign map is off.
 console-no-campaign = There is no campaign.
+console-server-command = Server command: { $line }

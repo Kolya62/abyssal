@@ -140,3 +140,4 @@ console-tainted-off = Генетический материал теперь ч�
 console-campaign-teleport-on = Телепортация на карте кампании включена. Дважды щёлкните по локации, чтобы попасть туда; с Alt она загрузится сразу.
 console-campaign-teleport-off = Телепортация на карте кампании выключена.
 console-no-campaign = Кампании нет.
+console-server-command = Команда серверу: { $line }

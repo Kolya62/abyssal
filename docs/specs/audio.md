@@ -5,7 +5,7 @@ client's audio as far as the **menus** need it now: the sound content files, sou
 categories and volume settings, UI sounds, menu music, output devices and the playback
 engine facts that decide how things sound. In-game parts (positional sounds, muffling,
 damage sounds, ambience, in-game music selection) are specified in `world-audio.md`;
-voice chat is still a summary marked **later**.
+voice chat in `net-voice.md`.
 Written in our own words; no code copied.
 
 Related specs: `settings.md` §4 (audio setting names, defaults, storage), `settings.md`
@@ -34,7 +34,7 @@ game. Path abbreviations: `C/` = `Barotrauma/BarotraumaClient/ClientSource/`,
   reference only)
 - `C/Sounds/VideoSound.cs`, `C/Media/Video.cs` (video audio category)
 - `C/Sounds/VoipSound.cs`, `C/Networking/Voip/VoipCapture.cs`,
-  `S/Networking/Voip/VoipConfig.cs` (voice; later)
+  `S/Networking/Voip/VoipConfig.cs` (voice, `net-voice.md`)
 - `C/Sounds/OpenAL/Alc.cs`, `C/Sounds/OpenAL/Al.cs` (device list parsing, which
   specifiers are used per platform; the binding itself is MIT, the behaviour is
   OpenAL's)
@@ -301,7 +301,7 @@ Dynamic range compression (updated every fixed 60 Hz step, in the sound manager 
   included, dips briefly on each click** even at low music volume. Verify by recording
   the original's output while clicking in the main menu.
 
-### 3.5 VoIP attenuation (later, summary)
+### 3.5 VoIP attenuation (summary; `net-voice.md` §6.3)
 
 Every fixed step: in a multiplayer session with `voipattenuationenabled`, slot 1 of
 `default`, `ui`, `waterambience` and `music` gets the attenuation factor; it is set

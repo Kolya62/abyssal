@@ -4,7 +4,7 @@
 //! The end of the campaign: the ending slideshow, then the credits. When
 //! they are over the flow builds the first round of the next run.
 //!
-//! Rules: `docs/specs/round-flow.md` §15.
+//! Rules: `docs/specs/round-flow.md` §15, `docs/specs/net-campaign.md` §13.5.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,6 +21,7 @@ use crossbeam_channel::TryRecvError;
 
 use super::Content;
 use super::flow::{Flow, FlowCommand, FlowState, Screens};
+use super::online::link::{Link, Over};
 use super::render::Frame;
 use super::sound::SoundSystem;
 use super::summary::SummaryExit;
@@ -110,7 +111,7 @@ impl Ending {
         let resolver = abyssal_platform::CaseInsensitiveResolver::new();
         let root = &content.install_root;
         let resolve = |p: &str| resolver.resolve(&root.join(p)).map(|r| r.path);
-        let v = &abyssal_core::version::SUPPORTED_GAME_VERSIONS[0];
+        let v = abyssal_core::TARGET_GAME_VERSION;
         let xml = XmlContext {
             language: &language,
             game_version: [v.major, v.minor, v.build, v.revision],
@@ -245,17 +246,110 @@ pub fn run_story(
     slides: usize,
     closing: &AtomicBool,
 ) -> SummaryExit {
-    play(screens, flow, closing, Some(slides))
+    play(screens, &mut Behind::Flow(flow), closing, Some(slides))
 }
 
 /// Shows the ending while the flow is in `CampaignEnd`.
 pub fn run(screens: &mut Screens, flow: &mut Flow, closing: &AtomicBool) -> SummaryExit {
-    play(screens, flow, closing, None)
+    play(screens, &mut Behind::Flow(flow), closing, None)
+}
+
+/// Shows the ending to a client whose server has ended the campaign (`net-campaign.md` §13.5). The
+/// session goes on behind it; a round that begins ends it.
+pub fn run_online(screens: &mut Screens, link: &mut Link, closing: &AtomicBool) -> SummaryExit {
+    play(screens, &mut Behind::Server(link), closing, None)
+}
+
+/// What goes on behind the ending.
+enum Behind<'a> {
+    /// The campaign of one player.
+    Flow(&'a mut Flow),
+    /// A server.
+    Server(&'a mut Link),
+}
+
+impl Behind<'_> {
+    /// Lets it go on. Returns whether the ending is still to be shown.
+    fn go_on(&mut self, story: bool) -> bool {
+        match self {
+            Self::Flow(flow) => {
+                flow.poll();
+                for e in flow.take_events() {
+                    tracing::debug!("flow: {e:?}");
+                }
+                story || flow.state() == FlowState::CampaignEnd
+            }
+            Self::Server(link) => {
+                let over = link.frame(None);
+                !(over == Some(Over::Lost) || link.loading() || link.round_ready())
+            }
+        }
+    }
+
+    fn submarine(&self) -> Option<String> {
+        match self {
+            Self::Flow(flow) => flow.summary().map(|s| s.header.sub.clone()),
+            Self::Server(link) => {
+                let campaign = link.session.campaign()?.session()?;
+                Some(campaign.archive.session.submarine.clone())
+            }
+        }
+    }
+
+    fn mode(&self) -> SessionMode {
+        match self {
+            // The last level is no friendly outpost: nothing can be saved here.
+            Self::Flow(_) => SessionMode::SinglePlayerCampaign {
+                friendly_outpost: false,
+                crew_dead: false,
+                saving_disallowed: true,
+            },
+            Self::Server(link) => SessionMode::Multiplayer {
+                campaign: true,
+                server_owner: link.hosting(),
+                // The round is over.
+                manage_round: false,
+                friendly_outpost: false,
+                saving_disallowed: true,
+            },
+        }
+    }
+
+    /// The player leaves the ending.
+    fn leave(&mut self, how: Way) {
+        let command: FlowCommand<RoundBuilderImpl> = match (&self, how) {
+            (Self::Flow(_), Way::On) => FlowCommand::CampaignEndFinished,
+            (Self::Flow(_), Way::Menu) => FlowCommand::Quit,
+            (Self::Flow(_), Way::Again) => FlowCommand::Reload,
+            (Self::Server(_), _) => FlowCommand::Quit,
+        };
+        match self {
+            Self::Flow(flow) => {
+                if let Err(e) = flow.command(command) {
+                    tracing::warn!("{e}");
+                }
+            }
+            // On is back to the lobby.
+            Self::Server(link) if how == Way::Menu => link.leave(),
+            Self::Server(_) => {}
+        }
+    }
+}
+
+/// How the player leaves the ending.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Way {
+    /// It is over.
+    On,
+    /// To the main menu.
+    Menu,
+    /// Back to the last save.
+    Again,
 }
 
 fn play(
     screens: &mut Screens,
-    flow: &mut Flow,
+    behind: &mut Behind<'_>,
     closing: &AtomicBool,
     story: Option<usize>,
 ) -> SummaryExit {
@@ -267,7 +361,7 @@ fn play(
     let music = if story.is_some() { STORY_MUSIC } else { MUSIC };
     sound.force_music(music, None);
     sound.refresh_music();
-    let exit = show(screens, &mut sound, flow, closing, story);
+    let exit = show(screens, &mut sound, behind, closing, story);
     sound.release_music();
     screens.sound = Some(sound);
     exit
@@ -276,21 +370,18 @@ fn play(
 fn show(
     screens: &mut Screens,
     sound: &mut SoundSystem,
-    flow: &mut Flow,
+    behind: &mut Behind<'_>,
     closing: &AtomicBool,
     story: Option<usize>,
 ) -> SummaryExit {
-    let send = |flow: &mut Flow, command: FlowCommand<RoundBuilderImpl>| {
+    let leave = |behind: &mut Behind<'_>, how: Way| {
         // The round of a story is left already.
-        if story.is_some() {
-            return SummaryExit::Left;
-        }
-        if let Err(e) = flow.command(command) {
-            tracing::warn!("{e}");
+        if story.is_none() {
+            behind.leave(how);
         }
         SummaryExit::Left
     };
-    let submarine = flow.summary().map(|s| s.header.sub.clone());
+    let submarine = behind.submarine();
     let ending = Ending::new(
         &screens.content,
         &screens.settings,
@@ -304,18 +395,13 @@ fn show(
         Some(screens.settings_path.clone()),
         screens.system.clone(),
         screens.size,
-        // The last level is no friendly outpost: nothing can be saved here.
-        SessionMode::SinglePlayerCampaign {
-            friendly_outpost: false,
-            crew_dead: false,
-            saving_disallowed: true,
-        },
+        behind.mode(),
     );
     let (mut ending, mut pause) = match (ending, pause) {
         (Ok(e), Ok(p)) => (e, p),
         (Err(e), _) | (_, Err(e)) => {
             tracing::error!("the end of the campaign: {e}");
-            return send(flow, FlowCommand::CampaignEndFinished);
+            return leave(behind, Way::On);
         }
     };
     if let Some(ev) = screens.input.pointer() {
@@ -332,11 +418,7 @@ fn show(
         if closing.load(Ordering::Relaxed) {
             return SummaryExit::Closed;
         }
-        flow.poll();
-        for e in flow.take_events() {
-            tracing::debug!("flow: {e:?}");
-        }
-        if story.is_none() && flow.state() != FlowState::CampaignEnd {
+        if !behind.go_on(story.is_some()) {
             return SummaryExit::Left;
         }
         loop {
@@ -390,22 +472,22 @@ fn show(
             let _ = screens.proxy.send_event(super::UserEvent::Exit(None));
             return SummaryExit::Closed;
         }
-        let mut command = if frame.quit_to_menu {
-            Some(FlowCommand::Quit)
+        let mut how = if frame.quit_to_menu {
+            Some(Way::Menu)
         } else if frame.retry {
-            Some(FlowCommand::Reload)
+            Some(Way::Again)
         } else {
-            None
+            frame.server_lobby.then_some(Way::On)
         };
-        if command.is_none() && !pause.pauses_game() {
+        if how.is_none() && !pause.pauses_game() {
             shown += dt;
             if ending.update(dt) || (unattended && shown > 2.0) {
-                command = Some(FlowCommand::CampaignEndFinished);
+                how = Some(Way::On);
             }
         }
-        if let Some(command) = command {
+        if let Some(how) = how {
             screens.settings = pause.settings().clone();
-            return send(flow, command);
+            return leave(behind, how);
         }
         let mut list = UiDrawList::new(screens.size);
         let mut videos = Vec::new();

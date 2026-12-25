@@ -66,7 +66,7 @@ fn geometry_matches_the_spec_tables() {
         credits: None,
         xml: XmlContext {
             language: "English",
-            game_version: [1, 15, 40, 0],
+            game_version: [1, 15, 41, 0],
             dismissed: &[],
             resolve: &none,
         },

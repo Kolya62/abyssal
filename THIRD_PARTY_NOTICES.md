@@ -194,6 +194,8 @@ profiler client by Bartosz Taudul, licensed under the 3-clause BSD licence
 
 ## Video playback (`crates/abyssal-video`, docs/adr/0022-video-playback.md)
 
+`opus-pure` is also used, unmodified, for voice chat (`crates/abyssal-audio`, `crates/abyssal-net`).
+
 The video player uses these pure-Rust crates, unmodified, as dependencies:
 `matroska-demuxer` (MIT OR Apache-2.0 OR Zlib), `rusty_vp9` (Apache-2.0),
 `vp8-decoder` ((MIT OR Apache-2.0) AND BSD-3-Clause) and `opus-pure`
@@ -316,3 +318,40 @@ COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
+
+## Lidgren.Network
+
+Abyssal's networking (`crates/abyssal-net`) reproduces the wire format of the
+Lidgren.Network 2012 library that the original game uses, so the two interoperate
+(`docs/specs/net-bitstream.md`, `docs/adr/0032-...`). The bit-packing helpers are a
+close port of `NetBitWriter`; the rest is our own design. Lidgren.Network is used
+under the MIT License:
+
+```
+Copyright (c) 2010 Michael Lidgren
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+and associated documentation files (the "Software"), to deal in the Software without
+restriction, including without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom
+the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or
+substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+## Facepunch.Steamworks (nothing used)
+
+The reference source contains a copy of Facepunch.Steamworks
+(`Libraries/Facepunch.Steamworks`, 2.4.1). A project file names the MIT License, but the
+folder has no licence file. `crates/abyssal-steam` therefore contains no code from it: it
+was only read for facts about Steam's flat C interface (names and parameters of exported
+functions, numbers and layouts of callbacks). Nothing of Valve's Steamworks SDK is part of
+Abyssal either; the library is loaded from the player's own installation.

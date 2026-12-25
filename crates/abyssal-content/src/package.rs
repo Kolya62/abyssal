@@ -25,6 +25,9 @@ pub enum PackageOrigin {
     Local,
     /// A mod installed from the Steam Workshop.
     Workshop,
+    /// A mod a server has sent for a session (`docs/specs/net-mods.md` §6): nobody chose it, so its
+    /// code must never run and its paths may not lead outside.
+    Downloaded,
 }
 
 /// One file entry of a package (`<Item file="…"/>`).
@@ -324,6 +327,18 @@ impl ContentPackage {
                 .iter()
                 .any(|t| t.eq_ignore_ascii_case(&f.kind))
         })
+    }
+
+    /// True if all its files are submarines.
+    pub fn has_only_submarines(&self) -> bool {
+        let sub = |f: &ContentFileEntry| f.kind.eq_ignore_ascii_case("Submarine");
+        self.files.iter().all(sub)
+    }
+
+    /// True if it comes with a C# plugin of the game's own kind.
+    pub fn has_plugin(&self) -> bool {
+        let plugin = |f: &ContentFileEntry| f.kind.eq_ignore_ascii_case("PluginInfo");
+        self.files.iter().any(plugin)
     }
 
     /// True if `key` is this package's name, an alt name or its Workshop id

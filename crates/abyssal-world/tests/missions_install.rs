@@ -641,11 +641,13 @@ fn leaving_the_outpost_completes_the_move_task() {
 
 /// The first outpost's lessons (`round-flow.md` §7.6): once there is a
 /// mission and fuel was bought, nothing is left to do, although the last
-/// objective, "leave the station", never gets its tick; back aboard the
-/// button to leave appears (reported from play 2026-12-22).
+/// objective, "leave the station", never gets its tick; the button to leave
+/// appears where the character stands, in the station (reported from play
+/// 2026-12-22 and 2026-12-24), and stays aboard.
 #[test]
 #[ignore = "needs ABYSSAL_GAME_DIR"]
 fn the_way_out_opens_after_the_first_lessons() {
+    use abyssal_content::jobs::Team;
     use abyssal_world::store::PurchasedLine;
     let content = content();
     let scratch = Scratch::new("lessons");
@@ -697,13 +699,24 @@ fn the_way_out_opens_after_the_first_lessons() {
     assert!(left(&r).is_empty(), "{:?}", left(&r));
     let list = r.sim.event_snapshot().objectives;
     assert!(list.iter().any(|o| !o.completed), "leave the station");
+    let button = |r: &BuiltRound| r.campaign.button.as_ref().map(|(key, _)| *key);
     let main = r.info.main_sub;
+    // Where the others work: not in the airlock.
+    let station = r.level.start_outpost.expect("a station");
+    let here = r.sim.character_brief(manager).expect("a manager").position;
+    assert!(r.sim.teleport_character(me, here));
+    run(&mut r, &content, 60);
+    assert_eq!(r.sim.character_brief(me).and_then(|b| b.sub), Some(station));
+    assert_eq!(button(&r), Some("LeaveLocation"), "in the station");
+    // Not where nobody is a friend.
+    r.sim.set_outpost_team(station, Team::None);
+    run(&mut r, &content, 60);
+    assert_eq!(button(&r), None, "in a hostile one");
     let point = r.sim.waypoints().iter().find(|p| p.sub == main).cloned();
     let aboard = r.sim.spawn_point_position(&point.expect("a point aboard"));
     assert!(r.sim.teleport_character(me, aboard));
     run(&mut r, &content, 60);
-    let button = r.campaign.button.as_ref().map(|(key, _)| *key);
-    assert_eq!(button, Some("LeaveLocation"));
+    assert_eq!(button(&r), Some("LeaveLocation"), "aboard");
 }
 
 /// Every text of every mission has all its variables filled in (reported

@@ -27,15 +27,16 @@ use abyssal_sim::sim::trade::TradeItem;
 use abyssal_sim::{EntityId, EntityKind, Simulation};
 use abyssal_ui::hud::inventory::{HudTexts, Icon, skill_lines, with_equipment};
 use abyssal_ui::screens::main_menu::MenuTexts;
+use abyssal_ui::screens::service_window::Funds;
 use abyssal_ui::screens::store::{
     CrateRow, StoreAction, StoreModel, StoreRow, StoreScreen, StoreTab, TabModel,
 };
 use abyssal_ui::{Color, InputEvent, UiDrawList, UiResources, UiSound};
-use abyssal_world::session::GameSession;
+use abyssal_world::campaign::round_state::Rights;
+use abyssal_world::round::RoundView;
 use abyssal_world::store::{
-    ContainerFacts, CrewStats, EffectColor, ItemFacts, ItemPlace, LocationView, Pricing,
-    SellableGroup, StoreContent, StoreItem, StoreRecord, Tab, can_buy, effect_text,
-    sellable_groups,
+    CrewStats, EffectColor, LocationView, Pricing, SellableGroup, StoreContent, StoreItem,
+    StoreRecord, Tab, can_buy, desk, effect_text,
 };
 
 /// Game texts of the active language (pinned, `texts.md` §3.2).
@@ -75,6 +76,10 @@ fn tab_of(t: StoreTab) -> Tab {
 /// (§9.7).
 const RECOUNT: f32 = 1.5;
 
+/// What the model depends on: trade revision, money, scan, store, location,
+/// and whose money and what rights the player has.
+type Signature = (u64, i32, u64, String, usize, (Funds, Rights));
+
 /// The store of the game screen.
 pub struct StoreView {
     screen: StoreScreen,
@@ -87,16 +92,15 @@ pub struct StoreView {
     /// The active store's key.
     key: Option<String>,
     /// Items of non-player subs when the round started (§6.1 rule 2).
-    outpost_items: HashSet<EntityId>,
+    foreign: HashSet<EntityId>,
     items: Vec<TradeItem>,
     recount: f32,
-    signature: Option<(u64, i32, u64, String, usize)>,
+    signature: Option<Signature>,
     scan_revision: u64,
     model: StoreModel,
     location: Option<usize>,
     map: Arc<abyssal_world::map::MapContent>,
     player_subs: Vec<usize>,
-    controlled: Option<EntityId>,
     rooms: HashMap<EntityId, String>,
     model_counter: u64,
     /// `ColorReputationNeutral`, `…Low`, `…High`.
@@ -136,15 +140,6 @@ impl StoreView {
                 _ => None,
             })
             .collect();
-        let outpost_items = records
-            .submarines
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !player.contains(i))
-            .flat_map(|(_, s)| s.entities.iter())
-            .filter(|e| matches!(e.kind, EntityKind::Item(_)))
-            .map(|e| e.id)
-            .collect();
         Ok(Self {
             screen: StoreScreen::new(resources, size)?,
             texts: Texts(content.texts.store(&language)),
@@ -154,7 +149,7 @@ impl StoreView {
             sizes: HashMap::default(),
             icons: HashMap::default(),
             key: None,
-            outpost_items,
+            foreign: HashSet::default(),
             items: Vec::new(),
             recount: 0.0,
             signature: None,
@@ -163,7 +158,6 @@ impl StoreView {
             location: None,
             map: Arc::clone(&content.map),
             player_subs: player,
-            controlled: None,
             rooms,
             model_counter: 0,
             afflictions: Arc::clone(&content.characters.afflictions),
@@ -214,13 +208,10 @@ impl StoreView {
     pub fn open(
         &mut self,
         key: Option<&str>,
-        session: Option<&mut GameSession>,
-        sim: &Simulation,
+        view: &RoundView<'_>,
         prefabs: &MapPrefabs,
-        controlled: Option<EntityId>,
     ) -> Result<String, String> {
-        self.controlled = controlled;
-        let Some(session) = session else {
+        let Some(session) = view.session.as_deref() else {
             return Err("the store needs a campaign round".to_owned());
         };
         let Some(cur) = session.map.current_location else {
@@ -248,10 +239,11 @@ impl StoreView {
             self.location = Some(cur);
         }
         self.key = Some(key.clone());
-        self.items = sim.trade_items();
+        self.foreign = desk::foreign_items(view);
+        self.items = view.sim.trade_items();
         self.scan_revision += 1;
         self.signature = None;
-        self.refresh(session, sim, prefabs);
+        self.refresh(view, prefabs);
         self.screen.open(&self.model, &self.texts);
         Ok(key)
     }
@@ -263,19 +255,17 @@ impl StoreView {
         &mut self,
         key: &str,
         faction: &str,
-        mut session: Option<&mut GameSession>,
-        sim: &Simulation,
+        view: &mut RoundView<'_>,
         prefabs: &MapPrefabs,
-        controlled: Option<EntityId>,
     ) -> Result<String, String> {
-        if let Some(s) = session.as_deref_mut()
+        if let Some(s) = view.session.as_deref_mut()
             && let Some(cur) = s.map.current_location
             && let Some(loc) = s.map.locations.get_mut(cur)
             && let Some(r) = loc.stores.get_mut(key)
         {
             r.merchant_faction = faction.trim().to_owned();
         }
-        self.open(Some(key), session, sim, prefabs, controlled)
+        self.open(Some(key), view, prefabs)
     }
 
     /// The store screen is open.
@@ -298,13 +288,10 @@ impl StoreView {
     pub fn update(
         &mut self,
         dt: f32,
-        session: Option<&mut GameSession>,
-        sim: &mut Simulation,
+        view: &mut RoundView<'_>,
         prefabs: &MapPrefabs,
-        controlled: Option<EntityId>,
     ) -> Vec<UiSound> {
-        self.controlled = controlled;
-        let Some(session) = session else {
+        let Some(session) = view.session.as_deref_mut() else {
             return Vec::new();
         };
         // §5.6 step 4: the cargo notification after the round-start
@@ -312,10 +299,7 @@ impl StoreView {
         if let Some(d) = session.trade.last_delivery.take()
             && d.notify
         {
-            let room = d
-                .room
-                .and_then(|h| self.room_name(sim, h))
-                .unwrap_or_default();
+            let room = d.room.and_then(|h| self.room_name(h)).unwrap_or_default();
             let text = self
                 .texts
                 .game("CargoSpawnNotification")
@@ -328,17 +312,17 @@ impl StoreView {
         self.recount -= dt;
         if self.recount <= 0.0 {
             self.recount = RECOUNT;
-            let items = sim.trade_items();
+            let items = view.sim.trade_items();
             if items != self.items {
                 self.items = items;
                 self.scan_revision += 1;
             }
         }
-        self.refresh(session, sim, prefabs);
+        self.refresh(view, prefabs);
         let out = self.screen.update(dt, &self.model, &self.texts);
         let mut sounds = out.sounds;
         for a in out.actions {
-            self.apply(a, session, sim, controlled, &mut sounds);
+            self.apply(a, view, &mut sounds);
         }
         sounds
     }
@@ -354,167 +338,55 @@ impl StoreView {
         self.screen.draw(list);
     }
 
-    fn room_name(&self, _sim: &Simulation, hull: EntityId) -> Option<String> {
+    fn room_name(&self, hull: EntityId) -> Option<String> {
         let raw = self.rooms.get(&hull)?;
         Some(self.texts.game_opt(raw).unwrap_or_else(|| raw.clone()))
     }
 
     // ---- actions ---------------------------------------------------------------------------
 
-    #[allow(clippy::too_many_lines)]
-    fn apply(
-        &mut self,
-        action: StoreAction,
-        session: &mut GameSession,
-        sim: &mut Simulation,
-        controlled: Option<EntityId>,
-        sounds: &mut Vec<UiSound>,
-    ) {
-        let Some(key) = self.key.clone() else { return };
-        let Some(cur) = session.map.current_location else {
+    fn apply(&mut self, action: StoreAction, view: &mut RoundView<'_>, sounds: &mut Vec<UiSound>) {
+        let Some((key, content)) = self.key.clone().zip(view.campaign.content.clone()) else {
             return;
         };
         match action {
             StoreAction::Change { tab, item, delta } => {
-                let limit = match tab {
-                    StoreTab::Buy => {
-                        let stores = &session.map.locations[cur].stores;
-                        session.trade.buy_availability(stores, &key, &item)
-                    }
-                    t => self
-                        .groups(t, session)
-                        .iter()
-                        .find(|g| g.item.eq_ignore_ascii_case(&item))
-                        .map_or(0, |g| g.ids.len() as i32),
+                let count = |groups: Vec<SellableGroup>| {
+                    let group = groups
+                        .into_iter()
+                        .find(|g| g.item.eq_ignore_ascii_case(&item));
+                    group.map_or(0, |g| g.ids.len() as i32)
                 };
+                let sellable = (tab != StoreTab::Buy).then(|| count(self.groups(tab, view)));
+                let Some(session) = view.session.as_deref_mut() else {
+                    return;
+                };
+                let here = session.map.current_location;
+                let Some(loc) = here.and_then(|l| session.map.locations.get(l)) else {
+                    return;
+                };
+                let limit = sellable
+                    .unwrap_or_else(|| session.trade.buy_availability(&loc.stores, &key, &item));
                 session
                     .trade
                     .change_crate(&key, tab_of(tab), &item, delta, limit);
             }
-            StoreAction::Clear(tab) => session.trade.clear_crate(&key, tab_of(tab)),
-            StoreAction::Purchase { immediate } => {
-                let buyer = controlled
-                    .and_then(|c| sim.character_info(c))
-                    .map_or(0, |i| i.identity_hash());
-                let crew = CrewStats::of(sim);
-                // Items a talent of the crew opens the store for (§5.1).
-                let content = &self.content;
-                let members = sim.crew_members();
-                let unlocked = |id: &str| {
-                    let item = content.item(id);
-                    let open =
-                        |c: &EntityId| item.is_some_and(|i| sim.has_store_access(*c, &i.tags));
-                    members.iter().any(open)
-                };
-                let factions =
-                    abyssal_world::store::campaign::factions(session.campaign(), &self.map);
-                let shop = session.settings().shop_price_multiplier;
-                let mut bank = session.campaign().map_or(0, |c| c.wallet.balance);
-                let loc = &mut session.map.locations[cur];
-                let settings = self.content.settings_for(&loc.location_type).clone();
-                let view = LocationView {
-                    settings: &settings,
-                    type_keys: self.content.keys_for(&loc.location_type),
-                    difficulty: loc.level.as_ref().map_or(0.0, |l| l.difficulty),
-                    faction: loc.faction.as_deref(),
-                    secondary_faction: loc.secondary_faction.as_deref(),
-                    steps_since_visited: loc.world_steps_since_visited,
-                    extra_specials: crew.extra_special_sales(),
-                    own_outpost: loc.outpost.as_ref().is_some_and(|o| o.player_owned),
-                };
-                let pricing = Pricing {
-                    settings: &settings,
-                    factions: &factions,
-                    location_faction: loc.faction.as_deref(),
-                    shop_multiplier: shop,
-                    crew: &crew,
-                };
-                let out = session.trade.purchase(
-                    &key,
-                    &mut loc.stores,
-                    &view,
-                    &self.content,
-                    &pricing,
-                    immediate,
-                    buyer,
-                    &unlocked,
-                    &mut bank,
-                );
-                if let Some(c) = session.campaign_mut() {
-                    c.wallet.set_balance(bank);
+            StoreAction::Clear(tab) => {
+                if let Some(session) = view.session.as_deref_mut() {
+                    session.trade.clear_crate(&key, tab_of(tab));
                 }
+            }
+            StoreAction::Purchase { immediate } => {
+                let out = desk::purchase(view, &content, &self.content, &key, immediate);
                 if let Some(out) = out {
-                    for change in &out.money {
-                        abyssal_world::home_harbor::outpost::money_spent(
-                            &mut session.map,
-                            &self.map,
-                            -change.0,
-                        );
-                    }
-                    if !out.money.is_empty() {
-                        // round-flow §18.1: one merged message, one sound.
-                        sounds.push(UiSound::UiMessage);
-                    }
-                    for (item, qty, _) in out.immediate {
-                        match controlled {
-                            Some(c) => {
-                                let main = sim.player_subs().first().copied().unwrap_or(0);
-                                for id in sim.deliver_to_character(c, &item, qty) {
-                                    sim.initialize_bought_card(id, c, main);
-                                }
-                            }
-                            None => {
-                                tracing::error!(
-                                    "immediate delivery without a controlled character: \"{item}\" goes to the sub"
-                                );
-                                if let Some(&main) = sim.player_subs().first() {
-                                    sim.deliver_cargo(main, &[(item, qty)]);
-                                }
-                            }
-                        }
-                    }
-                    self.items = sim.trade_items();
-                    self.scan_revision += 1;
+                    self.traded(view, out.money.is_empty(), sounds);
                 }
             }
             StoreAction::Sell(tab) => {
-                let groups = self.groups(tab, session);
-                let crew = CrewStats::of(sim);
-                let factions =
-                    abyssal_world::store::campaign::factions(session.campaign(), &self.map);
-                let shop = session.settings().shop_price_multiplier;
-                let mut bank = session.campaign().map_or(0, |c| c.wallet.balance);
-                let loc = &mut session.map.locations[cur];
-                let settings = self.content.settings_for(&loc.location_type).clone();
-                let pricing = Pricing {
-                    settings: &settings,
-                    factions: &factions,
-                    location_faction: loc.faction.as_deref(),
-                    shop_multiplier: shop,
-                    crew: &crew,
-                };
-                let out = session.trade.sell(
-                    &key,
-                    tab_of(tab),
-                    &mut loc.stores,
-                    &self.content,
-                    &pricing,
-                    &groups,
-                    &mut bank,
-                );
-                if let Some(c) = session.campaign_mut() {
-                    c.wallet.set_balance(bank);
-                }
+                let groups = self.groups(tab, view);
+                let out = desk::sell(view, &content, &self.content, &key, tab_of(tab), &groups);
                 if let Some(out) = out {
-                    if !out.money.is_empty() {
-                        sounds.push(UiSound::UiMessage);
-                    }
-                    // Single player: the sold items leave the game now.
-                    for id in out.removed {
-                        sim.remove_item(id);
-                    }
-                    self.items = sim.trade_items();
-                    self.scan_revision += 1;
+                    self.traded(view, out.money.is_empty(), sounds);
                 }
             }
             StoreAction::TabChanged(_) => {}
@@ -522,6 +394,16 @@ impl StoreView {
                 self.key = None;
             }
         }
+    }
+
+    /// Goods have changed hands.
+    fn traded(&mut self, view: &RoundView<'_>, for_nothing: bool, sounds: &mut Vec<UiSound>) {
+        if !for_nothing {
+            // round-flow §18.1: one merged message, one sound.
+            sounds.push(UiSound::UiMessage);
+        }
+        self.items = view.sim.trade_items();
+        self.scan_revision += 1;
     }
 }
 
@@ -575,74 +457,10 @@ struct Owned {
 }
 
 impl StoreView {
-    /// The facts of the sell rules for a tab's items (§6.2/§6.3).
-    fn facts(&self, tab: StoreTab) -> Vec<ItemFacts> {
-        let eq = abyssal_world::store::EQUIPMENT_SLOTS;
-        self.items
-            .iter()
-            .filter_map(|t| {
-                let place = match tab {
-                    StoreTab::Sell => {
-                        if t.character.is_none() || t.character != self.controlled {
-                            return None;
-                        }
-                        ItemPlace::Character {
-                            slots: t.slots,
-                            allowed: t.allowed_slots.clone(),
-                        }
-                    }
-                    StoreTab::SellSub => {
-                        if t.character.is_some()
-                            || !t.sub.is_some_and(|s| self.player_subs.contains(&s))
-                        {
-                            return None;
-                        }
-                        ItemPlace::Sub {
-                            attached: t.attached,
-                            connected_wire: t.connected_wire,
-                            interactable: t.interactable,
-                        }
-                    }
-                    StoreTab::Buy => return None,
-                };
-                Some(ItemFacts {
-                    id: t.id,
-                    item: t.prefab.clone(),
-                    condition_percent: t.condition_percent,
-                    disallow_selling: false,
-                    spawned_in_non_player: self.outpost_items.contains(&t.id)
-                        || t.placed_non_player,
-                    allow_selling_spawned: false,
-                    containers: t
-                        .containers
-                        .iter()
-                        .map(|c| ContainerFacts {
-                            draws_inventory: c.draws_inventory,
-                            accessible: c.accessible,
-                            dont_sell: c.dont_sell,
-                            interactable: c.interactable,
-                            in_equipment_slot: c.character_slots & eq != 0,
-                        })
-                        .collect(),
-                    contents: t.contents.clone(),
-                    removes_contents_on_deconstruct: t.removes_contents_on_deconstruct,
-                    place,
-                })
-            })
-            .collect()
-    }
-
     /// The sellable item groups of a sell tab.
-    fn groups(&self, tab: StoreTab, session: &GameSession) -> Vec<SellableGroup> {
-        let facts = self.facts(tab);
-        let trade = &session.trade;
-        sellable_groups(
-            &facts,
-            tab == StoreTab::SellSub,
-            &self.content,
-            &|id| trade.is_sold(id),
-            false,
-        )
+    fn groups(&self, tab: StoreTab, view: &RoundView<'_>) -> Vec<SellableGroup> {
+        let from_sub = tab == StoreTab::SellSub;
+        desk::sellable(view, &self.content, &self.items, &self.foreign, from_sub)
     }
 
     /// Owned counts per prefab (lower-case identifier): the player subs'
@@ -757,11 +575,14 @@ impl StoreView {
 
     /// Rebuilds the model when anything it shows changed.
     #[allow(clippy::too_many_lines)]
-    fn refresh(&mut self, session: &GameSession, sim: &Simulation, prefabs: &MapPrefabs) {
-        let Some(key) = self.key.clone() else {
+    fn refresh(&mut self, view: &RoundView<'_>, prefabs: &MapPrefabs) {
+        let sim = &*view.sim;
+        let (Some(key), Some(session)) = (self.key.clone(), view.session.as_deref()) else {
             return;
         };
-        let bank = session.campaign().map_or(0, |c| c.wallet.balance);
+        let bank = abyssal_world::services::balance(view);
+        let funds = super::services::funds(view);
+        let rights = view.campaign.rights;
         let cur = session.map.current_location.unwrap_or(usize::MAX);
         let signature = (
             session.trade.revision,
@@ -769,6 +590,7 @@ impl StoreView {
             self.scan_revision,
             key.clone(),
             cur,
+            (funds, rights),
         );
         if self.signature.as_ref() == Some(&signature) {
             return;
@@ -778,6 +600,8 @@ impl StoreView {
         let mut model = StoreModel {
             revision: self.model_counter,
             bank,
+            funds,
+            no_hurry: !rights.deliver_now,
             categories: self.content.buyable_categories,
             ..StoreModel::default()
         };
@@ -793,8 +617,8 @@ impl StoreView {
         };
         let trade = &session.trade;
         let sell_groups = [
-            self.groups(StoreTab::Sell, session),
-            self.groups(StoreTab::SellSub, session),
+            self.groups(StoreTab::Sell, view),
+            self.groups(StoreTab::SellSub, view),
         ];
         // Every item a row may show.
         let mut ids: Vec<String> = store.stock.iter().map(|e| e.item.clone()).collect();
@@ -819,11 +643,12 @@ impl StoreView {
             "[worldsteps]",
             &(3 - store.steps_since_specials_updated).max(0).to_string(),
         );
-        let crew_ids = sim.crew_members();
+        let crew_ids = sim.session_crew();
         let crew = CrewStats::of(sim);
         let factions = abyssal_world::store::campaign::factions(session.campaign(), &self.map);
         let settings = self.content.settings_for(&loc.location_type).clone();
-        let view = LocationView {
+        let controlled = sim.controlled();
+        let place = LocationView {
             settings: &settings,
             type_keys: self.content.keys_for(&loc.location_type),
             difficulty: loc.level.as_ref().map_or(0.0, |l| l.difficulty),
@@ -882,7 +707,8 @@ impl StoreView {
             }
         };
         let rep_line = |item: &StoreItem| -> (i32, String) {
-            let Some((faction, min)) = requirement(item, &store, pricing_faction.as_deref(), &view)
+            let Some((faction, min)) =
+                requirement(item, &store, pricing_faction.as_deref(), &place)
             else {
                 return (0, String::new());
             };
@@ -922,15 +748,13 @@ impl StoreView {
         // Buy tab.
         let mut buy = TabModel::default();
         let buyable = |item: &StoreItem| {
-            can_buy(item, store.price_key(&item.identifier), &view)
+            can_buy(item, store.price_key(&item.identifier), &place)
                 && (!item
                     .prices
                     .default
                     .as_ref()
                     .is_some_and(|d| d.requires_unlock)
-                    || self
-                        .controlled
-                        .is_some_and(|c| sim.has_store_access(c, &item.tags)))
+                    || controlled.is_some_and(|c| sim.has_store_access(c, &item.tags)))
         };
         let shown = |item: &StoreItem| {
             (trade.buy_availability(&loc.stores, &key, &item.identifier)
@@ -1012,6 +836,8 @@ impl StoreView {
         let mut sells = [TabModel::default(), TabModel::default()];
         for (k, tab) in [StoreTab::Sell, StoreTab::SellSub].into_iter().enumerate() {
             let m = &mut sells[k];
+            let permitted = [rights.sell_own, rights.sell_sub][k];
+            m.refused = !permitted;
             let groups = &sell_groups[k];
             let wtab = tab_of(tab);
             let count = |id: &str| {
@@ -1038,7 +864,7 @@ impl StoreView {
                     tooltip,
                     deal: false,
                     categories: item.categories,
-                    permitted: true,
+                    permitted,
                     locked: 0,
                 });
             }
@@ -1058,7 +884,7 @@ impl StoreView {
                     tooltip,
                     deal: true,
                     categories: item.categories,
-                    permitted: true,
+                    permitted,
                     locked: 0,
                 });
             }

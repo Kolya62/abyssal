@@ -89,8 +89,7 @@ pub(super) fn may_target(world: &World, en: &Enemy, body: &Body, t: Entity, p: [
     if (sub.is_some() && sub == body.sub) || outside_zone(world, en, p).is_none() {
         return true;
     }
-    let crew =
-        |e: Entity| crate::sim::info::team_of(world, e) == abyssal_content::jobs::Team::Team1;
+    let crew = |e: Entity| crate::sim::pvp::plays(world, crate::sim::info::team_of(world, e));
     let theirs = match super::perception::character_behind(world, t) {
         Some(c) => crew(c),
         None => sub.is_some_and(|s| super::perception::player_sub(world, s)),

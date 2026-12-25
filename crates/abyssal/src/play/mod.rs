@@ -15,9 +15,11 @@ pub(crate) mod frames;
 pub mod input_queue;
 pub(crate) mod loading;
 mod mods;
+pub mod online;
 mod readout;
 pub(crate) mod render;
 pub(crate) mod sound;
+pub(crate) mod steam;
 pub(crate) mod summary;
 pub(crate) mod video;
 pub(crate) mod video_test;
@@ -53,6 +55,8 @@ use winit::window::{Fullscreen, Window, WindowId};
 pub struct Content {
     /// Install root.
     pub install_root: PathBuf,
+    /// The version of the installed game, as it is told to other players.
+    pub game_version: abyssal_core::GameVersion,
     /// Font slots.
     pub fonts: Arc<HashMap<&'static str, FontDef>>,
     /// Component styles, colours and sprite slots.
@@ -117,6 +121,16 @@ pub struct Content {
     pub shared: flow::SharedPrefabs,
     /// Event prefabs, sets and settings (`events.md` §2).
     pub events: Arc<abyssal_content::events::EventContent>,
+    /// The enabled packages as a server tells its clients of them.
+    pub net_packages: Vec<abyssal_net::structs::ServerContentPackage>,
+    /// The DLC among them that has to be owned, by their numbers at Steam.
+    pub licences: Vec<u32>,
+    /// Those of them a server sends to clients that lack them.
+    pub net_mods: Vec<abyssal_net::mods::OfferedMod>,
+    /// The hashes of the enabled packages, by their place in [`Content::mods`].
+    pub hashes: Vec<(usize, abyssal_content::Md5Hash)>,
+    /// The packages of the server the player is on, not the player's own selection.
+    pub for_session: bool,
 }
 
 /// Every installed package, the applied enabled set and what is known about
@@ -321,6 +335,8 @@ pub struct TestInput {
     /// `--skip-intro` / `-skipintro`: no intro videos
     /// (`video-playback.md` §7.5).
     pub skip_intro: bool,
+    /// Join this server at once.
+    pub join: Option<String>,
     /// `--video-panel` / `--dlc-ending-test`: a video test screen instead
     /// of the main menu.
     pub video_test: Option<VideoTest>,
@@ -579,9 +595,17 @@ pub(crate) fn load_content(install: &GameInstall, settings: &Settings) -> anyhow
 pub(crate) fn load_content_with(
     install: &GameInstall,
     settings: &Settings,
+    reporter: Option<&mut loading::Reporter>,
+) -> anyhow::Result<Content> {
+    load_content_of(install, scan_mods(install, settings)?, reporter)
+}
+
+/// Loads the enabled packages of `mods`.
+pub(crate) fn load_content_of(
+    install: &GameInstall,
+    mut mods: ModsState,
     mut reporter: Option<&mut loading::Reporter>,
 ) -> anyhow::Result<Content> {
-    let mut mods = scan_mods(install, settings)?;
     let packages = &mods.packages.clone();
     let enabled = mods.enabled.clone();
     let order: Vec<usize> = enabled.in_priority_order().collect();
@@ -891,7 +915,8 @@ pub(crate) fn load_content_with(
                         SubOrigin::Dlc(package.name.clone(), package.accent_color.clone())
                     }
                     abyssal_content::PackageOrigin::Local => SubOrigin::Local(package.name.clone()),
-                    abyssal_content::PackageOrigin::Workshop => {
+                    abyssal_content::PackageOrigin::Workshop
+                    | abyssal_content::PackageOrigin::Downloaded => {
                         SubOrigin::Workshop(package.name.clone())
                     }
                 };
@@ -1112,6 +1137,19 @@ pub(crate) fn load_content_with(
     );
 
     milestone(95.0);
+    let hashed: Vec<(&ContentPackage, abyssal_content::Md5Hash)> = loaded
+        .iter()
+        .filter_map(|r| Some((selected.get(r.package)?, r.hash)))
+        .collect();
+    let net_packages = abyssal_net::mods::describe(&hashed);
+    let licences = { selected.iter() }
+        .filter(|p| p.check_ownership)
+        .filter_map(|p| p.steam_app_id)
+        .collect();
+    let net_mods = abyssal_net::mods::offered(&hashed);
+    let hashes = { loaded.iter() }
+        .filter_map(|r| Some((*order.get(r.package)?, r.hash)))
+        .collect();
     // The parsed files have served. Letting go of them takes a third of a
     // second, which nobody has to wait for.
     rayon::spawn(move || {
@@ -1120,6 +1158,7 @@ pub(crate) fn load_content_with(
     });
     Ok(Content {
         install_root: install.root.clone(),
+        game_version: abyssal_core::GameVersion::to_play_as(vanilla_version),
         fonts,
         styles: Arc::new(styles),
         texts,
@@ -1153,6 +1192,11 @@ pub(crate) fn load_content_with(
         talents,
         outposts: Arc::new(outposts),
         events: Arc::new(events),
+        net_packages,
+        licences,
+        net_mods,
+        hashes,
+        for_session: false,
     })
 }
 
@@ -1403,6 +1447,7 @@ impl App {
         let video_test = self.script.video_test.clone();
         // `play --save`: the Load Game panel's command (ADR 0021 §8).
         let start_save = self.script.save.clone();
+        let join = self.script.join.clone();
         // The startup loading screen (`loading-screen.md` §2.2, §13): the
         // menu waits for a key, `play --sub` does not; runs with a
         // screenshot or scripted input never wait or ask and time out.
@@ -1454,6 +1499,7 @@ impl App {
                             size: started.size,
                             rate_hz: rate,
                             sound: started.sound,
+                            steam: steam::Seat::default(),
                             backdrop: None,
                             summary: None,
                             console_feed: console::ConsoleFeed {
@@ -1469,7 +1515,14 @@ impl App {
                             video_test::run(screens, video_test, &client_closing);
                             return;
                         }
-                        flow::run(screens, test, start_save, started.screen, client_closing);
+                        flow::run(
+                            screens,
+                            test,
+                            start_save,
+                            join,
+                            started.screen,
+                            client_closing,
+                        );
                     }
                     Ok(None) => {
                         let _ = proxy.send_event(UserEvent::Exit(None));

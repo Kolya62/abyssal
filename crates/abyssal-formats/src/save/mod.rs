@@ -11,6 +11,7 @@
 //! panics on a broken file (Abyssal deviation, §5).
 
 pub mod archive;
+pub mod name;
 pub mod session;
 pub mod write;
 
@@ -53,15 +54,20 @@ pub struct Entry {
 
 /// Inflates a whole gzip stream, refusing more than [`MAX_INFLATED`] bytes.
 pub fn inflate(bytes: &[u8]) -> Result<Vec<u8>, SaveError> {
+    inflate_up_to(bytes, MAX_INFLATED)
+}
+
+fn inflate_up_to(bytes: &[u8], max: u64) -> Result<Vec<u8>, SaveError> {
     let mut out = Vec::with_capacity(bytes.len().saturating_mul(4));
     flate2::read::GzDecoder::new(bytes)
-        .take(MAX_INFLATED + 1)
+        .take(max + 1)
         .read_to_end(&mut out)
         .map_err(|e| SaveError::Inflate(e.to_string()))?;
-    if out.len() as u64 > MAX_INFLATED {
-        return Err(SaveError::Inflate(
-            "decompressed size above 512 MiB".to_owned(),
-        ));
+    if out.len() as u64 > max {
+        return Err(SaveError::Inflate(format!(
+            "decompressed size above {} MiB",
+            max / 1024 / 1024
+        )));
     }
     Ok(out)
 }
@@ -108,7 +114,11 @@ fn walk(raw: &[u8], mut f: impl FnMut(String, &[u8]) -> bool) -> Result<(), Save
 
 /// Reads every entry of an archive file's bytes.
 pub fn read_entries(bytes: &[u8]) -> Result<Vec<Entry>, SaveError> {
-    let raw = inflate(bytes)?;
+    read_entries_up_to(bytes, MAX_INFLATED)
+}
+
+fn read_entries_up_to(bytes: &[u8], max: u64) -> Result<Vec<Entry>, SaveError> {
+    let raw = inflate_up_to(bytes, max)?;
     let mut out = Vec::new();
     walk(&raw, |name, data| {
         out.push(Entry {
@@ -323,6 +333,8 @@ pub struct SaveRecord {
     pub compatible: bool,
     /// `ismultiplayer` is true.
     pub multiplayer: bool,
+    /// `respawnmode` as written (`None` when absent).
+    pub respawn_mode: String,
     /// `mapseed`, empty when absent.
     pub map_seed: String,
     /// `currentlocation` (a text key).
@@ -396,6 +408,11 @@ impl SaveRecord {
             multiplayer: root
                 .attr("ismultiplayer")
                 .is_some_and(|v| values::parse_bool(v).unwrap_or(false)),
+            respawn_mode: root
+                .attr("respawnmode")
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or("None")
+                .to_owned(),
             map_seed: attr("mapseed").to_owned(),
             location: attr("currentlocation").to_owned(),
             name_format: root
@@ -529,11 +546,45 @@ pub fn find_backups(save: &Path) -> Vec<Backup> {
     out
 }
 
-/// Deletes a save and then its backups (§3.9). Backups stay when the save
-/// itself cannot be deleted.
+/// Name of the folder with multiplayer saves below a save folder
+/// (`save-format.md` §2.2).
+pub const MULTIPLAYER_FOLDER: &str = "Multiplayer";
+
+/// The file with the players' characters that belongs to a save or to a
+/// backup of one (`net-campaign.md` §15.3).
+#[must_use]
+pub fn character_data_path(save: &Path) -> PathBuf {
+    let name = save
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let companion = match name.rsplit_once(".save.bk") {
+        Some((stem, index)) if index.parse::<u32>().is_ok() => {
+            format!("{stem}_CharacterData.xml.bk{index}")
+        }
+        _ => format!("{}_CharacterData.xml", save_name(save)),
+    };
+    save.with_file_name(companion)
+}
+
+/// Deletes a save and then its backups (§3.9), with the players' characters
+/// if it is a multiplayer save. Backups stay when the save itself cannot be
+/// deleted.
 pub fn delete_save(save: &Path) -> std::io::Result<()> {
+    let backups = backup_files(save);
     std::fs::remove_file(save)?;
-    for (path, _) in backup_files(save) {
+    let folder = save.parent().and_then(Path::file_name);
+    let multiplayer = folder.is_some_and(|f| f == MULTIPLAYER_FOLDER);
+    let mut rest: Vec<PathBuf> = backups.into_iter().map(|(path, _)| path).collect();
+    if multiplayer {
+        let characters: Vec<PathBuf> = std::iter::once(save)
+            .chain(rest.iter().map(PathBuf::as_path))
+            .map(character_data_path)
+            .filter(|p| p.exists())
+            .collect();
+        rest.extend(characters);
+    }
+    for path in rest {
         if let Err(e) = std::fs::remove_file(&path) {
             tracing::error!("deleting save file {} failed: {e}", path.display());
         }
@@ -566,7 +617,7 @@ mod tests {
         gz.finish().expect("in-memory gzip")
     }
 
-    const SESSION: &[u8] = "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Gamesession savetime=\"1700000000\" version=\"1.15.40.0\" submarine=\"Orca\" mapseed=\"abc\" selectedcontentpackagenames=\"Vanilla|My\\|Mod\" ismultiplayer=\"false\"><child/></Gamesession>".as_bytes();
+    const SESSION: &[u8] = "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Gamesession savetime=\"1700000000\" version=\"1.15.41.0\" submarine=\"Orca\" mapseed=\"abc\" selectedcontentpackagenames=\"Vanilla|My\\|Mod\" ismultiplayer=\"false\"><child/></Gamesession>".as_bytes();
 
     #[test]
     fn reads_entries_and_root() {

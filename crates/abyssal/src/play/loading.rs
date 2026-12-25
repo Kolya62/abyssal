@@ -578,24 +578,7 @@ pub fn round(
     let unattended = screens.view.unattended;
     let wait = wait_for_key && !unattended;
     if open {
-        let language =
-            abyssal_l10n::fluent::effective_language(screens.settings.language.as_deref())
-                .original
-                .to_owned();
-        let content = &screens.content;
-        apply_ui(
-            screen,
-            &content.fonts,
-            &content.texts,
-            &language,
-            screens.size,
-            &screens.settings,
-            &content.install_root,
-        );
-        // Open first: opening clears the previous tip (loading-screen §2.3),
-        // then the round's new tip is picked.
-        screen.open_for_round(wait, None);
-        screen.repick_tip(&tips(&content.texts.store(&language)));
+        open_screen(screens, screen, wait);
     }
     let rate = screens.rate_hz.clone();
     let mut held: HashSet<String> = HashSet::default();
@@ -689,6 +672,77 @@ pub fn round(
             None => next = now,
         }
     }
+}
+
+/// Shows the screen until `job` is done; `None` if the window closed.
+pub fn wait_for<T>(
+    screens: &mut super::flow::Screens,
+    screen: &mut LoadingScreen,
+    closing: &AtomicBool,
+    job: std::thread::JoinHandle<T>,
+) -> Option<std::thread::Result<T>> {
+    open_screen(screens, screen, false);
+    let rate = screens.rate_hz.clone();
+    let (mut last, mut mouse) = (Instant::now(), [0.0f32; 2]);
+    while !job.is_finished() {
+        if closing.load(Ordering::Relaxed) {
+            return None;
+        }
+        // Scripted input is for the next screen.
+        while !screens.view.unattended {
+            match screens.input.try_recv() {
+                Ok(InputEvent::Resized(w, h)) if w > 0 && h > 0 => {
+                    screens.size = (w, h);
+                    screen.resize(screens.size);
+                }
+                Ok(InputEvent::PointerMoved(p)) => mouse = p,
+                Err(TryRecvError::Empty) => break,
+                Ok(_) => {}
+                Err(TryRecvError::Disconnected) => return None,
+            }
+        }
+        let dt = last.elapsed();
+        last = Instant::now();
+        if let Some(s) = &mut screens.sound {
+            s.update(dt.as_secs_f32());
+        }
+        screen.clock.frame(dt.as_secs_f64());
+        let mut list = UiDrawList::new(screens.size);
+        screen.draw(&mut list, mouse);
+        screens.frames.write(Frame {
+            ui: list,
+            world: None,
+            loading: true,
+            videos: Vec::new(),
+        });
+        std::thread::sleep(rate.tick());
+    }
+    Some(job.join())
+}
+
+/// Opens the screen anew for a round that is built outside the flow.
+pub fn open_for_round(screens: &super::flow::Screens, screen: &mut LoadingScreen) {
+    open_screen(screens, screen, false);
+}
+
+fn open_screen(screens: &super::flow::Screens, screen: &mut LoadingScreen, wait: bool) {
+    let language = abyssal_l10n::fluent::effective_language(screens.settings.language.as_deref())
+        .original
+        .to_owned();
+    let content = &screens.content;
+    apply_ui(
+        screen,
+        &content.fonts,
+        &content.texts,
+        &language,
+        screens.size,
+        &screens.settings,
+        &content.install_root,
+    );
+    // Open first: opening clears the previous tip (loading-screen §2.3),
+    // then the round's new tip is picked.
+    screen.open_for_round(wait, None);
+    screen.repick_tip(&tips(&content.texts.store(&language)));
 }
 
 /// Fonts, status texts and tips for `language`.

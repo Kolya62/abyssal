@@ -26,6 +26,8 @@ fn summary(content: &crate::play::Content, t: &TextStore) -> RoundSummary {
     let text = |k: &str| lookup(k).unwrap_or_else(|| k.to_owned());
     let missions = &content.map.missions;
     RoundSummary {
+        events: Vec::new(),
+        traitor: None,
         missions: missions
             .prefabs
             .iter()
@@ -105,6 +107,7 @@ fn summary(content: &crate::play::Content, t: &TextStore) -> RoundSummary {
                 }),
             })
             .collect(),
+        duel: None,
     }
 }
 

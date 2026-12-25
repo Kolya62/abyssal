@@ -13,7 +13,7 @@ use bevy_ecs::prelude::{Entity, World};
 use super::get_item::{GetItem, ItemPriority};
 use super::goto::{GoTo, GoToTarget};
 use super::lerp;
-use super::safety::FindSafety;
+use super::safety::{Choice, FindSafety};
 use crate::sim::EntityOrder;
 use crate::sim::ai::objective::{Cx, Kind, Objective};
 use crate::sim::ai::summary::Summary;
@@ -548,7 +548,11 @@ impl Rescue {
                 self.search_timer -= cx.dt;
                 return;
             }
-            let Some(found) = self.search.best_hull(cx) else {
+            let choice = Choice {
+                other_subs: true,
+                visible: false,
+            };
+            let Some(found) = self.search.best_hull(cx, choice) else {
                 return;
             };
             self.safe = found;

@@ -33,9 +33,11 @@ use bevy_ecs::prelude::{Component, Entity, IntoScheduleConfigs, Resource, World}
 use bevy_ecs::schedule::Schedule;
 
 pub use damage::{DamageSource, set_condition};
+pub(crate) use fix::raise_limit;
 pub use math::{QuickTime, max_condition};
 
 use super::interaction::{InteractionEvent, InteractionEvents};
+use super::net::{NetAction, actions};
 use super::power::PowerNet;
 use super::signals::{self, Signal};
 use super::{EntityIndex, EntityOrder, GameId, ItemCondition, TickCount, TickSet, Unsynced};
@@ -1011,6 +1013,20 @@ impl super::Simulation {
         self.queue_request(c, i, k, action)
     }
 
+    /// A client only tells the server how the press went.
+    fn boost(&mut self, item: EntityId, i: Entity, k: usize, success: bool) {
+        if actions::asks(self.world()) {
+            let asked = NetAction::RepairBoost {
+                item,
+                component: k,
+                success,
+            };
+            actions::note(self.world_mut(), asked);
+        } else {
+            fix::boost(self.world_mut(), i, k, success);
+        }
+    }
+
     fn queue_request(
         &mut self,
         c: Entity,
@@ -1019,6 +1035,17 @@ impl super::Simulation {
         action: RepairAction,
     ) -> Result<(), RepairError> {
         let action = fix::validated_action(self.world(), c, action)?;
+        if actions::asks(self.world()) {
+            let item = self.world().get::<GameId>(i).map(|g| g.0);
+            let item = item.ok_or(RepairError::NotRepairable)?;
+            let asked = NetAction::Repair {
+                item,
+                component: k,
+                action,
+            };
+            actions::note(self.world_mut(), asked);
+            return Ok(());
+        }
         let mut r = self
             .world_mut()
             .get_mut::<ItemRepair>(i)
@@ -1045,7 +1072,7 @@ impl super::Simulation {
         if unit.is_none_or(|u| u.fixer != Some(c) || u.action != RepairAction::Repair) {
             return Err(RepairError::Unavailable);
         }
-        fix::boost(self.world_mut(), i, k, success);
+        self.boost(item, i, k, success);
         Ok(())
     }
 
@@ -1178,7 +1205,7 @@ impl super::Simulation {
         if unit.is_none_or(|u| u.fixer != Some(c) || u.action != RepairAction::Repair) {
             return Err(RepairError::Unavailable);
         }
-        fix::boost(self.world_mut(), i, k, success);
+        self.boost(item, i, k, success);
         Ok(())
     }
 

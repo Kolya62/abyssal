@@ -27,11 +27,13 @@ use abyssal_content::talents::stats::{StatChange, StatType};
 use abyssal_core::random::{GameRng, MtRandom, range_i32};
 use abyssal_formats::save::session as saved;
 use abyssal_sim::sim::characters::health::saved::SavedAffliction;
+use abyssal_sim::sim::info::SpawnPoint;
 use abyssal_sim::sim::inventory::PutOptions;
 use abyssal_sim::submarine::Version;
 use abyssal_sim::{EntityId, Simulation};
 use abyssal_xml::RawElement;
 
+use super::RoundContent;
 use crate::campaign::capture;
 
 /// A new character info (`character-info.md` §5) without a simulation:
@@ -437,6 +439,67 @@ pub struct SavedFrom<'a> {
     pub prefabs: &'a MapPrefabs,
     /// The version that wrote it.
     pub version: Version,
+}
+
+/// Where a member of the crew appears.
+#[derive(Debug, Clone, Copy)]
+pub struct Berth<'a> {
+    /// Their spawn point aboard: whose belongings and access they get.
+    pub home: Option<&'a SpawnPoint>,
+    /// The submarine they are in.
+    pub sub: usize,
+    /// The place (px).
+    pub at: [f32; 2],
+}
+
+/// Gives a member of the crew list who has just appeared what the record says they have, or
+/// their first things (`character-info.md` §10.4). Returns the problems.
+pub fn equip_member(
+    content: &RoundContent,
+    sim: &mut Simulation,
+    character: EntityId,
+    record: &saved::CharacterInfo,
+    berth: &Berth<'_>,
+    from: SavedFrom<'_>,
+    sources: &mut HashMap<EntityId, RawElement>,
+) -> Vec<String> {
+    let name = &record.name;
+    let mut issues = Vec::new();
+    // Inventory data wins over "start items not given".
+    if record.inventory.is_some() && !record.start_items_given {
+        tracing::warn!("crew member {name} has saved items but no start items given");
+    }
+    if let Some(h) = &record.health {
+        let severed = severed_joints(h);
+        for e in sim.load_saved_health(character, &saved_afflictions(h), &severed) {
+            tracing::error!("crew member {name}: {e}");
+            issues.push(e);
+        }
+    }
+    let Some(inventory) = &record.inventory else {
+        // Somebody hired from a faction wears what its NPCs wear.
+        let npc = { record.npc_set_id.as_deref() }.zip(record.npc_id.as_deref());
+        let npc = npc.and_then(|(set, npc)| content.outposts.npc_sets.find(set, npc));
+        match npc {
+            Some(prefab) => sim.initialize_hired_npc(character, prefab, berth.home),
+            None => sim.initialize_crew_member(character, berth.home),
+        }
+        return issues;
+    };
+    let (sub, at) = (Some(berth.sub), berth.at);
+    for e in restore_inventory(sim, character, inventory, from, sub, at, sources) {
+        tracing::warn!("crew member {name}: {e}");
+        issues.push(e);
+    }
+    // Steps 5–6 without the job items (they came from the save).
+    if let Some(p) = berth.home {
+        sim.give_id_card_tags(character, p);
+    }
+    if let Some(mut info) = sim.character_info(character).cloned() {
+        info.start_items_given = true;
+        sim.set_character_info(character, info);
+    }
+    issues
 }
 
 /// Restores a saved inventory into a spawned character (`save-format.md`

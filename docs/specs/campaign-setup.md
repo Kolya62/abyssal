@@ -1083,7 +1083,8 @@ crew composition, random names, name commit rules, start checks. Not yet:
    that exists gets a number appended silently instead of the "name in use" message.
 6. Float settings rows keep a text-height minimum while int/carousel/tick-box rows use
    the control's minimum height.
-7. The price row of the specs list does not grow with a wrapped value.
+7. The price row of the specs list does not grow with a wrapped value. (Abyssal lets it
+   grow: in the lobby's narrow panel the value would run into the next row.)
 8. Fewer than two start item sets break the settings window in the original (Abyssal:
    §5.1 fallback).
 9. The "Filter" placeholder label lies under the search box (§4.2).

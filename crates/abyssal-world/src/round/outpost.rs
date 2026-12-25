@@ -26,6 +26,8 @@ use abyssal_sim::outpost::{
 
 /// The game mode preset identifier the parameter filter uses (§3.2 a).
 pub const SINGLE_PLAYER_CAMPAIGN: &str = "singleplayercampaign";
+/// The one of a campaign on a server.
+pub const MULTIPLAYER_CAMPAIGN: &str = "multiplayercampaign";
 
 /// What to generate (developer options).
 #[derive(Debug, Clone, PartialEq)]
@@ -158,6 +160,7 @@ pub fn generate_outpost(
         level_height: None,
         unnamed_sub_name: input.unnamed_sub_name,
         factions: content.factions.clone(),
+        choice: None,
     };
     let generated = outpost::generate(world, input.rng, &req)?;
     for issue in &generated.issues {

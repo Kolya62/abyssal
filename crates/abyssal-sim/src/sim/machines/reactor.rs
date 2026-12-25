@@ -153,6 +153,10 @@ pub struct ReactorState {
     pub last_user_was_player: bool,
     /// The last user of this round is a player (not saved).
     player_operates: bool,
+    /// The player's character who has last made it hotter, or switched it on (§10.2).
+    pub blame: Option<EntityId>,
+    /// It has been too hot for so long that somebody is to blame for it.
+    pub overheats: bool,
     /// The bot at the controls (§11).
     ai_user: Option<Entity>,
     /// It is told to blow the reactor up.
@@ -215,6 +219,8 @@ impl ReactorState {
             auto_temp: false,
             last_user_was_player: false,
             player_operates: false,
+            blame: None,
+            overheats: false,
             ai_user: None,
             blowing_up: false,
             // Matches original behaviour: declared defaults (§16).
@@ -449,6 +455,13 @@ impl ReactorState {
         true
     }
 
+    /// The temperature boost as the network tells it.
+    pub fn set_boost(&mut self, boost: f32) {
+        if boost.is_finite() {
+            self.boost = boost.clamp(-BOOST_AMOUNT, BOOST_AMOUNT);
+        }
+    }
+
     /// Sets the last user (§2.3): `None` = nobody (s := 0); otherwise the
     /// user's degree of success for this component and whether it is a
     /// player. Degree of success is computed by the caller (character
@@ -674,6 +687,7 @@ impl ReactorState {
         // Matches original behaviour: the step is lerp(2·dt, dt, cf) in f32,
         // not lerp(2, 1, cf) × dt (they differ by an ulp at some conditions).
         let step = lerp(2.0 * dt, dt, cf);
+        self.overheats = false;
         if self.temperature > self.ranges.allowed_temperature.1 {
             if !invulnerable {
                 self.meltdown_timer += step;
@@ -687,7 +701,7 @@ impl ReactorState {
         let mut fire = false;
         if self.temperature > self.ranges.optimal_temperature.1 {
             self.fire_timer += step;
-            // The karma hook after min(5, delay / 2) needs blame (network).
+            self.overheats = self.fire_timer > (self.fire_delay / 2.0).min(5.0);
             if self.fire_timer >= self.fire_delay {
                 fire = true;
                 self.fire_timer = 0.0;

@@ -8,7 +8,7 @@
 //! Rules: `docs/specs/level-ruins-wrecks.md` §4.1, §5.1, §6, §7.1;
 //! `docs/specs/submarine-format.md` §1.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use abyssal_core::collections::HashMap;
@@ -281,7 +281,7 @@ pub struct LevelSubs {
     pub wrecks: Vec<LevelSubFile>,
     /// `BeaconStation` files.
     pub beacons: Vec<LevelSubFile>,
-    /// `EnemySubmarine` files in load order.
+    /// `EnemySubmarine` files in the order of the saved submarines ([`LevelSubs::saved_key`]).
     pub enemies: Vec<EnemySubFile>,
     /// Wreck AI configurations.
     pub wreck_ai: Vec<Arc<WreckAiConfig>>,
@@ -289,11 +289,47 @@ pub struct LevelSubs {
     pub corpses: Vec<CorpsePrefab>,
     /// Content errors, with the package priority.
     pub errors: Vec<(usize, String)>,
+    /// The folder the paths of the core package begin in.
+    install_root: Option<PathBuf>,
+}
+
+impl LevelSubs {
+    /// What the list of all submarines a machine knows is sorted by.
+    // Matches original behaviour: their paths as the game writes them (relative to the install, if
+    // they are in it), compared by code units. Missions draw from this order (`missions.md` §6.9).
+    #[must_use]
+    pub fn saved_key(&self, file: &SubFile) -> Vec<u16> {
+        let root = self.install_root.as_deref();
+        let path = root.and_then(|r| file.path.strip_prefix(r).ok());
+        let path = path.unwrap_or(&file.path).to_string_lossy();
+        path.replace('\\', "/").encode_utf16().collect()
+    }
+
+    /// These files in the order of the saved submarines.
+    #[must_use]
+    pub fn in_saved_order<'a>(&self, files: &'a [LevelSubFile]) -> Vec<&'a LevelSubFile> {
+        let mut files: Vec<_> = files.iter().collect();
+        files.sort_by_cached_key(|f| self.saved_key(&f.file));
+        files
+    }
+}
+
+/// The folder of the install, by a file of the core package.
+fn install_root(reports: &[crate::PackageLoadReport]) -> Option<PathBuf> {
+    { reports.iter().flat_map(|r| &r.files) }.find_map(|(entry, result)| {
+        let raw = entry.path.raw().replace('\\', "/");
+        let own = raw.to_lowercase().starts_with("content/");
+        let path = &result.as_ref().ok().filter(|_| own)?.path;
+        Some(path.ancestors().nth(raw.split('/').count())?.to_path_buf())
+    })
 }
 
 /// Reads the level submarines from the load reports.
 pub fn build_from_reports(reports: &[crate::PackageLoadReport]) -> LevelSubs {
-    let mut out = LevelSubs::default();
+    let mut out = LevelSubs {
+        install_root: install_root(reports),
+        ..LevelSubs::default()
+    };
     let read = |kind: &str| {
         let mut list = Vec::new();
         for report in reports {
@@ -339,6 +375,9 @@ pub fn build_from_reports(reports: &[crate::PackageLoadReport]) -> LevelSubs {
             None => EnemySubFile::new(f),
         })
         .collect();
+    let mut enemies = std::mem::take(&mut out.enemies);
+    enemies.sort_by_cached_key(|f| out.saved_key(&f.file));
+    out.enemies = enemies;
     let configs = sources(reports, "wreckaiconfig");
     out.wreck_ai = active(
         &configs,
@@ -378,6 +417,26 @@ mod tests {
     fn file(xml: &str) -> LevelSubFile {
         let doc = Document::parse(xml).expect("xml");
         LevelSubFile::new(SubFile::new("x/Old_Boat.sub".into(), 0, Arc::new(doc.root)))
+    }
+
+    #[test]
+    fn saved_submarines_are_sorted_by_their_paths() {
+        let subs = LevelSubs {
+            install_root: Some("/games/b".into()),
+            ..LevelSubs::default()
+        };
+        let root = Document::parse("<Submarine/>").expect("xml").root;
+        let files: Vec<LevelSubFile> = [
+            "/games/b/DLC/x/Content/a.sub",
+            "/games/b/Content/Map/Humpback.sub",
+            "/games/b/Content/Map/Dugong.sub",
+            "/home/me/mods/1/z.sub",
+        ]
+        .map(|p| LevelSubFile::new(SubFile::new(p.into(), 0, Arc::new(root.clone()))))
+        .into();
+        let order = subs.in_saved_order(&files);
+        let stems: Vec<&str> = order.iter().map(|f| f.file.stem.as_str()).collect();
+        assert_eq!(stems, ["z", "Dugong", "Humpback", "a"]);
     }
 
     #[test]

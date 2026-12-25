@@ -23,7 +23,7 @@ use abyssal_sim::sim::ai::enemy::bounds::AbyssRange;
 use abyssal_sim::sim::events::level::{Area, EventLevel, LevelPlace};
 use abyssal_sim::sim::level::{
     ItemPlace, LevelInfo, LevelRoute, LevelRuntime, LevelSetup, LevelWallEvent, LevelWallState,
-    LevelWaypoint, NearCells, WallPiece,
+    LevelWaypoint, MovingWall, NearCells, WallPiece,
 };
 use abyssal_sim::sim::level_items::LevelItemRecord;
 use abyssal_sim::sim::level_triggers::LevelObjectRecord;
@@ -131,8 +131,14 @@ pub struct LevelInput<'a> {
     pub forced_outpost_params: Option<String>,
     /// Mirror flag (round-flow §4 step 1).
     pub mirror: bool,
-    /// The main submarine (already loaded into the world).
-    pub main_sub: usize,
+    /// The main submarine (already loaded into the world), if the round has one.
+    pub main_sub: Option<usize>,
+    /// The second team's submarine in a duel.
+    pub rival: Option<level::Rival>,
+    /// Two teams fight.
+    pub duel: bool,
+    /// Which pre-built outposts the players can fight over.
+    pub outpost_choice: Option<abyssal_sim::outpost::OutpostChoice>,
     /// The start location (campaign).
     pub start: Option<LevelLocation>,
     /// The end location (campaign).
@@ -208,7 +214,10 @@ pub fn build_round_level(
     let mut req = RoundRequest::new(data);
     req.mirror = input.mirror;
     req.client = true;
-    req.main_sub = Some(input.main_sub);
+    req.main_sub = input.main_sub;
+    req.rival = input.rival;
+    req.duel = input.duel;
+    req.outpost_choice.clone_from(&input.outpost_choice);
     req.start_location = input.start.clone();
     req.end_location = input.end.clone();
     req.game_mode = input.game_mode.clone();
@@ -390,10 +399,23 @@ pub fn populate(
     round_level: &RoundLevel,
 ) {
     super::corpses::spawn_corpses(content, sim, records, round_level);
-    add_objects(content, sim, round_level);
-    for t in thalami(round_level) {
-        sim.add_thalamus(&content.characters, t);
+    populate_shared(content, sim, round_level);
+    populate_beacon(sim, round_level);
+}
+
+/// The beacon station's part of [`populate`].
+pub fn populate_beacon(sim: &mut Simulation, round_level: &RoundLevel) {
+    let Some(level) = &round_level.level else {
+        return;
+    };
+    find_beacon(sim, round_level);
+    if let Some(active) = round_level.beacon.filter(|_| !level.contents.beacon_failed) {
+        sim.prepare_beacon_station(active);
     }
+}
+
+/// Tells the simulation which submarine is the beacon station.
+pub fn find_beacon(sim: &mut Simulation, round_level: &RoundLevel) {
     let Some(level) = &round_level.level else {
         return;
     };
@@ -405,8 +427,18 @@ pub fn populate(
             b.allow_disconnected_wires,
         );
     }
-    if let Some(active) = round_level.beacon.filter(|_| !level.contents.beacon_failed) {
-        sim.prepare_beacon_station(active);
+}
+
+/// The part of [`populate`] a multiplayer client builds itself: the level objects and the Thalami.
+/// Characters and items come from the server (`net-round-start.md` §7).
+pub fn populate_shared(
+    content: &super::RoundContent,
+    sim: &mut Simulation,
+    round_level: &RoundLevel,
+) {
+    add_objects(content, sim, round_level);
+    for t in thalami(round_level) {
+        sim.add_thalamus(&content.characters, t);
     }
 }
 
@@ -675,7 +707,12 @@ pub struct RuntimeWalls {
     dynamic: Vec<bool>,
     /// Hits and breaks the client has not taken yet.
     events: Vec<LevelWallEvent>,
+    /// Damage does nothing here: the server says what breaks.
+    follows: bool,
 }
+
+/// A moving wall farther than this (m², squared) from where the server has it is put there.
+const WALL_TOLERANCE_SQ: f32 = 0.5;
 
 /// Events kept for a client that does not come for them.
 const MAX_EVENTS: usize = 256;
@@ -702,6 +739,7 @@ impl RuntimeWalls {
         Self {
             dynamic,
             events: Vec::new(),
+            follows: false,
             walls: LevelWalls::new(level),
             wall_bodies: level.extra_walls.iter().map(|w| w.body_id).collect(),
             level: level.clone(),
@@ -910,7 +948,7 @@ impl LevelRuntime for RuntimeWalls {
             wall,
             amount,
             p,
-            false,
+            self.follows,
             unsynced,
         );
         if let Some((at, dir)) = r.hit {
@@ -928,6 +966,91 @@ impl LevelRuntime for RuntimeWalls {
         let extra = self.events.len().saturating_sub(MAX_EVENTS);
         self.events.drain(..extra);
         broke
+    }
+
+    fn tell_wall_damage(
+        &mut self,
+        scene: &mut PhysicsScene,
+        bodies: &[Option<BodyHandle>],
+        wall: usize,
+        damage: u8,
+        unsynced: &mut MtRandom,
+    ) -> Option<[f32; 2]> {
+        let wall = u16::try_from(wall).ok()?;
+        let (wall, value) = LevelWalls::damage_from_byte(&self.level, wall, damage)?;
+        let mut physics = ScenePhysics {
+            scene,
+            bodies,
+            wall_bodies: &self.wall_bodies,
+        };
+        let broke = self
+            .walls
+            .set_damage(&mut self.level, &mut physics, wall, value, unsynced);
+        broke.map(|(at, fragments)| {
+            let pieces = fragments.into_iter().map(piece).collect();
+            self.events.push(LevelWallEvent::Broken(pieces));
+            [at.x, at.y]
+        })
+    }
+
+    fn set_decides(&mut self, decides: bool) {
+        self.follows = !decides;
+    }
+
+    fn moving_walls(&self, scene: &PhysicsScene, bodies: &[Option<BodyHandle>]) -> Vec<MovingWall> {
+        let place = |i: usize| {
+            let handle = self.wall_bodies.get(i).copied().flatten();
+            let handle = handle.and_then(|b| bodies.get(b).copied().flatten());
+            let body = handle.and_then(|h| scene.solver().body(h));
+            let at = body.map(abyssal_physics::Body::position);
+            MovingWall {
+                position: at.map_or([0.0; 2], |p| [p.x, p.y]),
+                phase: self.walls.states.get(i).map_or(0.0, |s| s.move_state),
+            }
+        };
+        let moving = { self.level.extra_walls.iter().enumerate() };
+        moving
+            .filter(|(_, w)| !w.body.is_static)
+            .map(|(i, _)| place(i))
+            .collect()
+    }
+
+    fn tell_moving_walls(
+        &mut self,
+        scene: &mut PhysicsScene,
+        bodies: &[Option<BodyHandle>],
+        told: &[MovingWall],
+    ) {
+        let moving = { self.level.extra_walls.iter().enumerate() }
+            .filter(|(_, w)| !w.body.is_static)
+            .map(|(i, _)| i);
+        for (i, told) in moving.zip(told) {
+            self.walls.set_move_state(i, told.phase);
+            if self.walls.states.get(i).is_none_or(|s| s.destroyed) {
+                continue;
+            }
+            let physics = ScenePhysics {
+                scene: &mut *scene,
+                bodies,
+                wall_bodies: &self.wall_bodies,
+            };
+            let Some(handle) = physics.handle(i) else {
+                continue;
+            };
+            let Some(body) = scene.solver().body(handle) else {
+                continue;
+            };
+            let (at, angle) = (body.position(), body.angle());
+            let off = [told.position[0] - at.x, told.position[1] - at.y];
+            if off[0] * off[0] + off[1] * off[1] <= WALL_TOLERANCE_SQ {
+                continue;
+            }
+            let place = abyssal_physics::Vec2::new(told.position[0], told.position[1]);
+            let solver = scene.solver_mut();
+            if let Err(e) = solver.set_transform_ignore_contacts(handle, place, angle) {
+                tracing::warn!("the place of the level wall {i}: {e}");
+            }
+        }
     }
 
     fn is_destructible(&self, wall: usize) -> bool {

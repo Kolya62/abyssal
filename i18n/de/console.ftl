@@ -253,3 +253,5 @@ console-campaign-teleport-on = Teleportieren auf der Kampagnenkarte ist an. Dopp
 console-campaign-teleport-off = Teleportieren auf der Kampagnenkarte ist aus.
 # review
 console-no-campaign = Es läuft keine Kampagne.
+# review
+console-server-command = Serverbefehl: { $line }

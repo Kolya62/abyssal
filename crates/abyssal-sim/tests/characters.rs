@@ -1124,3 +1124,144 @@ fn severing_bleeds_unless_state_is_restored() {
         .collect();
     assert_eq!(flags, vec![false, true]);
 }
+
+#[test]
+fn character_net_state_reads_the_control_state() {
+    use abyssal_sim::sim::characters::MovementInput;
+    use abyssal_sim::sim::interaction::InteractionInput;
+
+    let prefabs = characters();
+    let mut sim = rooms(0.0, 0.0);
+    let id = sim
+        .spawn_character(&prefabs, "dummy", [-200.0, 0.0])
+        .expect("spawns");
+
+    // Mark the character controlled (so interaction input is honoured), then set some state.
+    assert!(sim.set_character_input(
+        id,
+        Some(MovementInput {
+            crouch: true,
+            ..MovementInput::default()
+        })
+    ));
+    assert!(sim.set_character_cursor(id, Some([10.0, 20.0])));
+    assert!(sim.set_character_incapacitated(id, true));
+    let mut keys = InteractionInput::default();
+    keys.aim.held = true;
+    keys.attack.held = true;
+    assert!(sim.set_interaction_input(id, keys));
+
+    // The read accessor reflects what was set (no tick needed — it reads the live components).
+    let state = sim.character_net_state(id).expect("net state");
+    assert!(state.aim);
+    assert!(state.attack);
+    assert!(!state.shoot);
+    assert!(!state.use_tool);
+    assert!(state.crouch);
+    assert!(state.incapacitated);
+    assert_eq!(state.cursor, Some([10.0, 20.0]));
+    assert_eq!(state.selected_item, None);
+    assert_eq!(state.selected_character, None);
+    assert!(!state.cpr);
+
+    // An unknown id has no net state.
+    assert!(sim.character_net_state(EntityId(9999)).is_none());
+}
+
+#[test]
+fn networked_apply_setters_update_the_character() {
+    let prefabs = characters();
+    let mut sim = rooms(0.0, 0.0);
+    let id = sim
+        .spawn_character(&prefabs, "dummy", [-200.0, 0.0])
+        .expect("spawns");
+
+    // Absolute facing, both ways.
+    assert!(sim.set_character_dir(id, false));
+    assert!(!sim.character_net_state(id).unwrap().facing_right);
+    assert!(sim.set_character_dir(id, true));
+    assert!(sim.character_net_state(id).unwrap().facing_right);
+
+    // Action keys land on the interaction input.
+    assert!(sim.set_character_action_keys(id, true, false, true, false));
+    let s = sim.character_net_state(id).unwrap();
+    assert!(s.aim && s.use_tool && !s.shoot && !s.attack);
+
+    // Secondary selection: clearing is accepted; an unknown character id is rejected.
+    assert!(sim.set_secondary_item(id, None));
+    assert_eq!(sim.character_net_state(id).unwrap().secondary_item, None);
+    assert!(!sim.set_secondary_item(EntityId(9999), None));
+}
+
+#[test]
+fn a_network_remote_character_keeps_its_networked_movement_through_a_tick() {
+    use abyssal_sim::sim::characters::MovementInput;
+
+    let prefabs = characters();
+    let mut sim = rooms(0.0, 0.0);
+    sim.set_multiplayer(true);
+
+    // A network-remote character: empty movement keys, but a networked target movement + facing.
+    let remote = sim
+        .spawn_character(&prefabs, "dummy", [-200.0, 0.0])
+        .expect("spawns");
+    assert!(sim.set_character_input(remote, Some(MovementInput::default())));
+    assert!(sim.set_character_net_remote(remote, true));
+    assert!(sim.set_target_movement(remote, [3.0, 0.0]));
+    assert!(sim.set_character_dir(remote, false));
+
+    // A normal controlled character with the same empty keys, for contrast.
+    let local = sim
+        .spawn_character(&prefabs, "dummy", [-200.0, 0.0])
+        .expect("spawns");
+    assert!(sim.set_character_input(local, Some(MovementInput::default())));
+    assert!(sim.set_target_movement(local, [3.0, 0.0]));
+
+    sim.tick();
+
+    // The remote character kept its networked movement (control did not re-derive it from keys)
+    // and its networked facing.
+    let r = sim.character_net_state(remote).unwrap();
+    assert!(
+        (r.target_movement[0] - 3.0).abs() < 0.5,
+        "remote target_movement {:?}",
+        r.target_movement
+    );
+    assert!(!r.facing_right);
+
+    // The normal controlled character's target movement was re-derived from its empty keys → ~zero.
+    let l = sim.character_net_state(local).unwrap();
+    assert!(
+        l.target_movement[0].abs() < 0.5,
+        "local target_movement {:?}",
+        l.target_movement
+    );
+}
+
+#[test]
+fn character_aim_reference_is_near_the_character() {
+    let prefabs = characters();
+    let mut sim = rooms(0.0, 0.0);
+    let id = sim
+        .spawn_character(&prefabs, "dummy", [-200.0, 0.0])
+        .expect("spawns");
+    let aim = sim.character_aim_reference(id).expect("aim reference");
+    // Finite, and within a character's reach of the spawn position (world px): the shoulder is a
+    // fraction of the collider height from the collider centre.
+    assert!(aim[0].is_finite() && aim[1].is_finite());
+    assert!((aim[0] + 200.0).abs() < 100.0, "aim x {:?}", aim);
+    assert!(aim[1].abs() < 100.0, "aim y {:?}", aim);
+    // Unknown id has no aim reference.
+    assert!(sim.character_aim_reference(EntityId(9999)).is_none());
+}
+
+#[test]
+fn character_ids_lists_spawned_characters() {
+    let prefabs = characters();
+    let mut sim = rooms(0.0, 0.0);
+    assert!(sim.character_ids().is_empty());
+    let id = sim
+        .spawn_character(&prefabs, "dummy", [-200.0, 0.0])
+        .expect("spawns");
+    assert_eq!(sim.character_ids(), vec![id]);
+}

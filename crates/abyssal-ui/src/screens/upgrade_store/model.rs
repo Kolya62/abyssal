@@ -5,6 +5,7 @@
 
 use crate::color::Color;
 use crate::hud::inventory::Icon;
+use crate::screens::service_window::Funds;
 
 /// The three parts of the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -231,6 +232,10 @@ pub struct RefitModel {
     pub revision: u64,
     /// The campaign's money.
     pub balance: i32,
+    /// Whose money that is.
+    pub funds: Funds,
+    /// The player may only look on (permission).
+    pub refused: bool,
     /// The submarine.
     pub sub: SubLabel,
     /// The plan.

@@ -8,11 +8,12 @@
 //!
 //! Rules: `docs/specs/campaign-ui/02-crew-hiring.md`.
 
+mod buttons;
 mod model;
 #[cfg(test)]
 mod tests;
 
-pub use model::{HiringAction, HiringModel, List, Person, SkillLine};
+pub use model::{HiringAction, HiringModel, List, Person, Replacing, SkillLine};
 
 use abyssal_core::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -69,7 +70,7 @@ impl SortMode {
 }
 
 /// Sorts people for a list (§4). People the player may not hire yet come
-/// last whatever the order.
+/// last whatever the order, and after them those on the reserve bench.
 fn sorted(people: &[Person], mode: SortMode) -> Vec<&Person> {
     let mut v: Vec<&Person> = people.iter().collect();
     introsort_by(&mut v, |a, b| a.name.cmp(&b.name) as i32);
@@ -87,12 +88,16 @@ fn sorted(people: &[Person], mode: SortMode) -> Vec<&Person> {
         v.reverse();
     }
     introsort_by(&mut v, |a, b| b.trusted.cmp(&a.trusted) as i32);
+    introsort_by(&mut v, |a, b| a.bench.cmp(&b.bench) as i32);
     v
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Control {
     Add,
+    AddToBench,
+    Bench,
+    TakeOver,
     Remove,
     Fire,
     Name,
@@ -111,6 +116,8 @@ struct Row {
     id: usize,
     frame: NodeId,
     button: NodeId,
+    /// The one about the reserve bench.
+    bench: Option<NodeId>,
 }
 
 #[derive(Debug, Default)]
@@ -148,6 +155,8 @@ pub struct HiringScreen {
     preview: Option<(List, usize, NodeId)>,
     /// Asking whether to fire somebody, or telling about new members.
     question: Option<(MessageBox, Option<usize>)>,
+    /// The texts about the last new members.
+    joined: Vec<&'static str>,
     dialog: Option<NameDialog>,
     /// Rows whose text is dimmed (§5.3), and the change seen last.
     dimmed: HashSet<usize>,
@@ -169,6 +178,7 @@ impl HiringScreen {
             sort: SortMode::default(),
             preview: None,
             question: None,
+            joined: Vec::new(),
             dialog: None,
             dimmed: HashSet::default(),
             reputation_changes: 0,
@@ -202,13 +212,20 @@ impl HiringScreen {
         self.window.event(ev);
     }
 
-    /// The hires joined the crew: says so (§5.5).
-    pub fn hired(&mut self, location: &str, t: &dyn MenuTexts) {
+    /// The hires joined the crew: says so (§5.5) with these texts.
+    pub fn hired(&mut self, location: &str, texts: &[&'static str], t: &dyn MenuTexts) {
         self.dimmed.clear();
         self.sort = SortMode::default();
         self.revision = None;
-        let text = t.game("crewhiredmessage").replace("[location]", location);
-        self.ask(&t.game("newcrewmembers"), &text, &[t.game("Ok")], None);
+        self.joined = texts.to_vec();
+        self.tell_joined(location, t);
+    }
+
+    fn tell_joined(&mut self, location: &str, t: &dyn MenuTexts) {
+        let texts = self.joined.iter().map(|k| t.game(k));
+        let texts: Vec<String> = texts.map(|s| s.replace("[location]", location)).collect();
+        let ok = [t.game("Ok")];
+        self.ask(&t.game("newcrewmembers"), &texts.join("\n\n"), &ok, None);
     }
 
     fn ask(&mut self, header: &str, text: &str, answers: &[String], who: Option<usize>) {
@@ -306,6 +323,15 @@ impl HiringScreen {
                 }
                 UiEvent::Clicked(id) => match self.built.controls.get(id).copied() {
                     Some((Control::Add, _, who)) => out.push(HiringAction::Add(who)),
+                    Some((Control::AddToBench, _, who)) => {
+                        out.push(HiringAction::AddToBench(who));
+                    }
+                    Some((Control::Bench, _, who)) => {
+                        // The row changes: its preview goes.
+                        self.revision = None;
+                        out.push(HiringAction::Bench(who));
+                    }
+                    Some((Control::TakeOver, _, who)) => out.push(HiringAction::TakeOver(who)),
                     Some((Control::Remove, _, who)) => {
                         self.dimmed.remove(&who);
                         out.push(HiringAction::Remove(who));
@@ -497,7 +523,12 @@ impl HiringScreen {
         let container = self.window.container(tab);
         self.built.tab = Some(tab);
         let left = self.candidates(container, model, t);
-        let right = self.pending_and_crew(container, model, t);
+        let column = self.funds(container, model, t);
+        // Whoever looks for a character has no use for the crew.
+        let right = match model.replacing {
+            None => self.pending_and_crew(column, model, t),
+            Some(_) => left,
+        };
         self.built.panels = Some([left, right]);
         let ui = &mut self.window.ui;
         ui.update(0.0);
@@ -513,7 +544,7 @@ impl HiringScreen {
                     let answers = [t.game("Yes"), t.game("No")];
                     self.ask(&t.game("FireWarningHeader"), &text, &answers, who);
                 }
-                None if who.is_none() => self.hired_again(&model.location, t),
+                None if who.is_none() => self.tell_joined(&model.location, t),
                 None => {}
             }
         }
@@ -524,11 +555,6 @@ impl HiringScreen {
             }
         }
         self.window.ui.update(0.0);
-    }
-
-    fn hired_again(&mut self, location: &str, t: &dyn MenuTexts) {
-        let text = t.game("crewhiredmessage").replace("[location]", location);
-        self.ask(&t.game("newcrewmembers"), &text, &[t.game("Ok")], None);
     }
 
     /// A column of the window with the height of its head row; after the
@@ -632,19 +658,29 @@ impl HiringScreen {
         frame
     }
 
-    /// The right column (§2.2). Returns its panel.
-    fn pending_and_crew(
+    /// The money above the right column (§2.2). Returns the column, with the height of its head.
+    fn funds(
         &mut self,
         container: NodeId,
         model: &HiringModel,
         t: &dyn MenuTexts,
-    ) -> NodeId {
+    ) -> (NodeId, i32) {
         let column = self.column(container, Anchor::TopRight);
         let ui = &mut self.window.ui;
         let width = ui.rect(column.0).w;
         let top = ui.frame(Some(column.0), Layout::abs(width, column.1), StyleRef::None);
         ui.set_focusable(top, false);
-        balance(ui, top, 1.0, model.balance, t);
+        balance(ui, top, 1.0, model.balance, model.funds, t);
+        column
+    }
+
+    /// The right column (§2.2). Returns its panel.
+    fn pending_and_crew(
+        &mut self,
+        column: (NodeId, i32),
+        model: &HiringModel,
+        t: &dyn MenuTexts,
+    ) -> NodeId {
         let (frame, inner) = self.panel(column, 0.0, false);
         let part = |ui: &mut Ui, key: &str| {
             let h = ui.text(
@@ -722,7 +758,9 @@ impl HiringScreen {
         let validate = button("campaigncrew.validate", UiSound::ConfirmTransaction);
         let clear = button("campaignstore.clearall", UiSound::Cart);
         same_scale(ui, &[validate, clear]);
-        ui.set_enabled(validate, model.affordable() && !model.pending.is_empty());
+        let any = !model.pending.is_empty() && !model.looks_on;
+        ui.set_enabled(validate, model.affordable() && any);
+        ui.set_enabled(clear, !model.looks_on);
         self.built.validate = Some(validate);
         self.built.clear = Some(clear);
         frame
@@ -770,12 +808,12 @@ impl HiringScreen {
         // The shares below leave room; what they leave is spread over them
         // as the original's stretching does.
         let portrait = 0.8 * row[1] as f32 / row[0].max(1) as f32;
-        let shares = if p.skill.is_some() {
-            [portrait, 0.4 - portrait, 0.14, 0.2, 0.12]
-        } else {
-            [portrait, 0.4 - portrait, 0.0, 0.2, 0.12]
-        };
-        let grow = (row[0] - 4) as f32 / row[0].max(1) as f32 / shares.iter().sum::<f32>();
+        let skill = if p.skill.is_some() { 0.14 } else { 0.0 };
+        let shares = [portrait, 0.4 - portrait, skill, 0.2, 0.12];
+        let benches = model.benches && model.replacing.is_none();
+        let (gaps, more) = if benches { (5, 0.12) } else { (4, 0.0) };
+        let all = shares.iter().sum::<f32>() + more;
+        let grow = (row[0] - gaps) as f32 / row[0].max(1) as f32 / all;
         let [portrait_w, name_w, skill_w, price_w, button_w] =
             shares.map(|s| (s * grow * row[0] as f32) as i32);
         ui.set_group(main, 1, 0.0, false);
@@ -804,8 +842,8 @@ impl HiringScreen {
         // Only somebody who may be hired gets another name.
         let named = match which {
             List::Candidates => false,
-            List::Pending => p.trusted,
-            List::Crew => true,
+            List::Pending => model.may_hire(p),
+            List::Crew => !model.looks_on,
         };
         let room = if named { name_w - line } else { name_w };
         let dim = |c: Color| if p.trusted { c } else { c.scale(0.7) };
@@ -904,36 +942,19 @@ impl HiringScreen {
             ui.set_focusable(price, false);
         }
 
-        let (style, control) = match which {
-            List::Candidates => ("CrewManagementAddButton", Control::Add),
-            List::Pending => ("CrewManagementRemoveButton", Control::Remove),
-            List::Crew => ("CrewManagementFireButton", Control::Fire),
-        };
-        let button = ui.button(
-            Some(main),
-            Layout::abs(button_w, scale_i(row[1], 0.9)),
-            "",
-            Alignment::CENTER,
-            StyleRef::Named(style),
-        );
-        if which != List::Crew {
-            ui.set_click_sound(button, UiSound::Cart);
-        }
-        match which {
-            List::Candidates => {
-                let key = if model.full() {
-                    "canthiremorecharacters"
-                } else {
-                    "hirebutton"
-                };
-                ui.set_enabled(button, p.trusted && !model.full());
-                ui.set_tooltip(button, Some(t.game(key)));
-            }
-            List::Pending => ui.set_enabled(button, p.trusted),
-            List::Crew => ui.set_enabled(button, model.crew_size > 1),
-        }
+        let size = [button_w, scale_i(row[1], 0.9)];
+        let made = buttons::of_row(ui, main, size, which, p, model, t);
         let c = &mut self.built.controls;
-        c.insert(button, (control, which, p.id));
+        for (id, control) in &made {
+            c.insert(*id, (*control, which, p.id));
+        }
+        let find = |bench: bool| {
+            let about = |c: Control| matches!(c, Control::Bench | Control::AddToBench);
+            made.iter()
+                .find(|(_, c)| about(*c) == bench)
+                .map(|(id, _)| *id)
+        };
+        let (button, bench) = (find(false).unwrap_or(frame), find(true));
         if named {
             let pen = scale_i(line, 0.7);
             let cover = [3 + portrait_w + name_w + scale_i(pen, 1.5), row[1]];
@@ -955,6 +976,7 @@ impl HiringScreen {
             id: p.id,
             frame,
             button,
+            bench,
         });
     }
 
@@ -994,6 +1016,13 @@ impl HiringScreen {
             .find(|r| r.list == list && r.id == id)?;
         let ui = &self.window.ui;
         Some((ui.rect(r.frame), ui.rect(r.button)))
+    }
+
+    /// Where somebody's button about the reserve bench is on screen (tests).
+    pub fn bench_button(&self, list: List, id: usize) -> Option<Rect> {
+        let mut rows = self.built.rows.iter();
+        let row = rows.find(|r| r.list == list && r.id == id)?;
+        row.bench.map(|b| self.window.ui.rect(b))
     }
 
     /// The button that hires (tests).

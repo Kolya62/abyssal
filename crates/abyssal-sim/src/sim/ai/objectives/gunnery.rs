@@ -9,7 +9,6 @@
 
 use abyssal_core::collections::HashSet;
 
-use abyssal_content::jobs::Team;
 use bevy_ecs::prelude::{Entity, Resource, World};
 
 use super::get_item::{GetItem, ItemPriority};
@@ -58,7 +57,7 @@ impl Encounters {
 /// `other` or was hurt by it.
 pub(crate) fn fought(world: &mut World, a: Entity, b: Entity) {
     for (us, other) in [(a, b), (b, a)] {
-        if crate::sim::info::team_of(world, us) != Team::Team1 {
+        if !crate::sim::pvp::plays(world, crate::sim::info::team_of(world, us)) {
             continue;
         }
         let species = world.get::<Character>(other).map(|c| c.species.clone());
@@ -70,7 +69,7 @@ pub(crate) fn fought(world: &mut World, a: Entity, b: Entity) {
 
 /// The player's side killed somebody.
 pub(crate) fn killed(world: &mut World, killer: Entity, victim: Entity) {
-    if crate::sim::info::team_of(world, killer) != Team::Team1 {
+    if !crate::sim::pvp::plays(world, crate::sim::info::team_of(world, killer)) {
         return;
     }
     let species = world.get::<Character>(victim).map(|c| c.species.clone());
@@ -276,7 +275,8 @@ impl Operate {
         if !done && !cx.brain.ignored_items.contains(&c) {
             cx.brain.ignored_items.push(c);
         }
-        let main = crate::sim::events::actions::main_sub(cx.world);
+        let team = crate::sim::info::team_of(cx.world, cx.me());
+        let main = crate::sim::pvp::home_of(cx.world, team);
         if !cx.on_player_team() || cx.body.sub.is_none() || cx.body.sub != main {
             return;
         }

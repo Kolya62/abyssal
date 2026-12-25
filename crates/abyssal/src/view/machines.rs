@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use abyssal_config::Settings;
+use abyssal_content::prefabs::editable::PropertyValue;
 use abyssal_content::prefabs::gardening::SEAWATER;
 use abyssal_content::prefabs::{ItemPrefab, MapPrefabs};
 use abyssal_content::round_sound::RoundSound;
@@ -720,7 +721,7 @@ impl MachineView {
                     continue;
                 }
             };
-            let props = HudProps::parse(&def.element, None);
+            let props = window_props(sim, item, k, &def.element);
             let kind = match def.name.to_ascii_lowercase().as_str() {
                 "sonar" => self.sonar_model(sim, prefabs, item, k, pi, &def.element, None),
                 "terminal" => self.terminal_model(sim, item, k, &def.element),
@@ -952,7 +953,7 @@ impl MachineView {
             let mut panels = vec![PanelModel {
                 component: k,
                 frame,
-                props: HudProps::parse(&def.element, None),
+                props: window_props(sim, selected, k, &def.element),
                 kind,
             }];
             panels.extend(self.repair_panels(sim, controlled, selected, prefab, dt));
@@ -1056,7 +1057,7 @@ impl MachineView {
                     continue;
                 }
             };
-            let props = HudProps::parse(&def.element, None);
+            let props = window_props(sim, item, k, &def.element);
             let kind = match def.name.to_ascii_lowercase().as_str() {
                 "reactor" => self.reactor_model(sim, item, k, pi, &def.element),
                 "singularityreactor" => self.singularity_model(sim, item, k, pi, &def.element),
@@ -2866,6 +2867,14 @@ impl MachineView {
             MachineAction::TerminalInput(item, ref text) => {
                 sim.enter_terminal_text(EntityId(item), text);
             }
+            MachineAction::MoveWindow(item, k, offset) => {
+                let offset = PropertyValue::Point(offset);
+                sim.edit_property(EntityId(item), Some(k), "GuiFrameOffset", &offset);
+            }
+            MachineAction::LockWindow(item, k, locked) => {
+                let locked = PropertyValue::Bool(locked);
+                sim.edit_property(EntityId(item), Some(k), "LockGuiFramePosition", &locked);
+            }
             MachineAction::GunPanel(item, k, fire) => {
                 sim.work_gun_panel(EntityId(item), k, fire, controlled);
             }
@@ -3109,6 +3118,20 @@ pub(super) fn is_reactor(component: &str) -> bool {
     ["reactor", "singularityreactor"]
         .iter()
         .any(|n| component.eq_ignore_ascii_case(n))
+}
+
+/// How the window of a component behaves; where players have moved it in this round, it hangs.
+fn window_props(
+    sim: &Simulation,
+    item: EntityId,
+    component: usize,
+    el: &abyssal_xml::Element,
+) -> HudProps {
+    let mut props = HudProps::parse(el, None);
+    let (offset, locked) = sim.window_place(item, component);
+    props.frame_offset = offset.unwrap_or(props.frame_offset);
+    props.lock_position = locked.unwrap_or(props.lock_position);
+    props
 }
 
 fn condition_of(sim: &Simulation, id: EntityId) -> Option<(f32, f32)> {

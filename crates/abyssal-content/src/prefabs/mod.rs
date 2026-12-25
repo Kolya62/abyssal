@@ -11,6 +11,7 @@ pub(crate) mod attrs;
 pub mod ballast_flora;
 pub mod decals;
 pub mod decorative;
+pub mod editable;
 pub mod extensions;
 pub mod gardening;
 pub mod genetics;
@@ -114,7 +115,8 @@ fn plural(kind: PrefabKind, name: &str) -> bool {
 
 /// Identifier of a prefab element, with the legacy rule (§1.3).
 fn identifier_of(el: &Element, kind: PrefabKind) -> Option<String> {
-    let id = el.attr("identifier").unwrap_or("").trim();
+    // Matches original behaviour: spaces are part of an identifier.
+    let id = el.attr("identifier").unwrap_or("");
     if !id.is_empty() {
         return Some(id.to_owned());
     }

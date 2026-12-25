@@ -627,6 +627,8 @@ cave's start position, key `cave<index>`, radius R.
 
 ### 8.4 PvP opponent
 
+(Implemented with the missions' markers, `net-pvp.md` §6.)
+
 Only in multiplayer PvP with the server setting "track opponent in PvP", both main subs
 present and a controlled character: team 1 sees team 2's main sub, team 2 sees team 1's;
 other teams nothing. The marker is placed at a **cached fake position**: the real

@@ -867,6 +867,36 @@ pub(crate) fn stop_using(world: &mut World, item: Entity, k: usize) {
     }
 }
 
+/// The state and the user as a server tells them
+/// (`net-client-simulation.md`, "Item components").
+pub(crate) fn told(world: &mut World, item: Entity, k: usize, state: bool, who: Option<Entity>) {
+    with_signal_part(world, item, k, |_, c| c.state = state);
+    let before = user(world, item, k);
+    let Some(new) = who else {
+        if before.is_some() {
+            stop_using(world, item, k);
+            set_user(world, item, k, None);
+            let signals =
+                signal_part(world, item, k).is_some_and(|c| c.is_toggle && c.has_connections);
+            set_active(world, item, k, signals);
+        }
+        return;
+    };
+    if before != who {
+        stop_using(world, item, k);
+        set_user(world, item, k, who);
+    }
+    // Who was put in may be unconscious; then the server does not tell what they have selected.
+    let sticks = def(world, item, k).is_some_and(|d| d.force_user_to_stay_attached);
+    let selects = world
+        .get::<Interactor>(new)
+        .is_some_and(|s| s.is_selected(item));
+    if sticks && !selects {
+        act::set_selected(world, new, Some(item));
+    }
+    set_active(world, item, k, true);
+}
+
 /// Checks the caller for use and secondary use (§9.5): false (and the
 /// user cleared when it no longer uses the item) when refused.
 fn user_check(world: &mut World, e: Entity, item: Entity, k: usize) -> bool {

@@ -264,3 +264,5 @@ console-campaign-teleport-on = Sefer haritasında ışınlanma açık. Bir konum
 console-campaign-teleport-off = Sefer haritasında ışınlanma kapalı.
 # review
 console-no-campaign = Sefer yok.
+# review
+console-server-command = Sunucu komutu: { $line }

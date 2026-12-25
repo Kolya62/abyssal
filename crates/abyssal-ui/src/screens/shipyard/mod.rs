@@ -481,7 +481,7 @@ impl ShipyardScreen {
             StyleRef::None,
         );
         ui.set_focusable(right, false);
-        balance(ui, right, 1.0, model.balance, t);
+        balance(ui, right, 1.0, model.balance, model.funds, t);
     }
 
     /// The page of submarines and the page buttons (§8.4, §8.5).

@@ -170,6 +170,7 @@ enum Field {
     InventoryScale,
     TextScale,
     RemoteContent,
+    UseSteam,
 }
 
 impl Field {
@@ -243,6 +244,7 @@ impl Field {
             Self::DisableHints => s.gameplay.disable_in_game_hints,
             Self::SpeechBubbles => s.gameplay.chat_speech_bubbles,
             Self::RemoteContent => s.gameplay.remote_content,
+            Self::UseSteam => s.online.use_steam,
             _ => false,
         }
     }
@@ -263,6 +265,7 @@ impl Field {
             Self::DisableHints => s.gameplay.disable_in_game_hints = v,
             Self::SpeechBubbles => s.gameplay.chat_speech_bubbles = v,
             Self::RemoteContent => s.gameplay.remote_content = v,
+            Self::UseSteam => s.online.use_steam = v,
             _ => {}
         }
     }
@@ -1515,6 +1518,15 @@ impl SettingsMenu {
             &texts.own("settings-remote-content", &[]),
             Some(texts.own("settings-remote-content-tooltip", &[])),
             Field::RemoteContent,
+        );
+        // Abyssal: whoever does not want to be seen playing at Steam can do without it
+        // (net-steam.md §11).
+        self.tick(
+            ui,
+            right,
+            &texts.own("settings-use-steam", &[]),
+            Some(texts.own("settings-use-steam-tooltip", &[])),
+            Field::UseSteam,
         );
     }
 

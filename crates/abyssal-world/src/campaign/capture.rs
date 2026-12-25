@@ -26,6 +26,7 @@ use abyssal_xml::lossless::{RawDocument, RawNode};
 use super::live::Live;
 use super::orders::OrderWriter;
 use super::origins::OriginMarks;
+use crate::round::RoundContent;
 
 /// The live items by id, with root lookups.
 pub struct ItemIndex {
@@ -965,6 +966,17 @@ pub fn health_record(h: &HealthSave) -> saved::Health {
             })
             .collect(),
         ..saved::Health::default()
+    }
+}
+
+/// The names of the jobs as records have them.
+pub(crate) fn job_name(content: &RoundContent) -> impl Fn(&str) -> String + '_ {
+    move |id: &str| {
+        content
+            .texts
+            .current
+            .get_pinned(&format!("JobName.{id}"))
+            .map_or_else(|| id.to_owned(), str::to_owned)
     }
 }
 

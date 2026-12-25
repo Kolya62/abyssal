@@ -15,6 +15,7 @@
 pub mod actions;
 pub mod prefab;
 pub mod set;
+pub mod traitor;
 
 #[cfg(test)]
 mod tests;
@@ -27,6 +28,7 @@ use abyssal_xml::Element;
 pub use actions::{ActionDef, ActionKind, ActionSupport};
 pub use prefab::{EventKind, EventPrefab, MonsterDef, ScriptedDef};
 pub use set::{EventSet, SetEntry};
+pub use traitor::TraitorDef;
 
 use crate::prefabs::attrs::f32_or;
 

@@ -763,25 +763,9 @@ impl CharacterHud {
             paint::icon_fit(list, icon, r, *color, 1.0);
         }
         if let Some(head) = &own.head {
-            let p = l.portrait;
-            let [_, _, w, h] = head.source;
-            if w > 0.0 && h > 0.0 {
-                let s = (p.w as f32 / w).min(p.h as f32 / h);
-                let c = [
-                    p.x as f32 + p.w as f32 / 2.0 - 12.0 * l.g,
-                    p.y as f32 + p.h as f32 / 2.0,
-                ];
-                let (dw, dh) = (w * s, h * s);
-                // Flipped horizontally: a negative source width.
-                let [sx, sy, sw, sh] = head.source;
-                paint::texture_quad(
-                    list,
-                    &head.texture,
-                    [sx + sw, sy, -sw, sh],
-                    [c[0] - dw / 2.0, c[1] - dh / 2.0, dw, dh],
-                    Color::WHITE,
-                );
-            }
+            let mut at = l.portrait.to_f32();
+            at[0] -= 12.0 * l.g;
+            head.draw(list, at, true, 1.0);
         }
         if self.portrait_hover
             && let Some(glow) = ui.resources().styles.sprite("UIGlow").cloned()

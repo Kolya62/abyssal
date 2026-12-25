@@ -264,3 +264,5 @@ console-campaign-teleport-on = 캠페인 지도에서 순간이동이 켜졌습�
 console-campaign-teleport-off = 캠페인 지도에서 순간이동이 꺼졌습니다.
 # review
 console-no-campaign = 진행 중인 캠페인이 없습니다.
+# review
+console-server-command = 서버 명령: { $line }

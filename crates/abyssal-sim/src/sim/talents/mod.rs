@@ -850,6 +850,13 @@ pub(crate) fn effect_gifts(world: &mut World, c: Entity, def: &StatusEffectDef) 
     }
 }
 
+impl Simulation {
+    /// The server has said that the crew can make an item now (`net-campaign.md` §10).
+    pub fn told_recipe(&mut self, item: &str) {
+        unlock_recipes(self.world_mut(), &[item.to_owned()]);
+    }
+}
+
 /// The crew learns recipes (`status-effects.md` §11.9).
 pub(crate) fn unlock_recipes(world: &mut World, items: &[String]) {
     for item in items {
@@ -913,6 +920,56 @@ impl Simulation {
             .is_some_and(|e| give(self.world_mut(), e, talent, true))
     }
 
+    /// The player spends points on `talents`, in this order. On a client the server decides.
+    pub fn choose_talents(&mut self, character: EntityId, talents: &[String]) {
+        if crate::sim::net::actions::asks(self.world()) {
+            // The server wants to hear of all of them, the ones there already too.
+            let mut all: Vec<String> = self
+                .character_info(character)
+                .map(|i| i.talents.unlocked.iter().map(str::to_owned).collect())
+                .unwrap_or_default();
+            all.extend(talents.iter().cloned());
+            let wish = crate::sim::net::NetAction::Talents {
+                character,
+                talents: all,
+            };
+            crate::sim::net::actions::note(self.world_mut(), wish);
+            return;
+        }
+        for talent in talents {
+            self.give_talent(character, talent);
+        }
+    }
+
+    /// A talent the server has given; `now`: unlocked in this round.
+    pub fn net_give_talent(&mut self, character: EntityId, talent: &str, now: bool) -> bool {
+        self.talent_owner(character)
+            .is_some_and(|e| give(self.world_mut(), e, talent, now))
+    }
+
+    /// A player's choice of talents that came over the network: `talents` are all they want to
+    /// have. What they may not have is left out.
+    pub fn net_choose_talents(&mut self, character: EntityId, talents: &[String]) {
+        let Some(tree) = self
+            .talent_owner(character)
+            .and_then(|e| tree_of(self.world(), e))
+        else {
+            return;
+        };
+        let mut chosen = abyssal_content::talents::record::IdentifierSet::default();
+        for talent in talents {
+            let viable = self
+                .character_info(character)
+                .is_some_and(|i| tree.viable(i, talent, &chosen));
+            if viable {
+                self.give_talent(character, talent);
+                chosen.insert(talent);
+            } else {
+                tracing::debug!("{} may not have the talent {talent}", character.0);
+            }
+        }
+    }
+
     /// Brings a new body's talents back (at every spawn).
     pub fn load_talents(&mut self, character: EntityId) {
         if let Some(e) = self.talent_owner(character) {
@@ -922,6 +979,11 @@ impl Simulation {
 
     /// Resets a character's talents; false without a refund point.
     pub fn reset_talents(&mut self, character: EntityId) -> bool {
+        if crate::sim::net::actions::asks(self.world()) {
+            let wish = crate::sim::net::NetAction::ResetTalents { character };
+            crate::sim::net::actions::note(self.world_mut(), wish);
+            return true;
+        }
         self.talent_owner(character)
             .is_some_and(|e| reset(self.world_mut(), e))
     }

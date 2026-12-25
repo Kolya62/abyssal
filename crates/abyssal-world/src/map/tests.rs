@@ -728,7 +728,7 @@ fn generated_map_writes_in_the_original_layout_and_reloads() {
             "seed"
         ]
     );
-    assert_eq!(el.attr("version"), Some("1.15.40.0"));
+    assert_eq!(el.attr("version"), Some("1.15.41.0"));
     let loc = el.child("location").unwrap();
     let names: Vec<&str> = loc.attrs().iter().map(|a| a.name.as_str()).collect();
     assert_eq!(
@@ -814,7 +814,7 @@ fn generated_map_writes_in_the_original_layout_and_reloads() {
     );
 }
 
-const SAVED_MAP: &str = r#"<map version="1.15.40.0" currentlocation="1" worldstepcount="3" currentlocationconnection="0" width="1200" height="300" selectedlocation="0" startlocation="1" endlocations="2" seed="s" futureattr="keep">
+const SAVED_MAP: &str = r#"<map version="1.15.41.0" currentlocation="1" worldstepcount="3" currentlocationconnection="0" width="1200" height="300" selectedlocation="0" startlocation="1" endlocations="2" seed="s" futureattr="keep">
   <location type="Outpost" originaltype="Outpost" name="x" biome="shallows" position="150.5,100.25" PriceMultiplier="1.0" IsGateBetweenBiomes="false" MechanicalPriceMultiplier="1" TimeSinceLastTypeChange="0" LastTypeChangeMessage="" turnsinradiation="0" WorldStepsSinceVisited="2" TimesVisited="1" nameIdentifier="LocationName.generic.1" nameFormatIndex="1" Faction="alpha" proximitytimer0-0="0" i="1">
     <Level seed="LocationName.generic.11" biome="shallows" type="Outpost" difficulty="5.5" size="8000,6000" generationparams="shallowsoutpost" initialdepth="700" exhaustedEventSets="" eventhistory="ev1,unknownevent" />
     <KilledCharacter id="12" WorldStepsSinceKilled="2" />
@@ -1014,7 +1014,7 @@ fn legacy_forms_are_read() {
 fn bad_saves_are_refused() {
     let c = fixtures::content();
     let t = fixtures::texts();
-    let no_level = r#"<map version="1.15.40.0" seed="s">
+    let no_level = r#"<map version="1.15.41.0" seed="s">
   <location type="None" position="1,1" i="0"><Level seed="a" type="Outpost" /></location>
   <location type="None" position="5,1" i="1"><Level seed="b" type="Outpost" /></location>
   <connection locations="0,1"><level seed="x" /></connection>
@@ -1029,7 +1029,7 @@ fn bad_saves_are_refused() {
         )
         .is_err()
     );
-    let gap = r#"<map version="1.15.40.0" seed="s"><location type="None" i="1" /></map>"#;
+    let gap = r#"<map version="1.15.41.0" seed="s"><location type="None" i="1" /></map>"#;
     assert!(save::load(&raw(gap), &c, &t, &load_opts(), &mut MtRandom::from_u32(1)).is_err());
     let version = r#"<map version="x" seed="s"><location type="None" i="0" /></map>"#;
     assert!(

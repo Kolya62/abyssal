@@ -1,9 +1,10 @@
 // Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
-//! The single-player game session: created for a new campaign or loaded
-//! from a save, owned by exactly one party at a time (the flow, a build
-//! job or the live round), and written back as a save.
+//! The game session: created for a new campaign or loaded from a save,
+//! owned by exactly one party at a time (the flow, a build job or the live
+//! round), and written back as a save. What a multiplayer campaign does
+//! differently is in [`multiplayer`].
 //!
 //! Rules: `docs/specs/round-flow.md` §1–§3, §10, §13.2;
 //! `docs/specs/save-format.md` §7, §8, §12; `docs/specs/campaign-setup.md`
@@ -15,6 +16,8 @@
 //! campaign map is the live model of `crate::map`, written into the
 //! archive when saving.
 
+pub mod multiplayer;
+
 use std::path::{Path, PathBuf};
 
 use abyssal_config::CampaignSettings;
@@ -23,15 +26,15 @@ use abyssal_content::jobs::InfoIdCounter;
 use abyssal_core::random::MtRandom;
 use abyssal_formats::save::archive::{SaveArchive, SubEntry};
 use abyssal_formats::save::session::{
-    Campaign, MAX_MONEY, OwnedSub, Session, SettingsRecord, Wallet,
+    Campaign, CampaignKind, CharacterData, MAX_MONEY, OwnedSub, Session, SettingsRecord, Wallet,
 };
-use abyssal_formats::save::write::{WriteOptions, gzip};
+use abyssal_formats::save::write::{WriteOptions, gzip, write_multiplayer_save};
 
 use crate::flow::{BuildError, SavePayload, SaveRequest};
 use crate::map::drawing::MapMemory;
 use crate::map::save::LoadOptions;
 use crate::map::{
-    CampaignMap, GenerationMode, GenerationOptions, StoreTexts, WorldHostility, generate,
+    CampaignMap, Generated, GenerationMode, GenerationOptions, StoreTexts, WorldHostility, generate,
 };
 use crate::round::RoundContent;
 use crate::round::crew::{create_info, random_variant};
@@ -79,7 +82,7 @@ pub struct NewMember {
     pub head: Option<HeadChoice>,
 }
 
-/// The running single-player campaign (round-flow §1).
+/// The running campaign (round-flow §1).
 #[derive(Debug, Clone)]
 pub struct GameSession {
     /// Load path *L* (a backup when loaded from one).
@@ -124,6 +127,12 @@ pub struct GameSession {
     pub map_memory: MapMemory,
     /// The campaign's part of Home & Harbor; `None` without the DLC.
     pub home_harbor: Option<Box<crate::home_harbor::Progress>>,
+    /// The players' characters, saved beside the save. Only the server of a
+    /// multiplayer campaign has them.
+    pub players: Option<Box<CharacterData>>,
+    /// The experience of dead characters for the next ones of their players
+    /// (`net-campaign.md` §14.3). Never saved, as in the original.
+    pub kept_experience: Vec<crate::campaign::death::KeptExperience>,
 }
 
 /// The next round's level (round-flow §7.5 "Load a new level").
@@ -172,6 +181,67 @@ fn radiation(settings: &CampaignSettings, content: &RoundContent) -> bool {
     settings.radiation_enabled && !content.map.home_harbor.is_on()
 }
 
+/// The submarine a campaign begins with, as the save's entry, and its price
+/// (round-flow §2 step 1).
+fn starting_sub(sub: &Path) -> Result<(SubEntry, i32), BuildError> {
+    // Step 1: "copy" the sub. Abyssal keeps no temp folder
+    // (save-format §12.9): the file's bytes become the save's entry.
+    let bytes = std::fs::read(sub).map_err(|e| {
+        BuildError::Io(format!(
+            "copying the submarine \"{}\" failed: {e}",
+            sub.display()
+        ))
+    })?;
+    let (_, compressed) = abyssal_formats::sub_file::effective_path(sub)
+        .ok_or_else(|| data(format!("not a submarine file: {}", sub.display())))?;
+    let doc =
+        abyssal_formats::sub_file::parse_submarine_bytes(sub, &bytes, compressed).map_err(data)?;
+    let info = abyssal_formats::sub_info::SubInfo::from_root(sub, &doc.root);
+    if doc.root.children.is_empty() {
+        return Err(data(format!(
+            "the submarine \"{}\" is empty",
+            sub.display()
+        )));
+    }
+    let name = info.name.clone();
+    let entry = SubEntry {
+        name: name.clone(),
+        entry_name: format!("{name}.sub"),
+        data: if compressed { bytes } else { gzip(&bytes) },
+    };
+    Ok((entry, info.price))
+}
+
+/// The map a campaign begins with (round-flow §2 step 2d.4).
+fn starting_map(
+    seed: &str,
+    settings: &CampaignSettings,
+    content: &RoundContent,
+    mode: GenerationMode,
+    unsynced: &mut MtRandom,
+) -> Result<Generated, BuildError> {
+    let (world_hostility, m) = hostility(settings, content);
+    let opts = GenerationOptions {
+        seed: seed.to_owned(),
+        level_difficulty_multiplier: m,
+        world_hostility,
+        tutorial_enabled: settings.tutorial_enabled,
+        radiation_enabled: radiation(settings, content),
+        campaign_endings: 0,
+        single_player: mode == GenerationMode::Client,
+        mode,
+    };
+    let texts = StoreTexts {
+        english: &content.texts.english,
+        current: &content.texts.current,
+    };
+    let mut generated = generate(&content.map, &texts, &opts, unsynced).map_err(data)?;
+    // `campaign-map.md` §6.1 step 8: the start location's stores.
+    let stores = crate::store::campaign::content_of(content);
+    crate::store::campaign::ensure_current(&mut generated.map, &stores, unsynced);
+    Ok(generated)
+}
+
 impl GameSession {
     /// Loads a single-player campaign save (round-flow §3, `save-format.md`
     /// §7): `load` is read, later saves go to `save`.
@@ -181,7 +251,7 @@ impl GameSession {
         content: &RoundContent,
         unsynced_seed: u32,
     ) -> Result<Self, BuildError> {
-        let (mut archive, issues) = SaveArchive::read_file(load)
+        let (archive, issues) = SaveArchive::read_file(load)
             .map_err(|e| data(format!("loading save \"{}\" failed: {e}", load.display())))?;
         for issue in &issues {
             tracing::warn!("save: {issue}");
@@ -192,11 +262,32 @@ impl GameSession {
                 load.display()
             )));
         }
-        let Some(campaign) = &archive.session.campaign else {
+        let kind = archive.session.campaign.as_ref().map(|c| c.kind);
+        if kind != Some(CampaignKind::SinglePlayer) {
             return Err(data(format!(
                 "\"{}\" has no single-player campaign",
                 load.display()
             )));
+        }
+        Self::from_archive(
+            archive,
+            (load, save),
+            content,
+            GenerationMode::Client,
+            unsynced_seed,
+        )
+    }
+
+    /// The session of a save that has been read. `paths`: *L* and *P*.
+    fn from_archive(
+        mut archive: SaveArchive,
+        paths: (&Path, &Path),
+        content: &RoundContent,
+        mode: GenerationMode,
+        unsynced_seed: u32,
+    ) -> Result<Self, BuildError> {
+        let Some(campaign) = &archive.session.campaign else {
+            return Err(data("the save has no campaign"));
         };
         // §3 step 3g: no map → the load fails.
         if campaign.map.slot.is_none() {
@@ -208,7 +299,7 @@ impl GameSession {
         let (_, m) = hostility(settings, content);
         let opts = LoadOptions {
             radiation_enabled: radiation(settings, content),
-            mode: GenerationMode::Client,
+            mode,
             level_difficulty_multiplier: m,
         };
         let mut unsynced = MtRandom::from_u32(unsynced_seed);
@@ -238,8 +329,10 @@ impl GameSession {
         });
         Ok(Self {
             home_harbor: home_harbor.map(Box::new),
-            load_path: load.to_path_buf(),
-            save_path: save.to_path_buf(),
+            players: None,
+            kept_experience: Vec::new(),
+            load_path: paths.0.to_path_buf(),
+            save_path: paths.1.to_path_buf(),
             trade,
             archive,
             map,
@@ -264,54 +357,19 @@ impl GameSession {
         content: &RoundContent,
         unsynced_seed: u32,
     ) -> Result<Self, BuildError> {
-        // Step 1: "copy" the sub. Abyssal keeps no temp folder
-        // (save-format §12.9): the file's bytes become the save's entry.
-        let bytes = std::fs::read(&setup.sub).map_err(|e| {
-            BuildError::Io(format!(
-                "copying the submarine \"{}\" failed: {e}",
-                setup.sub.display()
-            ))
-        })?;
-        let (_, compressed) = abyssal_formats::sub_file::effective_path(&setup.sub)
-            .ok_or_else(|| data(format!("not a submarine file: {}", setup.sub.display())))?;
-        let doc = abyssal_formats::sub_file::parse_submarine_bytes(&setup.sub, &bytes, compressed)
-            .map_err(data)?;
-        let info = abyssal_formats::sub_info::SubInfo::from_root(&setup.sub, &doc.root);
-        if doc.root.children.is_empty() {
-            return Err(data(format!(
-                "the submarine \"{}\" is empty",
-                setup.sub.display()
-            )));
-        }
-        let name = info.name.clone();
-        let entry = SubEntry {
-            name: name.clone(),
-            entry_name: format!("{name}.sub"),
-            data: if compressed { bytes } else { gzip(&bytes) },
-        };
+        let (entry, price) = starting_sub(&setup.sub)?;
+        let name = entry.name.clone();
         // Step 2d.1: the wallet.
         let mut balance = content.presets.initial_money(&setup.settings);
         // Step 2d.4: the map.
         let mut unsynced = MtRandom::from_u32(unsynced_seed);
-        let (world_hostility, m) = hostility(&setup.settings, content);
-        let opts = GenerationOptions {
-            seed: setup.seed.clone(),
-            level_difficulty_multiplier: m,
-            world_hostility,
-            tutorial_enabled: setup.settings.tutorial_enabled,
-            radiation_enabled: radiation(&setup.settings, content),
-            campaign_endings: 0,
-            single_player: true,
-            mode: GenerationMode::Client,
-        };
-        let texts = StoreTexts {
-            english: &content.texts.english,
-            current: &content.texts.current,
-        };
-        let mut generated = generate(&content.map, &texts, &opts, &mut unsynced).map_err(data)?;
-        // `campaign-map.md` §6.1 step 8: the start location's stores.
-        let stores = crate::store::campaign::content_of(content);
-        crate::store::campaign::ensure_current(&mut generated.map, &stores, &mut unsynced);
+        let generated = starting_map(
+            &setup.seed,
+            &setup.settings,
+            content,
+            GenerationMode::Client,
+            &mut unsynced,
+        )?;
         // Step 2d.5: a default crew whose infos are discarded; only its
         // unsynced draws remain.
         let mut ids = InfoIdCounter::default();
@@ -330,8 +388,8 @@ impl GameSession {
             }
         }
         // Step 2e: the sub price only if affordable, then the clamp.
-        if info.price <= balance {
-            balance -= info.price;
+        if price <= balance {
+            balance -= price;
         }
         balance = balance.clamp(0, MAX_MONEY);
         let campaign = Campaign {
@@ -374,11 +432,27 @@ impl GameSession {
                 }
             })
             .collect();
+        let mut created = Self::created(archive, setup.save_path, generated, unsynced, content);
+        created.pending_crew = pending_crew;
+        created.info_ids = ids;
+        Ok(created)
+    }
+
+    /// The session of a campaign that has just been created.
+    fn created(
+        archive: SaveArchive,
+        save_path: PathBuf,
+        generated: Generated,
+        unsynced: MtRandom,
+        content: &RoundContent,
+    ) -> Self {
         let has_dlc = !content.map.home_harbor.resources.is_empty();
-        Ok(Self {
+        Self {
             home_harbor: has_dlc.then(Box::default),
-            load_path: setup.save_path.clone(),
-            save_path: setup.save_path,
+            players: None,
+            kept_experience: Vec::new(),
+            load_path: save_path.clone(),
+            save_path,
             archive,
             map: generated.map,
             synced: generated.synced,
@@ -386,15 +460,15 @@ impl GameSession {
             unsynced,
             first_round: true,
             saved_on_start: false,
-            pending_crew,
-            info_ids: ids,
+            pending_crew: Vec::new(),
+            info_ids: InfoIdCounter::default(),
             trade: crate::store::Trade::default(),
             next_round: None,
             items_relocated: false,
             round_level: None,
             pending_summary: None,
             services: crate::services::Services::default(),
-        })
+        }
     }
 
     /// The campaign element.
@@ -507,7 +581,10 @@ impl GameSession {
         SaveRequest {
             path: self.save_path.clone(),
             on_load,
-            payload: Box::new(ArchivePayload(self.archive.clone())),
+            payload: Box::new(ArchivePayload {
+                archive: self.archive.clone(),
+                players: self.players.clone(),
+            }),
         }
     }
 
@@ -521,18 +598,32 @@ impl GameSession {
 }
 
 /// A whole save, encoded and written on the writer thread.
-struct ArchivePayload(SaveArchive);
+struct ArchivePayload {
+    archive: SaveArchive,
+    players: Option<Box<CharacterData>>,
+}
 
 impl SavePayload for ArchivePayload {
     fn write(self: Box<Self>, path: &Path, on_load: bool) -> Result<Option<PathBuf>, String> {
-        if let Some(dir) = path.parent()
-            && !dir.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        create_folder(path)?;
+        let options = WriteOptions { on_load };
+        match &self.players {
+            Some(players) => self.archive.to_bytes().and_then(|bytes| {
+                write_multiplayer_save(path, &bytes, &players.to_bytes(), options)
+            }),
+            None => self.archive.write_file(path, options),
         }
-        self.0
-            .write_file(path, WriteOptions { on_load })
-            .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())
+    }
+}
+
+/// Creates the folder a save goes to.
+fn create_folder(save: &Path) -> Result<(), String> {
+    match save.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))
+        }
+        _ => Ok(()),
     }
 }
 

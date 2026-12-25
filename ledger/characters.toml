@@ -70,8 +70,9 @@ notes = "Abyssal: info panel implemented (tab-menu.md §4.5). Character icon (po
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Characters/CharacterNetworking.cs"
 status = "studying"
+rust = "crates/abyssal-net/src/replication.rs"
 source = "reference"
-notes = "Talent/experience/refund/permanent-stat events (boundary: docs/specs/talents/07-multiplayer.md)."
+notes = "Talent/experience/refund/permanent-stat events (boundary: docs/specs/talents/07-multiplayer.md). Client input (ClientWriteInput: last update id, up to 60 frames of {InputNetFlags ranged 16b, aim u16, optional interact u16}) as CharacterInputSegment in abyssal-net/src/replication.rs (net-replication.md): verified against a real capture — 1165/1165 CharacterInput segments consume exactly their range (`cargo xtask net-decode`, 2026-12-24). ClientReadPosition and the event bodies remain. Attacks, latches, objectives, crew, item teams and permanent stats are applied (bridge/characters.rs); money and campaign interactions are not. (spec: docs/specs/net-client-simulation.md 'Characters', docs/specs/net-entity-events.md §5.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Characters/CharacterSound.cs"
@@ -121,17 +122,22 @@ notes = "Wet timer and drips, draw-position refresh; visual. (spec: docs/specs/r
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Characters/Character.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Permanent death and kept experience at the moment of death: abyssal-world/src/campaign/death.rs (spec: docs/specs/net-campaign.md §14.3)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Characters/CharacterInfo.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "What death takes from a player's character: abyssal-world/src/campaign/death.rs (spec: docs/specs/net-campaign.md §14.3)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Characters/CharacterNetworking.cs"
 status = "studying"
+rust = "crates/abyssal-net/src/replication.rs"
 source = "reference"
-notes = "Talent/experience/refund/permanent-stat events (boundary: docs/specs/talents/07-multiplayer.md)."
+notes = "Talent/experience/refund/permanent-stat events (boundary: docs/specs/talents/07-multiplayer.md). Position body (ServerWritePosition) up to the health-status tail as CharacterPositionBody in abyssal-net/src/replication.rs (net-replication.md): verified against a real in-game capture — 1126/1126 no-status character EntityPosition bodies fully consumed, 39 with a status block parsed up to it (`cargo xtask net-decode`, 2026-12-24). The WriteStatus (health/afflictions) tail and the ServerEventWrite event bodies remain. Attacks, latches, objectives, crew and permanent stats are told (people_watch.rs). (spec: docs/specs/net-client-simulation.md 'Characters', docs/specs/net-entity-events.md §5.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Characters/Health/HealingCooldownServer.cs"
@@ -183,7 +189,7 @@ notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-path
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/LatchOntoAI.cs"
 status = "implemented"
 source = "reference"
-notes = "Abyssal: sub walls and characters; level walls and freeze (2026-12-22), test an_idle_creature_clings_to_the_rock; no events. Abyssal: drag term of attached characters (physics.md §6.4, ai-enemy.md §15.8)."
+notes = "Abyssal: sub walls and characters; level walls and freeze (2026-12-22), test an_idle_creature_clings_to_the_rock; events in sim/ai/enemy/told.rs (spec: docs/specs/net-client-simulation.md 'Characters', docs/specs/net-entity-events.md §5.1). Abyssal: drag term of attached characters (physics.md §6.4, ai-enemy.md §15.8)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/MentalStateManager.cs"
@@ -297,7 +303,7 @@ notes = "Abyssal: §12 incl. tank step, suit priority, depth-failure memory, lin
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveFindSafety.cs"
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/ai/"
-notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections). Abyssal: §14.2 gear priorities and 89 floor, §14.3 gear step with retries and lethal gate, best-hull search stepping to none (objectives/safety.rs); friendly-NPC and outside branches since 2026-12-22 (audit S2). 2026-12-21: Abyssal deviation AiTweaks::crew_seeks_safe_hull (on by default): crew bots inside use the best-hull path rules and walk to the safe hull (ai-human.md §14.4)."
+notes = "Abyssal: implemented in crates/abyssal-sim/src/sim/ai/ (ai-core/ai-pathfinding/ai-human/ai-objectives.md, gaps in their status sections). Abyssal: §14.2 gear priorities and 89 floor, §14.3 gear step with retries and lethal gate, best-hull search stepping to none (objectives/safety.rs); friendly-NPC and outside branches since 2026-12-22 (audit S2). 2026-12-26: the rule of 1.15.41.0: every bot inside rates the hulls by the path to them (ai-human.md §14.4); combat and rescue leave out the hulls the bot sees."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/AI/Objectives/AIObjectiveFindThieves.cs"
@@ -612,7 +618,7 @@ notes = "UpdateAll enable/disable by distance with 90 % hysteresis; per-characte
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/CharacterEventData.cs"
 status = "studying"
 source = "reference"
-notes = "Talent/experience/refund/permanent-stat events (boundary: docs/specs/talents/07-multiplayer.md)."
+notes = "Talent/experience/refund/permanent-stat events (boundary: docs/specs/talents/07-multiplayer.md). Bodies: character_events.rs. (spec: docs/specs/net-client-simulation.md 'Characters', docs/specs/net-entity-events.md §5.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/CharacterHUD.cs"
@@ -626,7 +632,9 @@ notes = "Save element: docs/specs/save-format.md §5.9.1–§5.9.3, §5.9.6. Aby
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/CharacterNetworking.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "Remote (network-controlled) character control specified in docs/specs/net-character-control.md (spec-first, AGENTS 8.1): server-remote derives movement/facing from the input bitfield (InputNetFlags), client-remote applies target movement/facing/collider from the received state and consumes the action keys; cursor sent as a u16 angle from the humanoid shoulder aim reference. Sim side done: character_net_state (read); set_character_dir/action_keys/secondary/target_movement/cursor (apply primitives); Character.net_remote + set_character_net_remote + set_multiplayer; the control.rs client-remote branch (skips movement/facing derivation so networked values survive the tick). Still to add: the abyssal-net compose/apply wiring (ADR 0033, user chose option B)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Characters/CharacterPrefab.cs"

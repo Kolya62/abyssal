@@ -60,6 +60,20 @@ pub(crate) fn refresh(world: &mut World, e: Entity, who: &Who, spaces: &Spaces) 
     let Some(st) = world.get::<Interactor>(e).cloned() else {
         return;
     };
+    if let Some(told) = st.told_focus {
+        // Their word is not enough: it must be in reach.
+        let item = told
+            .item
+            .filter(|&i| reach::can_interact_with(world, who, i, spaces, true).is_some());
+        let character = told
+            .character
+            .filter(|&c| reach::can_interact_character(world, who, c, spaces));
+        if let Some(mut s) = world.get_mut::<Interactor>(e) {
+            s.focused_item = item;
+            s.focused_character = character;
+        }
+        return;
+    }
     let cursor = world.get::<Character>(e).and_then(|c| c.cursor);
     let blocked =
         st.input.cursor_over_ui || st.view_target.is_some_and(|v| v != e) || cursor.is_none();

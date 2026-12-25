@@ -14,23 +14,25 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use abyssal_config::Settings;
-use abyssal_content::ContentPath;
-use abyssal_content::conversations::Conversations;
 use abyssal_content::orders::{OrderPrefab, OrderPrefabs};
 use abyssal_content::prefabs::MapPrefabs;
 use abyssal_l10n::TextStore;
 use abyssal_platform::CaseInsensitiveResolver;
 use abyssal_sim::sim::crew::{ChatEvent, ChatSender, ChatSound, CrewEvent, Order, OrderTarget};
 use abyssal_sim::{EntityId, Simulation};
+use abyssal_ui::hud::crew::voice::MemberVoice;
 use abyssal_ui::hud::crew::{
-    Art, CategoryDef, ChatLine, CrewAction, CrewHud, CrewInput, CrewKeys, CrewModel, CrewTexts,
-    IssueTarget, MemberModel, ObjectiveIcon, OptionDef, OrderDef, OrderIcon, WheelData, WheelTexts,
+    Accuse, Art, CategoryDef, ChatLine, CrewAction, CrewHud, CrewInput, CrewKeys, CrewModel,
+    CrewTexts, IssueTarget, MemberModel, ObjectiveIcon, OptionDef, OrderDef, OrderIcon,
+    TeamHeading, WheelData, WheelTexts,
 };
 use abyssal_ui::hud::inventory::Icon;
+use abyssal_ui::hud::portrait::Portrait;
 use abyssal_ui::{
     Color, InputEvent, Key, MouseButton, Ui, UiDrawList, UiEvent, UiResources, UiSound,
 };
-use abyssal_xml::{Document, Element};
+use abyssal_world::missions::{RoundMissions, combat};
+use abyssal_xml::Element;
 
 /// The command UI atlas of the crew list sprites (`crew-and-orders.md`
 /// §4.1 step 4: fixed path and rectangles in the original).
@@ -243,55 +245,6 @@ fn atlas_icon(path: &Path, rect: [f32; 4]) -> Icon {
     }
 }
 
-/// Every `Orders` file of the enabled packages, core first.
-pub fn load_orders(content: &crate::play::Content) -> OrderPrefabs {
-    let mut prefabs = OrderPrefabs::default();
-    for_each_file(content, "Orders", |root| prefabs.add_file(root));
-    let _ = ContentPath::new;
-    tracing::info!("{} order prefabs", prefabs.orders.len());
-    prefabs
-}
-
-/// Every `NPCConversations` file of the enabled packages, core first.
-fn load_conversations(content: &crate::play::Content) -> Conversations {
-    let mut out = Conversations::default();
-    for_each_file(content, "NPCConversations", |root| out.add_file(root));
-    out
-}
-
-/// The documents of every content file of a kind, core package first.
-fn for_each_file(content: &crate::play::Content, kind: &str, mut f: impl FnMut(&Element)) {
-    let resolver = CaseInsensitiveResolver::new();
-    let packages = &content.mods.packages;
-    let enabled = &content.mods.enabled;
-    for &i in std::iter::once(&enabled.core).chain(&enabled.regular) {
-        let Some(package) = packages.get(i) else {
-            continue;
-        };
-        for entry in &package.files {
-            if !entry.kind.eq_ignore_ascii_case(kind) {
-                continue;
-            }
-            let Some(path) = entry
-                .path
-                .resolve(package, &content.install_root, packages)
-                .ok()
-                .and_then(|p| resolver.resolve(&p).map(|r| r.path))
-            else {
-                tracing::warn!("{}: {kind} file not found", package.name);
-                continue;
-            };
-            match std::fs::read(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|b| Document::parse_bytes(&b).map_err(|e| e.to_string()))
-            {
-                Ok(doc) => f(&doc.root),
-                Err(e) => tracing::error!("{}: {e}", path.display()),
-            }
-        }
-    }
-}
-
 /// Mouse and keys between frames.
 #[derive(Debug, Default)]
 struct InputState {
@@ -357,6 +310,29 @@ pub struct CrewView {
     hiding: abyssal_ui::hud::crew::hiding::Hiding,
     /// The campaign map is open: whether the chat was open before it.
     under_map: Option<bool>,
+    /// The players on the server and their characters.
+    players: Vec<Player>,
+    /// Whom the player has just accused, or cleared.
+    accusation: Option<(EntityId, bool)>,
+    /// The server has traitors.
+    traitors: bool,
+    /// Whose voice the player wants to turn off or on.
+    mute: Option<(EntityId, bool)>,
+}
+
+/// A player on the server who has a character (`net-voice.md` §7.3, §7.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Player {
+    /// The character.
+    pub character: EntityId,
+    /// It is the player themself.
+    pub me: bool,
+    /// The player does not want to hear them.
+    pub muted_here: bool,
+    /// The server does not let them speak.
+    pub muted_by_server: bool,
+    /// The player can accuse them of being the traitor, and does so now or not.
+    pub accused: Option<bool>,
 }
 
 impl CrewView {
@@ -384,9 +360,10 @@ impl CrewView {
             text_scale: g.text_scale,
         };
         let ui = Ui::new(resources, size)?;
-        let prefabs = Arc::new(load_orders(content));
+        let prefabs = Arc::clone(&content.crew.orders);
+        tracing::info!("{} order prefabs", prefabs.orders.len());
         sim.set_order_prefabs(Arc::clone(&prefabs));
-        sim.set_conversations(load_conversations(content).of(&resources_language));
+        sim.set_conversations(content.crew.conversations.of(&resources_language));
         let creatures = {
             use abyssal_config::creatures::CreatureMetrics;
             let path = settings_path.as_deref().map(CreatureMetrics::path_beside);
@@ -453,22 +430,15 @@ impl CrewView {
             loaded_prefs: prefs,
             hiding: Default::default(),
             under_map: None,
+            players: Vec::new(),
+            accusation: None,
+            traitors: false,
+            mute: None,
             hud: CrewHud::new(1, 1, 1.0, 1.0, true, true),
         };
         hud.data = view.wheel_data();
         hud.art = view.art();
-        hud.reports = view
-            .prefabs
-            .report_buttons(false)
-            .iter()
-            .map(|o| {
-                let icon = o
-                    .symbol
-                    .as_ref()
-                    .and_then(|el| sprite_icon(el, &*view.resolve, &mut view.sizes));
-                (o.identifier.clone(), icon, color(view.prefabs.color_of(o)))
-            })
-            .collect();
+        hud.reports = view.report_icons();
         view.model.texts = view.texts_model(controls);
         // The mode dropdown fits its widest option (`chat.md` §5).
         let pad = view
@@ -534,7 +504,7 @@ impl CrewView {
             },
             report_tooltips: self
                 .prefabs
-                .report_buttons(false)
+                .report_buttons(self.traitors)
                 .iter()
                 .map(|o| format!("{}\n{}", self.order_name(&o.identifier), draganddrop))
                 .collect(),
@@ -801,6 +771,13 @@ impl CrewView {
         )
     }
 
+    /// The room right of the line about respawns, which stands behind the
+    /// button `last` (`net-campaign.md` §14.5).
+    pub fn beside_notice(&self, last: abyssal_ui::Rect) -> abyssal_ui::Rect {
+        let r = abyssal_ui::hud::crew::layout::notice(&self.hud.layout, last);
+        abyssal_ui::Rect::new(r.x + r.w, r.y, r.w, r.h)
+    }
+
     /// The campaign map opened over the HUD, or it is gone. The chat closes
     /// with it, its button stays; without the map it is as it was before
     /// (`campaign-ui/01-campaign-map.md` §2.3).
@@ -824,6 +801,26 @@ impl CrewView {
     pub(super) fn chat_parts(&self) -> [abyssal_ui::Rect; 2] {
         let l = self.hud.chat_layout();
         [self.hud.chat.toggle_rect(&l), l.input]
+    }
+
+    /// A point on the name in a character's row (tests).
+    #[cfg(test)]
+    pub(super) fn row_point(&self, character: EntityId) -> Option<[f32; 2]> {
+        let rows = self.hud.list.visible_rows(&self.model);
+        let row = rows
+            .iter()
+            .position(|&i| self.hud.list.rows[i].id == character.0)?;
+        let layout = self.hud.list_layout();
+        let r = self.hud.list.row_rect(&layout, row, self.hud.layout.p);
+        let name = self.hud.row_layout().name;
+        Some([(r.x + name.x + 3) as f32, r.center()[1] as f32])
+    }
+
+    /// A point on the entry of an open player's menu (tests).
+    #[cfg(test)]
+    pub(super) fn menu_entry(&self) -> Option<[f32; 2]> {
+        let r = self.ui.context_menu_option(0)?;
+        Some([r.center()[0] as f32, r.center()[1] as f32])
     }
 
     /// The chat is open (tests).
@@ -1096,55 +1093,6 @@ impl CrewView {
         self.texts.or_key(key)
     }
 
-    /// The order's chat line (`ai-human.md` §12.2 chat text).
-    #[allow(clippy::too_many_arguments)]
-    fn order_text(
-        &self,
-        sim: &Simulation,
-        order: &Order,
-        recipient: Option<EntityId>,
-        giver: EntityId,
-        target_name: &str,
-    ) -> String {
-        let p = &order.prefab;
-        let key = if p.is_dismissal() {
-            let dismissed = order.option.split('.').next().unwrap_or("");
-            let k = format!("OrderDialog.dismissed.{dismissed}");
-            if dismissed.is_empty() || self.texts.get(&k).is_none() {
-                "OrderDialog.dismissed".to_owned()
-            } else {
-                k
-            }
-        } else {
-            let to_self = recipient == Some(giver) && !p.target_all_characters;
-            let base = if to_self {
-                "OrderDialogSelf"
-            } else {
-                "OrderDialog"
-            };
-            let with = format!("{base}.{}.{}", p.identifier, order.option);
-            if !order.option.is_empty() && self.texts.get(&with).is_some() {
-                with
-            } else {
-                format!("{base}.{}", p.identifier)
-            }
-        };
-        let Some(text) = self.texts.get(&key) else {
-            return String::new();
-        };
-        let name = recipient
-            .and_then(|r| sim.member_state(r))
-            .map(|m| m.name)
-            .unwrap_or_default();
-        let hull = match (&order.target, p.target_all_characters) {
-            (OrderTarget::Entity(h), true) => Some(*h),
-            _ => sim.member_state(giver).and_then(|m| m.hull),
-        };
-        text.replace("[name]", &name)
-            .replace("[roomname]", &self.room_name(sim, hull))
-            .replace("[target]", target_name)
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn issue(
         &mut self,
@@ -1173,7 +1121,7 @@ impl CrewView {
             .target_entity()
             .and_then(|t| item_name(sim, prefabs, t))
             .unwrap_or_default();
-        let text = self.order_text(sim, &order, r, c, &target_name);
+        let text = sim.order_line(&order, r, c, &target_name, &|key| self.texts.get(key));
         tracing::info!(
             "order {} ({}) to {:?}: {text}",
             order.identifier(),
@@ -1207,7 +1155,7 @@ impl CrewView {
         health_window: bool,
         hud_shown: bool,
         fires: &[abyssal_sim::sim::FireSnapshot],
-        heads: &dyn Fn(EntityId) -> Option<(Arc<Path>, [f32; 4])>,
+        heads: &dyn Fn(EntityId) -> Option<Portrait>,
         dt: f32,
     ) -> CrewFrame {
         let mut frame = CrewFrame::default();
@@ -1313,7 +1261,13 @@ impl CrewView {
             match a {
                 CrewAction::Select(id) => frame.switch_to = Some(EntityId(id)),
                 CrewAction::Sound(s) => frame.sounds.push(s),
-                CrewAction::OpenCommand { .. } => {}
+                CrewAction::OpenCommand { .. } | CrewAction::PlayerMenu(_) => {}
+                CrewAction::Mute { character, muted } => {
+                    self.mute = Some((EntityId(character), muted));
+                }
+                CrewAction::Accuse { character, on } => {
+                    self.accusation = Some((EntityId(character), on));
+                }
                 CrewAction::ToggleTabMenu => frame.toggle_tab_menu = true,
                 CrewAction::Issue {
                     order,
@@ -1408,7 +1362,7 @@ impl CrewView {
         health_window: bool,
         hud_shown: bool,
         fires: &[abyssal_sim::sim::FireSnapshot],
-        heads: &dyn Fn(EntityId) -> Option<(Arc<Path>, [f32; 4])>,
+        heads: &dyn Fn(EntityId) -> Option<Portrait>,
         locked: bool,
     ) {
         let c = sim.controlled();
@@ -1434,6 +1388,10 @@ impl CrewView {
             let Some(s) = sim.member_state(id) else {
                 continue;
             };
+            // In a duel the other team is nobody's crew.
+            if sim.duel().is_some() && s.team != player_team {
+                continue;
+            }
             let job = s.job.clone().unwrap_or_default();
             let prefab = self.crew.jobs.get(&job).cloned();
             let job_name = if job.is_empty() {
@@ -1456,7 +1414,9 @@ impl CrewView {
                 .iter()
                 .map(|o| self.order_icon(o))
                 .collect();
-            let (objective, highlight) = if Some(id) == c {
+            // Orders and objectives of players are their own business.
+            let player = self.players.iter().any(|p| p.character == id);
+            let (objective, highlight) = if player || Some(id) == c {
                 (None, None)
             } else {
                 self.objective_icon(sim, id)
@@ -1477,11 +1437,7 @@ impl CrewView {
                 id: id.0,
                 name: s.name.clone(),
                 job_icon: self.job_icon(&job),
-                head: heads(id).map(|(texture, source)| Icon {
-                    texture,
-                    source,
-                    origin: [0.5, 0.5],
-                }),
+                head: heads(id),
                 job,
                 job_name,
                 job_color,
@@ -1494,6 +1450,8 @@ impl CrewView {
                 tooltip,
                 objective,
                 highlight,
+                voice: self.member_voice(id),
+                accuse: self.accuse(id),
             });
         }
         let can_issue = cs.as_ref().is_some_and(|s| s.speech_impediment < 100.0);
@@ -1558,7 +1516,13 @@ impl CrewView {
             .map(|p| p.appropriate_orders.clone())
             .unwrap_or_default();
         let texts = std::mem::take(&mut self.model.texts);
+        let notice = self.model.notice.take();
+        let score = self.model.score.take();
+        let team = self.model.team.take();
         self.model = CrewModel {
+            notice,
+            score,
+            team,
             controlled: c.map(|c| c.0),
             can_issue,
             command_key_off,
@@ -1741,6 +1705,116 @@ impl CrewView {
         self.hud.draw_tooltip(&mut self.ui, list);
     }
 
+    /// How two teams stand and which one is the player's, until the next frame.
+    pub fn set_fight(&mut self, sim: &Simulation, missions: &RoundMissions) {
+        self.model.score = score_of(missions);
+        let me = sim.controlled().and_then(|c| sim.character_info(c));
+        let fight = missions.combat().zip(me.map(|i| i.team));
+        self.model.team = fight.map(|((prefab, _), team)| {
+            let second = team == combat::TEAMS[1];
+            let sign = abyssal_ui::hud::crew::score::SIGNS[usize::from(second)];
+            let style = self.ui.resources().styles.style(sign);
+            TeamHeading {
+                name: combat::team_name(&|k| self.texts.get(k), prefab, team),
+                second,
+                color: style.map_or(Color::WHITE, |s| s.color),
+            }
+        });
+    }
+
+    /// The line beside the top buttons, until the next one.
+    pub fn set_notice(&mut self, notice: Option<(String, f32)>) {
+        self.model.notice = notice;
+    }
+
+    /// Who plays which character on the server.
+    pub fn set_players(&mut self, players: impl Iterator<Item = Player>) {
+        self.players.clear();
+        self.players.extend(players);
+    }
+
+    fn member_voice(&self, character: EntityId) -> Option<MemberVoice> {
+        let p = self.players.iter().find(|p| p.character == character)?;
+        let why = match (p.muted_here, p.muted_by_server) {
+            (true, _) => Some("MutedLocally"),
+            (_, true) => Some("MutedGlobally"),
+            _ => None,
+        };
+        let entry = if p.muted_here { "Unmute" } else { "Mute" };
+        Some(MemberVoice {
+            muted: why.map(|key| self.texts.or_key(key)),
+            menu: (!p.me).then(|| self.texts.or_key(entry)),
+        })
+    }
+
+    /// The tick box that accuses a player (`net-traitors.md` §5).
+    fn accuse(&self, character: EntityId) -> Option<Accuse> {
+        let player = self.players.iter().find(|p| p.character == character)?;
+        let (title, why) = ("traitor.blamebutton", "traitor.blamebutton.tooltip");
+        let [title, why] = [title, why].map(|key| self.texts.or_key(key));
+        Some(Accuse {
+            on: player.accused?,
+            tooltip: format!("‖color:255,255,255‖{title}‖color:end‖\n{why}"),
+        })
+    }
+
+    /// Whom the player has just accused in the crew list, or cleared.
+    pub fn take_accusation(&mut self) -> Option<(EntityId, bool)> {
+        self.accusation.take()
+    }
+
+    /// The server has traitors: they can be reported.
+    pub fn set_traitors(&mut self, on: bool) {
+        if self.traitors != on {
+            self.traitors = on;
+            self.hud.reports = self.report_icons();
+        }
+    }
+
+    /// The report buttons (`crew-and-orders.md` §8.2).
+    fn report_icons(&mut self) -> Vec<(String, Option<Icon>, Color)> {
+        let mut icons = Vec::new();
+        for o in self.prefabs.report_buttons(self.traitors) {
+            let el = o.symbol.as_ref();
+            let icon = el.and_then(|el| sprite_icon(el, &*self.resolve, &mut self.sizes));
+            icons.push((o.identifier.clone(), icon, color(self.prefabs.color_of(&o))));
+        }
+        icons
+    }
+
+    /// Whose voice the player has turned off or on in the crew list.
+    pub fn take_mute(&mut self) -> Option<(EntityId, bool)> {
+        self.mute.take()
+    }
+
+    /// The chat box is set to the radio.
+    pub fn radio_mode(&self) -> bool {
+        self.hud.chat.radio_mode
+    }
+
+    /// The player of a character is heard: the crew list shows it.
+    pub fn speaks(&mut self, character: EntityId) {
+        if let Some(row) = self.hud.list.row_mut(character.0) {
+            row.speaking = 1.0;
+        }
+    }
+
+    /// A bubble without words over a character.
+    pub fn wordless_bubble(
+        &mut self,
+        sim: &Simulation,
+        character: EntityId,
+        kind: [u8; 4],
+        seconds: f32,
+    ) {
+        let c = abyssal_sim::sim::characters::snapshot_one(sim.world(), character);
+        if let Some(at) = c.map(|c| c.collider.position) {
+            let anchor = [at[0], at[1] + 100.0];
+            let bubbles = &mut self.hud.bubbles;
+            bubbles.show_textless(character.0, color(kind), seconds, anchor);
+        }
+    }
+
     /// The mouse is on an inventory: its slots take the command key.
     pub fn set_on_inventory(&mut self, on: bool) {
         self.on_inventory = on;
@@ -1868,6 +1942,17 @@ fn keeps_the_command_key(sim: &Simulation, prefabs: &MapPrefabs, id: EntityId) -
                 && value.trim().eq_ignore_ascii_case("true")
         })
     })
+}
+
+/// How the teams of a fight stand, if points decide it.
+#[must_use]
+pub fn score_of(missions: &RoundMissions) -> Option<abyssal_ui::hud::crew::Score> {
+    let (_, fight) = missions.combat()?;
+    let score = abyssal_ui::hud::crew::Score {
+        teams: fight.standing.scores,
+        to_win: fight.win_score,
+    };
+    fight.rules.has_score().then_some(score)
 }
 
 /// The reactor and steering shortcut targets (CO §7.4.2 steps 1–2): a

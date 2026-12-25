@@ -125,7 +125,7 @@ impl FindDivingGear {
     }
 
     fn player_crew(cx: &Cx<'_>) -> bool {
-        crate::sim::info::team_of(cx.world, cx.me()) == abyssal_content::jobs::Team::Team1
+        crate::sim::pvp::plays(cx.world, crate::sim::info::team_of(cx.world, cx.me()))
     }
 
     /// Act (§12).
@@ -294,7 +294,8 @@ impl FindDivingGear {
     /// main sub.
     fn tank_lines(&self, cx: &mut Cx<'_>) {
         // Only the main submarine's stock is worth a word.
-        let main = crate::sim::events::actions::main_sub(cx.world);
+        let team = crate::sim::info::team_of(cx.world, cx.me());
+        let main = crate::sim::pvp::home_of(cx.world, team);
         if !Self::player_crew(cx) || cx.body.sub != main {
             return;
         }

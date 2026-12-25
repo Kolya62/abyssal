@@ -12,6 +12,7 @@ use bevy_ecs::prelude::{Component, Entity, World};
 
 use super::components::{Disabled, ItemRef, SubIndex};
 use super::events::world::Requirements;
+use super::net::{NetAction, actions};
 use super::water::GapState;
 use super::{EntityIndex, EntityOrder, GameId, Simulation};
 use crate::EntityId;
@@ -21,7 +22,8 @@ use crate::EntityId;
 pub struct EditorLayer(pub Box<str>);
 
 /// Shows or hides every entity of a layer in the submarines whose type fits
-/// `sub_types` (flags, 0 = any). Returns whether any submarine fits.
+/// `sub_types` (flags, 0 = any). Returns whether any submarine fits. A server
+/// tells its clients.
 pub fn set_layer(world: &mut World, layer: &str, on: bool, sub_types: u8) -> bool {
     let types = Requirements {
         sub_type: sub_types,
@@ -30,6 +32,23 @@ pub fn set_layer(world: &mut World, layer: &str, on: bool, sub_types: u8) -> boo
     let subs: Vec<bool> = (0..super::events::world::submarine_count(world))
         .map(|s| types.sub_ok(world, Some(s)))
         .collect();
+    switch_layer(world, layer, on, &subs);
+    if actions::tells(world) {
+        let fits = subs.iter().enumerate().filter(|(_, fits)| **fits);
+        for (submarine, _) in fits {
+            let switched = NetAction::LayerSwitched {
+                submarine,
+                layer: layer.trim().to_owned(),
+                on,
+            };
+            actions::note(world, switched);
+        }
+    }
+    subs.contains(&true)
+}
+
+/// Shows or hides every entity of a layer in the marked submarines.
+fn switch_layer(world: &mut World, layer: &str, on: bool, subs: &[bool]) {
     let layer = layer.trim().to_lowercase();
     let mine: Vec<Entity> = {
         let order = world.resource::<EntityOrder>();
@@ -51,7 +70,6 @@ pub fn set_layer(world: &mut World, layer: &str, on: bool, sub_types: u8) -> boo
     if !mine.is_empty() {
         tracing::info!("layer {layer}: {} things, shown: {on}", mine.len());
     }
-    subs.contains(&true)
 }
 
 fn switch(world: &mut World, e: Entity, on: bool) {
@@ -90,5 +108,12 @@ impl Simulation {
     /// Shows or hides a layer everywhere (`LayerAction`).
     pub fn set_layer(&mut self, layer: &str, on: bool) -> bool {
         set_layer(self.world_mut(), layer, on, 0)
+    }
+
+    /// The server has shown or hidden a layer of a submarine.
+    pub fn net_switch_layer(&mut self, submarine: usize, layer: &str, on: bool) {
+        let mut subs = vec![false; submarine + 1];
+        subs[submarine] = true;
+        switch_layer(self.world_mut(), layer, on, &subs);
     }
 }

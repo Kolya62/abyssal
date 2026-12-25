@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! Context menus: a popup list of options at the mouse, closed when the
-//! mouse leaves it or an option is chosen. Sub-menus and label entries are
-//! not implemented (nothing uses them yet).
+//! mouse leaves it or an option is chosen. An option may have a menu of its
+//! own beside it. Label entries are not implemented (nothing uses them).
 //! Rules: `docs/specs/gui-layout.md` §10.12.
 
 use super::*;
@@ -17,6 +17,9 @@ pub struct MenuOption {
     pub enabled: bool,
     /// Tooltip (shown for disabled options too, unlike the original).
     pub tooltip: Option<String>,
+    /// The options of the menu that opens beside this one while the mouse is
+    /// on it; those have no menus of their own.
+    pub options: Vec<MenuOption>,
 }
 
 impl MenuOption {
@@ -26,6 +29,7 @@ impl MenuOption {
             label: label.into(),
             enabled: true,
             tooltip: None,
+            options: Vec::new(),
         }
     }
 }
@@ -36,16 +40,33 @@ pub(super) struct Menu {
     root: NodeId,
     list: NodeId,
     options: Vec<MenuOption>,
+    /// The open menu of an option, and which option that is.
+    sub: Option<(usize, Box<Menu>)>,
 }
 
 /// The mouse may be this far outside the menu before it closes.
 const CLOSE_MARGIN: i32 = 20;
+/// Between an option and its menu.
+const SUB_GAP: i32 = 4;
 
 impl Ui {
     /// Opens a context menu at the mouse, replacing any open one. Returns
     /// the menu's id, which [`UiEvent::MenuChosen`] carries.
     pub fn open_context_menu(&mut self, header: &str, options: Vec<MenuOption>) -> NodeId {
         self.close_context_menu();
+        let [mx, my] = self.mouse.pos.map(|v| v as i32);
+        let menu = self.build_context_menu(header, options, [mx, my]);
+        let root = menu.root;
+        self.context_menu = Some(menu);
+        root
+    }
+
+    fn build_context_menu(
+        &mut self,
+        header: &str,
+        options: Vec<MenuOption>,
+        [mx, my]: [i32; 2],
+    ) -> Menu {
         let canvas = self.canvas();
         // Built large first so measuring is not affected by wrapping or
         // clipping, then sized (§10.12 geometry).
@@ -117,7 +138,6 @@ impl Ui {
         let list_h: i32 = rows.iter().sum::<i32>() + 8;
         let (sw, sh) = (self.screen.0 as i32, self.screen.1 as i32);
         let h = header_h + list_h;
-        let [mx, my] = self.mouse.pos.map(|v| v as i32);
         let mut x = mx;
         let mut y = my;
         if y + h > sh {
@@ -151,12 +171,12 @@ impl Ui {
             self.set_fixed_size(*b, true);
         }
         self.recompute();
-        self.context_menu = Some(Menu {
+        Menu {
             root,
             list,
             options,
-        });
-        root
+            sub: None,
+        }
     }
 
     /// True while a context menu is open.
@@ -164,19 +184,31 @@ impl Ui {
         self.context_menu.is_some()
     }
 
+    /// Where an option of the open context menu lies.
+    pub fn context_menu_option(&self, index: usize) -> Option<Rect> {
+        let items = self.list_items(self.context_menu.as_ref()?.list);
+        items.get(index).map(|&id| self.rect(id))
+    }
+
+    /// Where an option of the menu beside the open one lies.
+    pub fn context_sub_menu_option(&self, index: usize) -> Option<Rect> {
+        let (_, sub) = self.context_menu.as_ref()?.sub.as_ref()?;
+        let items = self.list_items(sub.list);
+        items.get(index).map(|&id| self.rect(id))
+    }
+
     /// Closes the open context menu, if any.
     pub fn close_context_menu(&mut self) {
         if let Some(menu) = self.context_menu.take() {
+            if let Some((_, sub)) = menu.sub {
+                self.remove(sub.root);
+            }
             self.remove(menu.root);
         }
     }
 
-    /// Closes the menu when the mouse is more than 20 px outside it
-    /// (§10.12 "Close check").
-    pub(super) fn check_context_menu(&mut self) {
-        let Some(menu) = &self.context_menu else {
-            return;
-        };
+    /// Whether the mouse is at most 20 px outside a menu.
+    fn mouse_near(&self, menu: &Menu) -> bool {
         let r = self.rect(menu.root);
         let grown = Rect {
             x: r.x - CLOSE_MARGIN,
@@ -184,27 +216,82 @@ impl Ui {
             w: r.w + 2 * CLOSE_MARGIN,
             h: r.h + 2 * CLOSE_MARGIN,
         };
-        if !grown.contains(self.mouse.pos) {
-            self.close_context_menu();
-        }
+        grown.contains(self.mouse.pos)
     }
 
-    /// Turns a click on an enabled option into [`UiEvent::MenuChosen`]
-    /// and closes the menu (§10.12 "Choosing").
-    pub(super) fn context_menu_events(&mut self) {
-        let Some(menu) = self.context_menu.clone() else {
+    /// Closes the menu when the mouse has left it and the one beside it
+    /// (§10.12 "Close check"), and opens and closes the one beside it.
+    pub(super) fn check_context_menu(&mut self) {
+        let Some(mut menu) = self.context_menu.take() else {
             return;
         };
-        let chosen = self.events.iter().find_map(|e| match *e {
-            UiEvent::Chosen(list, index) if list == menu.list => Some(index),
-            _ => None,
-        });
-        let Some(index) = chosen else { return };
-        self.events
-            .retain(|e| !matches!(*e, UiEvent::Chosen(list, _) if list == menu.list));
-        if menu.options.get(index).is_some_and(|o| o.enabled) {
+        let items = self.list_items(menu.list);
+        let on = |ui: &Self, i: usize| {
+            let item = items.get(i).map(|&id| ui.rect(id));
+            item.is_some_and(|r| r.contains(ui.mouse.pos))
+        };
+        let leaves = |ui: &Self, (i, sub): &(usize, Box<Menu>)| !(ui.mouse_near(sub) || on(ui, *i));
+        if let Some((_, sub)) = menu.sub.take_if(|s| leaves(self, s)) {
+            self.remove(sub.root);
+        }
+        if menu.sub.is_none() && !self.mouse_near(&menu) {
+            self.context_menu = Some(menu);
             self.close_context_menu();
-            self.events.push(UiEvent::MenuChosen(menu.root, index));
+            return;
+        }
+        if menu.sub.is_none() {
+            let opens =
+                |(i, o): &(usize, &MenuOption)| o.enabled && !o.options.is_empty() && on(self, *i);
+            let found = { menu.options.iter().enumerate() }.find(opens);
+            if let Some((i, option)) = found {
+                let r = self.rect(items[i]);
+                let place = [r.right() + SUB_GAP, r.y];
+                let sub = self.build_context_menu("", option.options.clone(), place);
+                menu.sub = Some((i, Box::new(sub)));
+            }
+        }
+        // The option whose menu is open stays marked.
+        let marked = menu.sub.as_ref().map_or(usize::MAX, |s| s.0);
+        self.select_list_item(menu.list, marked);
+        self.context_menu = Some(menu);
+    }
+
+    /// Turns a click on an enabled option into [`UiEvent::MenuChosen`] or
+    /// [`UiEvent::SubMenuChosen`] and closes the menu (§10.12 "Choosing").
+    pub(super) fn context_menu_events(&mut self) {
+        let Some(menu) = &self.context_menu else {
+            return;
+        };
+        let (list, root) = (menu.list, menu.root);
+        let sub = menu.sub.as_ref().map(|(i, sub)| (*i, sub.list));
+        let mut chosen = None;
+        self.events.retain(|e| {
+            let UiEvent::Chosen(from, index) = *e else {
+                return true;
+            };
+            if from == list {
+                chosen = Some((None, index));
+            } else if let Some((i, _)) = sub.filter(|s| s.1 == from) {
+                chosen = Some((Some(i), index));
+            } else {
+                return true;
+            }
+            false
+        });
+        let Some((parent, index)) = chosen else {
+            return;
+        };
+        let options = match (parent, &menu.sub) {
+            (Some(_), Some((_, sub))) => &sub.options,
+            _ => &menu.options,
+        };
+        let event = match parent {
+            Some(i) => UiEvent::SubMenuChosen(root, i, index),
+            None => UiEvent::MenuChosen(root, index),
+        };
+        if { options.get(index) }.is_some_and(|o| o.enabled && o.options.is_empty()) {
+            self.close_context_menu();
+            self.events.push(event);
         }
     }
 

@@ -345,3 +345,25 @@ fn console_keys_exist_in_english() {
         }
     }
 }
+
+#[test]
+fn on_a_server_lines_go_there() {
+    let mut c = core(false);
+    c.set_remote(true);
+    let sent = |c: &mut ConsoleCore, line: &str| {
+        let out = c.execute(line);
+        let line = |i: &Invocation| (i.command == SERVER_LINE).then(|| i.args[0].clone());
+        out.iter().map(line).collect::<Vec<_>>()
+    };
+    // Cheats are the server's to allow, and it may know more commands.
+    for line in ["heal \"Ann B\"", "nosuch 1"] {
+        assert_eq!(sent(&mut c, line), [Some(line.to_owned())]);
+    }
+    assert_eq!(sent(&mut c, "fpscounter"), [None]);
+    assert!(sent(&mut c, "gameversion").is_empty());
+    let known = OWN_COMMANDS
+        .iter()
+        .filter(|n| commands::find(c.commands(), n).is_some());
+    assert_eq!(known.count(), OWN_COMMANDS.len());
+    assert!(!c.is_open(), "nothing went wrong");
+}

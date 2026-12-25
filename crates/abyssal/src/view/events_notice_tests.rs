@@ -6,6 +6,8 @@
 //! Run with `ABYSSAL_GAME_DIR=<install> cargo test --release -p abyssal
 //! --bin abyssal notice_tests -- --ignored --nocapture`.
 
+use std::path::Path;
+
 use abyssal_platform::GameInstall;
 use abyssal_ui::{DrawCmd, TextureKey};
 use abyssal_world::campaign::round_state::BoxIcon;

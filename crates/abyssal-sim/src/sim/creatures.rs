@@ -12,17 +12,19 @@
 //! A held creature is in no list: nothing updates, targets, counts, draws
 //! or saves it. Its id is taken already.
 
+use abyssal_content::characters::inventory::InitialItem;
 use abyssal_content::characters::{CharacterPrefab, CharacterPrefabs};
 use abyssal_content::prefabs::inventory::slot;
-use bevy_ecs::prelude::{Component, Entity, World};
+use bevy_ecs::prelude::{Component, Entity, Resource, World};
 
 use super::ai::enemy::EnemyAis;
 use super::ai::items::{entity_of, held, id_of, inventory_items, world_pos};
-use super::characters::{Character, SpawnError};
+use super::characters::health::CauseOfDeathType;
+use super::characters::{Character, CharacterSession, SpawnError};
 use super::info::InfoLibrary;
 use super::inventory::{PutOptions, create_character_inventory, with_world_inventories};
 use super::weapons::spawn::{Place, create_item, spawn_item};
-use super::{EntityOrder, Physics, STEP, Simulation};
+use super::{EntityIndex, EntityOrder, Physics, STEP, Simulation};
 use crate::EntityId;
 
 // Matches original behaviour: a creature out of range is enabled again
@@ -106,7 +108,18 @@ pub(crate) fn hold(sim: &mut Simulation, id: EntityId, on: bool) {
     if !on {
         order.characters.push(e);
     }
+    let mut held = sim
+        .world_mut()
+        .get_resource_or_insert_with(HeldCreatures::default);
+    held.0.retain(|&c| c != e);
+    if on {
+        held.0.push(e);
+    }
 }
+
+/// Those that wait for their event or wave: they are in no other list.
+#[derive(Resource, Debug, Default)]
+struct HeldCreatures(Vec<Entity>);
 
 /// The distance of a point to the closest of some others.
 fn closest(p: [f32; 2], to: &[[f32; 2]]) -> f32 {
@@ -199,6 +212,24 @@ fn age_corpses(
         return;
     }
     let world = sim.world_mut();
+    if super::pvp::bodies_vanish(world) {
+        for &(e, id, ..) in corpses {
+            let dragged = { world.get::<super::interaction::Interactor>(e) }
+                .is_some_and(|i| i.selected_by.is_some());
+            let Some(mut p) = world.get_mut::<Presence>(e) else {
+                continue;
+            };
+            p.corpse_timer = if dragged {
+                0.0
+            } else {
+                p.corpse_timer + STEP as f32
+            };
+            if p.corpse_timer >= super::pvp::CORPSE_DELAY {
+                changes.push((id, Change::Despawn));
+            }
+        }
+        return;
+    }
     // Every corpse of a submarine counts, also those that stay.
     let mut per_sub = abyssal_core::collections::HashMap::<usize, usize>::default();
     for &e in &world.resource::<EntityOrder>().characters {
@@ -243,44 +274,57 @@ fn age_corpses(
 
 /// A corpse goes; what it carried stays in a container (§10.8).
 fn despawn(sim: &mut Simulation, id: EntityId) {
+    pack(sim, id);
+    sim.remove_character(id);
+}
+
+/// Puts what a corpse carried into a container beside it (§10.8). Whoever has only left the server
+/// finds their things again when they come back, so those disappear.
+pub(crate) fn pack(sim: &mut Simulation, id: EntityId) {
+    let health = sim.character_health(id);
+    let cause = health.and_then(|h| h.cause_of_death.as_ref());
+    let left = cause.is_some_and(|c| c.kind == CauseOfDeathType::Disconnected);
     let world = sim.world_mut();
     let Some(e) = entity_of(world, id) else {
         return;
     };
+    if left {
+        remove_belongings(world, e);
+        return;
+    }
     let wanted = world
         .get::<Presence>(e)
         .map(|p| p.container.clone())
         .unwrap_or_default();
-    if !wanted.is_empty() {
-        let prefab = {
-            let defs = &world.resource::<super::inventory::InventoryDefs>().0;
-            let by_id = |id: &str| {
-                defs.iter()
-                    .position(|d| d.identifier.eq_ignore_ascii_case(id))
-            };
-            by_id(&wanted)
-                .or_else(|| {
-                    defs.iter()
-                        .position(|d| d.tags.iter().any(|t| t.eq_ignore_ascii_case(&wanted)))
-                })
-                .or_else(|| by_id(FALLBACK_CONTAINER))
+    if wanted.is_empty() || super::pvp::bodies_vanish(world) {
+        return;
+    }
+    let prefab = {
+        let defs = &world.resource::<super::inventory::InventoryDefs>().0;
+        let by_id = |id: &str| {
+            defs.iter()
+                .position(|d| d.identifier.eq_ignore_ascii_case(id))
         };
-        let position = world_pos(world, e).unwrap_or_default();
-        let container = prefab.and_then(|p| {
-            let sub = super::ai::conduct::sub_of(world, e);
-            let c = spawn_item(world, p, Place::World { position, sub })?;
-            id_of(world, c)
-        });
-        if let Some(container) = container {
-            super::genetics::body_removed(world, e);
-            for i in sim.held_and_worn_items(id) {
-                if !sim.put_in_container(container, 0, i, None) {
-                    sim.drop_item(i, Some(id));
-                }
-            }
+        by_id(&wanted)
+            .or_else(|| {
+                defs.iter()
+                    .position(|d| d.tags.iter().any(|t| t.eq_ignore_ascii_case(&wanted)))
+            })
+            .or_else(|| by_id(FALLBACK_CONTAINER))
+    };
+    let position = world_pos(world, e).unwrap_or_default();
+    let container = prefab.and_then(|p| {
+        let sub = super::ai::conduct::sub_of(world, e);
+        let c = spawn_item(world, p, Place::World { position, sub })?;
+        id_of(world, c)
+    });
+    let Some(container) = container else { return };
+    super::genetics::body_removed(world, e);
+    for i in sim.held_and_worn_items(id) {
+        if !sim.put_in_container(container, 0, i, None) {
+            sim.drop_item(i, Some(id));
         }
     }
-    sim.remove_character(id);
 }
 
 /// What a removed character carried goes with it, except what it had in
@@ -302,20 +346,38 @@ pub(crate) fn remove_belongings(world: &mut World, e: Entity) {
     }
 }
 
-/// [`Simulation::spawn_creature`] in the world.
-pub(crate) fn spawn(
+/// What creatures of a multiplayer round are going to carry.
+#[derive(Resource, Debug, Default)]
+struct LateItems(Vec<LateBelongings>);
+
+#[derive(Debug)]
+struct LateBelongings {
+    owner: EntityId,
+    species: String,
+    position: [f32; 2],
+    items: Vec<InitialItem>,
+}
+
+/// Gives the creatures that have appeared since the last tick what they carry.
+pub(crate) fn hand_out(world: &mut World) {
+    let late = world.get_resource_mut::<LateItems>();
+    for b in late
+        .map(|mut l| std::mem::take(&mut l.0))
+        .unwrap_or_default()
+    {
+        if world.resource::<EntityIndex>().get(b.owner).is_some() {
+            give_belongings(world, b.owner, &b.species, b.position, b.items);
+        }
+    }
+}
+
+fn give_belongings(
     world: &mut World,
-    characters: &CharacterPrefabs,
+    id: EntityId,
     species: &str,
     position: [f32; 2],
-    seed: &str,
-) -> Result<EntityId, SpawnError> {
-    let id = spawn_bare(world, characters, species, position, seed)?;
-    let items = characters
-        .get(species)
-        .and_then(|p| p.inventory_layout(seed))
-        .map(|l| l.items)
-        .unwrap_or_default();
+    items: Vec<InitialItem>,
+) {
     for item in items {
         let prefab = world
             .get_resource::<InfoLibrary>()
@@ -342,6 +404,36 @@ pub(crate) fn spawn(
                 super::weapons::spawn::remove_item(world, made);
             }
         }
+    }
+}
+
+/// [`Simulation::spawn_creature`] in the world.
+pub(crate) fn spawn(
+    world: &mut World,
+    characters: &CharacterPrefabs,
+    species: &str,
+    position: [f32; 2],
+    seed: &str,
+) -> Result<EntityId, SpawnError> {
+    let id = spawn_bare(world, characters, species, position, seed)?;
+    let items = characters
+        .get(species)
+        .and_then(|p| p.inventory_layout(seed))
+        .map(|l| l.items)
+        .unwrap_or_default();
+    // In a multiplayer round they come with the next tick, after everything the round is built of:
+    // its ids are the same for everybody, and the server tells of these items by themselves.
+    let multiplayer = { world.get_resource::<CharacterSession>() }.is_some_and(|s| s.multiplayer);
+    if multiplayer {
+        let mut late = world.get_resource_or_insert_with(LateItems::default);
+        late.0.push(LateBelongings {
+            owner: id,
+            species: species.to_owned(),
+            position,
+            items,
+        });
+    } else {
+        give_belongings(world, id, species, position, items);
     }
     Ok(id)
 }
@@ -497,6 +589,26 @@ impl Simulation {
         {
             p.keep_corpse = true;
         }
+    }
+
+    /// Every character there is, also those that wait for their event or wave: the clients of a
+    /// server hear of them when they are made.
+    #[must_use]
+    pub fn all_character_ids(&self) -> Vec<EntityId> {
+        let mut ids = self.character_ids();
+        if let Some(held) = self.world().get_resource::<HeldCreatures>() {
+            let there = |e: &Entity| {
+                self.world()
+                    .get::<Character>(*e)
+                    .is_some_and(|c| !c.removed)
+            };
+            ids.extend(
+                { held.0.iter() }
+                    .filter(|e| there(e))
+                    .filter_map(|&e| id_of(self.world(), e)),
+            );
+        }
+        ids
     }
 
     /// The character waits for its event or wave.

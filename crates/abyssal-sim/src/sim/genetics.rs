@@ -390,8 +390,39 @@ pub fn set_tainted(world: &mut World, e: Entity, on: bool) {
     }
 }
 
+/// The affliction that counts for the network: the drawback of a tainted gene, else its own
+/// effect; `None` before it was drawn.
+pub(crate) fn shown_affliction(world: &World, e: Entity) -> Option<(bool, Option<usize>)> {
+    let g = gene(world, e)?;
+    let affliction = if g.tainted {
+        let reg = world.get_resource::<AfflictionRegistry>()?;
+        g.drawback.as_deref().and_then(|id| reg.0.index(id))
+    } else {
+        g.affliction
+    };
+    Some((g.tainted, affliction))
+}
+
+/// A gene as a server tells it: tainted or not, and what it does.
+pub(crate) fn told(world: &mut World, e: Entity, tainted: bool, affliction: Option<usize>) {
+    let name = affliction.and_then(|a| {
+        let reg = world.get_resource::<AfflictionRegistry>()?;
+        Some(reg.0.prefabs.get(a)?.identifier.clone())
+    });
+    let Some(mut g) = world.get_mut::<Gene>(e) else {
+        return;
+    };
+    g.tainted = tainted;
+    if tainted {
+        g.drawback = name;
+    } else {
+        g.drawback = None;
+        g.affliction = affliction;
+    }
+}
+
 /// Sets the strength of an affliction the character has.
-fn set_strength(world: &mut World, character: Entity, affliction: usize, strength: f32) {
+pub(crate) fn set_strength(world: &mut World, character: Entity, affliction: usize, strength: f32) {
     with_healths(world, &[character], |hc, _, _, _, _| {
         let slot = hc.health.slots().into_iter().find(|&s| {
             hc.health

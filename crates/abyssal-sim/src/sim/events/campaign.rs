@@ -33,6 +33,22 @@ use crate::sim::Simulation;
 use crate::sim::campaign::{CampaignEvent, push_event};
 use crate::sim::npcs::{FactionReputation, NpcState};
 
+/// Who gets the money of a [`CampaignRequest::Money`], or pays it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Payee {
+    /// The bank.
+    Bank,
+    /// A player of a multiplayer campaign.
+    Player(EntityId),
+    /// Somebody who took hold of a body.
+    Looter {
+        /// Who.
+        who: EntityId,
+        /// The body.
+        body: EntityId,
+    },
+}
+
 /// What an event action asks of the campaign.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CampaignRequest {
@@ -58,10 +74,12 @@ pub enum CampaignRequest {
         /// The event (error messages).
         event: String,
     },
-    /// `MoneyAction` (§10.11, single player): the bank's change.
+    /// `MoneyAction` (§10.11), or the money of a body.
     Money {
         /// The amount (may be negative).
         amount: i32,
+        /// Whose it is now.
+        payee: Payee,
     },
     /// `UnlockPathAction` (§10.24).
     UnlockPath,
@@ -362,6 +380,7 @@ fn action_owner(mission: &str) -> Arc<EventPrefab> {
         unlock_path_reputation: 0,
         difficulty_icon_count: 0,
         has_icon: false,
+        icon: None,
         icon_color: [255; 4],
         standalone: false,
         element_name: String::new(),
@@ -475,6 +494,7 @@ impl Simulation {
                 finished: false,
                 gotos: HashMap::default(),
                 mission: None,
+                plot: None,
             },
             nodes: actions.iter().map(|d| Node::new(d, sh)).collect(),
             at: 0,

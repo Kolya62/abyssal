@@ -29,6 +29,7 @@ use super::particles::gaps::GapEmitter;
 use super::particles::{Env, ParticleSystem};
 use super::scene::{SceneBuilder, light_brightness};
 use super::screen_effects::{ViewerFx, los_color};
+use crate::play::online::link::{Link, Over};
 use crate::play::render::Frame;
 use crate::play::{Content, UserEvent};
 
@@ -465,6 +466,24 @@ const SETTLED: u64 = 300;
 /// The game screen of a built round (ADR 0021 §1, §5): the flow's screens
 /// go in, and come back with the round on a pause-menu exit.
 pub fn run_round(screens: crate::play::flow::Screens, round: BuiltRound) -> ViewOutcome {
+    show_round(screens, round, None)
+}
+
+/// The game screen of a round on a server: `link` keeps it in step, and the
+/// view ends when the round does.
+pub fn run_online_round(
+    screens: crate::play::flow::Screens,
+    round: BuiltRound,
+    link: &mut Link,
+) -> ViewOutcome {
+    show_round(screens, round, Some(link))
+}
+
+fn show_round(
+    screens: crate::play::flow::Screens,
+    round: BuiltRound,
+    link: Option<&mut Link>,
+) -> ViewOutcome {
     let crate::play::flow::Screens {
         content,
         settings,
@@ -473,6 +492,7 @@ pub fn run_round(screens: crate::play::flow::Screens, round: BuiltRound) -> View
         size,
         rate_hz,
         sound,
+        steam,
         backdrop: _,
         summary,
         console_feed,
@@ -497,7 +517,10 @@ pub fn run_round(screens: crate::play::flow::Screens, round: BuiltRound) -> View
         },
         biome: round.info.level_params.clone().or(view.biome.clone()),
         dev: view.dev,
-        session: crate::play::flow::session_mode(&round),
+        session: match &link {
+            Some(link) => link.pause_mode(&round),
+            None => crate::play::flow::session_mode(&round),
+        },
         event: view.event.clone(),
         settings_path: Some(settings_path.clone()),
         console_feed,
@@ -505,7 +528,17 @@ pub fn run_round(screens: crate::play::flow::Screens, round: BuiltRound) -> View
         scripted: view.unattended,
         summary: std::cell::RefCell::new(summary),
     };
-    match run(content, setup, round, sound, input, frames, proxy.clone()) {
+    let proxy_of_view = proxy.clone();
+    match run(
+        content,
+        setup,
+        round,
+        sound,
+        input,
+        frames,
+        proxy_of_view,
+        link,
+    ) {
         Some((back, round, action)) => ViewOutcome::Leave {
             screens: Box::new(crate::play::flow::Screens {
                 content: back.content,
@@ -515,6 +548,7 @@ pub fn run_round(screens: crate::play::flow::Screens, round: BuiltRound) -> View
                 size: back.size,
                 rate_hz,
                 sound: back.sound,
+                steam,
                 backdrop: back.backdrop,
                 summary: None,
                 console_feed: back.console_feed,
@@ -533,6 +567,7 @@ pub fn run_round(screens: crate::play::flow::Screens, round: BuiltRound) -> View
 /// Runs until the window closes, or until a pause-menu exit is confirmed:
 /// then the view hands its inputs and the round back (`pause-menu.md` §12,
 /// `round-flow.md` §14).
+#[allow(clippy::too_many_arguments)] // the parts the callers hand over by value
 pub fn run(
     content: Content,
     setup: ViewSetup,
@@ -541,6 +576,7 @@ pub fn run(
     input: crate::play::input_queue::InputQueue,
     mut frames: crate::play::frames::FrameIn,
     proxy: EventLoopProxy<UserEvent>,
+    mut link: Option<&mut Link>,
 ) -> Option<(ToMainMenu, BuiltRound, crate::play::flow::ViewAction)> {
     let BuiltRound {
         mode,
@@ -754,6 +790,13 @@ pub fn run(
             size,
             session.is_some() && !setup.scripted,
         )?;
+        // The votes of the crew on a server.
+        let mut votes = super::votes::VotesHud::new(&content, &setup.settings, size)?;
+        let mut ready = super::ready::ReadyChecks::new(&content, &setup.settings, size)?;
+        // The vote for ending the round and the server's log.
+        let mut corner = super::corner::CornerHud::new(&content, &setup.settings, size)?;
+        // The player's own death on a server.
+        let mut death = super::death::DeathScreen::new(&content, &setup.settings, size)?;
         // The info tab menu (`tab-menu.md`): test mode, `sub` is the main sub.
         let mut tab_menu =
             super::tab_menu::TabMenuView::new(&content, &setup.settings, size, &setup.sub)?;
@@ -814,6 +857,8 @@ pub fn run(
         let mut summary_shown = 0.0f32;
         // What the player chose in the summary after the crew died.
         let mut game_over_choice: Option<crate::play::flow::ViewAction> = None;
+        // The server has ended the round; the world stays behind the summary.
+        let mut round_over = false;
         // The boss of the last level (`missions.md` §7.14).
         let mut end_scenes = super::end_scene::EndScenes::default();
         let mut last_view = abyssal_sim::sim::interaction::InteractionView::default();
@@ -864,6 +909,7 @@ pub fn run(
             CharacterViews::new(Box::new(move |raw: &str| {
                 resolver.resolve(&root.join(raw)).map(|r| r.path)
             }))
+            .with_faces(content.new_game.art.clone())
         };
         // The level's objects (`level-objects.md` §6).
         let level_noise = abyssal_core::perlin::noise_map();
@@ -993,6 +1039,7 @@ pub fn run(
             let mut console = super::console::ViewConsole::new(window, overlay, &content, &texts);
             setup.console_feed.recall_overlay(&mut console.overlay);
             console.recall(&setup.console_feed.kept.borrow().view, &mut sim);
+            console.window.core.set_remote(link.is_some());
             console
         };
         let mut lighting = console.lighting();
@@ -1076,6 +1123,10 @@ pub fn run(
                     Some(ev) => Ok(ev),
                     None => input.try_recv(),
                 };
+                // Talking does not depend on who else wants the keys.
+                if let (Ok(ev), Some(link)) = (&received, link.as_deref_mut()) {
+                    link.voice.event(ev);
+                }
                 // Every part that draws a cursor follows the pointer, also
                 // while another part takes the mouse.
                 if let Ok(ev @ InputEvent::PointerMoved(p)) = &received {
@@ -1137,6 +1188,34 @@ pub fn run(
                 if let Ok(ev) = &received
                     && !pause.blocks_input()
                     && hints.event(ev)
+                {
+                    continue;
+                }
+                if let Ok(ev) = &received
+                    && !pause.blocks_input()
+                    && votes.event(ev)
+                {
+                    continue;
+                }
+                if let Ok(ev) = &received
+                    && link.is_some()
+                    && (matches!(ev, InputEvent::Resized(..)) || !pause.blocks_input())
+                    && ready.event(ev)
+                {
+                    continue;
+                }
+                if let Ok(ev) = &received
+                    && link.is_some()
+                    && (matches!(ev, InputEvent::Resized(..)) || !pause.blocks_input())
+                    && corner.event(ev)
+                {
+                    continue;
+                }
+                if let Ok(ev) = &received
+                    && link.is_some()
+                    && (matches!(ev, InputEvent::Resized(..)) || !pause.blocks_input())
+                    && !(services.is_open() || console.window.is_open())
+                    && death.event(ev)
                 {
                     continue;
                 }
@@ -1292,12 +1371,16 @@ pub fn run(
                         }
                         // A focused text box of an interface takes the
                         // keyboard (Escape only releases it).
-                        if machines.has_text_focus() || crew_view.has_text_focus() {
+                        if typing(&machines, &crew_view, &corner, &tab_menu, &death) {
                             continue;
                         }
                         // Escape released the chat input or closed the
                         // command interface.
                         if key == abyssal_ui::Key::Escape && pressed && crew_view.take_escape() {
+                            continue;
+                        }
+                        // Or closes what the question after death has opened.
+                        if key == abyssal_ui::Key::Escape && pressed && death.escape() {
                             continue;
                         }
                         // Escape closes the open tab menu (its own update,
@@ -1391,15 +1474,6 @@ pub fn run(
                     summary = None;
                 }
             }
-            for s in store.update(
-                pause_dt,
-                session.as_mut(),
-                &mut sim,
-                &content.prefabs,
-                controlled,
-            ) {
-                sound.play_ui(s);
-            }
             {
                 let mut rv = abyssal_world::round::RoundView {
                     session: session.as_mut(),
@@ -1409,6 +1483,9 @@ pub fn run(
                     level: &round_level,
                     campaign: &mut campaign,
                 };
+                for s in store.update(pause_dt, &mut rv, &content.prefabs) {
+                    sound.play_ui(s);
+                }
                 let hud = !console.hud_hidden && !director.active();
                 let taught = crew_view.objectives_mut().all_done();
                 if let Some(terminal) = machines.take_dock() {
@@ -1516,8 +1593,85 @@ pub fn run(
                 Some(crate::play::flow::ViewAction::MainMenu)
             } else if pause_frame.retry {
                 Some(crate::play::flow::ViewAction::Retry)
-            } else if pause_frame.save_quit {
+            } else if pause_frame.save_quit && link.is_none() {
                 Some(crate::play::flow::ViewAction::SaveAndQuit)
+            } else if let Some(link) = link.as_deref_mut() {
+                if pause_frame.end_round {
+                    link.end_round();
+                }
+                if pause_frame.save_quit {
+                    link.save_and_quit();
+                }
+                // Where the crew goes is the server's business.
+                if let Some(crate::play::flow::ViewAction::EndRound(_)) = end_action.take() {
+                    link.travel();
+                }
+                // The session goes on in the lobby.
+                if pause_frame.server_lobby {
+                    link.leave_round();
+                    Some(crate::play::flow::ViewAction::ServerLobby)
+                } else {
+                    let over = link.frame(Some(&mut sim));
+                    let mut rv = abyssal_world::round::RoundView {
+                        session: session.as_mut(),
+                        records: &records,
+                        sim: &mut sim,
+                        info: &info,
+                        level: &round_level,
+                        campaign: &mut campaign,
+                    };
+                    for s in votes.frame(link, &mut rv, pause_dt) {
+                        sound.play_ui(s);
+                    }
+                    let shift = campaign_hud.give_in_height();
+                    let free = !campaign_hud.map_open();
+                    for s in ready.frame(link, &rv, pause_dt, free, shift) {
+                        sound.play_ui(s);
+                    }
+                    let now = super::corner::CornerFrame {
+                        controls: controlled.is_some(),
+                        hidden: controlled.is_some_and(|c| rv.sim.hud_conditions(c).hide_hud),
+                        campaign_open: campaign_hud.map_open()
+                            || store.blocks_input()
+                            || services.is_open(),
+                    };
+                    let follow_sub = &mut camera_link.follow_sub;
+                    for s in corner.frame(link, now, follow_sub, pause_dt) {
+                        sound.play_ui(s);
+                    }
+                    let last = top_buttons.last().copied().unwrap_or_default();
+                    let place = (crew_view.beside_notice(last), !console.hud_hidden && free);
+                    let all = (&content, &mut services);
+                    let dying = death.frame(link, &mut rv, all, place, pause_dt);
+                    if dying.asks {
+                        let (kind, seconds) = super::death::MUSIC;
+                        sound.force_music(kind, Some(seconds));
+                    }
+                    if dying.hire {
+                        services.find_character(&mut rv);
+                    }
+                    for s in dying.sounds {
+                        sound.play_ui(s);
+                    }
+                    tab_menu.set_renaming(link);
+                    // The server's end of the round: its summary, then the lobby.
+                    if over == Some(Over::Ended)
+                        && let Some(s) = link.summary(&mut rv)
+                        && let Ok((mut ui, _)) =
+                            crate::play::summary::show(Some(&s), &content, pause.settings(), size)
+                    {
+                        tab_menu.close();
+                        ui.event(&InputEvent::PointerMoved(cursor));
+                        summary = Some(Box::new(ui));
+                        round_over = true;
+                        None
+                    } else {
+                        let next = link.loading() || link.round.is_some();
+                        let left = round_over && (summary.is_none() || next);
+                        (over.is_some() || left)
+                            .then_some(crate::play::flow::ViewAction::ServerLobby)
+                    }
+                }
             } else if let Some(action) = game_over_choice.take().or_else(|| director.take_leave()) {
                 Some(action)
             } else {
@@ -1565,7 +1719,7 @@ pub fn run(
             {
                 crate::play::console::drain(&mut console.window, setup.console_feed.log.as_ref());
                 console.overlay.frame(frame_dt);
-                let text_focus = machines.has_text_focus() || crew_view.has_text_focus();
+                let text_focus = typing(&machines, &crew_view, &corner, &tab_menu, &death);
                 let sim_ref = &sim;
                 let (window, lists) = console.parts();
                 let out = window.update(frame_dt, text_focus, &|c| lists.get(sim_ref, c));
@@ -1575,6 +1729,11 @@ pub fn run(
                 let mut invocations = out.invocations;
                 for line in console_lines.drain(..) {
                     invocations.extend(console.window.core.execute(line));
+                }
+                if let Some(link) = link.as_deref_mut() {
+                    let cursor = camera.camera.screen_to_world(cursor, size);
+                    let at = sim_point(cursor, drift);
+                    link.console(&mut console.window.core, &invocations, at);
                 }
                 for inv in invocations {
                     let mut cx = super::console::Ctx {
@@ -1649,16 +1808,20 @@ pub fn run(
                                     None => core.fail("console-no-campaign", &[]),
                                 }
                             }
-                            A::OpenStore(key) => match store.open(
-                                key.as_deref(),
-                                session.as_mut(),
-                                &sim,
-                                &content.prefabs,
-                                controlled,
-                            ) {
-                                Ok(k) => tracing::info!("store \"{k}\" opened"),
-                                Err(e) => tracing::warn!("abyssal.store: {e}"),
-                            },
+                            A::OpenStore(key) => {
+                                let rv = abyssal_world::round::RoundView {
+                                    session: session.as_mut(),
+                                    records: &records,
+                                    sim: &mut sim,
+                                    info: &info,
+                                    level: &round_level,
+                                    campaign: &mut campaign,
+                                };
+                                match store.open(key.as_deref(), &rv, &content.prefabs) {
+                                    Ok(k) => tracing::info!("store \"{k}\" opened"),
+                                    Err(e) => tracing::warn!("abyssal.store: {e}"),
+                                }
+                            }
                             A::FreeCam => {
                                 use abyssal_ui::console::colors;
                                 let core = &mut console.window.core;
@@ -1818,7 +1981,7 @@ pub fn run(
                     inventory.dragging(),
                     inventory.slot_selected(),
                 ),
-                &|id| character_views.head_sprite(id),
+                &|id| character_views.portrait(id),
                 frame_dt,
             );
             char_hud.apply(&mut sim, controlled);
@@ -1834,6 +1997,11 @@ pub fn run(
             char_hud.update_placing(&sim, controlled);
             // The crew HUD (`crew-and-orders.md` §15 tick placement: switch
             // keys, command interface, chat box, crew list, reports).
+            if link.is_some() && sim.controlled() != controlled {
+                // On a server it is the server that gives and takes characters.
+                char_hud.close_window(&mut sim, controlled);
+                controlled = sim.controlled();
+            }
             if sim.controlled() != controlled {
                 sim.set_controlled(controlled);
             }
@@ -1843,13 +2011,17 @@ pub fn run(
             let fires_now = sim.fires();
             crew_view.set_under_map(campaign_hud.map_open());
             crew_view.set_on_inventory(hud.mouse_on_inventory);
+            if let Some(link) = link.as_deref() {
+                crew_view.set_notice(link.respawn_notice());
+            }
+            crew_view.set_fight(&sim, &campaign.missions);
             let crew_out = crew_view.update(
                 &mut sim,
                 &content.prefabs,
                 char_hud.window_open(),
                 true,
                 &fires_now,
-                &|id| character_views.head_sprite(id),
+                &|id| character_views.portrait(id),
                 frame_dt,
             );
             for s in &crew_out.sounds {
@@ -1865,6 +2037,7 @@ pub fn run(
             // over); the camera glides to the new one.
             if let Some(id) = crew_out.switch_to
                 && Some(id) != controlled
+                && link.is_none()
             {
                 if let Some(old) = controlled {
                     sim.set_character_input(old, None);
@@ -1917,10 +2090,11 @@ pub fn run(
                 },
                 crew_out.toggle_tab_menu,
             );
+            tab_menu.set_fight(&sim, &campaign.missions);
             let tab = tab_menu.update(
                 &mut sim,
-                &|id| character_views.head_sprite(id),
-                machines.has_text_focus() || crew_view.has_text_focus(),
+                &|id| character_views.portrait(id),
+                typing(&machines, &crew_view, &corner, &tab_menu, &death),
                 console.window.is_open()
                     || console.window.core.paused()
                     || pause.pauses_game()
@@ -1931,6 +2105,20 @@ pub fn run(
             );
             for s in &tab.sounds {
                 sound.play_ui(*s);
+            }
+            if let Some((who, name)) = &tab.rename {
+                super::tab_campaign::rename(&sim, &mut campaign, *who, name);
+            }
+            if !tab.money.is_empty() {
+                let mut rv = abyssal_world::round::RoundView {
+                    session: session.as_mut(),
+                    records: &records,
+                    sim: &mut sim,
+                    info: &info,
+                    level: &round_level,
+                    campaign: &mut campaign,
+                };
+                super::tab_campaign::move_money(&mut rv, &tab.money);
             }
             if tab.open {
                 hits.clear();
@@ -1949,7 +2137,7 @@ pub fn run(
                 size,
                 &mut hits,
                 &mut held,
-                &|id| character_views.head_sprite(id),
+                &|id| character_views.portrait(id),
             );
             for s in &event_out.sounds {
                 sound.play_ui(*s);
@@ -1977,7 +2165,6 @@ pub fn run(
                     campaign: &mut campaign,
                 },
                 &content.prefabs,
-                controlled,
                 setup.settings.language.as_deref(),
             );
             let ui_mouse = event_out.mouse_on_ui
@@ -1988,7 +2175,11 @@ pub fn run(
                 || hud_out.mouse_on_hud
                 || crew_out.mouse_on_ui
                 || crew_out.command_open
-                || tab.open;
+                || tab.open
+                || votes.mouse_on()
+                || ready.mouse_on()
+                || corner.mouse_on()
+                || death.mouse_on();
             dialog_mouse = event_out.mouse_on_ui;
             gui_mouse = event_out.mouse_on_ui
                 || hud.mouse_on_window
@@ -2007,11 +2198,13 @@ pub fn run(
             // so do the pause menu and its settings overlay
             // (`pause-menu.md` §4) and the campaign map (`round-flow.md`
             // §7.1).
-            let paused = console.window.is_open()
-                || console.window.core.paused()
-                || pause.pauses_game()
-                || campaign_hud.pauses_game(events.talking())
-                || director.pauses();
+            // A server does not wait for one player.
+            let paused = link.is_none()
+                && (console.window.is_open()
+                    || console.window.core.paused()
+                    || pause.pauses_game()
+                    || campaign_hud.pauses_game(events.talking())
+                    || director.pauses());
             let elapsed = if paused {
                 0.0
             } else {
@@ -2176,7 +2369,7 @@ pub fn run(
                     command_open: crew_out.command_open,
                     talking: events.talking(),
                     interface_open: inventory.window_open() || machines.is_open(),
-                    text_focus: machines.has_text_focus(),
+                    text_focus: typing(&machines, &crew_view, &corner, &tab_menu, &death),
                     direction: if controlled.is_some() {
                         [0.0; 2]
                     } else {
@@ -2292,6 +2485,10 @@ pub fn run(
                 {
                     let _hitch = tracing::trace_span!(target: "abyssal::hitch", "sim").entered();
                     let started = Instant::now();
+                    if let Some(link) = link.as_deref_mut() {
+                        link.look_at(sim_point(camera.camera.position, drift));
+                        link.before_tick(&mut sim);
+                    }
                     sim.tick();
                     pace.tick(started.elapsed());
                 }
@@ -2307,6 +2504,9 @@ pub fn run(
                         level: &round_level,
                         campaign: &mut campaign,
                     };
+                    if let Some(link) = link.as_deref_mut() {
+                        link.after_tick(&mut rv, step);
+                    }
                     end_action = super::campaign::CampaignHud::tick(&mut rv, step);
                 }
                 ai_trace_tick += 1;
@@ -2667,10 +2867,24 @@ pub fn run(
             // centre; in simulation space, z from the current zoom.
             {
                 let listener_at = CameraLink::listener(&sim, controlled, &camera, drift);
-                let mutes = world_audio.frame(
-                    abyssal_audio::spatial::Listener::new(listener_at, camera.zoom),
-                    sound.engine(),
-                );
+                let listener = abyssal_audio::spatial::Listener::new(listener_at, camera.zoom);
+                let mutes = world_audio.frame(listener, sound.engine());
+                if let Some(link) = link.as_deref_mut() {
+                    super::voices::frame(
+                        link,
+                        super::voices::Screen {
+                            sim: &mut sim,
+                            audio: &mut world_audio,
+                            sound: &mut sound,
+                            crew: &mut crew_view,
+                            settings: pause.settings(),
+                            in_settings: pause.settings_open(),
+                            typing: machines.has_text_focus() || console.window.is_open(),
+                            listener,
+                            dt: frame_dt,
+                        },
+                    );
+                }
                 sound.set_music_muted(mutes);
                 let fitting = music.update(
                     &abyssal_world::round::RoundView {
@@ -3143,6 +3357,12 @@ pub fn run(
                         pause.blocks_input() || store.blocks_input() || services.is_open(),
                     );
                     hints.draw(&mut ui);
+                    votes.draw(&mut ui);
+                    ready.draw(&mut ui);
+                    if link.is_some() {
+                        corner.draw(&mut ui);
+                        death.draw(&mut ui);
+                    }
                 }
                 store.draw(&mut ui);
                 services.draw(&mut ui);
@@ -3170,7 +3390,8 @@ pub fn run(
                     let cursor_kind = campaign_hud
                         .cursor_kind()
                         .or(inventory.cursor_kind())
-                        .or(crew_view.cursor_kind());
+                        .or(crew_view.cursor_kind())
+                        .or(death.cursor_kind());
                     char_hud.draw_cursor(
                         &mut ui,
                         cursor_kind,
@@ -3624,6 +3845,21 @@ fn body_transform(
         angle: now.rotation - rest.rotation,
         ..BodyTransform::default()
     }
+}
+
+/// Somebody types into something of the game screen.
+fn typing(
+    machines: &super::machines::MachineView,
+    crew: &super::crew::CrewView,
+    corner: &super::corner::CornerHud,
+    tab_menu: &super::tab_menu::TabMenuView,
+    death: &super::death::DeathScreen,
+) -> bool {
+    machines.has_text_focus()
+        || crew.has_text_focus()
+        || corner.has_text_focus()
+        || tab_menu.has_text_focus()
+        || death.has_text_focus()
 }
 
 /// How far submarine 0 has moved since it was loaded (world px).

@@ -261,7 +261,8 @@ impl CrewList {
             if let Some(t) = &mut r.death {
                 *t += dt;
             }
-            if Some(r.id) == model.controlled {
+            let player = model.member(r.id).is_some_and(|m| m.voice.is_some());
+            if player || Some(r.id) == model.controlled {
                 r.speaking = (r.speaking - dt).max(0.0);
             } else {
                 r.speaking = 0.0;
@@ -333,6 +334,15 @@ impl CrewList {
                     });
                 }
                 actions.push(CrewAction::Sound(crate::ui::UiSound::Select));
+            } else if let Some(accuse) =
+                accuse_of(model, row.id).filter(|_| rl.accuse().contains(local))
+            {
+                self.press = Some(Press::Icon);
+                actions.push(CrewAction::Accuse {
+                    character: row.id,
+                    on: !accuse.on,
+                });
+                actions.push(CrewAction::Sound(crate::ui::UiSound::Select));
             } else if let Some(hit) = self.icon_at(row, rl, local) {
                 self.press = Some(Press::Icon);
                 if let IconHit::Previous(k) = hit {
@@ -371,6 +381,7 @@ impl CrewList {
                 Some(IconHit::Previous(k)) => {
                     self.rows[i].previous.remove(k);
                 }
+                None => actions.push(CrewAction::PlayerMenu(self.rows[i].id)),
                 _ => {}
             }
         }
@@ -693,13 +704,30 @@ impl CrewList {
                 *tip = Some(Tip(or, obj.tooltip.clone()));
             }
         }
-        // Speaking icon (C only, §4.11).
-        if selected
-            && row.speaking > 0.0
+        // Accusing a player (`net-traitors.md` §5).
+        if let Some(accuse) = &m.accuse {
+            let ar = at(rl.accuse());
+            let state = match (accuse.on, ar.contains(mouse)) {
+                (true, _) => State::Selected,
+                (false, true) => State::Hover,
+                (false, false) => State::None,
+            };
+            draw_style(ui, list, "TraitorVoteButton", state, ar, death);
+            if ar.contains(mouse) {
+                *tip = Some(Tip(ar, accuse.tooltip.clone()));
+            }
+        }
+        // Speaking icon (players only, §4.11).
+        if let Some(why) = m.voice.as_ref().and_then(|v| v.muted.as_ref()) {
+            let sr = at(rl.speaking);
+            draw_style(ui, list, super::voice::ICON_MUTED, State::None, sr, death);
+            if sr.contains(mouse) {
+                *tip = Some(Tip(sr, why.clone()));
+            }
+        } else if (selected || m.voice.is_some())
+            && let Some((col, rowi)) = super::voice::cell(row.speaking)
             && let Some((icon, step)) = &art.sound_icon
         {
-            let frame = ((row.speaking * 4.0).floor() as i32).clamp(0, 3) as usize;
-            let (col, rowi) = SOUND_SHEET[frame];
             let mut src = icon.source;
             src[0] += col as f32 * step[0];
             src[1] += rowi as f32 * step[1];
@@ -727,6 +755,11 @@ impl CrewList {
     }
 }
 
+/// The tick box of a player's row.
+fn accuse_of(model: &CrewModel, id: u16) -> Option<&super::Accuse> {
+    model.member(id)?.accuse.as_ref()
+}
+
 /// `LightGray`, the objective icon's hover and glow colour.
 const LIGHT_GRAY: Color = Color::rgba(211, 211, 211, 255);
 
@@ -736,10 +769,6 @@ fn glow_rect(r: Rect) -> Rect {
     let h = (r.h as f32 * 1.5) as i32;
     Rect::new(r.x + r.w / 2 - w / 2, r.y + r.h / 2 - h / 2, w, h)
 }
-
-/// The `GUISoundIcon` style's `sheetindices` (vanilla: (0,1), (1,1),
-/// (0,2), (1,2)), frame 0 first (§4.11).
-const SOUND_SHEET: [(u32, u32); 4] = [(0, 1), (1, 1), (0, 2), (1, 2)];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum IconHit {

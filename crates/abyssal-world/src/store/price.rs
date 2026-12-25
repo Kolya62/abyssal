@@ -78,7 +78,7 @@ impl CrewStats {
     /// The stats of the session's crew.
     pub fn of(sim: &abyssal_sim::Simulation) -> Self {
         let members = sim
-            .crew_members()
+            .session_crew()
             .into_iter()
             .map(|c| CrewMemberStats {
                 current: CURRENT

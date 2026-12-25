@@ -323,9 +323,9 @@ fn gear_off(m: &mut Manager, cx: &mut Cx<'_>) {
         || tree_keeps
         || oxygen_pct < KEEP_OXYGEN
         || wet;
-    let player_wait = crate::sim::info::team_of(cx.world, cx.me())
-        == abyssal_content::jobs::Team::Team1
-        && cx.orders.current_order.as_deref() == Some("wait");
+    let player_wait =
+        crate::sim::pvp::plays(cx.world, crate::sim::info::team_of(cx.world, cx.me()))
+            && cx.orders.current_order.as_deref() == Some("wait");
     let facts = Facts {
         suffocating,
         hull_needs_gear: gear::bot_need(cx, Some(hull)).gear,

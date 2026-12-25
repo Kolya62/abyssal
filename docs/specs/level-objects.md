@@ -159,6 +159,9 @@ case-insensitively.
     prefab's own** sprite list / deformable sprite (they are not trigger-specific);
   - nested triggers are appended after their parent (parents always precede children);
   - `childobject`, `overridecommonness` inside triggers count like top-level ones.
+- Identifiers keep their spaces: vanilla has a prefab whose identifier ends in one, so the child
+  objects that name it without the space do not exist in the original either (confirmed: with the
+  space trimmed, the ids of a recorded round shift).
 - `childobject`: `names` (string list, comma-separated, entries trimmed; default empty),
   `mincount` (int, default 1), `maxcount` (int, default 1; stored as max(maxcount, mincount)).
 - `overrideproperties`: a complete secondary prefab built from this element (same attribute
@@ -890,6 +893,8 @@ The manager is an entity; it has one event kind (server → client), queued per 
   network damage (§5.7, dt 1); fluctuation and stay timer set.
 - Consequences: clients never see negative fluctuations; object positions, sprites and triggers
   are never sent — both sides generate them from the seed, so §4 must match bit for bit.
+
+Done since 2026-12-25 (`level_triggers/net.rs`; when it is told: `net-client-simulation.md`, "The map" §2).
 
 ## 8. Saves
 

@@ -51,6 +51,15 @@ pub struct OutpostLocation {
     pub critically_irradiated: bool,
 }
 
+/// Which pre-built outposts the players of a lobby can choose from (`net-pvp.md` §2.2).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OutpostChoice {
+    /// The tags of the outposts the missions can be played in; none: any outpost.
+    pub tags: Vec<String>,
+    /// The name of the one that was chosen, or something else for a random one.
+    pub selected: String,
+}
+
 /// One generation request (§4 inputs).
 pub struct OutpostRequest<'a> {
     /// Outpost content.
@@ -73,6 +82,8 @@ pub struct OutpostRequest<'a> {
     pub unnamed_sub_name: String,
     /// Every faction identifier (faction layers, §14 step 6).
     pub factions: Vec<String>,
+    /// What the lobby chose, in a round of missions that leave it a choice.
+    pub choice: Option<OutpostChoice>,
 }
 
 /// A placed module of the outpost.
@@ -284,11 +295,16 @@ pub fn generate(
         }
     }
     // Step 3.
-    let file = choose_prebuilt(rng, req.content, &params).ok_or(OutpostError::NoPrebuilt)?;
+    let chosen = { req.choice.as_ref() }.and_then(|c| choose_for_mission(rng, req.content, c));
+    let file = chosen
+        .or_else(|| choose_prebuilt(rng, req.content, &params))
+        .ok_or(OutpostError::NoPrebuilt)?;
     let file = &req.content.outposts[file];
+    let first = world.submarines.len();
     let index = world
         .load_submarine(&file.root(), req.prefabs, [0.0; 2])
         .map_err(|e| OutpostError::Load(e.to_string()))?;
+    crate::draw_wearables(world, first, req.prefabs, rng);
     world.submarines[index].sub_type = "Outpost".to_owned();
     apply_faction_layers(&mut world.submarines[index], req);
     Ok(GeneratedOutpost {
@@ -298,6 +314,21 @@ pub fn generate(
         issues,
         ..GeneratedOutpost::default()
     })
+}
+
+/// §4.1: the outpost the players chose if it suits the missions, else one of those that do; `None`:
+/// the parameters decide.
+pub fn choose_for_mission(
+    rng: &mut impl GameRng,
+    content: &OutpostContent,
+    choice: &OutpostChoice,
+) -> Option<usize> {
+    let suits = |i: &usize| choice.tags.iter().any(|t| content.outposts[*i].has_tag(t));
+    let suitable: Vec<usize> = (0..content.outposts.len()).filter(suits).collect();
+    let selected = { content.outposts.iter() }
+        .position(|o| o.name.eq_ignore_ascii_case(&choice.selected))
+        .filter(|i| suitable.is_empty() || suitable.contains(i));
+    selected.or_else(|| random_index(rng, suitable.len()).map(|i| suitable[i]))
 }
 
 /// §4.1 without missions and server settings.
@@ -616,11 +647,13 @@ fn build_outpost(
         max_moves: 2000,
         door_map: HashMap::default(),
         elements: HashMap::default(),
+        wearables: 0,
     };
     let mut running = offset;
     for k in 0..layout.placed.len() {
         running = b.load_module(layout, entries, k, running)?;
     }
+    b.draw_wearables(rng);
     if !b.resolve_overlaps(first_attempt && !params.is_ruin) {
         return Err(BuildError::Overlaps);
     }

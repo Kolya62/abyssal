@@ -95,6 +95,18 @@ impl Singularity {
         self.held
     }
 
+    /// Its movement timer and velocity (px/s), while nothing holds it.
+    pub fn drift(&self) -> (f32, [f32; 2]) {
+        (self.time, self.velocity)
+    }
+
+    /// Goes on moving like this.
+    pub(crate) fn set_drift(&mut self, time: f32, velocity: [f32; 2]) {
+        if time.is_finite() && velocity.iter().all(|v| v.is_finite()) {
+            (self.time, self.velocity) = (time, velocity);
+        }
+    }
+
     /// Strength as a part of the most.
     fn part(&self) -> f32 {
         self.strength / MOST
@@ -188,6 +200,11 @@ pub(crate) fn read(world: &World, e: Entity, name: &str) -> Option<Result<bool, 
 /// How strong the singularity `e` is; `None`: it is none.
 pub(crate) fn strength(world: &World, e: Entity) -> Option<f32> {
     find(world, e).map(|s| s.strength)
+}
+
+/// Where it is on its way (`net-client-simulation.md`).
+pub(crate) fn set_drift(world: &mut World, e: Entity, time: f32, velocity: [f32; 2]) {
+    with(world, e, |s| s.set_drift(time, velocity));
 }
 
 /// Makes it stronger or weaker.

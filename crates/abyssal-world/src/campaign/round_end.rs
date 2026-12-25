@@ -11,21 +11,27 @@
 
 use abyssal_core::collections::HashMap;
 
+use abyssal_content::jobs::Team;
 use abyssal_content::talents::program::Trigger;
 use abyssal_sim::EntityId;
 use abyssal_sim::sim::characters::health::CauseOfDeathType;
 
 use super::capture::{self, ItemIndex};
 use super::path_notice;
+use super::players;
 use super::reputation;
-use super::round_state::RoundNotice;
-use super::summary::{self, CrewRow, CrewStatus, Header, ReputationRow, RoundSummary};
+use super::round_state::{CampaignRole, RoundNotice};
+use super::summary::{
+    self, CrewRow, CrewStatus, DuelSummary, FighterRow, Header, ReputationRow, RoundSummary,
+    TeamSummary,
+};
 use super::talents::Been;
 use super::transition::{self, TransitionKind};
 use super::world_step::{self, WorldStepInput};
 use crate::flow::SaveRequest;
 use crate::map::model::TakenItem;
 use crate::map::{LevelData, StoreTexts};
+use crate::missions::combat;
 use crate::round::{BuiltRound, RoundContent, RoundView};
 use crate::services::refit::{document, swaps};
 use crate::services::shipyard;
@@ -55,16 +61,6 @@ fn tags_lookup(content: &RoundContent) -> impl Fn(&str) -> Vec<String> + '_ {
             .and_then(|i| content.prefabs.items.get(i))
             .map(|p| p.tags.clone())
             .unwrap_or_default()
-    }
-}
-
-fn job_name(content: &RoundContent) -> impl Fn(&str) -> String + '_ {
-    move |id: &str| {
-        content
-            .texts
-            .current
-            .get_pinned(&format!("JobName.{id}"))
-            .map_or_else(|| id.to_owned(), str::to_owned)
     }
 }
 
@@ -149,6 +145,24 @@ fn build_summary(
         }
     }
     crew.sort_by_key(|(i, _)| *i);
+    let main_at_end = round.campaign.available.at_end;
+    RoundSummary {
+        kind,
+        game_over,
+        header: header(round, kind, game_over, main_at_end),
+        crew: crew.into_iter().map(|(_, r)| r).collect(),
+        reputation: reputation_rows(content, round),
+        world_steps,
+        missions: crate::missions::result::summary(content, round),
+        events: summary::logged_events(round.sim),
+        traitor: None,
+        duel: None,
+    }
+}
+
+/// What the crew's standing with every faction has become (§12).
+fn reputation_rows(content: &RoundContent, round: &RoundView<'_>) -> Vec<ReputationRow> {
+    let session = round.session.as_deref();
     let mut notices = session.map_or_else(Vec::new, |s| path_notice::notices(content, &s.map));
     let mut reputation: Vec<ReputationRow> = content
         .map
@@ -173,12 +187,16 @@ fn build_summary(
             .cmp(&b.menu_order)
             .then_with(|| a.faction.cmp(&b.faction))
     });
-    let main_at_end = round.campaign.available.at_end;
-    let key = summary::header_key(kind, game_over, main_at_end);
+    reputation
+}
+
+/// Where the round has led, seen from the campaign map.
+fn header(round: &RoundView<'_>, kind: TransitionKind, game_over: bool, at_end: bool) -> Header {
+    let session = round.session.as_deref();
     let location = if kind == TransitionKind::Teleport {
         let here = session.and_then(|s| s.map.current_location);
         round.campaign.teleport_to.or(here)
-    } else if summary::header_uses_end(kind, main_at_end) {
+    } else if summary::header_uses_end(kind, at_end) {
         round.campaign.level.end
     } else {
         round.campaign.level.start
@@ -186,18 +204,10 @@ fn build_summary(
     let location = location
         .and_then(|l| session.and_then(|s| s.map.locations.get(l)))
         .map_or_else(|| "[UNKNOWN]".to_owned(), |l| l.display_name.clone());
-    RoundSummary {
-        kind,
-        game_over,
-        header: Header {
-            key,
-            location,
-            sub: round.info.sub_name.clone(),
-        },
-        crew: crew.into_iter().map(|(_, r)| r).collect(),
-        reputation,
-        world_steps,
-        missions: crate::missions::result::summary(content, round),
+    Header {
+        key: summary::header_key(kind, game_over, at_end),
+        location,
+        sub: round.info.sub_name.clone(),
     }
 }
 
@@ -247,7 +257,7 @@ fn campaign_end_of_round(content: &RoundContent, round: &mut RoundView<'_>, tran
         if let Some(h) = items.holder(id)
             && briefs
                 .iter()
-                .any(|b| b.id == h && b.alive && b.team != abyssal_content::jobs::Team::Team1)
+                .any(|b| b.id == h && b.alive && b.team != Team::Team1)
         {
             continue;
         }
@@ -395,7 +405,7 @@ fn linked_places(round: &mut BuiltRound, main: usize) -> Option<super::linked::L
 }
 
 /// What the save says about the origin of outpost items.
-fn origin_marks(round: &BuiltRound) -> super::origins::OriginMarks {
+pub(super) fn origin_marks(round: &BuiltRound) -> super::origins::OriginMarks {
     let data = round.campaign.level.data.as_ref();
     let origins = round.campaign.origins.iter();
     super::origins::OriginMarks {
@@ -419,7 +429,7 @@ pub fn capture_round(content: &RoundContent, round: &mut BuiltRound) {
     let switched = shipyard::changes_submarine(&round.view());
     let items = ItemIndex::new(round.sim.item_saves());
     let tags = tags_lookup(content);
-    let names = job_name(content);
+    let names = capture::job_name(content);
     let main = round.info.main_sub;
     let shuttles = linked_places(round, main);
     let origins = origin_marks(round);
@@ -523,18 +533,30 @@ pub fn capture_round(content: &RoundContent, round: &mut BuiltRound) {
     let orders = super::orders::OrderWriter::new(&round.sim, subs, main, &ids, switched);
     // The crew records.
     let controlled = round.sim.controlled();
-    let mut dead: Vec<usize> = Vec::new();
+    // Who is a player's character by now is saved with those.
+    let known = { session.players.as_ref() }.map_or(&[][..], |p| &p.records);
+    let mut dead = super::takeover::leave_crew_list(&session.archive.session, known);
     if let Some(c) = session.archive.session.campaign.as_mut() {
         for &(index, id) in &round.campaign.crew_records {
+            if dead.contains(&index) {
+                continue;
+            }
             // The id of somebody who is gone can belong to another now.
-            let alive = round.sim.in_crew_records(id)
+            let Some(rec) = c.crew.characters.get_mut(index) else {
+                continue;
+            };
+            let bench = rec.is_on_reserve_bench;
+            let theirs = round.sim.in_crew_records(id)
+                || (bench && crate::services::hiring::bench::is_still(&round.sim, rec, id));
+            let alive = theirs
                 && round
                     .sim
                     .character_brief(id)
                     .is_some_and(|b| b.alive && !b.removed);
-            let Some(rec) = c.crew.characters.get_mut(index) else {
+            if !alive && bench {
+                // Whoever is on the bench stays there, as they were before the round.
                 continue;
-            };
+            }
             if !alive {
                 dead.push(index);
                 continue;
@@ -557,9 +579,17 @@ pub fn capture_round(content: &RoundContent, round: &mut BuiltRound) {
             &names,
         );
         dead.sort_unstable();
+        dead.dedup();
         for i in dead.into_iter().rev() {
             c.crew.characters.remove(i);
         }
+    }
+    if let Some(players) = &mut session.players {
+        let seats = std::mem::take(&mut round.campaign.seats);
+        let losses = round.campaign.losses;
+        players::write_all(
+            content, &round.sim, seats, losses, players, &records, &orders,
+        );
     }
     shipyard::carry_out(round, content, &luggage);
 }
@@ -679,6 +709,142 @@ fn finish(
     summary
 }
 
+/// How a server has ended a round.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ToldEnd {
+    /// Where the round leads.
+    pub kind: TransitionKind,
+    /// The campaign was saved.
+    pub saved: bool,
+    /// The round's length (s).
+    pub duration: f32,
+    /// The world steps, if the server has counted them.
+    pub world_steps: Option<i32>,
+}
+
+/// The summary of a round on a client: the server has ended it and said how the missions ended
+/// (`net-missions.md` §8, `net-campaign.md` §13.5).
+pub fn told_round(content: &RoundContent, round: &RoundView<'_>, end: ToldEnd) -> RoundSummary {
+    let people = |team| -> Vec<(EntityId, CrewRow)> {
+        { crew_of(content, round, team).into_iter() }
+            .map(|(_, id, row)| (id, row))
+            .collect()
+    };
+    let duel = duel_summary(content, round, &people);
+    let crew = if duel.is_some() {
+        Vec::new()
+    } else {
+        people(Team::Team1)
+    };
+    let main = round.info.main_sub;
+    let at_end = super::round_state::exit_input(round).at_end_exit(main);
+    let kind = end.kind;
+    let campaign = round.session.is_some();
+    let nobody =
+        { crew.iter() }.all(|(_, r)| matches!(r.status, CrewStatus::Dead(_) | CrewStatus::Unknown));
+    let header = if duel.is_some() {
+        Header {
+            key: "RoundSummaryRoundHasEnded",
+            location: String::new(),
+            sub: String::new(),
+        }
+    } else if campaign {
+        // Nothing was saved because nobody is left.
+        let lost = !end.saved && kind == TransitionKind::None && nobody;
+        header(round, kind, lost, at_end)
+    } else {
+        let place = usize::from(summary::header_uses_end(kind, at_end));
+        let place = crate::missions::places(round).and_then(|m| m.locations.get(place));
+        Header {
+            key: summary::header_key(kind, false, at_end),
+            location: place.map_or_else(|| "[UNKNOWN]".to_owned(), |l| l.display_name.clone()),
+            sub: round.info.sub_name.clone(),
+        }
+    };
+    let steps = transition::world_steps(end.duration, kind);
+    RoundSummary {
+        kind,
+        // Its buttons would load a save, which only the server can.
+        game_over: false,
+        header,
+        crew: crew.into_iter().map(|(_, r)| r).collect(),
+        reputation: if campaign {
+            reputation_rows(content, round)
+        } else {
+            Vec::new()
+        },
+        world_steps: end.world_steps.unwrap_or(steps),
+        missions: crate::missions::result::summary(content, round),
+        events: summary::logged_events(round.sim),
+        traitor: None,
+        duel,
+    }
+}
+
+/// The people of a team with the numbers of their infos, in the order of these.
+fn crew_of(
+    content: &RoundContent,
+    round: &RoundView<'_>,
+    team: Team,
+) -> Vec<(u16, EntityId, CrewRow)> {
+    let controlled = round.sim.controlled();
+    let mut crew: Vec<(u16, EntityId, CrewRow)> = Vec::new();
+    for id in round.sim.character_ids() {
+        let Some(b) = round.sim.character_brief(id) else {
+            continue;
+        };
+        let info = round.sim.character_info(id);
+        let Some(info) = info.filter(|i| i.team == team) else {
+            continue;
+        };
+        let status = if b.alive && !b.removed {
+            summary::alive_status(b.unconscious, b.vitality_ratio)
+        } else {
+            death(content, round, id)
+        };
+        let row = CrewRow {
+            name: info.name.clone(),
+            job: info.job.as_ref().map(|j| j.identifier().to_owned()),
+            status,
+            controlled: Some(id) == controlled,
+        };
+        crew.push((info.id, id, row));
+    }
+    crew.sort_by_key(|(number, ..)| *number);
+    crew
+}
+
+/// The two teams of a round between them (`net-pvp.md` §6).
+fn duel_summary(
+    content: &RoundContent,
+    round: &RoundView<'_>,
+    people: &dyn Fn(Team) -> Vec<(EntityId, CrewRow)>,
+) -> Option<DuelSummary> {
+    let missions = &round.campaign.missions;
+    let (prefab, fight) = missions.combat()?;
+    let t = |key: &str| content.texts.lookup(key);
+    let counts = round.sim.duel().is_some_and(|d| d.respawning);
+    let teams = combat::TEAMS.map(|team| {
+        let mut crew: Vec<FighterRow> = { people(team).into_iter() }
+            .map(|(id, row)| {
+                let tally = missions.tally_of(round.sim, id);
+                FighterRow {
+                    row,
+                    kills: tally.map_or(0, |t| t.kills),
+                    deaths: tally.map_or(0, |t| t.deaths),
+                }
+            })
+            .collect();
+        crew.sort_by_key(|f| std::cmp::Reverse(f.kills));
+        TeamSummary {
+            name: combat::team_name(&t, prefab, team),
+            crew,
+            won: fight.winner.map(|w| w == team),
+        }
+    });
+    Some(DuelSummary { teams, counts })
+}
+
 /// Ends the round because the crew died (§13.1): the summary to show over
 /// the world, which keeps running. Nothing is saved.
 pub fn game_over(content: &RoundContent, round: &mut RoundView<'_>) -> RoundSummary {
@@ -702,10 +868,13 @@ pub fn end_round(
         .next
         .clone()
         .filter(|_| !game_over && round.campaign.available.kind == kind);
+    // Bots do not count where others play too.
+    let survivors = match round.campaign.role {
+        CampaignRole::Alone => round.sim.crew_members(),
+        CampaignRole::Server | CampaignRole::Client => round.sim.players(),
+    };
     let success = !game_over
-        && round
-            .sim
-            .crew_members()
+        && survivors
             .iter()
             .any(|&c| round.sim.character_brief(c).is_some_and(|b| b.alive));
     let from = round.session.as_ref().and_then(|s| s.map.current_location);

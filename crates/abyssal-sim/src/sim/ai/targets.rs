@@ -33,6 +33,7 @@ use crate::sim::{GameId, ItemCondition, ItemRef, Physics, STEP, SubIndex};
 /// The chat speak range (px), used for the sound of talking characters.
 pub const SPEAK_RANGE: f32 = 2200.0;
 const TALK_VOLUME: f32 = 0.5;
+const VOICE_VOLUME: f32 = 1.5;
 // Matches original behaviour: hull sight range by sub speed (§4.7.2).
 const HULL_SIGHT: [f32; 2] = [1000.0, 5000.0];
 const HULL_SOUND_DECAY: f32 = 1000.0;
@@ -590,13 +591,15 @@ pub(crate) fn update_characters(world: &mut World) {
         // Talking draws monsters (§4.7.1).
         let talk = world
             .get::<crate::sim::crew::chat::Speech>(e)
-            .map_or(0.0, |s| s.text_chat_volume);
+            .map_or(0.0, |s| {
+                (s.text_chat_volume * TALK_VOLUME).max(s.voice_loudness * VOICE_VOLUME)
+            });
         let heard = if talk > 0.0 {
             let id = world.get::<Character>(e).map(|c| c.id);
             let clear = id.map_or(1.0, |id| {
                 1.0 - crate::sim::crew::impediment_of(world, id) / 100.0
             });
-            talk * TALK_VOLUME * SPEAK_RANGE * clear
+            talk * SPEAK_RANGE * clear
         } else {
             0.0
         };

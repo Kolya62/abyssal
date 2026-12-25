@@ -216,6 +216,21 @@ fn clear(world: &mut World, e: Entity, k: usize) {
     tell(world, e, k, true);
 }
 
+/// A nest as a server tells it.
+pub(crate) fn told(world: &mut World, e: Entity, infested: bool, progress: f32) {
+    let Some((n, k)) = find(world, e) else {
+        return;
+    };
+    match (n.infested, infested) {
+        (true, false) => clear(world, e, k),
+        (false, true) => {
+            with(world, e, |n| n.infested = true);
+        }
+        _ => {}
+    }
+    set_progress(world, e, progress);
+}
+
 /// The client hears that a nest was hurt or is gone.
 fn tell(world: &mut World, e: Entity, component: usize, gone: bool) {
     let at = items::world_pos(world, e);

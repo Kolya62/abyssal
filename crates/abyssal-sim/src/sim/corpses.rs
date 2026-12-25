@@ -17,15 +17,13 @@ use abyssal_content::characters::{CharacterPrefabs, LimbType};
 use abyssal_content::jobs::{CharacterInfo, Team};
 use abyssal_content::outposts::npcs::HumanPrefab;
 use abyssal_core::random::{range_f32, range_i32, value, weighted_index};
-use bevy_ecs::prelude::{Component, Entity, World};
 
 use super::ai::enemy::{EnemyAis, set_state};
 use super::ai::items::entity_of;
-use super::campaign::{CampaignEvent, push_event};
 use super::characters::health::{CauseOfDeath, CauseOfDeathType};
-use super::characters::{Character, Ragdoll, SpawnError};
-use super::events::CampaignRequest;
+use super::characters::{Ragdoll, SpawnError};
 use super::info::SpawnPoint;
+use super::purse::Purse;
 use super::{Simulation, Unsynced};
 use crate::EntityId;
 
@@ -50,26 +48,6 @@ pub struct CorpseSpawn {
     pub husk: bool,
     /// Least and most money in its pockets.
     pub money: [i32; 2],
-}
-
-/// Money a body carries (§6 step 5.9).
-#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Purse(pub i32);
-
-/// The player takes hold of a body: its money goes to the bank.
-pub(crate) fn loot(world: &mut World, looter: Entity, body: Entity) {
-    if !super::ai::reactions::is_player(world, looter)
-        || world.get::<Character>(body).is_none_or(|c| c.alive)
-    {
-        return;
-    }
-    let Some(Purse(amount)) = world.entity_mut(body).take::<Purse>() else {
-        return;
-    };
-    if amount > 0 {
-        let request = CampaignRequest::Money { amount };
-        push_event(world, CampaignEvent::Request(request));
-    }
 }
 
 impl Simulation {
@@ -105,23 +83,14 @@ impl Simulation {
         Ok(id)
     }
 
-    /// The money a body carries.
-    pub fn carried_money(&self, id: EntityId) -> i32 {
-        entity_of(self.world(), id)
-            .and_then(|e| self.world().get::<Purse>(e))
-            .map_or(0, |p| p.0)
-    }
-
     /// Gives a character between `least` and just under `most` money.
     pub fn fill_purse(&mut self, id: EntityId, [least, most]: [i32; 2]) {
         if least < 0 || most <= 0 {
             return;
         }
-        let world = self.world_mut();
-        let amount = range_i32(&mut world.resource_mut::<Unsynced>().0, least, most);
-        if let Some(e) = entity_of(world, id) {
-            world.entity_mut(e).insert(Purse(amount));
-        }
+        let mut rng = self.world_mut().resource_mut::<Unsynced>();
+        let money = range_i32(&mut rng.0, least, most);
+        self.set_purse(id, Purse { money, salary: 0 });
     }
 
     /// Replaces a character by its husk form with what it carried; without

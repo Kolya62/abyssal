@@ -21,7 +21,7 @@ use abyssal_xml::Element;
 use super::portrait::{Portraits, Sheets, placement};
 use crate::color::Color;
 use crate::draw::{TextureKey, UiDrawList, UiImage};
-use crate::rect::{Anchor, ScaleBasis};
+use crate::rect::{Anchor, Rect, ScaleBasis};
 use crate::screens::main_menu::MenuTexts;
 use crate::style::SpriteDef;
 use crate::text::Alignment;
@@ -383,6 +383,8 @@ pub(super) struct CrewPage {
     rng: MtRandom,
     sheets: Sheets,
     portraits: Portraits,
+    /// Width of the head selection list as a multiple of the menu's.
+    heads_width: f32,
 }
 
 fn color_of(c: [u8; 4]) -> Color {
@@ -404,7 +406,23 @@ impl CrewPage {
             rng: MtRandom::from_u32(fastrand::u32(..)),
             sheets: Sheets::default(),
             portraits: Portraits::default(),
+            heads_width: 1.0,
         }
+    }
+
+    /// Prepares the page for another screen than the New Game panel: ids of
+    /// its images and the width of the head selection list.
+    pub(super) fn for_screen(&mut self, screen: u8, heads_width: f32) {
+        self.portraits = Portraits::for_screen(screen);
+        self.heads_width = heads_width;
+        if let Some(art) = &self.art {
+            self.sheets.prefetch(&art.files());
+        }
+    }
+
+    /// The art the page shows.
+    pub(super) fn art(&self) -> Option<Arc<CrewArt>> {
+        self.art.clone()
     }
 
     /// The panel's random stream (tests).
@@ -751,11 +769,11 @@ impl CrewPage {
         if frame.w <= 0 || frame.h <= 0 || hw <= 0.0 {
             return;
         }
-        let height = (frame.w as f32 * (hh / hw) * 0.6) as i32;
+        let height = (frame.w as f32 * self.heads_width * (hh / hw) * 0.6) as i32;
         let top = ui.rect(button).bottom() - frame.y;
         let root = ui.frame(
             Some(m.appearance),
-            Layout::rel(1.0, height as f32 / frame.h as f32)
+            Layout::rel(self.heads_width, height as f32 / frame.h as f32)
                 .rel_offset(0.0, top as f32 / frame.h as f32),
             StyleRef::None,
         );
@@ -1025,25 +1043,31 @@ impl CrewPage {
         }
     }
 
+    /// Draws a member's portrait into `r`.
+    pub(super) fn draw_portrait(&self, member: usize, r: Rect, list: &mut UiDrawList) {
+        if let Some(m) = self.members.get(member) {
+            self.draw_shown(m, r, list);
+        }
+    }
+
+    fn draw_shown(&self, m: &Member, r: Rect, list: &mut UiDrawList) {
+        if let (Some((_, image)), Some(art)) = (&m.shown, &self.art) {
+            let dst = placement(art, image.size, r.to_f32());
+            list.quad(
+                TextureKey::Image(Arc::clone(image)),
+                dst,
+                None,
+                Color::WHITE.to_f32(),
+            );
+        }
+    }
+
     /// Draws a custom component of the page: a portrait, a colour cell's
     /// swatch or a head button's outline.
     pub(super) fn draw_custom(&self, ui: &Ui, id: NodeId, list: &mut UiDrawList) {
         for m in &self.members {
             if m.portrait == id {
-                if let (Some((_, image)), Some(art)) = (&m.shown, &self.art) {
-                    let r = ui.rect(id);
-                    let dst = placement(
-                        art,
-                        image.size,
-                        [r.x as f32, r.y as f32, r.w as f32, r.h as f32],
-                    );
-                    list.quad(
-                        TextureKey::Image(Arc::clone(image)),
-                        dst,
-                        None,
-                        Color::WHITE.to_f32(),
-                    );
-                }
+                self.draw_shown(m, ui.rect(id), list);
                 return;
             }
             for s in &m.menu.colors {

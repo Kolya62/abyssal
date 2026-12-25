@@ -917,8 +917,12 @@ Implemented from this spec (2026-12-21):
 
 Deviations and gaps:
 
-- Single player only: changes apply at once (the original spawns in game on the next
-  spawner flush, same tick). No networking (§11), no multiplayer cursors (§8.9).
+- In single player and on a server changes apply at once (the original spawns in game on the next
+  spawner flush, same tick).
+- Networking (§11): the entity events are done since 2026-12-25 (`circuit_box/net.rs`, `abyssal-net`:
+  `circuit_box.rs`, `box_watch.rs`, `bridge/circuit_box.rs`; `net-client-simulation.md`, "Circuit boxes").
+  What others have selected is shown in their colour. The direct messages (cursors of others, §8.9, and
+  error texts) are not.
 - Not done in the interface: the label edit prompt and the pin rename prompt (§7.1–§7.2
   modal dialogs; the simulation supports both), "edit label" / "rename connections"
   context entries, the settings button menu (reset view, find), the component editing panel

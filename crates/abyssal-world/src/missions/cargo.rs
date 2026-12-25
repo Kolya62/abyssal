@@ -11,7 +11,7 @@ use abyssal_sim::sim::missions::CargoContainer;
 use abyssal_sim::{EntityId, Simulation};
 use abyssal_xml::Element;
 
-use super::elements::{float, int, item_prefab};
+use super::elements::{float, int, item_prefab, text};
 
 // Matches original behaviour: crates of one kind without `maxcount`.
 const DEFAULT_MAX: i32 = 10;
@@ -123,6 +123,24 @@ pub struct Cargo {
 }
 
 impl Cargo {
+    /// What a client expects before the server tells what came on board.
+    pub fn expected(prefab: &MissionPrefab, sim: &Simulation, sub: usize, prior: &[&Plan]) -> Self {
+        let kinds = kinds(prefab, |e| {
+            sim.preview_item_prefab(text(e, "identifier"), text(e, "tag"))
+        });
+        let plan = match kinds {
+            Some(kinds) => Plan::for_sub(sim, sub, &kinds, prior),
+            None => Plan {
+                reward: prefab.reward,
+                ..Plan::default()
+            },
+        };
+        Self {
+            plan,
+            ..Self::default()
+        }
+    }
+
     /// Brings the crates on board (§7.3 "Start").
     pub fn start(
         prefab: &MissionPrefab,

@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::package::{ContentPackage, Dependency, parse_workshop_id};
+use crate::package::{ContentPackage, Dependency, PackageOrigin, parse_workshop_id};
 
 /// A path as written in a manifest or content file.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -23,6 +23,10 @@ pub enum PathError {
     /// `%ModDir…` without a closing `%`.
     #[error("malformed %ModDir% reference")]
     Malformed,
+    /// A package a server has sent names a place outside the game and the mods
+    /// (`docs/specs/net-mods.md` §6).
+    #[error("a downloaded package may not lead there")]
+    Outside,
 }
 
 const MOD_DIR: &str = "%moddir";
@@ -52,7 +56,11 @@ impl ContentPath {
         installed: &[ContentPackage],
     ) -> Result<PathBuf, PathError> {
         let cleaned = clean(&self.raw);
+        let trusted = owner.origin != PackageOrigin::Downloaded;
         if !cleaned.to_ascii_lowercase().starts_with(MOD_DIR) {
+            if !trusted && !stays_below(&cleaned) {
+                return Err(PathError::Outside);
+            }
             let path = PathBuf::from(&cleaned);
             return Ok(if path.has_root() {
                 path
@@ -65,6 +73,9 @@ impl ContentPath {
         let close = rest.find('%').ok_or(PathError::Malformed)?;
         let token = &rest[..close];
         let tail = rest[close + 1..].trim_start_matches('/');
+        if !trusted && !stays_below(tail) {
+            return Err(PathError::Outside);
+        }
         let base = match token.strip_prefix(':') {
             None if token.is_empty() => owner.dir.as_path(),
             None => return Err(PathError::Malformed),
@@ -96,6 +107,21 @@ fn clean(raw: &str) -> String {
 /// Workshop id), a dependency of the owner with that identifier, a package
 /// with that Workshop id, a package with that name, a package with that
 /// name or alt name.
+/// Whether a path stays below the folder it is joined to, on every system.
+fn stays_below(path: &str) -> bool {
+    let mut depth = 0i32;
+    !path.starts_with('/')
+        && !path.contains(':')
+        && path.split('/').all(|part| {
+            match part {
+                "" | "." => {}
+                ".." => depth -= 1,
+                _ => depth += 1,
+            }
+            depth >= 0
+        })
+}
+
 fn find_package_dir<'a>(
     key: &str,
     owner: &'a ContentPackage,
@@ -197,5 +223,41 @@ mod tests {
             Ok(PathBuf::from("/game/Content/Items/c.xml"))
         );
         assert_eq!(r("file:/abs/d.xml"), Ok(PathBuf::from("/abs/d.xml")));
+    }
+
+    /// What a server has sent stays in the mods' folders and the game's
+    /// (`docs/specs/net-mods.md` §6); an installed mod may name any place.
+    #[test]
+    fn a_downloaded_package_does_not_lead_outside() {
+        let mut owner = pkg(r#"<contentpackage name="Sent"/>"#, "/d/Sent 0A");
+        let library = pkg(r#"<contentpackage name="Lib"/>"#, "/w/9");
+        let all = [owner.clone(), library];
+        let root = Path::new("/game");
+        let bad = [
+            "/dev/zero",
+            "C:/Windows/win.ini",
+            "../secret.xml",
+            "Content/../../secret.xml",
+            "%ModDir%/../other/a.xml",
+            "%ModDir:Lib%/../../a.xml",
+            "%ModDir%/C:/a.xml",
+        ];
+        for raw in bad {
+            assert!(ContentPath::new(raw).resolve(&owner, root, &all).is_ok());
+        }
+        owner.origin = PackageOrigin::Downloaded;
+        let r = |raw: &str| ContentPath::new(raw).resolve(&owner, root, &all);
+        for raw in bad {
+            assert_eq!(r(raw), Err(PathError::Outside), "{raw}");
+        }
+        assert_eq!(
+            r("%ModDir%\\Items\\a.xml"),
+            Ok(PathBuf::from("/d/Sent 0A/Items/a.xml"))
+        );
+        assert_eq!(
+            r("Content/Items/a.xml"),
+            Ok(PathBuf::from("/game/Content/Items/a.xml"))
+        );
+        assert_eq!(r("%ModDir:Lib%/b.xml"), Ok(PathBuf::from("/w/9/b.xml")));
     }
 }

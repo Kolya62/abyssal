@@ -13,6 +13,7 @@
 pub mod automatic;
 pub mod content;
 pub mod drawing;
+pub mod follow;
 pub mod generate;
 pub mod level_data;
 pub mod missions;

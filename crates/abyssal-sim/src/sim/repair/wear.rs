@@ -194,6 +194,9 @@ fn rate(world: &World, e: Entity, unit: &RepairUnit) -> f32 {
 
 /// The deterioration step (§4.2) with `d` = dt × 10.
 pub(crate) fn deterioration_step(world: &mut World, e: Entity, k: usize, d: f32) {
+    if crate::sim::net::must_wait(world) {
+        return;
+    }
     let Some(c) = world.get::<ItemCondition>(e).copied() else {
         return;
     };

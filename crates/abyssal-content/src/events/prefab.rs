@@ -11,6 +11,7 @@ use abyssal_xml::{Element, values};
 
 use super::Issues;
 use super::actions::{ActionDef, Group, parse_group};
+use super::traitor::TraitorDef;
 use crate::prefabs::attrs::{bool_or, color_or, f32_or, i32_or, str_or};
 
 /// One event prefab (standalone or inline in a set).
@@ -46,6 +47,8 @@ pub struct EventPrefab {
     pub difficulty_icon_count: i32,
     /// Whether an `<icon>` child exists.
     pub has_icon: bool,
+    /// The `<icon>` child.
+    pub icon: Option<Arc<Element>>,
     /// The icon colour (`color` of the `<icon>` child).
     pub icon_color: [u8; 4],
     /// Standalone (from `EventPrefabs`) or inline in a set.
@@ -62,7 +65,7 @@ pub enum EventKind {
     /// `ScriptedEvent`.
     Scripted(Arc<ScriptedDef>),
     /// `TraitorEvent` (multiplayer only; a scripted event).
-    Traitor(Arc<ScriptedDef>),
+    Traitor(Arc<TraitorDef>),
     /// `MonsterEvent`.
     Monster(MonsterDef),
     /// `ArtifactEvent` (`itemidentifier`).
@@ -174,7 +177,11 @@ impl EventPrefab {
         let icon = el.child("icon");
         let kind = match lower.as_str() {
             "scriptedevent" => EventKind::Scripted(Arc::new(parse_scripted(el, issues))),
-            "traitorevent" => EventKind::Traitor(Arc::new(parse_scripted(el, issues))),
+            "traitorevent" => {
+                let actions = Arc::new(parse_scripted(el, issues));
+                let def = TraitorDef::parse(el, identifier, actions, issues);
+                EventKind::Traitor(Arc::new(def))
+            }
             "monsterevent" => EventKind::Monster(parse_monster(el, identifier, issues)),
             "artifactevent" => {
                 let mut item = str_or(el, "itemidentifier").trim().to_owned();
@@ -230,6 +237,7 @@ impl EventPrefab {
             unlock_path_reputation: i32_or(el, "unlockpathreputation", 0),
             difficulty_icon_count: i32_or(el, "difficultyiconcount", -1),
             has_icon: icon.is_some(),
+            icon: icon.cloned().map(Arc::new),
             icon_color: icon.map_or([0; 4], |i| color_or(i, "color", [245, 105, 105, 255])),
             standalone,
             element_name: el.name.clone(),
@@ -240,7 +248,16 @@ impl EventPrefab {
     /// The scripted definition of a scripted or traitor event.
     pub fn scripted(&self) -> Option<&Arc<ScriptedDef>> {
         match &self.kind {
-            EventKind::Scripted(d) | EventKind::Traitor(d) => Some(d),
+            EventKind::Scripted(d) => Some(d),
+            EventKind::Traitor(d) => Some(&d.scripted),
+            _ => None,
+        }
+    }
+
+    /// The data of a traitor event.
+    pub fn traitor(&self) -> Option<&Arc<TraitorDef>> {
+        match &self.kind {
+            EventKind::Traitor(d) => Some(d),
             _ => None,
         }
     }

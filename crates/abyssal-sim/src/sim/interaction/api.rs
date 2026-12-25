@@ -160,6 +160,50 @@ impl Simulation {
         true
     }
 
+    /// Sets a character's action-key held states (networked apply): aim, shoot, use, attack. Leaves
+    /// the other interaction keys and the `hit` edges untouched.
+    pub fn set_character_action_keys(
+        &mut self,
+        id: EntityId,
+        aim: bool,
+        shoot: bool,
+        use_tool: bool,
+        attack: bool,
+    ) -> bool {
+        let Some(e) = self.char_entity(id) else {
+            return false;
+        };
+        let Some(mut st) = self.world_mut().get_mut::<Interactor>(e) else {
+            return false;
+        };
+        st.input.aim.held = aim;
+        st.input.shoot.held = shoot;
+        st.input.use_key.held = use_tool;
+        st.input.attack.held = attack;
+        true
+    }
+
+    /// Sets the selected **secondary** item absolutely (networked apply). Unlike the primary
+    /// selection, the secondary is normally chosen by the interaction stage; the networked path
+    /// writes it directly since the server has already resolved it. `None` clears it.
+    pub fn set_secondary_item(&mut self, character: EntityId, item: Option<EntityId>) -> bool {
+        let Some(c) = self.char_entity(character) else {
+            return false;
+        };
+        let i = match item {
+            Some(id) => match self.item_entity(id) {
+                Some(i) => Some(i),
+                None => return false,
+            },
+            None => None,
+        };
+        let Some(mut st) = self.world_mut().get_mut::<Interactor>(c) else {
+            return false;
+        };
+        st.secondary = i;
+        true
+    }
+
     /// The interaction state of a character.
     pub fn interaction(&self, id: EntityId) -> Option<InteractionView> {
         let e = self.char_entity(id)?;
@@ -209,6 +253,17 @@ impl Simulation {
         };
         act::set_selected(self.world_mut(), c, i);
         true
+    }
+
+    /// Can the character interact with another one: is it in reach?
+    #[must_use]
+    pub fn can_interact_with_character(&self, character: EntityId, other: EntityId) -> bool {
+        let (Some(c), Some(o)) = (self.char_entity(character), self.char_entity(other)) else {
+            return false;
+        };
+        let spaces = Spaces::capture(self.world());
+        reach::who(self.world(), c, &spaces)
+            .is_some_and(|who| reach::can_interact_character(self.world(), &who, o, &spaces))
     }
 
     /// Can the character interact with the item (§3.4)? The distance when

@@ -11,9 +11,10 @@
 
 use abyssal_content::talents::program::Trigger;
 use abyssal_content::talents::stats::StatType;
-use abyssal_formats::save::session::{Campaign, MAX_MONEY, MetaValue, UnlockedRecipe};
+use abyssal_formats::save::session::{Campaign, MetaValue, UnlockedRecipe};
 use abyssal_sim::Simulation;
 use abyssal_sim::sim::EntityIndex;
+use abyssal_sim::sim::events::Payee;
 use abyssal_sim::sim::supplies::{SupplyLevel, SupplyMode};
 use abyssal_sim::sim::talents::{
     AbilityObject, LocationFacts, MissionFacts, RoundTalents, TalentRequest,
@@ -88,23 +89,25 @@ pub(super) fn answer(round: &mut RoundView<'_>, content: &RoundContent, request:
     };
     // What the wallet gains shows by itself (`round-flow.md` §18.1).
     let earned = match request {
-        TalentRequest::Money { amount, .. } => Some(amount),
+        TalentRequest::Money { character, amount } => Some((amount, Payee::Player(character))),
         TalentRequest::Insurance {
             character,
             per_mission,
-        } => Some(per_mission.saturating_mul(missions(character))),
+        } => {
+            let amount = per_mission.saturating_mul(missions(character));
+            Some((amount, Payee::Bank))
+        }
         _ => None,
     };
-    let Some(c) = round.session.as_deref_mut().and_then(|s| s.campaign_mut()) else {
-        return;
-    };
-    if let Some(amount) = earned {
+    if let Some((amount, payee)) = earned {
         if amount > 0 {
-            let balance = c.wallet.balance.saturating_add(amount);
-            c.wallet.balance = balance.clamp(0, MAX_MONEY);
+            super::money::give(round, payee, amount);
         }
         return;
     }
+    let Some(c) = round.session.as_deref_mut().and_then(|s| s.campaign_mut()) else {
+        return;
+    };
     match request {
         TalentRequest::Reputation { faction, amount } => {
             if let Some(f) = content.map.faction(&faction)
@@ -184,13 +187,23 @@ impl MissionPay {
     /// and its own.
     /// Returns what each gets before the latter.
     pub fn give_experience(&self, sim: &mut Simulation, experience: f32) -> i32 {
-        let crew = sim.crew_members();
+        let crew = sim.session_crew();
         let stat = StatType::MissionExperienceGainMultiplier;
         let mut together = 1.0;
         for &c in &crew {
             together += sim.stat(c, stat);
         }
         let amount = (experience * together) as i32;
+        let thieves = sim.experience_thieves();
+        let honest = crew.iter().filter(|c| thieves.iter().all(|(t, _)| t != *c));
+        let honest = honest.count() as f32;
+        // The cap: the shares have been made parts of 1 if there were more than all.
+        let stolen: f32 = thieves.iter().map(|(_, s)| s).sum();
+        let stolen = if stolen > 0.0 && stolen <= 1.0 + f32::EPSILON {
+            100.0
+        } else {
+            stolen
+        };
         for &c in &crew {
             let Some(e) = sim.world().resource::<EntityIndex>().get(c) else {
                 continue;
@@ -204,7 +217,13 @@ impl MissionPay {
             }
             sim.raise_talents(c, Trigger::OnGainMissionExperience, &mut o);
             let factor = o.value.unwrap_or(1.0);
-            sim.give_experience(c, (amount as f32 * factor) as i32);
+            let own = (amount as f32 * factor) as i32;
+            let share = thieves.iter().find(|(t, _)| *t == c).map(|(_, s)| *s);
+            let got = match share {
+                Some(share) => own + (amount as f32 * honest * share / 100.0) as i32,
+                None => own - (own as f32 * stolen / 100.0) as i32,
+            };
+            sim.give_experience(c, got);
         }
         amount
     }
@@ -214,7 +233,7 @@ impl MissionPay {
         let mut o = self.object();
         sim.raise_crew_talents_once(Trigger::OnGainMissionMoney, &mut o);
         let mut factor = o.value.unwrap_or(1.0);
-        for c in sim.crew_members() {
+        for c in sim.session_crew() {
             factor += sim.stat(c, StatType::MissionMoneyGainMultiplier);
         }
         (reward as f32 * factor) as i32
@@ -236,7 +255,7 @@ impl MissionPay {
             return amount;
         }
         let mut o = self.object();
-        for c in sim.crew_members() {
+        for c in sim.session_crew() {
             sim.preview_talents(c, Trigger::OnCrewGainMissionReputation, &mut o);
         }
         amount * o.value.unwrap_or(1.0)
@@ -245,7 +264,7 @@ impl MissionPay {
 
 /// Everybody in the crew completed one more mission since their last death.
 pub(crate) fn count_mission(sim: &mut Simulation) {
-    for c in sim.crew_members() {
+    for c in sim.session_crew() {
         sim.edit_character_info(c, |i| {
             i.talents.missions_since_death = i.talents.missions_since_death.saturating_add(1);
         });

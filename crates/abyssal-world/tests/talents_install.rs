@@ -166,11 +166,23 @@ struct Now {
     skills: Vec<(String, f32)>,
 }
 
-fn now(sim: &Simulation, crew: &[EntityId]) -> Vec<Now> {
+/// What the talents give for good. Bonuses for standing near somebody last a second, are gone and
+/// come back with every step, and no save keeps them.
+fn now(sim: &Simulation, content: &RoundContent, crew: &[EntityId]) -> Vec<Now> {
+    let afflictions = &content.characters.afflictions.prefabs;
+    let passing = |c: EntityId, s: StatType| -> f32 {
+        let health = sim.character_health(c).unwrap();
+        { health.afflictions() }
+            .map(|(a, _)| (a, &afflictions[a.prefab]))
+            .filter(|(_, p)| p.affliction_type.eq_ignore_ascii_case("talentbuff"))
+            .map(|(a, p)| a.stat_value(p, s.key()))
+            .sum()
+    };
     crew.iter()
         .map(|&c| {
             let info = sim.character_info(c).unwrap();
-            let stat = |s: &StatType| (s.name(), sim.stat(c, *s));
+            let lasting = |s: StatType| (sim.stat(c, s) - passing(c, s)) * 1000.0;
+            let stat = |s: &StatType| (s.name(), lasting(*s).round() / 1000.0);
             Now {
                 name: info.name.clone(),
                 talents: sim.active_talents(c),
@@ -207,7 +219,7 @@ fn a_crew_keeps_its_talents_over_a_save() {
     }
     // Long enough for every group that runs by time.
     run(&mut round, &content, 3700);
-    let before = now(&round.sim, &crew);
+    let before = now(&round.sim, &content, &crew);
     let devices = |sim: &Simulation| -> Vec<(String, ItemStat, f32)> {
         let mut out = Vec::new();
         for i in sim.item_saves() {
@@ -232,7 +244,7 @@ fn a_crew_keeps_its_talents_over_a_save() {
     let mut second = start(&content, loaded);
     let crew = second.info.crew.clone();
     run(&mut second, &content, 3700);
-    let after = now(&second.sim, &crew);
+    let after = now(&second.sim, &content, &crew);
     for (a, b) in before.iter().zip(&after) {
         assert_eq!(a.talents, b.talents, "{}", a.name);
         assert_eq!(a.stats, b.stats, "{}", a.name);

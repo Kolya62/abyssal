@@ -27,7 +27,6 @@ use super::{HumanAis, conduct, items};
 use crate::EntityId;
 use crate::sim::Simulation;
 use crate::sim::characters::Character;
-use crate::sim::crew::CrewState;
 use crate::sim::interaction::ItemInteract;
 
 // Matches original behaviour: theft constants (ai-human.md §6.7).
@@ -432,10 +431,7 @@ impl Simulation {
     /// stolen there. Returns the dropped items.
     pub fn drop_stolen_goods(&mut self) -> Vec<EntityId> {
         let world = self.world();
-        let crew = world
-            .get_resource::<CrewState>()
-            .map(|s| s.members.clone())
-            .unwrap_or_default();
+        let crew = crate::sim::net::players::session_crew(world);
         let mut goods = Vec::new();
         for id in crew {
             let Some(e) = items::entity_of(world, id) else {

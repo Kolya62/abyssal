@@ -15,6 +15,7 @@ use crate::draw::UiDrawList;
 use crate::hud::character::paint;
 use crate::hud::inventory::Icon;
 use crate::hud::inventory::layout::smooth_step;
+use crate::hud::portrait::Portrait;
 use crate::rect::Rect;
 use crate::style::State;
 use crate::ui::{Ui, UiSound};
@@ -216,7 +217,7 @@ pub struct Node {
     /// Name label (assignment nodes).
     pub label: Option<String>,
     /// The context character's head (start node portrait).
-    pub head: Option<Icon>,
+    pub head: Option<Portrait>,
     /// Seconds left of an event's flash ([`CommandWheel::highlight`]).
     pub flash: f32,
 }
@@ -1246,23 +1247,14 @@ impl CommandWheel {
                         // fitted into 0.7 × the node around (x + 0.35 w,
                         // centre y), then the job icon over it.
                         if let Some(h) = &n.head {
-                            let [sx, sy, sw, sh] = h.source;
                             let fit = 0.7 * r.w.min(r.h) as f32;
-                            if sw > 0.0 && sh > 0.0 {
-                                let k = (fit / sw).min(fit / sh);
-                                let (dw, dh) = (sw * k, sh * k);
-                                let c = [
-                                    r.x as f32 + 0.35 * r.w as f32,
-                                    r.y as f32 + r.h as f32 / 2.0,
-                                ];
-                                paint::texture_quad(
-                                    list,
-                                    &h.texture,
-                                    [sx + sw, sy, -sw, sh],
-                                    [c[0] - dw / 2.0, c[1] - dh / 2.0, dw, dh],
-                                    Color::WHITE,
-                                );
-                            }
+                            let at = [
+                                r.x as f32 + 0.35 * r.w as f32 - fit / 2.0,
+                                r.y as f32 + (r.h as f32 - fit) / 2.0,
+                                fit,
+                                fit,
+                            ];
+                            h.draw(list, at, true, 1.0);
                         }
                         if let Some(i) = &n.icon {
                             let jr = [

@@ -282,6 +282,19 @@ impl SavedStats {
         }
     }
 
+    /// The types that have been used, with their values.
+    pub fn kinds(&self) -> impl Iterator<Item = (StatType, &[SavedStat])> {
+        self.0.iter().map(|(t, l)| (*t, l.as_slice()))
+    }
+
+    /// Makes these the values of a type.
+    pub fn replace(&mut self, stat: StatType, values: Vec<SavedStat>) {
+        match self.0.iter_mut().find(|(t, _)| *t == stat) {
+            Some((_, l)) => *l = values,
+            None => self.0.push((stat, values)),
+        }
+    }
+
     /// Forgets everything.
     pub fn clear(&mut self) {
         self.0.clear();

@@ -754,6 +754,8 @@ usage, not the files.
 - Abyssal adds one row to the Gameplay tab for the remote-content opt-in
   (`docs/adr/0006-remote-content-opt-in.md`), in the place of the hidden analytics
   row, with an own i18n label and tooltip.
+- Below it Abyssal adds "Use Steam in multiplayer" (`online.use_steam`, on by default;
+  `net-steam.md` §11). It takes effect when the player next goes online.
 - Reproduce the quirks marked "derived" only after they are confirmed in the original;
   until then implement the straightforward reading given here.
 - Current Abyssal gaps (2026-12-20): the Mod Settings tab shows only its empty frame (no plugins yet);

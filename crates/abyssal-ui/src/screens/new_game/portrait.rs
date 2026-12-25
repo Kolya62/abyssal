@@ -163,6 +163,34 @@ pub struct HeadPainter {
     portraits: Portraits,
 }
 
+/// The composed head of one character.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Face {
+    image: Arc<UiImage>,
+    /// Where the head's origin is, relative to its size.
+    origin: [f32; 2],
+}
+
+impl Face {
+    /// Its size in pixels.
+    #[must_use]
+    pub fn size(&self) -> [f32; 2] {
+        self.image.size.map(|v| v as f32)
+    }
+
+    /// Draws the head fitted into `rect` around its centre; `flipped`: it looks the other way.
+    pub fn draw(&self, list: &mut UiDrawList, rect: [f32; 4], flipped: bool, alpha: f32) {
+        let [w, h] = self.image.size.map(|v| v as f32);
+        let source = flipped.then_some([w, 0.0, -w, h]);
+        list.quad(
+            TextureKey::Image(Arc::clone(&self.image)),
+            placed(self.origin, self.image.size, rect),
+            source,
+            Color::WHITE.mul_alpha(alpha).to_f32(),
+        );
+    }
+}
+
 impl HeadPainter {
     /// A painter; `screen` tells its images from those of other painters
     /// drawn by the same renderer (0 is the New Game panel's).
@@ -170,34 +198,49 @@ impl HeadPainter {
         Self {
             art,
             sheets: Sheets::default(),
-            portraits: Portraits {
-                images: HashMap::default(),
-                next_id: FIRST_IMAGE_ID + (u64::from(screen) << 32),
-            },
+            portraits: Portraits::for_screen(screen),
         }
     }
 
     /// Draws the head fitted into `rect` around its centre.
     pub fn draw(&mut self, list: &mut UiDrawList, head: HeadChoice, rect: [f32; 4], alpha: f32) {
-        let Some(art) = self.art.clone() else { return };
+        if let Some(face) = self.face(head) {
+            face.draw(list, rect, false, alpha);
+        }
+    }
+
+    /// A painter that has its textures (tests).
+    #[cfg(test)]
+    pub(super) fn with_sheets(art: CrewArt, sheets: Sheets) -> Self {
+        Self {
+            sheets,
+            ..Self::new(Some(Arc::new(art)), 0)
+        }
+    }
+
+    /// The head as a picture; `None` without the art or for a head it does not know.
+    pub fn face(&mut self, head: HeadChoice) -> Option<Face> {
+        let art = self.art.clone()?;
         if head.preset >= art.looks.presets.len() {
-            return;
+            return None;
         }
         let look = Look::from_choice(&art, head);
-        let Some(image) = self.portraits.get(&art, &mut self.sheets, &look) else {
-            return;
-        };
-        let dst = placement(&art, image.size, rect);
-        list.quad(
-            TextureKey::Image(image),
-            dst,
-            None,
-            Color::WHITE.mul_alpha(alpha).to_f32(),
-        );
+        Some(Face {
+            image: self.portraits.get(&art, &mut self.sheets, &look)?,
+            origin: art.head_origin,
+        })
     }
 }
 
 impl Portraits {
+    /// Portraits whose image ids differ from those of other screens.
+    pub(super) fn for_screen(screen: u8) -> Self {
+        Self {
+            images: HashMap::default(),
+            next_id: FIRST_IMAGE_ID + (u64::from(screen) << 32),
+        }
+    }
+
     /// The portrait of `look` (composed now if not cached); `None` without
     /// a head texture.
     pub(super) fn get(
@@ -403,6 +446,10 @@ pub(super) fn compose(
 /// The portrait quad in `rect` (x, y, w, h): the head's pixel origin at the
 /// rectangle's centre, fitted (§6.3.1).
 pub(super) fn placement(art: &CrewArt, image: [u32; 2], rect: [f32; 4]) -> [f32; 4] {
+    placed(art.head_origin, image, rect)
+}
+
+fn placed(origin: [f32; 2], image: [u32; 2], rect: [f32; 4]) -> [f32; 4] {
     let (w, h) = (image[0] as f32, image[1] as f32);
     if w <= 0.0 || h <= 0.0 {
         return [rect[0], rect[1], 0.0, 0.0];
@@ -410,10 +457,5 @@ pub(super) fn placement(art: &CrewArt, image: [u32; 2], rect: [f32; 4]) -> [f32;
     let s = (rect[2] / w).min(rect[3] / h);
     let cx = rect[0] + rect[2] / 2.0;
     let cy = rect[1] + rect[3] / 2.0;
-    [
-        cx - art.head_origin[0] * w * s,
-        cy - art.head_origin[1] * h * s,
-        w * s,
-        h * s,
-    ]
+    [cx - origin[0] * w * s, cy - origin[1] * h * s, w * s, h * s]
 }

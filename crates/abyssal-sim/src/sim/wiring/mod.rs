@@ -29,7 +29,9 @@ use bevy_ecs::prelude::{Component, Entity, IntoScheduleConfigs, Resource, World}
 use bevy_ecs::schedule::Schedule;
 
 pub use api::{ConnectionView, HangingView, PanelView, PanelWireView, WireView};
+pub(crate) use held::refresh_active;
 pub use panel::{ReleaseOutcome, wire_locked};
+pub(crate) use panel::{panel_locked, rewiring_allowed, shock_roll, wire_disabled};
 pub use save::{ConnectionSave, PanelSave, WireSave};
 
 use super::power::{ConnId, PowerNet};

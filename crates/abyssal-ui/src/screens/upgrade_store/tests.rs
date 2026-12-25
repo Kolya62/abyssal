@@ -106,6 +106,8 @@ fn model() -> RefitModel {
     RefitModel {
         revision: 1,
         balance: 4000,
+        funds: Default::default(),
+        refused: false,
         sub: SubLabel {
             name: "Test".to_owned(),
             ..SubLabel::default()

@@ -11,7 +11,7 @@ notes = "Sub editor: property command buffering and merging. (spec: docs/specs/s
 original = "Barotrauma/BarotraumaShared/SharedSource/Serialization/Editable/ConditionallyEditable.cs"
 status = "studying"
 source = "reference"
-notes = "Sub editor: editability marks and conditions. (spec: docs/specs/sub-editor/03-properties.md §1.1–1.2)"
+notes = "Sub editor: editability marks and conditions. (spec: docs/specs/sub-editor/03-properties.md §1.1–1.2) During a round: Simulation::net_editable (abyssal-sim sim/net/properties.rs). (spec: docs/specs/net-client-simulation.md 'Properties')"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Serialization/Editable/Editable.cs"

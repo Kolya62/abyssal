@@ -23,6 +23,7 @@ use crate::sim::inventory::{
     Facts, InvId, Inventories, InventoryDefs, PutOptions, with_world_inventories,
 };
 use crate::sim::machines::ItemLinks;
+use crate::sim::net::{NetAction, actions, is_client};
 use crate::sim::occupant;
 use crate::sim::power::PowerNet;
 use crate::sim::repair::{ItemRepair, RepairStats};
@@ -475,7 +476,7 @@ fn refresh(world: &mut World, e: Entity) {
 }
 
 /// Starts fabricating (§3.9). Returns false when nothing started.
-pub(super) fn start(world: &mut World, e: Entity, hash: u32, user: Option<Entity>) -> bool {
+pub(crate) fn start(world: &mut World, e: Entity, hash: u32, user: Option<Entity>) -> bool {
     let Some(id) = gid(world, e) else {
         return false;
     };
@@ -514,6 +515,8 @@ pub(super) fn start(world: &mut World, e: Entity, hash: u32, user: Option<Entity
             .unwrap_or_default()
     };
     let mut chosen: Vec<EntityId> = Vec::new();
+    // On a client the server moves them.
+    let reqs = if is_client(world) { Vec::new() } else { reqs };
     for req in &reqs {
         for _ in 0..req.amount {
             let Some(c) = candidates
@@ -586,7 +589,7 @@ pub(super) fn start(world: &mut World, e: Entity, hash: u32, user: Option<Entity
 }
 
 /// Cancels (§3.13).
-pub(super) fn cancel(world: &mut World, e: Entity) {
+pub(crate) fn cancel(world: &mut World, e: Entity) {
     let Some(id) = gid(world, e) else { return };
     let Some(component) = world.get::<FabricatorState>(e).map(|s| s.component) else {
         return;
@@ -610,6 +613,9 @@ pub(super) fn cancel(world: &mut World, e: Entity) {
 
 /// Completion (§3.11). Returns false when it cancelled instead.
 fn complete(world: &mut World, e: Entity) {
+    if crate::sim::net::must_wait(world) {
+        return;
+    }
     let Some(id) = gid(world, e) else { return };
     refresh(world, e);
     let Some(s) = world.get::<FabricatorState>(e).cloned() else {
@@ -772,6 +778,7 @@ fn complete(world: &mut World, e: Entity) {
         let spawned = spawn_prepared(world, entry.prefab, place, prepare)
             .or_else(|| spawn_prepared(world, entry.prefab, floor, prepare));
         let Some(ne) = spawned else { continue };
+        crate::sim::events::effect_events::item_made(world, ne, s.user);
         if let Some(nid) = gid(world, ne) {
             world
                 .resource_mut::<FabricationEvents>()
@@ -884,8 +891,10 @@ pub(crate) fn update_fabricator(world: &mut World, e: Entity) {
         return;
     };
     let input = container(world, id, 0);
-    // Step 2: the recipe must still be possible for the user.
-    if !can_fabricate(world, &s, &entry, s.user, &s.available, input) {
+    // Step 2: the recipe must still be possible for the user; a client leaves
+    // that, the state and the result to the server.
+    let client = is_client(world);
+    if !client && !can_fabricate(world, &s, &entry, s.user, &s.available, input) {
         cancel(world, e);
         return;
     }
@@ -897,7 +906,10 @@ pub(crate) fn update_fabricator(world: &mut World, e: Entity) {
     };
     // Step 4: power.
     let (voltage, min_voltage, pc) = power_of(world, id, s.component);
-    if voltage < min_voltage {
+    if client && s.state == FabState::Paused {
+        return;
+    }
+    if !client && voltage < min_voltage {
         if let Some(mut st) = world.get_mut::<FabricatorState>(e) {
             st.progress = progress;
             st.state = FabState::Paused;
@@ -1119,7 +1131,7 @@ pub(crate) fn update_deconstructor(world: &mut World, e: Entity) {
         st.timer = if done { 0.0 } else { timer };
         st.progress = if done { 0.0 } else { progress };
     }
-    if !done {
+    if !done || crate::sim::net::must_wait(world) {
         return;
     }
     for t in targets {
@@ -1599,6 +1611,9 @@ impl Simulation {
             return false;
         };
         let user_e = user.and_then(|u| self.fab_entity(u));
+        if self.ask_fabricator(id, e, Some(hash), amount) {
+            return true;
+        }
         let world = self.world_mut();
         if let Some(mut s) = world.get_mut::<FabricatorState>(e) {
             s.amount_to_fabricate = amount.clamp(1, logic::MAX_AMOUNT);
@@ -1610,8 +1625,36 @@ impl Simulation {
     /// Cancels a fabrication.
     pub fn cancel_fabrication(&mut self, id: EntityId) {
         if let Some(e) = self.fab_entity(id) {
-            cancel(self.world_mut(), e);
+            let amount = self
+                .world()
+                .get::<FabricatorState>(e)
+                .map_or(1, |s| s.amount_to_fabricate);
+            if !self.ask_fabricator(id, e, None, amount) {
+                cancel(self.world_mut(), e);
+            }
         }
+    }
+
+    /// On a client: asks the server to start or stop, and returns true.
+    fn ask_fabricator(
+        &mut self,
+        item: EntityId,
+        e: Entity,
+        recipe: Option<u32>,
+        amount: i32,
+    ) -> bool {
+        let component = self.world().get::<FabricatorState>(e).map(|s| s.component);
+        let Some(component) = component.filter(|_| actions::asks(self.world())) else {
+            return false;
+        };
+        let asked = NetAction::Fabricate {
+            item,
+            component,
+            recipe,
+            amount,
+        };
+        actions::note(self.world_mut(), asked);
+        true
     }
 
     /// A deconstructor's state.
@@ -1622,6 +1665,16 @@ impl Simulation {
     /// Activates or stops a deconstructor (§4.3).
     pub fn set_deconstructor_active(&mut self, id: EntityId, active: bool, user: Option<EntityId>) {
         let Some(e) = self.fab_entity(id) else { return };
+        let component = self.deconstructor(id).map(|d| d.component);
+        if let Some(component) = component.filter(|_| actions::asks(self.world())) {
+            let asked = NetAction::Deconstruct {
+                item: id,
+                component,
+                active,
+            };
+            actions::note(self.world_mut(), asked);
+            return;
+        }
         let user_e = user.and_then(|u| self.fab_entity(u));
         set_deconstructor_active(self.world_mut(), e, active, user_e);
     }

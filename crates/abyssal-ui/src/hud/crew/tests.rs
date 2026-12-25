@@ -127,6 +127,8 @@ fn member(id: u16) -> MemberModel {
         tooltip: String::new(),
         objective: None,
         highlight: None,
+        voice: None,
+        accuse: None,
     }
 }
 
@@ -567,4 +569,92 @@ fn the_command_key_can_be_kept_by_an_item() {
         hud.update(&mut ui, &model, &input, &[]);
         assert_eq!(hud.command.open, !off);
     }
+}
+
+/// `net-voice.md` §7.3, §7.4: players on a server show when they speak and can be muted.
+#[test]
+fn players_speak_and_are_muted_in_the_crew_list() {
+    let mut ui = ui();
+    let mut hud = CrewHud::new(1920, 1080, 1.0, 1.0, true, true);
+    let player = |id, menu: Option<&str>| MemberModel {
+        voice: Some(voice::MemberVoice {
+            muted: None,
+            menu: menu.map(str::to_owned),
+        }),
+        ..member(id)
+    };
+    let model = CrewModel {
+        controlled: Some(1),
+        hud_shown: true,
+        list_shown: true,
+        members: vec![player(1, None), player(2, Some("Mute")), member(3)],
+        ..CrewModel::default()
+    };
+    for id in 1..=3 {
+        hud.list.add(id);
+        hud.list.row_mut(id).expect("row").speaking = 1.0;
+    }
+    let quiet = CrewInput {
+        dt: 0.25,
+        ..CrewInput::default()
+    };
+    hud.update(&mut ui, &model, &quiet, &[]);
+    let levels: Vec<f32> = hud.list.rows.iter().map(|r| r.speaking).collect();
+    assert_eq!(levels, [0.75, 0.75, 0.0], "a bot never shows the icon");
+
+    // A right click beside the order icons, on the name.
+    let right_click = |hud: &CrewHud, row: usize| {
+        let r = hud.list.row_rect(&hud.list_layout(), row, hud.layout.p);
+        let name = hud.row_layout().name;
+        CrewInput {
+            mouse: [(r.x + name.x + 3) as f32, r.center()[1] as f32],
+            secondary_clicked: true,
+            ..CrewInput::default()
+        }
+    };
+    for (row, opens) in [(0, false), (2, false), (1, true)] {
+        let input = right_click(&hud, row);
+        ui.input(&crate::input::InputEvent::PointerMoved(input.mouse));
+        hud.update(&mut ui, &model, &input, &[]);
+        assert_eq!(ui.context_menu_open(), opens, "row {row}");
+    }
+    // A click now belongs to the menu, not to the row below it.
+    let click = CrewInput {
+        primary_down: true,
+        primary_clicked: true,
+        secondary_clicked: false,
+        ..right_click(&hud, 1)
+    };
+    let out = hud.update(&mut ui, &model, &click, &[]);
+    assert_eq!((out.actions, out.mouse_on_ui), (Vec::new(), true));
+    let menu = hud.player_menu.expect("still open");
+    let chosen = [UiEvent::MenuChosen(menu.node(), 0)];
+    let out = hud.update(&mut ui, &model, &quiet, &chosen);
+    let mute = CrewAction::Mute {
+        character: 2,
+        muted: true,
+    };
+    assert_eq!(out.actions, [mute]);
+}
+
+/// `chat.md` §10.4.
+#[test]
+fn who_speaks_has_one_bubble_that_follows_them() {
+    let mut b = Bubbles::default();
+    let blue = Color::rgba(0, 0, 255, 255);
+    b.show_textless(7, Color::WHITE, 1.25, [10.0, 200.0]);
+    b.update(0.5, &|_| Some([20.0, 200.0]));
+    b.show_textless(7, blue, 1.25, [20.0, 200.0]);
+    assert_eq!(b.textless.len(), 1);
+    let t = b.textless[0];
+    assert_eq!((t.color, t.lifetime), (blue, 1.25));
+    assert_eq!((t.previous[0], t.position), (10.0, [20.0, 183.0]));
+    b.update(1.0, &|_| Some([20.0, 200.0]));
+    b.show_textless(7, blue, 0.1, [20.0, 200.0]);
+    assert!(
+        (b.textless[0].lifetime - 0.25).abs() < 1e-6,
+        "never shorter"
+    );
+    b.update(0.1, &|_| None);
+    assert!(b.textless.is_empty(), "gone with its character");
 }

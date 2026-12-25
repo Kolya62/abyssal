@@ -12,13 +12,13 @@
 //! round runs, [`RoundMissions`] owns its missions; the copies in the
 //! locations' lists get the state back after every change ([`sync`]).
 //!
-//! Combat missions (multiplayer only) run as [`Runtime::Later`]: such a
-//! mission starts, does nothing, is neither completed nor failed by itself
-//! and stays available. To add one: a module with its state, a
-//! [`Runtime`] variant, and its class in [`playable`].
+//! Combat missions are only for the mode `pvp` ([`combat`]). A class nobody
+//! knows runs as [`Runtime::Later`]: such a mission starts, does nothing, is
+//! neither completed nor failed by itself and stays available.
 
 pub mod beacon;
 pub mod cargo;
+pub mod combat;
 mod elements;
 pub mod eliminate;
 pub mod encounter;
@@ -34,7 +34,9 @@ pub mod positions;
 pub mod result;
 pub mod salvage;
 pub mod scan;
+pub mod served;
 pub mod texts;
+pub mod told;
 
 use abyssal_content::missions::{CompletionCondition, MissionClass, MissionPrefab};
 use abyssal_content::talents::program::Trigger;
@@ -50,6 +52,7 @@ use crate::map::missions::Mission;
 use crate::round::{RoundContent, RoundView};
 use beacon::Beacon;
 use cargo::Cargo;
+use combat::Combat;
 use eliminate::Eliminate;
 use encounter::Encounter;
 use end::End;
@@ -62,6 +65,8 @@ use place::Place;
 use salvage::Salvage;
 use scan::Scan;
 use texts::Reward;
+
+pub use told::last_id;
 
 /// The running part of a mission, by class.
 #[derive(Debug, Clone)]
@@ -94,7 +99,9 @@ pub enum Runtime {
     GoTo,
     /// Decided by its state (§7.13).
     Custom,
-    /// Not playable yet.
+    /// Two teams against each other (`net-pvp.md` §3).
+    Combat(Box<Combat>),
+    /// Not playable.
     Later,
 }
 
@@ -172,6 +179,7 @@ impl RoundMission {
             | Runtime::Mineral(_)
             | Runtime::Scan(_)
             | Runtime::End(_)
+            | Runtime::Combat(_)
             | Runtime::Later => None,
         }
     }
@@ -194,6 +202,8 @@ pub struct RoundMissions {
     pub list: Vec<RoundMission>,
     /// The main submarine's recommended crew (min, max).
     pub crew_size: Option<[i32; 2]>,
+    /// Who plays whom on a server (the character, the client's number).
+    pub clients: Vec<(EntityId, u8)>,
 }
 
 impl RoundMissions {
@@ -217,6 +227,26 @@ impl RoundMissions {
         self.list
             .iter()
             .any(|m| matches!(&m.runtime, Runtime::Salvage(s) if s.missing_in_sub()))
+    }
+
+    /// How often a character's player, or a bot, has died and killed in the fight.
+    pub fn tally_of(&self, sim: &Simulation, id: EntityId) -> Option<combat::Tally> {
+        let client = self.clients.iter().find(|(c, _)| *c == id);
+        let who = match client {
+            Some((_, n)) => combat::Party::Client(*n),
+            None => combat::Party::Bot(sim.info_number(id)?),
+        };
+        let (_, fight) = self.combat()?;
+        let mut all = fight.standing.tallies.iter();
+        all.find(|t| t.who == who).copied()
+    }
+
+    /// The fight of the round and its mission.
+    pub fn combat(&self) -> Option<(&MissionPrefab, &Combat)> {
+        self.list.iter().find_map(|m| match &m.runtime {
+            Runtime::Combat(x) => Some((&*m.mission.prefab, &**x)),
+            _ => None,
+        })
     }
 
     /// A mission ends the round by itself (§7.14).
@@ -248,7 +278,7 @@ impl RoundMissions {
     }
 }
 
-/// Abyssal can play the mission: its class runs.
+/// One crew can play the mission.
 pub fn playable(prefab: &MissionPrefab) -> bool {
     !matches!(prefab.class, None | Some(MissionClass::Combat))
 }
@@ -266,7 +296,8 @@ pub fn level_requests(
     };
     let forced = |files, tags: &[String], p: &MissionPrefab| {
         let l = level?;
-        place::sub_by_tags(files, tags, l.difficulty, &l.seed, &p.identifier)
+        let files = subs.in_saved_order(files);
+        place::sub_by_tags(&files, tags, l.difficulty, &l.seed, &p.identifier)
     };
     let mut ordered: Vec<&MissionPrefab> = missions.iter().map(|m| &*m.prefab).collect();
     ordered.sort_by_key(|p| p.numeric_id);
@@ -314,6 +345,7 @@ fn custom_states(p: &MissionPrefab) -> (i32, i32) {
 
 /// Facts of the round every class may need.
 struct Facts {
+    players: usize,
     main_sub: usize,
     outpost_level: bool,
     difficulty: f32,
@@ -351,6 +383,7 @@ impl Facts {
             difficulty: data.map_or(0.0, |d| d.difficulty),
             route: round.sim.level_route().map(|r| [r.start_exit, r.end_exit]),
             crew_size,
+            players: round.campaign.players.max(1),
             player_subs,
             own_subs,
         }
@@ -377,35 +410,50 @@ impl Facts {
             own_subs: &self.own_subs,
             outpost_level: self.outpost_level,
             difficulty: self.difficulty,
+            players: self.players,
         }
     }
 }
 
-/// Runs `f` with the session's counter of character infos.
+/// Runs `f` with the counter of character infos: the session's, or in a round
+/// without one the simulation's.
 fn with_ids<R>(
     session: Option<&mut crate::session::GameSession>,
-    f: impl FnOnce(&mut abyssal_content::jobs::InfoIdCounter) -> R,
+    sim: &mut Simulation,
+    f: impl FnOnce(&mut abyssal_content::jobs::InfoIdCounter, &mut Simulation) -> R,
 ) -> R {
     match session {
-        Some(s) => f(&mut s.info_ids),
-        None => f(&mut Default::default()),
+        Some(s) => f(&mut s.info_ids, sim),
+        None => {
+            let mut ids = sim.info_ids();
+            let out = f(&mut ids, sim);
+            sim.set_info_ids(ids);
+            out
+        }
     }
+}
+
+/// The places of the round's missions: the campaign map, or the two places of
+/// a lobby round.
+pub fn places<'a>(round: &'a RoundView<'_>) -> Option<&'a crate::map::CampaignMap> {
+    { round.session.as_deref().map(|s| &s.map) }.or(round.campaign.between.as_deref())
 }
 
 /// The generator text of a salvage mission's targets (`random.md` §6.2).
 fn salvage_seed(round: &RoundView<'_>, m: &Mission) -> String {
-    let Some(map) = round.session.as_deref().map(|s| &s.map) else {
-        return String::new();
-    };
+    places(round).map_or_else(String::new, |map| salvage_seed_on(map, m))
+}
+
+/// [`salvage_seed`] before there is a round.
+pub(crate) fn salvage_seed_on(map: &crate::map::CampaignMap, m: &Mission) -> String {
     let at = |i: usize| map.locations.get(i);
     let seed = |i: usize| at(i).and_then(|l| l.level.as_ref()).map(|l| l.seed.clone());
     let [a, b] = m.locations;
     seed(a).unwrap_or_else(|| {
         let name = at(a).map_or("", |l| &l.name_identifier);
-        match seed(b) {
-            Some(s) => format!("{name}{s}"),
-            None => String::new(),
-        }
+        // Matches original behaviour: two places without levels leave the name
+        // of the first.
+        format!("{name}{}", seed(b).unwrap_or_default())
     })
 }
 
@@ -431,6 +479,7 @@ pub fn start_with(
     let mut missions = RoundMissions {
         list: list.into_iter().map(RoundMission::new).collect(),
         crew_size,
+        clients: Vec::new(),
     };
     let facts = Facts::of(round, crew_size);
     for i in 0..missions.list.len() {
@@ -500,8 +549,9 @@ fn start_class(
 ) -> Runtime {
     let mission = &missions.list[index].mission;
     let prefab = &mission.prefab;
-    if !playable(prefab) {
-        return Runtime::Later;
+    if prefab.class == Some(MissionClass::Combat) {
+        let place = facts.place(content, round.records, round.level);
+        return start_combat(prefab, round.sim, &place);
     }
     let others = || {
         missions
@@ -548,16 +598,11 @@ fn start_class(
             Runtime::Monster(Box::new(Monster::start(prefab, round.sim, &setting)))
         }
         Some(MissionClass::Escort) => {
-            let mut ids = round
-                .session
-                .as_deref()
-                .map(|s| s.info_ids)
-                .unwrap_or_default();
-            let e = Escort::start(prefab, round.sim, &mut ids, &escort_setting(content, facts));
-            if let Some(s) = round.session.as_deref_mut() {
-                s.info_ids = ids;
-            }
-            Runtime::Escort(Box::new(e))
+            let setting = escort_setting(content, facts);
+            let session = round.session.as_deref_mut();
+            Runtime::Escort(Box::new(with_ids(session, round.sim, |ids, sim| {
+                Escort::start(prefab, sim, ids, &setting)
+            })))
         }
         Some(MissionClass::Salvage) => {
             let taken: Vec<EntityId> = others()
@@ -569,16 +614,16 @@ fn start_class(
                 .collect();
             let seed = salvage_seed(round, mission);
             let place = facts.place(content, round.records, round.level);
-            let sim = &mut *round.sim;
-            Runtime::Salvage(Box::new(with_ids(round.session.as_deref_mut(), |ids| {
+            let session = round.session.as_deref_mut();
+            Runtime::Salvage(Box::new(with_ids(session, round.sim, |ids, sim| {
                 Salvage::start(prefab, &seed, sim, ids, &place, &taken)
             })))
         }
         Some(MissionClass::AbandonedOutpost) => {
             let place = facts.place(content, round.records, round.level);
-            let sim = &mut *round.sim;
             let tried = mission.times_attempted > 0;
-            Runtime::Outpost(Box::new(with_ids(round.session.as_deref_mut(), |ids| {
+            let session = round.session.as_deref_mut();
+            Runtime::Outpost(Box::new(with_ids(session, round.sim, |ids, sim| {
                 Outpost::start(prefab, sim, ids, &place, tried)
             })))
         }
@@ -604,21 +649,31 @@ fn start_class(
             Runtime::End(Box::new(End::start(prefab, round.sim, &place)))
         }
         Some(MissionClass::SubmarineEncounter) => {
-            let end = round.campaign.level.end;
-            let limit = prefab.time_limit;
-            let journey = encounter::Journey {
-                back: Some(mission.locations[0]) == end,
-                late: limit == -1 || mission.steps_since_unlocked as f32 / limit as f32 >= 0.5,
-            };
+            let journey = encounter_journey(mission, round.campaign.level.end);
             let place = facts.place(content, round.records, round.level);
-            let sim = &mut *round.sim;
-            Runtime::Encounter(Box::new(with_ids(round.session.as_deref_mut(), |ids| {
+            let session = round.session.as_deref_mut();
+            Runtime::Encounter(Box::new(with_ids(session, round.sim, |ids, sim| {
                 Encounter::start(prefab, loaded, journey, sim, ids, &place)
             })))
         }
         Some(MissionClass::GoTo) => Runtime::GoTo,
         Some(MissionClass::Custom) => Runtime::Custom,
         _ => Runtime::Later,
+    }
+}
+
+/// A combat mission on either side; without two teams there is nobody to fight.
+fn start_combat(prefab: &MissionPrefab, sim: &Simulation, place: &Place<'_>) -> Runtime {
+    let combat = { sim.duel() }.and_then(|d| Combat::start(prefab, d.win_score, place));
+    combat.map_or(Runtime::Later, |c| Runtime::Combat(Box::new(c)))
+}
+
+/// Which way a mission's submarine goes; `end` = where the level leads.
+fn encounter_journey(mission: &Mission, end: Option<usize>) -> encounter::Journey {
+    let limit = mission.prefab.time_limit;
+    encounter::Journey {
+        back: Some(mission.locations[0]) == end,
+        late: limit == -1 || mission.steps_since_unlocked as f32 / limit as f32 >= 0.5,
     }
 }
 
@@ -653,6 +708,7 @@ pub fn update(round: &mut RoundView<'_>, content: &RoundContent, dt: f32) {
     let mut missions = std::mem::take(&mut round.campaign.missions);
     let facts = Facts::of(round, missions.crew_size);
     let mut changed = false;
+    let clients = std::mem::take(&mut missions.clients);
     for i in (0..missions.list.len()).rev() {
         let m = &mut missions.list[i];
         let mut k = m.delayed.len();
@@ -664,9 +720,13 @@ pub fn update(round: &mut RoundView<'_>, content: &RoundContent, dt: f32) {
                 trigger(round, m, i, t);
             }
         }
-        let state = update_class(round, content, m, &facts, dt);
+        let state = match &mut m.runtime {
+            Runtime::Combat(x) => x.update(round.sim, m.mission.state, &clients, dt),
+            _ => update_class(round, content, m, &facts, dt),
+        };
         changed |= set_state(round, content, m, i, state);
     }
+    missions.clients = clients;
     // Matches original behaviour: monsters and encounter vessels that are
     // not dealt with keep bots from exploring around the outpost.
     let danger = facts.outpost_level
@@ -795,13 +855,7 @@ fn update_class(
             next
         }
         Runtime::Monster(x) => {
-            let sub = round
-                .sim
-                .controlled()
-                .and_then(|c| round.sim.character_brief(c))
-                .and_then(|b| b.sub)
-                .unwrap_or(facts.main_sub);
-            let reference = round.sim.physics().submarine_world_position(sub);
+            let reference = monster::reference(round.sim, facts.main_sub);
             let done = x.update(round.sim, state, reference, dt);
             if done { monster::DONE } else { state }
         }
@@ -819,7 +873,11 @@ fn update_class(
             state
         }
         Runtime::GoTo if facts.outpost_level => state.max(1),
-        Runtime::Cargo(_) | Runtime::GoTo | Runtime::Custom | Runtime::Later => state,
+        Runtime::Cargo(_)
+        | Runtime::GoTo
+        | Runtime::Custom
+        | Runtime::Combat(_)
+        | Runtime::Later => state,
     }
 }
 
@@ -855,10 +913,10 @@ fn class_message(
 }
 
 fn filled(round: &RoundView<'_>, content: &RoundContent, mission: &Mission, text: &str) -> String {
-    match round.session.as_deref() {
-        Some(s) => {
+    match places(round) {
+        Some(map) => {
             let reward = texts::reward(round, mission);
-            texts::fill(&content.texts, &s.map, mission, reward, text)
+            texts::fill(&content.texts, map, mission, reward, text)
         }
         None => text.to_owned(),
     }
@@ -891,7 +949,7 @@ pub fn set_state(
     m.mission.state = state;
     queue_triggers(round, m, index);
     start_message(round, content, m);
-    state_message(round, content, m);
+    notice_state(round, content, m);
     true
 }
 
@@ -952,12 +1010,9 @@ fn start_message(round: &mut RoundView<'_>, content: &RoundContent, m: &mut Roun
     if name.is_empty() && text.is_empty() {
         return;
     }
-    let reward = round
-        .session
-        .as_deref()
-        .and_then(|s| m.reward(s.settings().mission_reward_multiplier));
-    let text = match round.session.as_deref() {
-        Some(s) => texts::fill(&content.texts, &s.map, &m.mission, reward, &text),
+    let reward = m.reward(texts::reward_multiplier(round));
+    let text = match places(round) {
+        Some(map) => texts::fill(&content.texts, map, &m.mission, reward, &text),
         None => text,
     };
     let header = texts::header(&t, &m.mission.prefab);
@@ -966,7 +1021,7 @@ fn start_message(round: &mut RoundView<'_>, content: &RoundContent, m: &mut Roun
 }
 
 /// The message of a state (§9.3): pair state − 1.
-fn state_message(round: &mut RoundView<'_>, content: &RoundContent, m: &mut RoundMission) {
+fn notice_state(round: &mut RoundView<'_>, content: &RoundContent, m: &mut RoundMission) {
     let Ok(index) = usize::try_from(m.mission.state - 1) else {
         return;
     };
@@ -1068,6 +1123,7 @@ fn completed(
                 && (!elements::flag(&p.element, "requiredestinationreached", false)
                     || kind.progresses())
         }
+        Runtime::Combat(x) => x.winner.is_some(),
         Runtime::Later => false,
     }
 }
@@ -1202,7 +1258,8 @@ fn end_class(
         Runtime::Salvage(s) => {
             mission.failed = s.end(round.sim, done, mission.prefab.allow_retry);
         }
-        Runtime::End(_) | Runtime::GoTo | Runtime::Custom | Runtime::Later => {}
+        Runtime::End(_) | Runtime::GoTo | Runtime::Custom | Runtime::Combat(_) | Runtime::Later => {
+        }
     }
 }
 
@@ -1287,6 +1344,15 @@ pub fn markers(round: &RoundView<'_>, content: &RoundContent) -> Vec<MissionMark
                     .into_iter()
                     .collect()
             }
+            Runtime::Combat(x) => {
+                let at = |s: usize| round.sim.physics().submarine_world_position(s);
+                let name = |s: usize| round.records.submarines.get(s).map(|s| s.name.clone());
+                let tag = elements::text(&p.element, "targetsubmarinesonarlabel");
+                { x.target.and_then(|s| Some((s, at(s)?))) }
+                    .map(|(s, at)| (0, t(tag).or_else(|| name(s)).unwrap_or_default(), at))
+                    .into_iter()
+                    .collect()
+            }
             _ => sonar_targets(round.sim, m, &place)
                 .into_iter()
                 .map(|(k, at)| (k, own.clone(), at))
@@ -1307,6 +1373,15 @@ pub fn markers(round: &RoundView<'_>, content: &RoundContent) -> Vec<MissionMark
     let label = t("cave")
         .or_else(|| t("missiontype.nest"))
         .unwrap_or_default();
+    if let Some(position) = missions.combat().and_then(|(_, x)| x.enemy_mark()) {
+        out.push(MissionMarker {
+            key: u64::MAX,
+            cave: false,
+            label: t("enemysubmarine").unwrap_or_default(),
+            icon: "submarine".to_owned(),
+            position,
+        });
+    }
     for c in caves {
         if let Some(cave) = place.level.and_then(|l| l.caves.get(c)) {
             out.push(MissionMarker {

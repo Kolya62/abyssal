@@ -179,6 +179,10 @@ struct Voice {
 /// Most buffered instances of one sound at once (`audio.md` §4.2).
 pub const MAX_PER_SOUND: usize = 5;
 
+/// Sources of voice chat and its noise, beside those of all other sounds (`audio.md` §7.1).
+// Matches original behaviour: a pool of 16 sources for voices.
+pub const VOICE_CHAT_SOURCES: usize = 16;
+
 /// The mixer state, owned by the audio callback.
 #[derive(Debug)]
 pub struct Mixer {
@@ -228,7 +232,14 @@ impl Mixer {
     }
 
     fn start(&mut self, request: PlayRequest) -> bool {
-        if self.voices.len() >= self.max_voices {
+        let chat = request.category == Category::Voip;
+        let pool = if chat {
+            VOICE_CHAT_SOURCES
+        } else {
+            self.max_voices
+        };
+        let same_pool = |v: &&Voice| (v.category == Category::Voip) == chat;
+        if self.voices.iter().filter(same_pool).count() >= pool {
             return false;
         }
         let source = match request.source {
@@ -334,6 +345,17 @@ impl Mixer {
                 s.near = near;
                 s.far = far;
             }
+        }
+    }
+
+    /// Places a voice in the world, or takes it out of it.
+    pub fn set_voice_spatial(&mut self, id: VoiceId, spatial: Option<Spatial>) {
+        let numbers = spatial.map(|s| [s.position[0], s.position[1], s.near, s.far]);
+        if numbers.is_some_and(|n| n.iter().any(|v| !v.is_finite())) {
+            return;
+        }
+        for v in self.voices.iter_mut().filter(|v| v.id == id) {
+            v.spatial = spatial;
         }
     }
 
@@ -703,6 +725,43 @@ mod tests {
             assert!(play(&mut m, id, &a, Category::Ui, false));
         }
         assert!(!play(&mut m, 5, &a, Category::Ui, false));
+    }
+
+    #[test]
+    fn voice_chat_has_sources_of_its_own() {
+        let mut m = Mixer::new(100, 1, 2);
+        let sounds: Vec<_> = (0..20).map(|_| tone(100, 1, 50, 0.1)).collect();
+        assert!(play(&mut m, 100, &sounds[0], Category::Ui, false));
+        assert!(play(&mut m, 101, &sounds[1], Category::Default, false));
+        assert!(!play(&mut m, 102, &sounds[2], Category::Music, false));
+        for (id, sound) in (0..).zip(&sounds[..VOICE_CHAT_SOURCES]) {
+            assert!(play(&mut m, id, sound, Category::Voip, false));
+        }
+        assert!(!play(&mut m, 103, &sounds[19], Category::Voip, false));
+        assert!(!play(&mut m, 104, &sounds[19], Category::Ui, false));
+    }
+
+    #[test]
+    fn a_voice_gets_and_loses_its_place() {
+        let mut m = Mixer::new(100, 2, 8);
+        play(&mut m, 1, &tone(100, 1, 100, 0.5), Category::Voip, true);
+        let mut out = vec![0.0; 2];
+        let far = Spatial {
+            position: [5000.0, 0.0],
+            near: 400.0,
+            far: 1000.0,
+        };
+        m.set_voice_spatial(VoiceId(1), Some(far));
+        m.mix(&mut out);
+        assert_eq!(out, [0.0, 0.0]);
+        let nowhere = Spatial {
+            near: f32::NAN,
+            ..far
+        };
+        m.set_voice_spatial(VoiceId(1), Some(nowhere));
+        m.set_voice_spatial(VoiceId(1), None);
+        m.mix(&mut out);
+        assert_eq!(out, [0.5, 0.5]);
     }
 
     #[test]

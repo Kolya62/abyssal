@@ -352,7 +352,7 @@ pub(crate) fn create(
 /// Sets a spawned item's quality (§7.5 step 4.4): ignored without a
 /// quality component; the max condition includes the quality bonus
 /// (`repair.md` §1.1) and the item stays at full condition.
-fn set_quality(world: &mut World, e: Entity, prefab: usize, quality: i32) {
+pub(crate) fn set_quality(world: &mut World, e: Entity, prefab: usize, quality: i32) {
     let (has, bonus) = {
         let p = &world.resource::<SupplyLibrary>().prefabs[prefab];
         (p.has_quality, p.quality_condition)

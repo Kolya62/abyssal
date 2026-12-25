@@ -699,7 +699,10 @@ Running id offset starts at O.
    (legacy upgrades per module), then cleared.
 2. Load the module's root children with a remap at the running offset
    (`submarine-format.md` §4.2): the hidden-container generator (if any) is seeded with the
-   outpost sub's current name (§14 step 1: the unnamed-sub text, language dependent).
+   outpost sub's current name (§14 step 1: the unnamed-sub text, language dependent). Every
+   wearable component of the created items makes one synced draw (`Range(1, variants + 1)`,
+   also without variants): a module with two diving suits moves the stream on by two. The same
+   goes for hallway modules (§12) and pre-built outposts.
 3. Initialise the module's entities: resolve links among them; for each item: original
    module index := the record's index; doors refresh their linked gap and the gap joins the
    module's entity list if missing; connection panels, containers and circuit boxes run
@@ -1162,9 +1165,11 @@ Inputs: sub, level, start or end, force docking.
 
 Only for outposts generated from modules:
 1. Sub world borders at its body position. Lowest outpost point: over all records except the
-   initial one, all entities: items without static fixtures or inside a hull are skipped,
-   except that turrets also contribute their barrel tip (item top − barrel position at angle π
-   + firing offset y × scale − 20); every other entity contributes its bottom.
+   initial one, all entities: items without static fixtures or inside a hull are skipped; every
+   other entity contributes its bottom, and a turret also the end of its barrel: item top − y of
+   the barrel position (× scale, from the top left corner, mirrored with the item) turned by the
+   angle around the item's centre + firing offset y × scale − 20. The angle is π taken for
+   degrees (quirk: 3.14° instead of half a turn).
 2. Overlap = sub top − lowest point; ≤ 0 → nothing.
 3. Extensions = loaded module infos flagged `DockingPortExtension`, sorted by name (ordinal);
    prefer those allowed specifically in the location type, else generic ones, else all
@@ -1192,13 +1197,19 @@ Shared by outposts (§16.1), the player sub when it does not dock (§16.2) and m
   width, height (y down to y − height): computed when its body is built (load, flip) from
   extents that **start at (0, 0)** (so the local origin is always inside): the four corners of
   every structure's (rotated) quad, but only those with a collider (body, not platform, not
-  stairs) count; both corners of every hull rect; for items: every item with a static body
-  config of positive radius or positive width and height adds its quad corners, and the
-  extents of its static shapes (rectangle; capsule ± radius along its axis; circle ± radius).
+  stairs, collision not disabled) count; the quad turns by −rotation, or by +rotation when exactly
+  one of the flips is set; both corners of every hull rect; for items: every item with a static
+  body config of positive radius or positive width and height adds its quad corners (turned by
+  −rotation), and the extents of its static shape around the item's centre, sizes times the item's
+  scale, the first that applies: rectangle (width and height) ± (w/2, h/2); capsule with radius and
+  width ± (w/2 + r, h/2); capsule with radius and height ± (w/2, h/2 + r); circle ± (r, r).
   The result is (truncate min x, truncate max y, truncate(max x − min x), truncate(max y −
   min y)). (The visible borders also count structures without a collider; client only.) A
   sub with no hulls has empty borders. The hidden-position stacking of `physics.md` §3.11 uses
-  these borders.
+  these borders. **They must be exact**: the main sub's borders set the tunnel widths of the level,
+  and 22 px too little for one submarine gave a level that a real server's check values refuse.
+  Every `.sub` file stores this size as `dimensions`; files saved by versions before 1.15.24 store
+  the visible borders instead (test `borders_match_the_saved_dimensions`).
 - **Docked borders** D: B, then for each sub docked to S (docked order, skipping subs already
   visited and, by default, outposts): its docked borders (recursively) moved by the expected
   dock offset (`docking-port.md` §4.2, truncated); the union is taken with Y flipped (the
@@ -1265,6 +1276,19 @@ Inputs: O, distance d = (3500, 2000), optional predicted docked bounds of the ma
 5. Every waypoint of the list is moved by −(O's position) (into O's hidden frame, truncated
    per axis) and assigned to O; none is ever saved. O regenerates its outdoor path nodes
    (`ai-pathfinding.md` §2.8).
+
+**Single precision counts here**: waypoints are cut off to whole pixels, so a position a hair below a
+whole number loses a pixel, and one pixel decides whether a ray passes a wall's corner. A sub's world
+position is not the position it was given but what the physics world has of it: `(p × 0.01) × 100` in
+single precision, which puts about one whole number in six a hair below itself. The world
+position of a thing in the sub is `(world position − H) + (H + local)`, with the sub's hidden position
+H (`physics.md` §3.11): with H.x = 50 000 the hair survives the sum, with −50 000 it is rounded
+away. This holds for O in steps 1 and 4 (gaps, rooms, the port of §16.6.1), for the positions of
+interest at O's waypoints (§16.1 step 11), and for ruins (`level-ruins-wrecks.md` §2.1, §2.4).
+Confirmed by a recorded round (2026-12-25): the outpost at x = 31 480, H.x = 50 000; the entrance
+waypoint was one pixel further left, the nearest visible ring point was another one, and the path to it
+had 19 points more. The same rule removes the one waypoint too many of another recorded round (level seed
+`JNfrgi4e`, difficulty 40), and the other 61 recorded rounds agree with it.
 
 #### 16.6.1 Predicted docked bounds
 
@@ -1658,8 +1682,7 @@ Test: `abyssal-world/tests/outpost_npcs_install.rs` `outpost_is_powered_from_the
   step 4 compares gap centres; §12.6 "linked" means the door's own link list; side names
   (`gappositions`, `outpostsidetoattachto`) are parsed ignoring case; the docking-port
   extension "height" of §16.3 is the module's `dimensions` height; the hallway waypoint wall
-  test of §12.2 step 14 uses wall rectangles instead of a physics ray; item static shapes in
-  §16.5.1 are approximated by a body-size box; turrets in §16.3 ignore the firing offset.
+  test of §12.2 step 14 uses wall rectangles instead of a physics ray.
 - Not modelled on the records: door-created gaps (§10.2 step 3, never in vanilla), dropping a
   disabled door gap's hull links (§12.6), the connection panel's temporary lock, teams
   (§16.4), room names (§14 step 2), outpost post-load flags (§13).

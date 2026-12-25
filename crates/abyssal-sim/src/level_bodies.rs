@@ -270,7 +270,7 @@ impl PhysicsScene {
         let Some(sub) = world.submarines.get(index) else {
             return;
         };
-        let h = hidden_positions(world, self.level_height())
+        let h = hidden_positions(world, prefabs, self.level_height())
             .get(index)
             .copied()
             .unwrap_or([0.0; 2]);

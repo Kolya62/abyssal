@@ -58,7 +58,12 @@ pub fn prepare(view: &mut RoundView<'_>, content: &RoundContent) {
         return;
     };
     let name = session.archive.session.submarine.clone();
-    if session.services.refit.sub == name {
+    let Some(record) = view.records.submarines.get(main) else {
+        return;
+    };
+    // Another round may have given the items other ids.
+    let known = &session.services.refit;
+    if known.sub == name && known.id_offset == record.id_offset {
         return;
     }
     let slots = session
@@ -73,9 +78,6 @@ pub fn prepare(view: &mut RoundView<'_>, content: &RoundContent) {
             return;
         }
     };
-    let Some(record) = view.records.submarines.get(main) else {
-        return;
-    };
     let file_id = |e: &RawElement| e.attr("ID").and_then(|v| v.trim().parse::<i64>().ok());
     let all = doc.root.elements().map(|(_, e)| file_id(e));
     let Ok(remap) = IdRemap::new(all, record.id_offset) else {
@@ -83,6 +85,7 @@ pub fn prepare(view: &mut RoundView<'_>, content: &RoundContent) {
     };
     let mut refit = Refit {
         sub: name,
+        id_offset: record.id_offset,
         ..Refit::default()
     };
     // The links of a pair stand on either of them.
@@ -446,6 +449,76 @@ pub fn uninstall(view: &mut RoundView<'_>, content: &RoundContent, id: i64) -> b
         }
     });
     true
+}
+
+/// Everything that will be exchanged: the items of the round with what
+/// comes in their place.
+pub fn orders(refit: &Refit) -> impl Iterator<Item = (EntityId, &str)> {
+    let slots = refit.slots.values();
+    slots.filter_map(|s| Some((s.entity, s.marks.pending.as_deref()?)))
+}
+
+/// Carries out a client's list of exchanges on the server: what is new is
+/// paid for, what is missing is called off (`net-campaign.md` §4 step 7).
+pub fn carry_out(view: &mut RoundView<'_>, content: &RoundContent, wanted: &[(EntityId, String)]) {
+    prepare(view, content);
+    for (entity, item) in wanted {
+        let slot = find(view, *entity);
+        let Some((id, pending, own)) = slot else {
+            continue;
+        };
+        if pending.as_deref().is_some_and(|p| same(p, item)) {
+            continue;
+        }
+        let Some(new) = content.prefabs.item(item) else {
+            continue;
+        };
+        let empty = { content.prefabs.items.get(own) }
+            .and_then(|p| p.swappable.as_ref())
+            .is_some_and(|w| same(&w.replacement_on_uninstall, item));
+        if empty && pending.is_none() {
+            uninstall(view, content, id);
+        } else {
+            swap(view, content, id, new);
+        }
+    }
+    let gone: Vec<i64> = { view.session.as_deref().into_iter() }
+        .flat_map(|s| s.services.refit.slots.values())
+        .filter(|s| s.marks.pending.is_some() && !wanted.iter().any(|(e, _)| *e == s.entity))
+        .map(|s| s.id)
+        .collect();
+    for id in gone {
+        // The others of its group may have gone with an earlier one.
+        if slot(view, id).is_some_and(|s| s.marks.pending.is_some()) {
+            uninstall(view, content, id);
+        }
+    }
+}
+
+fn find(view: &RoundView<'_>, entity: EntityId) -> Option<(i64, Option<String>, usize)> {
+    let slots = &view.session.as_deref()?.services.refit.slots;
+    let slot = slots.values().find(|s| s.entity == entity)?;
+    Some((slot.id, slot.marks.pending.clone(), slot.prefab))
+}
+
+/// Takes over the server's list of exchanges, paid for already.
+pub fn follow(refit: &mut Refit, content: &RoundContent, orders: &[(EntityId, String)]) {
+    for slot in refit.slots.values_mut() {
+        let order = orders.iter().find(|(e, _)| *e == slot.entity);
+        let pending = order.map(|(_, item)| item.clone());
+        if pending == slot.marks.pending {
+            continue;
+        }
+        if let (Some(item), Some(own)) = (&pending, content.prefabs.items.get(slot.prefab)) {
+            remember(&mut slot.marks.available, &own.identifier);
+            if !slot.marks.available.iter().any(|a| same(a, item)) {
+                slot.marks.bought = true;
+                slot.marks.available.push(item.clone());
+            }
+        }
+        slot.marks.pending = pending;
+        slot.changed = true;
+    }
 }
 
 fn remember(list: &mut Vec<String>, id: &str) {

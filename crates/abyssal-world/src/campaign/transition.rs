@@ -7,6 +7,8 @@
 //! Rules: `docs/specs/round-flow.md` §7.4–§7.6, §8 step 8;
 //! `docs/specs/campaign-map.md` §10.2–§10.3.
 
+use abyssal_core::random::{GameRng, random_index};
+
 use crate::map::{CampaignMap, LevelData, LevelType, MapContent};
 
 /// The transition kinds (round-flow §1, `campaign-map.md` §10.2).
@@ -34,6 +36,32 @@ pub enum TransitionKind {
 }
 
 impl TransitionKind {
+    /// All, in the order of their numbers in messages.
+    pub const ALL: [Self; 9] = [
+        Self::None,
+        Self::Leave,
+        Self::Next,
+        Self::Back,
+        Self::BackEmpty,
+        Self::NextEmpty,
+        Self::Teleport,
+        Self::Same,
+        Self::End,
+    ];
+
+    /// Its number in messages.
+    #[must_use]
+    pub fn number(self) -> u8 {
+        let at = Self::ALL.iter().position(|k| *k == self);
+        at.and_then(|i| u8::try_from(i).ok()).unwrap_or(0)
+    }
+
+    /// The transition with this number.
+    #[must_use]
+    pub fn of_number(number: u8) -> Self {
+        { Self::ALL.get(usize::from(number)).copied() }.unwrap_or_default()
+    }
+
     /// The original's name (logs).
     pub fn name(self) -> &'static str {
         match self {
@@ -592,6 +620,28 @@ pub fn select_location(map: &mut CampaignMap, location: usize) {
 pub fn select_from(map: &mut CampaignMap, from: usize, location: usize) {
     map.selected_location = Some(location);
     map.selected_connection = map.connection_between(from, location);
+}
+
+/// Selects some neighbour of the current location, one nobody has seen if
+/// there is any (`net-campaign.md` §4: a server does not stay without a
+/// destination).
+pub fn select_random(map: &mut CampaignMap, rng: &mut impl GameRng) {
+    let Some(here) = { map.current_location }.and_then(|l| map.locations.get(l)) else {
+        return;
+    };
+    let current = map.current_location.unwrap_or(0);
+    let open: Vec<usize> = { here.connections.iter() }
+        .filter_map(|&c| map.connections.get(c))
+        .filter(|c| !c.locked)
+        .map(|c| c.other(current))
+        .collect();
+    let unseen: Vec<usize> = { open.iter().copied() }
+        .filter(|l| !map.discovered.contains(l))
+        .collect();
+    let list = if unseen.is_empty() { open } else { unseen };
+    if let Some(i) = random_index(rng, list.len()) {
+        select_location(map, list[i]);
+    }
 }
 
 /// Clears the destination (selection by index −1).

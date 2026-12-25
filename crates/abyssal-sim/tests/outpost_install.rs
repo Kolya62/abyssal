@@ -201,6 +201,7 @@ fn vanilla_outposts_generate() {
                 level_height: None,
                 unnamed_sub_name: "Unnamed".into(),
                 factions: factions.clone(),
+                choice: None,
             };
             let out = outpost::generate(&mut world, &mut rng, &req).expect("generates");
             let sub = &world.submarines[out.submarine];
@@ -304,6 +305,7 @@ fn vanilla_ruins_generate() {
                 level_height: None,
                 unnamed_sub_name: "Unnamed".into(),
                 factions: Vec::new(),
+                choice: None,
             };
             let out = outpost::generate(&mut world, &mut rng, &req).expect("generates");
             eprintln!(
@@ -346,6 +348,7 @@ fn humpback_docks_to_outpost() {
         level_height: None,
         unnamed_sub_name: "Unnamed".into(),
         factions: Vec::new(),
+        choice: None,
     };
     let out = outpost::generate(&mut world, &mut rng, &req).expect("generates");
     let placement = outpost::dock::place_sub_at_outpost(

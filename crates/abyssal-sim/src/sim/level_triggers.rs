@@ -11,8 +11,10 @@
 //!
 //! As with item triggers (`misc_items::trigger`), contacts are read from
 //! the last physics step at the start of the level stage instead of in
-//! callbacks. Not modelled: object bodies (none in vanilla) and the network
-//! part (§7).
+//! callbacks. Not modelled: object bodies (none in vanilla). What the
+//! network layer needs (§7) is in [`net`].
+
+pub mod net;
 
 use std::sync::Arc;
 
@@ -84,6 +86,8 @@ struct TriggerParams {
     random_interval: f32,
     random_probability: f32,
     once: bool,
+    /// The server tells its fluctuation and its stay timer.
+    synced: bool,
     camera_shake: f32,
     infect: String,
     infect_chance: f32,
@@ -201,6 +205,7 @@ impl TriggerParams {
             random_interval: number(el, "randomtriggerinterval", 0.0),
             random_probability: number(el, "randomtriggerprobability", 0.0),
             once,
+            synced: flag(el, "networksyncing", false),
             camera_shake: number(el, "camerashake", 0.0),
             infect: el.attr("infectidentifier").unwrap_or("").trim().to_owned(),
             infect_chance: number(el, "infectionchance", 0.05),
@@ -281,17 +286,21 @@ impl Trigger {
         p.global_decrease > 0.0 || p.fluctuation_strength > 0.0 || p.random_probability > 0.0
     }
 
-    /// §5.3 step 2: fluctuation and random triggering.
-    fn timers(&mut self, manager: f32, dt: f32, rng: &mut impl Draws) {
+    /// §5.3 step 2: fluctuation and random triggering. Returns whether something has come of it
+    /// that nobody else can work out.
+    fn timers(&mut self, manager: f32, dt: f32, rng: &mut impl Draws) -> bool {
+        let mut news = false;
         let p = &self.params;
         let i = p.global_decrease;
         if i > 0.0 && manager % (i * 2.0) < i {
+            news = self.fluctuation > 0.0;
             self.fluctuation = 0.0;
         } else if p.fluctuation_strength > 0.0
             && (p.mode != ForceMode::LimitVelocity || !self.triggerers.is_empty())
         {
             self.fluctuation_timer += dt;
             if self.fluctuation_timer > p.fluctuation_interval {
+                news = true;
                 self.fluctuation = rng.range(1.0 - p.fluctuation_strength, 1.0);
                 self.fluctuation_timer = 0.0;
             }
@@ -300,11 +309,13 @@ impl Trigger {
             self.random_timer += dt;
             if self.random_timer > p.random_interval {
                 if rng.value() < p.random_probability {
+                    news = true;
                     self.stay = p.stay_delay;
                 }
                 self.random_timer = 0.0;
             }
         }
+        news
     }
 
     /// §5.4 step 1: the distance factor for a body at `p` (px) with an
@@ -358,6 +369,8 @@ struct Object {
     triggers: Vec<Trigger>,
     /// The override slot in use (§5.1 step 2.3).
     active: Option<usize>,
+    /// How often damage or chance has changed it (§7): the rest everybody works out alike.
+    changes: u32,
 }
 
 impl Object {
@@ -693,10 +706,16 @@ fn update_trigger(world: &mut World, o: usize, t: usize, timer: f32) {
     if !world.contains_resource::<Unsynced>() || trigger(world, o, t).is_none() {
         return;
     }
-    if trigger(world, o, t).is_some_and(Trigger::has_timers) {
+    let client = super::net::is_client(world);
+    // A client hears from the server what comes of the timers.
+    let own = |t: &Trigger| t.has_timers() && !(client && t.params.synced);
+    if trigger(world, o, t).is_some_and(own) {
         world.resource_scope(|world, mut rng: Mut<Unsynced>| {
-            if let Some(mut tr) = trigger_mut(world, o, t) {
-                tr.timers(timer, DT, &mut rng.0);
+            let mut objects = world.resource_mut::<LevelObjects>();
+            let object = &mut objects.objects[o];
+            let news = object.triggers[t].timers(timer, DT, &mut rng.0);
+            if news && object.triggers[t].params.synced {
+                object.changes = object.changes.wrapping_add(1);
             }
         });
     }
@@ -940,8 +959,12 @@ fn forces_on(world: &mut World, o: usize, t: usize, who: Triggerer) {
     }
 }
 
-/// §5.7: damage from an explosion or an attack; the object breaks at 0.
+/// §5.7: damage from an explosion or an attack; the object breaks at 0. A client waits for the
+/// server.
 fn damage(world: &mut World, o: usize, amount: f32) {
+    if super::net::must_wait(world) {
+        return;
+    }
     let Some(mut objects) = world.get_resource_mut::<LevelObjects>() else {
         return;
     };
@@ -952,6 +975,9 @@ fn damage(world: &mut World, o: usize, amount: f32) {
         return;
     }
     object.health -= amount;
+    if amount.abs() > NEARLY_ZERO {
+        object.changes = object.changes.wrapping_add(1);
+    }
     if object.health > 0.0 {
         return;
     }
@@ -1184,6 +1210,7 @@ impl Simulation {
                 health: prefabs.prefabs.get(r.prefab).map_or(0.0, |p| p.health),
                 triggers,
                 active: None,
+                changes: 0,
             });
         }
         let before = world
@@ -1443,6 +1470,7 @@ mod tests {
             health: 1.0,
             triggers: vec![made("<Trigger/>"), made("<Trigger/>")],
             active: None,
+            changes: 0,
         };
         Arc::make_mut(&mut object.triggers[1].params).parent = Some(0);
         object.triggers[1].stay = 1.0;

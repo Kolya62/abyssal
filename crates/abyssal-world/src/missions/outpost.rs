@@ -32,6 +32,8 @@ pub struct Outpost {
     pub people: People,
     /// The items to destroy.
     pub items: Vec<EntityId>,
+    /// Those of them the mission brought.
+    pub spawned: Vec<EntityId>,
     /// It has items to destroy.
     has_items: bool,
 }
@@ -41,6 +43,44 @@ fn gone(sim: &Simulation, c: EntityId) -> bool {
 }
 
 impl Outpost {
+    /// The server's people and things are here: everybody, those to beat and
+    /// those to save.
+    pub(super) fn receive(
+        &mut self,
+        prefab: &MissionPrefab,
+        sim: &mut Simulation,
+        s: &Place<'_>,
+        items: Vec<EntityId>,
+        [all, kill, rescue]: [Vec<EntityId>; 3],
+    ) {
+        let el = &prefab.element;
+        let tag = text(el, "targetitem");
+        self.items = Self::tagged(sim, s, tag);
+        self.items.extend(&items);
+        self.has_items = !self.items.is_empty() || !tag.is_empty();
+        self.spawned = items;
+        if flag(el, "alloworderingrescuees", true) {
+            for &c in &rescue {
+                sim.add_to_crew(c);
+            }
+        }
+        self.people = People { all, kill, rescue };
+    }
+
+    /// The level's own items with the tag of what is to be destroyed.
+    fn tagged(sim: &Simulation, s: &Place<'_>, tag: &str) -> Vec<EntityId> {
+        if tag.is_empty() {
+            return Vec::new();
+        }
+        sim.items_with_tag(tag)
+            .into_iter()
+            .filter(|&i| {
+                let at = sim.mission_item(i).and_then(|i| i.sub);
+                !at.is_some_and(|x| s.player_subs.contains(&x))
+            })
+            .collect()
+    }
+
     /// §7.7 "Start".
     pub fn start(
         prefab: &MissionPrefab,
@@ -61,14 +101,7 @@ impl Outpost {
             ..Self::default()
         };
         if out.has_items {
-            out.items = sim
-                .items_with_tag(tag)
-                .into_iter()
-                .filter(|&i| {
-                    let at = sim.mission_item(i).and_then(|i| i.sub);
-                    !at.is_some_and(|x| s.player_subs.contains(&x))
-                })
-                .collect();
+            out.items = Self::tagged(sim, s, tag);
             if out.items.is_empty() {
                 tracing::error!(
                     "mission \"{}\": no item with the tag \"{tag}\"",
@@ -89,6 +122,7 @@ impl Outpost {
             // They are to be destroyed like the ones with the tag.
             if let Some(id) = sim.spawn_level_item(kind, at) {
                 out.items.push(id);
+                out.spawned.push(id);
                 out.has_items = true;
             }
         }

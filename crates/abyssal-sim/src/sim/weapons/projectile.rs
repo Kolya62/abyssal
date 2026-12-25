@@ -34,6 +34,7 @@ use crate::physics::{DISPLAY_TO_SIM, SIM_TO_DISPLAY, category};
 use crate::sim::characters::{Character, Ragdoll};
 use crate::sim::effects::{ApplyArgs, PropBags, Target, Value, apply_component_effects};
 use crate::sim::inventory::with_world_inventories;
+use crate::sim::net::{NetAction, ProjectileShot, actions};
 use crate::sim::walls::WallState;
 use crate::sim::{ItemCondition, ItemRef, Physics, Unsynced};
 
@@ -634,7 +635,34 @@ pub fn shoot(world: &mut World, e: Entity, weapon_pos: Vec2, mut launch: Launch)
             }
         }
     }
-    internal_launch(world, e, &launch)
+    let shot = internal_launch(world, e, &launch);
+    if shot && actions::tells(world) {
+        note_shot(world, e, &launch);
+    }
+    shot
+}
+
+/// Clients repeat the shot from where it began.
+fn note_shot(world: &mut World, e: Entity, launch: &Launch) {
+    let (Some(item), Some((def, _)), Some(s)) = (gid(world, e), def_of(world, e), state(world, e))
+    else {
+        return;
+    };
+    let submarine = launch.space.and_then(|s| {
+        let physics = world.get_resource::<Physics>()?;
+        physics.0.submarine_ids().nth(s)
+    });
+    let shot = ProjectileShot {
+        item,
+        component: def.component,
+        user: launch.user.and_then(|u| gid(world, u)),
+        position: [launch.position.x, launch.position.y],
+        rotation: launch.rotation,
+        // The counter has moved on by one since.
+        spread: s.spread_index.wrapping_sub(1),
+        submarine,
+    };
+    actions::note(world, NetAction::ProjectileShot(shot));
 }
 
 fn def_body_extent(world: &World, e: Entity) -> f32 {
@@ -1993,6 +2021,57 @@ fn stick_to(world: &mut World, e: Entity, def: &ProjectileDef, imp: &Impact) {
         });
     });
     set_active(world, e, true);
+}
+
+/// Where a server says a projectile sticks (`net-client-simulation.md`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ToldStick {
+    /// The space it is in.
+    pub space: Option<usize>,
+    /// Where (sim, in that space).
+    pub position: Vec2,
+    /// The axis it is stuck along.
+    pub axis: Vec2,
+    /// The body it sticks to, and what that is.
+    pub target: Option<(BodyHandle, Contacted)>,
+}
+
+/// A projectile sticks to something, or to nothing, because a server says so.
+pub(crate) fn told_stuck(world: &mut World, e: Entity, stuck: Option<ToldStick>) {
+    let Some(at) = stuck else {
+        unstick(world, e);
+        return;
+    };
+    let Some((def, _)) = def_of(world, e) else {
+        return;
+    };
+    if let Some(st) = state(world, e).and_then(|s| s.stick) {
+        if at.target.is_some_and(|(body, _)| body == st.target) {
+            return;
+        }
+        unstick_joint(world, st.joint);
+        with_state(world, e, |s| s.stick = None);
+    }
+    let angle = at.axis.y.atan2(at.axis.x);
+    let Some(own) = ensure_body(world, e, at.space, at.position, angle) else {
+        return;
+    };
+    if let Some((body, target)) = at.target {
+        let hit = Impact {
+            body,
+            fixture: None,
+            target,
+            velocity: Vec2::ZERO,
+            position: at.position,
+        };
+        stick_to(world, e, &def, &hit);
+    } else if let Some(mut physics) = world.get_resource_mut::<Physics>() {
+        // Nothing here to stick to: it rests where it is.
+        let _ = physics
+            .0
+            .solver_mut()
+            .set_linear_velocity(own.handle, Vec2::ZERO);
+    }
 }
 
 /// Removes a stick joint if it still exists.

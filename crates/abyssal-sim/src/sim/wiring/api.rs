@@ -12,6 +12,7 @@ use super::{
     PanelState, WireState, WiringEvent, WiringEvents, WiringLibrary, WiringSettings, rules,
 };
 use crate::EntityId;
+use crate::sim::net::{NetAction, actions};
 use crate::sim::power::{ConnId, PowerNet};
 use crate::sim::{EntityIndex, EntityOrder, GameId, Simulation, SubIndex};
 
@@ -247,6 +248,7 @@ impl Simulation {
         }
         let out = panel::release_on_connector(self.world_mut(), ce, item, wire, index);
         super::held::refresh_active(self.world_mut(), wire);
+        self.tell_rewired(item, out);
         out
     }
 
@@ -266,6 +268,7 @@ impl Simulation {
         }
         let out = panel::release_elsewhere(self.world_mut(), ce, item, wire);
         super::held::refresh_active(self.world_mut(), wire);
+        self.tell_rewired(item, out);
         out
     }
 
@@ -288,6 +291,13 @@ impl Simulation {
         }
         self.rewire_elsewhere(character, item, wire);
         ReleaseOutcome::Changed
+    }
+
+    /// A client tells the server what its player did to a panel.
+    fn tell_rewired(&mut self, item: EntityId, out: ReleaseOutcome) {
+        if out == ReleaseOutcome::Changed && actions::asks(self.world()) {
+            actions::note(self.world_mut(), NetAction::Rewired { item });
+        }
     }
 
     /// May `wire` be dragged on `item`'s panel (§6.1)?

@@ -14,6 +14,18 @@ settings-remote-content = Oyunun web sitesinden haberleri yükle
 # review
 settings-remote-content-tooltip = Ana menüde haber sütununu gösterir ve oyunun web sitesindeki istenmeyen sunucu listesini kullanır. Varsayılan olarak kapalıdır: Abyssal izniniz olmadan hiçbir sunucuya bağlanmaz.
 # review
+settings-use-steam = Çok oyunculuda Steam'i kullan
+# review
+settings-use-steam-tooltip = Herkese açık sunucular, arkadaşlar ve diğer oyuncuların sunucuları için gereklidir. Steam, çok oyunculu ekranları açtığınızda başlar. O andan itibaren oynadığınızı gösterir ve oyundan çıkana kadar süreyi sayar. Kapalıysa Abyssal Steam'i hiç yüklemez ve sunuculara adresle katılırsınız.
+# review
+steam-off-by-setting = Steam ayarlarda kapalı: herkese açık sunucular ve arkadaşlar yok. Adresle katılabilirsiniz.
+# review
+steam-off-no-library = Bu oyun kopyasında bu sistem için Steam kitaplığı yok: herkese açık sunucular ve arkadaşlar yok. Adresle katılabilirsiniz.
+# review
+steam-off-failed = Steam başlatılamadı: herkese açık sunucular ve arkadaşlar yok. Adresle katılabilirsiniz.
+# review
+steam-off-logged-off = Steam'de oturum açmadınız: herkese açık sunucular ve arkadaşlar yok. Adresle katılabilirsiniz.
+# review
 settings-recommended = { $name } (önerilir)
 # review
 settings-texture-compression-tooltip = Dokular ekran kartı belleğinin yaklaşık dörtte birini kaplar; gözle görülür bir fark olmaz. Sıkıştırılmış kopyalar arka planda hazırlanır, bu yüzden kazanç bir sonraki açılışta görülür.
@@ -77,3 +89,32 @@ gfx-world-resolution-window = Pencere gibi
 gfx-mipmaps = Mipmap'ler
 # review
 gfx-mipmaps-tooltip = Kamera uzaktayken küçük ayrıntıların titremesini azaltır. Üçte bir daha fazla ekran belleği kullanır. Orijinal oyunda yoktur.
+
+# review
+server-start-failed = Sunucu başlatılamadı: { $error }
+
+# review
+net-mods-code-note = Modlardaki kod (C#, Lua, WebAssembly) yüklenmez ve çalıştırılmaz.
+# review
+net-mods-code-found = Bu modlar çalıştırılmayacak kod içeriyor, bu yüzden oyununuz sunucununkinden farklı olabilir: { $mods }
+# review
+net-mods-other-game = Sunucunun oyun dosyaları sizinkilerle aynı değil. İki tarafta da aynı oyun sürümü gerekir.
+# review
+net-mods-failed = "{ $mod }" modu indirilemedi. { $reason }
+# review
+net-mods-error-disk = Dosyaları okunamadı veya yazılamadı.
+# review
+net-mods-error-large = Çok büyük.
+# review
+net-mods-error-broken = Sunucunun gönderdiği dosya bozuk veya izin verilmeyen türde.
+# review
+net-mods-error-manifest = Yüklenemiyor.
+# review
+net-mods-error-plugin = Bir sunucunun göndermemesi gereken bir eklenti içeriyor.
+# review
+net-mods-error-hash = Sunucunun gönderdiği mod, kullandığı mod değil.
+# review
+net-mods-content-failed = Oyun, sunucunun modlarıyla yüklenemedi: { $reason }
+
+# review
+server-settings-without-effect = * Abyssal sunucularında henüz etkisi yok.

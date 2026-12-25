@@ -102,7 +102,7 @@ impl People {
         let mut rng = MtRandom::new(string_to_int(&seed)).unwrap_or_else(|_| MtRandom::from_u32(0));
         let mut out = Self::default();
         for el in &config.children {
-            if flag(el, "multiplayeronly", false) {
+            if flag(el, "multiplayeronly", false) && !sim.is_multiplayer() {
                 continue;
             }
             let [min, max] = amount(el);

@@ -85,6 +85,7 @@ fn content() -> RoundContent {
         .map(|d| abyssal_config::campaign::CampaignPresets::parse(&d.root))
         .expect("Data/campaignsettings.xml");
     RoundContent {
+        game_version: abyssal_core::TARGET_GAME_VERSION,
         events: Some(Arc::new(abyssal_content::events::build_from_reports(
             &shipped, &reports,
         ))),

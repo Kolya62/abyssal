@@ -1,20 +1,20 @@
 // Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
-//! The main menu's Load Game panel: the save list with its filter and sort
-//! header, the save-info frame, delete, the backups popup and the missing
-//! fresh-save package prompt. Rules: `docs/specs/save-list.md` §3. Loading
+//! The main menu's Load Game panel: the save list
+//! ([`crate::screens::save_table`]), the save-info frame, delete, the
+//! backups popup and the missing fresh-save package prompt. Rules: `docs/specs/save-list.md` §3. Loading
 //! the campaign itself belongs to the game session; the panel ends in
 //! [`LoadAction::Load`].
 
 use std::path::PathBuf;
 
-use abyssal_formats::save::{self, Backup, SaveRecord};
+use abyssal_formats::save::{self, SaveRecord};
 
-use crate::color::Color;
-use crate::rect::{Anchor, ScaleBasis};
+use crate::rect::Anchor;
 use crate::screens::main_menu::MenuTexts;
 use crate::screens::message_box::MessageBox;
+use crate::screens::save_table::{BackupBox, SaveTable, fresh_box, location_name};
 use crate::text::Alignment;
 use crate::ui::{Layout, NodeId, StyleRef, Ui, UiEvent};
 
@@ -37,14 +37,6 @@ impl PackageInfo {
             || self.alt_names.iter().any(|a| a.eq_ignore_ascii_case(name))
     }
 }
-
-/// Sort orders of the sort dropdown, in item order (§3.3–3.4).
-const SORTS: [&str; 4] = [
-    "LastPlayedDescending",
-    "LastPlayedAscending",
-    "NameDescending",
-    "NameAscending",
-];
 
 /// The package check message of a save (§2.9), `None` when compatible.
 pub fn package_mismatch(
@@ -121,50 +113,6 @@ pub fn missing_fresh(saved: &[String], enabled: &[PackageInfo]) -> Vec<String> {
         .collect()
 }
 
-/// Compares two records for a sort order (§3.4); records without a time
-/// compare equal to everything.
-fn compare(a: &SaveRecord, b: &SaveRecord, sort: usize) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-    let (Some(ta), Some(tb)) = (a.time, b.time) else {
-        return Ordering::Equal;
-    };
-    let name = |r: &SaveRecord| -> Vec<u16> { r.name.to_uppercase().encode_utf16().collect() };
-    match sort {
-        0 => tb.cmp(&ta),
-        1 => ta.cmp(&tb),
-        2 => name(a).cmp(&name(b)),
-        _ => name(b).cmp(&name(a)),
-    }
-}
-
-/// The display name of a location (§3.6). Without location type prefabs,
-/// a type counts as known when it has name formats (Abyssal
-/// approximation).
-fn location_name(t: &dyn MenuTexts, location: &str, location_type: &str, index: i32) -> String {
-    let formats = t.selected_variants(&format!("LocationNameFormat.{location_type}"));
-    let name = t.game_opt(location);
-    if formats.is_empty() || index < 0 {
-        return name.unwrap_or_else(|| location.to_owned());
-    }
-    let format = &formats[index as usize % formats.len()];
-    format.replace("[name]", &name.unwrap_or_default())
-}
-
-/// Backup age text (§3.10).
-fn backup_age(t: &dyn MenuTexts, now: i64, time: i64) -> String {
-    let diff = now - time;
-    let minutes = diff.div_euclid(60);
-    if minutes < 1 {
-        t.game("subeditor.savedjustnow")
-    } else if minutes > 60 {
-        t.game("saveagehours")
-            .replace("[hours]", &(diff / 3600).to_string())
-    } else {
-        t.game("subeditor.saveageminutes")
-            .replace("[minutes]", &(minutes % 60).to_string())
-    }
-}
-
 /// What the panel asks the client to do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LoadAction {
@@ -209,10 +157,7 @@ struct Info {
 
 #[derive(Debug)]
 struct Popup {
-    mb: MessageBox,
-    list: NodeId,
-    backups: Vec<Backup>,
-    selected: Option<usize>,
+    backups: BackupBox,
     /// The save whose backups these are.
     record: SaveRecord,
 }
@@ -228,19 +173,12 @@ struct Prompt {
 #[derive(Debug)]
 pub struct LoadGamePanel {
     pad: NodeId,
-    filter: NodeId,
-    placeholder: NodeId,
-    clear: NodeId,
-    sort: NodeId,
-    list: NodeId,
+    table: Option<SaveTable>,
     show_folder: NodeId,
     load: NodeId,
     info: Option<Info>,
     data: LoadData,
-    /// Row component → record index.
-    rows: Vec<(NodeId, usize)>,
     selected: Option<usize>,
-    sort_index: usize,
     popup: Option<Popup>,
     prompt: Option<Prompt>,
 }
@@ -257,18 +195,12 @@ impl LoadGamePanel {
         ui.set_focusable(pad, false);
         let mut panel = Self {
             pad,
-            filter: pad,
-            placeholder: pad,
-            clear: pad,
-            sort: pad,
-            list: pad,
+            table: None,
             show_folder: pad,
             load: pad,
             info: None,
             data,
-            rows: Vec::new(),
             selected: None,
-            sort_index: 0,
             popup: None,
             prompt: None,
         };
@@ -288,76 +220,13 @@ impl LoadGamePanel {
             ui.remove(child);
         }
         self.info = None;
-        self.rows.clear();
+        self.table = None;
         self.selected = None;
-        self.sort_index = 0;
         let pad = self.pad;
 
         let column = ui.group(Some(pad), Layout::rel(0.5, 1.0), false, Anchor::TopCenter);
         ui.set_group(column, 0, 0.03, true);
-        let header = ui.group(Some(column), Layout::rel(1.0, 0.0), true, Anchor::TopLeft);
-        ui.set_group(header, 0, 0.0, true);
-        let filter = ui.text_box(
-            Some(header),
-            Layout::rel(0.6, 1.0),
-            "",
-            Alignment::CENTER_LEFT,
-            StyleRef::Default,
-        );
-        let (box_frame, icon) = ui.text_box_parts(filter).unwrap_or((filter, None));
-        // UNVERIFIED: the pen icon is assumed to give way to the clear button.
-        if let Some(icon) = icon {
-            ui.set_visible(icon, false);
-        }
-        let placeholder = ui.text(
-            Some(box_frame),
-            Layout::rel(1.0, 1.0).anchor(Anchor::CenterLeft),
-            &t.game("serverlog.filter"),
-            Alignment::CENTER_LEFT,
-            StyleRef::Default,
-        );
-        ui.set_focusable(placeholder, false);
-        let normal = ui
-            .resources()
-            .styles
-            .color("TextColorNormal")
-            .unwrap_or(Color::WHITE);
-        let scaled = |c: u8| (f32::from(c) * 0.75) as u8;
-        ui.set_text_color(
-            placeholder,
-            Color {
-                r: scaled(normal.r),
-                g: scaled(normal.g),
-                b: scaled(normal.b),
-                a: scaled(normal.a),
-            },
-        );
-        let clear = ui.button(
-            Some(box_frame),
-            Layout::rel(0.6, 0.6)
-                .anchor(Anchor::CenterRight)
-                .offset(5, 0)
-                .basis(ScaleBasis::BothHeight),
-            "",
-            Alignment::CENTER,
-            StyleRef::Named("GUICancelButton"),
-        );
-        let labels: Vec<String> = SORTS
-            .iter()
-            .map(|s| t.game(&format!("SaveSortingType.{s}")))
-            .collect();
-        let sort = ui.drop_down(
-            Some(header),
-            Layout::rel(0.4, 1.0),
-            &labels,
-            Some(0),
-            StyleRef::Default,
-        );
-        let header_h = ui.rect(filter).h.max(ui.rect(sort).h);
-        let header_w = ui.rect(column).w;
-        ui.set_abs_size(header, [header_w, header_h]);
-        ui.set_fixed_size(header, true);
-        let list = ui.list_box(Some(column), Layout::rel(1.0, 1.0), StyleRef::Default);
+        let mut table = SaveTable::build(ui, t, column, false);
         let show_folder = ui.button(
             Some(column),
             Layout::rel(0.6, 0.08),
@@ -365,20 +234,11 @@ impl LoadGamePanel {
             Alignment::CENTER,
             StyleRef::Default,
         );
-        self.filter = filter;
-        self.placeholder = placeholder;
-        self.clear = clear;
-        self.sort = sort;
-        self.list = list;
         self.show_folder = show_folder;
         ui.recompute();
-
-        let content = ui.list_content(list);
-        for index in 0..self.data.records.len() {
-            let row = self.build_row(ui, t, content, index);
-            self.rows.push((row, index));
-        }
-        self.apply_sort(ui);
+        let data = &self.data;
+        table.fill(ui, t, &data.records, &data.packages, data.utc_offset);
+        self.table = Some(table);
         self.load = ui.button(
             Some(pad),
             Layout::rel(0.45, 0.12).anchor(Anchor::BottomRight),
@@ -389,135 +249,10 @@ impl LoadGamePanel {
         ui.set_enabled(self.load, false);
     }
 
-    /// One list row (§3.5).
-    fn build_row(&self, ui: &mut Ui, t: &dyn MenuTexts, content: NodeId, index: usize) -> NodeId {
-        let r = &self.data.records[index];
-        let row = ui.frame(
-            Some(content),
-            Layout::rel(1.0, 0.1).limits([0, 45], [i32::MAX, i32::MAX]),
-            StyleRef::Named("ListBoxElement"),
-        );
-        let mut warnings = Vec::new();
-        if !r.compatible {
-            warnings.push(format!(
-                "\u{2016}color:gui.Red\u{2016}{}\u{2016}end\u{2016}",
-                t.game("campaignmode.incompatiblesave")
-            ));
-        }
-        if let Some(message) = package_mismatch(&r.packages, &self.data.packages, t) {
-            warnings.push(format!(
-                "\u{2016}color:gui.Yellow\u{2016}{message}\u{2016}end\u{2016}"
-            ));
-            warnings.push(t.game("campaignmode.contentpackagemismatchwarning"));
-        }
-        if !warnings.is_empty() {
-            ui.set_rich_tooltip(row, Some(warnings.join("\n")));
-        }
-        let line = ui.group(Some(row), Layout::rel(1.0, 0.5), true, Anchor::TopLeft);
-        ui.set_focusable(line, false);
-        let line_h = ui.rect(line).h;
-        if !warnings.is_empty() {
-            let scale = ui.scale().scale;
-            let spacer = ui.frame(
-                Some(line),
-                Layout::abs((8.0 * scale) as i32, line_h),
-                StyleRef::None,
-            );
-            ui.set_focusable(spacer, false);
-            let font_h = ui
-                .font("Font")
-                .and_then(|f| ui.text_renderer().measure(&f, "A").ok())
-                .map_or(0.0, |m| m.1);
-            let width = (font_h * ui.resources().text_scale) as i32;
-            let icon = ui.image(
-                Some(line),
-                Layout::abs(width, line_h),
-                StyleRef::Named("CommandShortcutNode"),
-            );
-            ui.set_focusable(icon, false);
-            if let Some(red) = ui.resources().styles.color("Red") {
-                ui.set_color(icon, red);
-            }
-        }
-        let name = ui.text(
-            Some(line),
-            Layout::rel(0.66, 1.0),
-            &r.name,
-            Alignment::CENTER_LEFT,
-            StyleRef::Default,
-        );
-        ui.set_focusable(name, false);
-        if let Some(accent) = r
-            .accent
-            .as_deref()
-            .and_then(|a| ui.resources().styles.parse_color(a).ok())
-        {
-            ui.set_text_color(name, accent);
-        }
-        let sub_text = if r.submarine.is_empty() {
-            String::new()
-        } else {
-            t.game_opt(&format!("submarine.name.{}", r.submarine))
-                .unwrap_or_else(|| r.submarine.clone())
-        };
-        let sub = ui.text(
-            Some(row),
-            Layout::rel(1.0, 0.5).anchor(Anchor::BottomLeft),
-            &sub_text,
-            Alignment::CENTER_LEFT,
-            StyleRef::Default,
-        );
-        ui.set_text_options(sub, Some("SmallFont"), false, None);
-        ui.set_focusable(sub, false);
-        let time_text = r
-            .time
-            .map(|s| save::format_save_time(s, self.data.utc_offset))
-            .unwrap_or_default();
-        let time = ui.text(
-            Some(row),
-            Layout::rel(1.0, 1.0),
-            &time_text,
-            Alignment::CENTER_RIGHT,
-            StyleRef::Default,
-        );
-        ui.set_text_options(time, Some("SmallFont"), false, None);
-        ui.set_focusable(time, false);
-        row
-    }
-
-    /// Sorts the rows in place with a stable sort (§3.4, §5).
-    fn apply_sort(&mut self, ui: &mut Ui) {
-        let mut rows = self.rows.clone();
-        let records = &self.data.records;
-        let sort = self.sort_index;
-        rows.sort_by(|a, b| compare(&records[a.1], &records[b.1], sort));
-        let content = ui.list_content(self.list);
-        ui.set_children_order(content, rows.iter().map(|r| r.0).collect());
-        self.rows = rows;
-        if let Some(sel) = self.selected
-            && let Some(pos) = self.rows.iter().position(|r| r.1 == sel)
-        {
-            ui.select_list_item(self.list, pos);
-        }
-    }
-
-    /// Shows rows whose name contains the trimmed filter (§3.3).
-    fn apply_filter(&self, ui: &mut Ui) {
-        let filter = ui.text_box_text(self.filter).trim().to_lowercase();
-        for (row, index) in &self.rows {
-            let visible = filter.is_empty()
-                || self.data.records[*index]
-                    .name
-                    .to_lowercase()
-                    .contains(&filter);
-            ui.set_visible(*row, visible);
-        }
-    }
-
     /// Selecting a row (§3.6): the save is read again; an unreadable one is
     /// refused.
-    fn select(&mut self, ui: &mut Ui, t: &dyn MenuTexts, position: usize) {
-        let Some(&(_, index)) = self.rows.get(position) else {
+    fn select(&mut self, ui: &mut Ui, t: &dyn MenuTexts, index: usize) {
+        let Some(table) = &self.table else {
             return;
         };
         let path = self.data.records[index].path.clone();
@@ -526,13 +261,7 @@ impl LoadGamePanel {
                 "error loading save file {} (may be corrupted)",
                 path.display()
             );
-            let previous = self
-                .selected
-                .and_then(|s| self.rows.iter().position(|r| r.1 == s));
-            match previous {
-                Some(p) => ui.select_list_item(self.list, p),
-                None => ui.select_list_item(self.list, usize::MAX),
-            }
+            table.mark(ui, self.selected);
             return;
         };
         self.data.records[index] = fresh;
@@ -640,105 +369,6 @@ impl LoadGamePanel {
         });
     }
 
-    /// The backups popup (§3.10).
-    fn open_backups(&mut self, ui: &mut Ui, t: &dyn MenuTexts, record: SaveRecord) {
-        let backups = save::find_backups(&record.path);
-        let (mb, content) = MessageBox::build_custom(
-            ui,
-            "",
-            &[t.game("Load"), t.game("Cancel")],
-            [0.3, 0.5],
-            [500, 500],
-        );
-        mb.set_button_enabled(ui, 0, false);
-        let group = ui.group(
-            Some(content),
-            Layout::rel(1.0, 0.8).anchor(Anchor::TopCenter),
-            false,
-            Anchor::TopCenter,
-        );
-        let list = ui.list_box(Some(group), Layout::rel(1.0, 1.0), StyleRef::Default);
-        if backups.is_empty() {
-            let note = ui.text(
-                Some(group),
-                Layout::rel(1.0, 1.0),
-                &t.game("nobackups"),
-                Alignment::CENTER,
-                StyleRef::Default,
-            );
-            ui.set_ignore_layout(note, true);
-            ui.set_text_options(note, Some("SubHeadingFont"), false, None);
-            if let Some(red) = ui.resources().styles.color("Red") {
-                ui.set_text_color(note, red);
-            }
-            if ui.text_width(note) > ui.rect(group).w as f32 {
-                ui.set_text_options(note, Some("SubHeadingFont"), true, None);
-            }
-        }
-        ui.recompute();
-        let rows = ui.list_content(list);
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64);
-        for b in &backups {
-            let row = ui.frame(
-                Some(rows),
-                Layout::rel(1.0, 1.0 / 3.0),
-                StyleRef::Named("ListBoxElement"),
-            );
-            let h = ui.group(Some(row), Layout::rel(1.0, 1.0), true, Anchor::CenterLeft);
-            ui.set_group(h, 0, 0.05, true);
-            ui.set_focusable(h, false);
-            let column = |ui: &mut Ui| {
-                let c = ui.group(Some(h), Layout::rel(0.5, 0.8), false, Anchor::TopCenter);
-                ui.set_group(c, 0, 0.05, true);
-                ui.set_focusable(c, false);
-                c
-            };
-            let left = column(ui);
-            let location = if b.location_type.is_empty() || b.location.is_empty() {
-                t.game("unknown")
-            } else {
-                location_name(t, &b.location, &b.location_type, b.name_format)
-            };
-            let loc = ui.text(
-                Some(left),
-                Layout::rel(1.0, 0.5),
-                "",
-                Alignment::CENTER_LEFT,
-                StyleRef::Default,
-            );
-            ui.set_text_color(loc, Color::WHITE);
-            ui.set_focusable(loc, false);
-            let state = ui.text(
-                Some(left),
-                Layout::rel(1.0, 0.5),
-                &t.game(&format!("savestate.{}", b.next_level)),
-                Alignment::CENTER_LEFT,
-                StyleRef::Default,
-            );
-            ui.set_focusable(state, false);
-            let right = column(ui);
-            let age = ui.text(
-                Some(right),
-                Layout::rel(1.0, 1.0),
-                &backup_age(t, now, b.time),
-                Alignment::CENTER_RIGHT,
-                StyleRef::Default,
-            );
-            ui.set_focusable(age, false);
-            ui.recompute();
-            ui.set_text_truncated(loc, &location);
-        }
-        self.popup = Some(Popup {
-            mb,
-            list,
-            backups,
-            selected: None,
-            record,
-        });
-    }
-
     /// Runs the fresh-save check, then loads or asks (§3.11).
     fn request_load(
         &mut self,
@@ -752,50 +382,7 @@ impl LoadGamePanel {
         if missing.is_empty() {
             return Some(LoadAction::Load { path, backup });
         }
-        let (mb, content) = MessageBox::build_custom(
-            ui,
-            &t.game("warning"),
-            &[t.game("loadbutton"), t.game("cancel")],
-            [0.25, 0.4],
-            [480, 430],
-        );
-        let wrapped = |ui: &mut Ui, text: &str| {
-            let id = ui.text(
-                Some(content),
-                Layout::rel(1.0, 0.0),
-                text,
-                Alignment::TOP_LEFT,
-                StyleRef::Default,
-            );
-            ui.set_text_options(id, None, true, None);
-            ui.fit_text_height(id);
-            ui.set_fixed_size(id, true);
-        };
-        wrapped(
-            ui,
-            &t.game("promptincompatiblesavefilewarning")
-                .replace("[savefile]", &main.name),
-        );
-        let list = ui.list_box(Some(content), Layout::rel(1.0, 0.3), StyleRef::Default);
-        ui.set_fixed_size(list, true);
-        ui.recompute();
-        let rows = ui.list_content(list);
-        for name in &missing {
-            let row = ui.frame(
-                Some(rows),
-                Layout::rel(1.0, 0.33),
-                StyleRef::Named("ListBoxElement"),
-            );
-            let text = ui.text(
-                Some(row),
-                Layout::rel(1.0, 1.0),
-                name,
-                Alignment::CENTER_LEFT,
-                StyleRef::Default,
-            );
-            ui.set_focusable(text, false);
-        }
-        wrapped(ui, &t.game("promptincompatiblesavefilewarning.footer"));
+        let mb = fresh_box(ui, t, &main.name, &missing);
         self.prompt = Some(Prompt { mb, path, backup });
         None
     }
@@ -809,25 +396,13 @@ impl LoadGamePanel {
     ) -> Vec<LoadAction> {
         let mut actions = Vec::new();
         if let Some(popup) = &mut self.popup {
-            for event in events {
-                if let UiEvent::Chosen(list, index) = *event
-                    && list == popup.list
-                {
-                    popup.selected = Some(index);
-                    popup.mb.set_button_enabled(ui, 0, true);
-                }
-            }
-            if let Some(button) = popup.mb.clicked(events) {
-                let Some(popup) = self.popup.take() else {
-                    return actions;
-                };
-                let chosen = popup.selected.and_then(|i| popup.backups.get(i)).cloned();
-                popup.mb.close(ui);
-                if button == 0
-                    && let Some(b) = chosen
-                {
+            if let Some(chosen) = popup.backups.update(ui, events)
+                && let Some(popup) = self.popup.take()
+            {
+                popup.backups.close(ui);
+                if let Some(index) = chosen {
                     let path = popup.record.path.clone();
-                    actions.extend(self.request_load(ui, t, &popup.record, path, Some(b.index)));
+                    actions.extend(self.request_load(ui, t, &popup.record, path, Some(index)));
                 }
             }
             return actions;
@@ -848,19 +423,11 @@ impl LoadGamePanel {
             return actions;
         }
         for event in events {
+            let chosen = self.table.as_mut().and_then(|x| x.event(ui, event));
+            if let Some(index) = chosen {
+                self.select(ui, t, index);
+            }
             match *event {
-                UiEvent::TextChanged(id) if id == self.filter => self.apply_filter(ui),
-                UiEvent::Submitted(id) if id == self.filter => ui.release_focus(),
-                UiEvent::Clicked(id) if id == self.clear => {
-                    ui.set_text_box_text(self.filter, "");
-                    ui.flash(self.filter, Some(Color::WHITE));
-                    self.apply_filter(ui);
-                }
-                UiEvent::Chosen(id, index) if id == self.sort => {
-                    self.sort_index = index.min(SORTS.len() - 1);
-                    self.apply_sort(ui);
-                }
-                UiEvent::Chosen(id, index) if id == self.list => self.select(ui, t, index),
                 UiEvent::Clicked(id) if id == self.show_folder => {
                     actions.push(LoadAction::ShowFolder(self.data.folder.clone()));
                 }
@@ -882,17 +449,18 @@ impl LoadGamePanel {
                 }
                 UiEvent::Clicked(id) if self.info.as_ref().is_some_and(|i| i.backups == id) => {
                     if let Some(r) = self.selected.map(|i| self.data.records[i].clone()) {
-                        self.open_backups(ui, t, r);
+                        let backups = save::find_backups(&r.path);
+                        self.popup = Some(Popup {
+                            backups: BackupBox::open(ui, t, &backups),
+                            record: r,
+                        });
                     }
                 }
                 _ => {}
             }
         }
-        // The placeholder shows only on an unfocused, empty filter (§3.3).
-        let show =
-            ui.keyboard_focus() != Some(self.filter) && ui.text_box_text(self.filter).is_empty();
-        if ui.is_visible(self.placeholder) != show {
-            ui.set_visible(self.placeholder, show);
+        if let Some(table) = &self.table {
+            table.update(ui);
         }
         actions
     }
@@ -911,6 +479,9 @@ impl LoadGamePanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::{InputEvent, MouseButton};
+    use crate::screens::net_lobby::tests::plain_ui;
+    use crate::screens::save_table::{backup_age, compare};
 
     struct Keys;
     impl MenuTexts for Keys {
@@ -973,6 +544,7 @@ mod tests {
             accent: None,
             compatible: true,
             multiplayer: false,
+            respawn_mode: String::new(),
             map_seed: String::new(),
             location: String::new(),
             name_format: -1,
@@ -1002,5 +574,106 @@ mod tests {
             "subeditor.saveageminutes"
         );
         assert_eq!(backup_age(&Keys, now, now - 61 * 60), "saveagehours");
+    }
+
+    /// The panel in an interface without fonts.
+    struct Shown {
+        ui: Ui,
+        panel: LoadGamePanel,
+    }
+
+    impl Shown {
+        fn run(&mut self, frames: usize) -> Vec<LoadAction> {
+            let mut out = Vec::new();
+            for _ in 0..frames {
+                let events = self.ui.update(0.1);
+                out.extend(self.panel.update(&mut self.ui, &events, &Keys));
+            }
+            out
+        }
+
+        fn click(&mut self, id: NodeId) -> Vec<LoadAction> {
+            let [x, y] = self.ui.rect(id).center();
+            self.ui
+                .input(&InputEvent::PointerMoved([x as f32, y as f32]));
+            // Not a double click.
+            let mut out = self.run(6);
+            for pressed in [true, false] {
+                let button = MouseButton::Left;
+                self.ui.input(&InputEvent::Button { button, pressed });
+                out.extend(self.run(1));
+            }
+            out.extend(self.run(2));
+            out
+        }
+
+        fn table(&self) -> &SaveTable {
+            self.panel.table.as_ref().expect("a list")
+        }
+    }
+
+    #[test]
+    fn a_save_is_filtered_chosen_and_loaded() {
+        use abyssal_formats::save::Entry;
+        use abyssal_formats::save::write::{WriteOptions, write_archive, write_save_file};
+        let name = format!("abyssal-load-panel-{}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let write = |name: &str, time: i64| {
+            let root =
+                format!("<Gamesession version=\"1.15.41.0\" savetime=\"{time}\"></Gamesession>");
+            let entry = Entry {
+                name: "gamesession.xml".into(),
+                data: root.into_bytes(),
+            };
+            let bytes = write_archive(&[entry]).expect("packs");
+            let path = dir.join(format!("{name}.save"));
+            write_save_file(&path, &bytes, WriteOptions::default()).expect("writes");
+            path
+        };
+        write("Old", 10);
+        write("New", 20);
+        let new = write("New", 30);
+        let records = save::list_saves(std::slice::from_ref(&dir));
+        let records = records.iter().filter_map(|p| SaveRecord::read(p));
+        let data = LoadData {
+            records: records.collect(),
+            ..LoadData::default()
+        };
+        let mut ui = plain_ui((1920, 1080));
+        let canvas = ui.canvas();
+        let frame = ui.frame(Some(canvas), Layout::abs(1200, 800), StyleRef::Default);
+        let panel = LoadGamePanel::build(&mut ui, frame, &Keys, data);
+        let mut s = Shown { ui, panel };
+        s.run(2);
+
+        // The newest first.
+        let rows = s.ui.children(s.ui.list_content(s.table().list()));
+        assert_eq!(rows.len(), 2);
+        let load = s.panel.load;
+        assert_eq!(s.click(load), [], "nothing is chosen");
+        s.click(rows[0]);
+        let action = |backup| LoadAction::Load {
+            path: new.clone(),
+            backup,
+        };
+        assert_eq!(s.click(load), [action(None)]);
+
+        let backups = s.panel.info.as_ref().expect("the save's window").backups;
+        s.click(backups);
+        let popup = s.panel.popup.as_ref().expect("the backups");
+        let (list, buttons) = (popup.backups.list(), popup.backups.buttons());
+        let backup = s.ui.children(s.ui.list_content(list))[0];
+        s.click(backup);
+        assert_eq!(s.click(buttons[0]), [action(Some(0))]);
+        assert!(s.panel.popup.is_none());
+
+        let filter = s.table().filter();
+        s.ui.set_text_box_text(filter, " OL ");
+        s.panel
+            .update(&mut s.ui, &[UiEvent::TextChanged(filter)], &Keys);
+        assert!(!s.ui.is_visible(rows[0]) && s.ui.is_visible(rows[1]));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

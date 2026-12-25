@@ -79,6 +79,7 @@ enum Command {
     ListenerPosition(Listener),
     Position(VoiceId, [f32; 2]),
     Range(VoiceId, f32, f32),
+    Place(VoiceId, Option<Spatial>),
     Muffled(VoiceId, bool),
     Pitch(VoiceId, f32),
 }
@@ -276,6 +277,7 @@ where
                         Command::ListenerPosition(l) => mixer.set_listener_position(l),
                         Command::Position(id, p) => mixer.set_voice_position(id, p),
                         Command::Range(id, near, far) => mixer.set_voice_range(id, near, far),
+                        Command::Place(id, spatial) => mixer.set_voice_spatial(id, spatial),
                         Command::Muffled(id, m) => mixer.set_voice_muffled(id, m),
                         Command::Pitch(id, p) => mixer.set_voice_pitch(id, p),
                     }
@@ -465,6 +467,11 @@ impl AudioEngine {
         let _ = self.commands.send(Command::Range(id, near, far));
     }
 
+    /// Places a voice in the world, or takes it out of it.
+    pub fn set_voice_spatial(&self, id: VoiceId, spatial: Option<Spatial>) {
+        let _ = self.commands.send(Command::Place(id, spatial));
+    }
+
     /// Switches a voice to or from its low-passed signal.
     pub fn set_voice_muffled(&self, id: VoiceId, muffled: bool) {
         let _ = self.commands.send(Command::Muffled(id, muffled));
@@ -502,7 +509,7 @@ impl AudioEngine {
         Some(id)
     }
 
-    /// Plays a stream decoded elsewhere (a video's sound); returns its
+    /// Plays a stream decoded elsewhere (a video's sound, a voice); returns its
     /// handle (a refused play is reported by [`AudioEngine::take_ended`]).
     pub fn play_stream_source(
         &self,

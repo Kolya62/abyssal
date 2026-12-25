@@ -59,6 +59,7 @@ use bevy_ecs::schedule::Schedule;
 use bevy_ecs::world::World;
 
 use crate::sim::components::{EntityIndex, EntityOrder, GameId, Physics, TickCount, Unsynced};
+use crate::sim::interaction::Interactor;
 use crate::sim::schedule::TickSet;
 use crate::sim::walls::Ids;
 use crate::sim::water::HullState;
@@ -66,6 +67,40 @@ use crate::sim::{STEP, Simulation};
 use crate::{EntityId, IdError};
 
 pub use anim::{AnimState, Animator, LadderGrip, MovementInput};
+
+/// A character's networked control state, read as plain values for the networking layer to compose
+/// an outgoing position message (no networking types here). The `cursor` is a world-pixel point (the
+/// net layer turns it into the wire's cursor angle relative to the character); `target_movement` is
+/// in m/s (the wire's ±20 range).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CharacterNetState {
+    /// Aim key held.
+    pub aim: bool,
+    /// Shoot key held.
+    pub shoot: bool,
+    /// Use key held.
+    pub use_tool: bool,
+    /// Attack key held.
+    pub attack: bool,
+    /// Crouching (from the movement input of the controlled character).
+    pub crouch: bool,
+    /// Incapacitated or dead.
+    pub incapacitated: bool,
+    /// Facing right (`Ragdoll::dir > 0`).
+    pub facing_right: bool,
+    /// Cursor position in world pixels, when the character has one.
+    pub cursor: Option<[f32; 2]>,
+    /// Wanted movement (m/s).
+    pub target_movement: [f32; 2],
+    /// Selected item entity id, if any.
+    pub selected_item: Option<EntityId>,
+    /// Selected secondary item entity id, if any.
+    pub secondary_item: Option<EntityId>,
+    /// Selected character entity id, if any.
+    pub selected_character: Option<EntityId>,
+    /// Performing CPR.
+    pub cpr: bool,
+}
 pub use control::CharacterSession;
 pub use env::{CharacterStatics, StructureInfo, StructureKind};
 pub use ragdoll::{Collider, Limb, LimbJoint, Part, Pose, QueuedImpact, Ragdoll};
@@ -145,6 +180,10 @@ pub struct Character {
     pub input: Option<MovementInput>,
     /// The controlled character's cursor (world px), for facing and looking.
     pub cursor: Option<[f32; 2]>,
+    /// Network-remote: this character's movement and facing are applied from the network, not
+    /// derived from its keys (`docs/specs/net-character-control.md` §6). The control step keeps the
+    /// networked `target_movement`/`dir` and only follows the sent crouch key.
+    pub net_remote: bool,
     /// Lock timer of the controlled character's ragdolling (`ragdoll.md`
     /// §9.3).
     pub ragdoll_lock: f32,
@@ -291,6 +330,9 @@ pub enum SpawnError {
     /// No id.
     #[error(transparent)]
     Id(#[from] IdError),
+    /// The server of the multiplayer round decides who appears.
+    #[error("a client creates characters only when the server says so")]
+    NotTold,
 }
 
 /// A body's transform for drawing (world px, Y up).
@@ -828,7 +870,7 @@ fn step_physics(world: &mut World) {
             for (slot, &e) in slots.iter().enumerate() {
                 if world.get::<Ragdoll>(e).is_some_and(|rd| rd.dragged) {
                     chars[slot].dragger = world
-                        .get::<crate::sim::interaction::Interactor>(e)
+                        .get::<Interactor>(e)
                         .and_then(|i| i.selected_by)
                         .and_then(|d| slots.iter().position(|&x| x == d));
                 }
@@ -938,6 +980,9 @@ pub fn spawn(
     position: [f32; 2],
     id: Option<EntityId>,
 ) -> Result<EntityId, SpawnError> {
+    if crate::sim::net::is_client(world) && world.resource::<Ids>().0.given().is_none() {
+        return Err(SpawnError::NotTold);
+    }
     let prefab = prefabs
         .get(species)
         .ok_or_else(|| SpawnError::UnknownSpecies(species.to_owned()))?;
@@ -1000,6 +1045,7 @@ pub fn spawn(
         removed: false,
         input: None,
         cursor: None,
+        net_remote: false,
         ragdoll_lock: 0.0,
         armour: Default::default(),
     };
@@ -1239,9 +1285,75 @@ impl Simulation {
         ))
     }
 
+    /// The entity ids of the live characters, in creation order (the networked-entity list the
+    /// server composes character positions for).
+    pub fn character_ids(&self) -> Vec<EntityId> {
+        self.world
+            .resource::<EntityOrder>()
+            .characters
+            .iter()
+            .filter_map(|&e| self.world.get::<GameId>(e).map(|g| g.0))
+            .collect()
+    }
+
+    /// The character's **aim reference** point in world pixels (`docs/specs/net-character-control.md`
+    /// §4): the humanoid shoulder (`collider + (sin(-rot), cos(-rot)) * collider_height/2`) or, for a
+    /// non-humanoid, the collider centre — converted to display units and offset by the submarine.
+    /// The networking layer measures the cursor angle from this point. `None` for an unknown id or a
+    /// character without a collider body.
+    pub fn character_aim_reference(&self, id: EntityId) -> Option<[f32; 2]> {
+        let e = self.character_entity(id)?;
+        let ch = self.world.get::<Character>(e)?;
+        let rd = self.world.get::<Ragdoll>(e)?;
+        let physics = self.world.resource::<Physics>();
+        let pose = rd.collider_pose(physics.0.solver())?;
+        let aim = if ch.humanoid {
+            let h = rd.collider().map_or(0.0, |c| c.height) / 2.0;
+            [
+                pose.position.x + (-pose.angle).sin() * h,
+                pose.position.y + (-pose.angle).cos() * h,
+            ]
+        } else {
+            [pose.position.x, pose.position.y]
+        };
+        // Collider (sim) → world display: ×100 then the submarine offset, exactly as `control.rs`
+        // and the snapshot compute a character's world position (the submarine's own hidden-space
+        // placement is folded into this offset).
+        let offset = Env::submarines(&self.world, physics).sub_position(rd.sub);
+        Some([aim[0] * 100.0 + offset[0], aim[1] * 100.0 + offset[1]])
+    }
+
+    /// Reads a character's networked control state (input keys, cursor, facing, target movement,
+    /// selection, CPR) as plain values, for the networking layer to compose an outgoing position
+    /// message. `None` for an unknown id. The interaction component may be absent on a non-humanoid,
+    /// in which case the action keys and selection read as empty.
+    pub fn character_net_state(&self, id: EntityId) -> Option<CharacterNetState> {
+        let e = self.character_entity(id)?;
+        let ch = self.world.get::<Character>(e)?;
+        let rd = self.world.get::<Ragdoll>(e)?;
+        let interactor = self.world.get::<Interactor>(e);
+        let id_of =
+            |ent: Option<Entity>| ent.and_then(|x| self.world.get::<GameId>(x)).map(|g| g.0);
+        Some(CharacterNetState {
+            aim: interactor.is_some_and(|i| i.input.aim.held),
+            shoot: interactor.is_some_and(|i| i.input.shoot.held),
+            use_tool: interactor.is_some_and(|i| i.input.use_key.held),
+            attack: interactor.is_some_and(|i| i.input.attack.held),
+            crouch: ch.input.is_some_and(|i| i.crouch),
+            incapacitated: ch.incapacitated || !ch.alive,
+            facing_right: rd.dir > 0.0,
+            cursor: ch.cursor,
+            target_movement: [rd.target_movement.x, rd.target_movement.y],
+            selected_item: id_of(interactor.and_then(|i| i.selected)),
+            secondary_item: id_of(interactor.and_then(|i| i.secondary)),
+            selected_character: id_of(interactor.and_then(|i| i.selected_character)),
+            cpr: rd.anim.state == AnimState::Cpr,
+        })
+    }
+
     /// Runs `f` on one character with a full context; `None` for unknown
     /// ids.
-    fn with_character<R>(
+    pub(crate) fn with_character<R>(
         &mut self,
         id: EntityId,
         f: impl FnOnce(&mut Cx<'_>, &mut Character, &mut Ragdoll) -> R,
@@ -1353,6 +1465,39 @@ impl Simulation {
         self.with_character(id, |cx, _, rd| {
             rd.flip(cx.solver);
             rd.anim.target_dir = rd.dir;
+        })
+        .is_some()
+    }
+
+    /// Marks a character as network-remote (its movement and facing come from the network, so the
+    /// control step keeps them instead of deriving from keys — `docs/specs/net-character-control.md`
+    /// §6). Set it alongside a movement input so the interaction stage still runs.
+    pub fn set_character_net_remote(&mut self, id: EntityId, remote: bool) -> bool {
+        self.with_character(id, |_, ch, _| ch.net_remote = remote)
+            .is_some()
+    }
+
+    /// Turns multiplayer mode on or off for the character stage. In multiplayer the "frozen" flag is
+    /// not cleared every tick (`docs/specs/net-character-control.md` §5).
+    pub fn set_multiplayer(&mut self, multiplayer: bool) {
+        self.world.resource_mut::<CharacterSession>().multiplayer = multiplayer;
+    }
+
+    /// Whether this is a round of a multiplayer session.
+    pub fn is_multiplayer(&self) -> bool {
+        self.world.resource::<CharacterSession>().multiplayer
+    }
+
+    /// Sets a character's facing **absolutely** (networked apply): flips the ragdoll if its current
+    /// `dir` does not already face the wanted way, so `dir` ends `+1` (right) or `-1` (left). Unlike
+    /// [`set_character_facing`](Self::set_character_facing), which only nudges the eased wanted dir.
+    pub fn set_character_dir(&mut self, id: EntityId, facing_right: bool) -> bool {
+        let want = if facing_right { 1.0 } else { -1.0 };
+        self.with_character(id, |cx, _, rd| {
+            if rd.dir.signum() != want {
+                rd.flip(cx.solver);
+            }
+            rd.anim.target_dir = want;
         })
         .is_some()
     }

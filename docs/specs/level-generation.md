@@ -922,7 +922,8 @@ changes during generation (§15.3).
 
 - **All cells**: every bucket's cells, x outer, y inner.
 - **Cells near p, depth k** (`GetCells`, also LV-6 of `sonar-level-content.md`): buckets
-  from floor(p ÷ 2000) − k to + k per axis clamped into the grid, **y outer, x inner**;
+  from max(floor(p ÷ 2000) − k, 0) to min(floor(p ÷ 2000) + k, last) per axis, **y outer, x
+  inner**: beyond an edge the range is empty, not the edge row (the abyss lies below the grid);
   then the extra walls (§22, §24) in list order: the sea floor wall is included unless its
   top (`SeaFloorTopPos`) < p.y − k·2000; any other extra wall is skipped when it is a
   destroyed destructible wall, else included when at least one of its cells passes the
@@ -1220,7 +1221,9 @@ side path whose x lies within [pathBorders x0 + w, pathBorders x1 − w] (inclus
 `I(count)`; radius = `Rf(500, 1000)`; vertices = random chunk (§11.3) with 8 vertices,
 radius r, variance 0.8·r; a dynamic ice chunk (§16.2 from these vertices at p, health from
 mass); move amount (0, 0.7·w); move speed `Rf(100, 200)`; append to the extra walls; remove
-p from the candidates. Then `Check(FloatingIce)`.
+the **first** candidate equal to p. Positions repeat (tunnels share cells), so that need not be
+the picked entry, and the order of the rest decides the next pick (found against a real server's
+moving wall positions, 2026-12-24). Then `Check(FloatingIce)`.
 
 ## 18. Wall geometry (stage 16)
 
@@ -1559,6 +1562,7 @@ wall, 1 = all moving walls.
   body (ignoring contacts).
 - The server sends a single event for each wall with an update pending (then clears it),
   and the all-walls event every 5 s if any extra wall is not static.
+- Both are done (`net-client-simulation.md`, "The map" §2).
 
 ## 25. What other systems read from the level
 

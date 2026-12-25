@@ -83,6 +83,18 @@ impl Ui {
             .collect()
     }
 
+    /// The texts of the last update and the components they stand in
+    /// (clicking what a text says in tests).
+    pub fn text_places(&self) -> Vec<(String, Rect)> {
+        let shown = self.update_list.iter().filter_map(|&id| self.node(id));
+        shown
+            .filter_map(|n| match &n.kind {
+                Kind::Text(block) if n.visible => Some((block.raw.clone(), n.t.rect)),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Texts of the last update that are cut off, stick out of their
     /// component or the window, or run into a neighbour.
     pub fn text_problems(&self) -> Vec<String> {
@@ -124,7 +136,8 @@ impl Ui {
             if h * lines > r.h + h / 2 {
                 out.push(format!("{text:?}: {} px high in {r:?}", h * lines));
             }
-            if r.intersect(screen) != r {
+            // A long text in a list scrolls.
+            if node.clip.is_none() && r.intersect(screen) != r {
                 out.push(format!("{text:?}: {r:?} outside the window"));
             }
             let parent = self.node_parent(id);
@@ -157,9 +170,11 @@ impl Ui {
                     .any(|p| here.parents.contains(&Some(*p)) || *p == here.id)
                     || here.parents.contains(&Some(other.id));
                 let both = other.ink.intersect(here.ink);
-                // The outline of a text is the same text in another colour.
+                // The outline or shadow of a text is the same text in another
+                // colour.
                 let [dx, dy] = [other.ink.x - here.ink.x, other.ink.y - here.ink.y];
-                let outline = other.text == here.text && dx.abs() < 3 && dy.abs() < 3;
+                let near_by = |d: i32| d.abs() < 3 || d.abs() * 4 <= h;
+                let outline = other.text == here.text && near_by(dx) && near_by(dy);
                 if near && !outline && both.w > 1 && both.h > 1 {
                     out.push(format!(
                         "{:?} at {:?} runs into {:?} at {:?}",

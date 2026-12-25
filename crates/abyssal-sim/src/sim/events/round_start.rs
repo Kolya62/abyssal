@@ -357,6 +357,11 @@ fn faction_ok(faction: &str, input: &RoundEventInput) -> bool {
 }
 
 fn prefab_suitable(p: &EventPrefab, input: &RoundEventInput) -> bool {
+    level_suitable(p, input) && faction_ok(&p.faction, input)
+}
+
+/// The level suits an event, whoever it belongs to.
+pub(super) fn level_suitable(p: &EventPrefab, input: &RoundEventInput) -> bool {
     let Some(level) = &input.level else {
         return false;
     };
@@ -365,7 +370,6 @@ fn prefab_suitable(p: &EventPrefab, input: &RoundEventInput) -> bool {
         && (p.required_spawn_point_tag.is_empty()
             || has_id(&level.spawn_point_tags, &p.required_spawn_point_tag))
         && !has_id(&level.non_repeatable, &p.identifier)
-        && faction_ok(&p.faction, input)
 }
 
 fn suitable_prefabs<'a>(e: &'a SetEntry, input: &RoundEventInput) -> Vec<&'a Arc<EventPrefab>> {

@@ -100,6 +100,37 @@ pub struct SummaryMission {
     pub state: Option<bool>,
 }
 
+/// Somebody who fought in a round of two teams.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FighterRow {
+    /// Who, and how they are.
+    pub row: CrewRow,
+    /// How many they have killed.
+    pub kills: u32,
+    /// How often they have died.
+    pub deaths: u32,
+}
+
+/// One team of the summary of a round between two (`net-pvp.md` §6).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TeamSummary {
+    /// Its name in the mission.
+    pub name: String,
+    /// Its people, whoever has killed the most first.
+    pub crew: Vec<FighterRow>,
+    /// It has won (or lost); nothing if nobody has.
+    pub won: Option<bool>,
+}
+
+/// What the summary of a round between two teams shows instead of the crew.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DuelSummary {
+    /// The teams.
+    pub teams: [TeamSummary; 2],
+    /// People came back: how often they have killed and died matters, not how they are.
+    pub counts: bool,
+}
+
 /// The round summary (round-flow §12).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RoundSummary {
@@ -117,6 +148,57 @@ pub struct RoundSummary {
     pub world_steps: i32,
     /// Mission entries (empty → `nomission`).
     pub missions: Vec<SummaryMission>,
+    /// What the events of the round have logged, without what stays after it.
+    pub events: Vec<SummaryEvent>,
+    /// How a traitor's task ended.
+    pub traitor: Option<TraitorOutcome>,
+    /// The two teams of a round between them, instead of [`Self::crew`].
+    pub duel: Option<DuelSummary>,
+}
+
+/// A logged event of the round.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SummaryEvent {
+    /// The prefab.
+    pub event: String,
+    /// Its entries.
+    pub texts: Vec<String>,
+    /// Completed or failed.
+    pub state: Option<bool>,
+}
+
+/// How a traitor's task ended (`net-traitors.md` §6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraitorOutcome {
+    /// The event.
+    pub event: String,
+    /// Whom the crew has accused: the name of the character.
+    pub accused: Option<String>,
+    /// They were right.
+    pub right: bool,
+    /// The task was done.
+    pub done: bool,
+    /// What a wrong accusation has cost.
+    pub penalty: i32,
+}
+
+/// The events of the round for its summary.
+pub fn logged_events(sim: &abyssal_sim::Simulation) -> Vec<SummaryEvent> {
+    use abyssal_content::events::actions::EventState;
+    { sim.event_log().into_iter() }
+        .filter(|e| !e.entries.iter().all(|(_, stays)| *stays))
+        .map(|e| SummaryEvent {
+            texts: { e.entries.into_iter() }
+                .filter(|(_, stays)| !stays)
+                .map(|(text, _)| text)
+                .collect(),
+            state: match e.state {
+                EventState::Incomplete => None,
+                state => Some(state == EventState::Completed),
+            },
+            event: e.event,
+        })
+        .collect()
 }
 
 /// The header key for a transition kind (round-flow §12): `game_over`

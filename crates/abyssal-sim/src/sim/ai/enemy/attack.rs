@@ -231,7 +231,7 @@ fn aiming_limbs(rd: &Ragdoll, la: &super::LimbAttack) -> Vec<usize> {
 
 /// Aims a ranged attack (§8.10): the aim input, and the aiming limbs turn
 /// toward the target.
-fn aim_ranged(world: &mut World, e: Entity, la: &super::LimbAttack, target: [f32; 2]) {
+pub(super) fn aim_ranged(world: &mut World, e: Entity, la: &super::LimbAttack, target: [f32; 2]) {
     if let Some(mut st) = world.get_mut::<crate::sim::interaction::Interactor>(e) {
         st.input.aim.held = true;
     }
@@ -1259,6 +1259,8 @@ fn execute(
             ev.0.push(EnemyEvent::AttackSound { character: id });
         }
         en.attack_event_timer = 0.0;
+        let limb = en.limbs[li].limb;
+        super::told::note_attack(world, e, limb, Some(t), target_limb, None);
     }
     let result = limb_attack(
         world,
@@ -1418,6 +1420,9 @@ pub(super) fn limb_attack(
         }
         HitDetection::Contact => contact(world, e, la.limb, t),
     });
+    if hit {
+        super::told::note_attack(world, e, la.limb, t, target_limb, Some(attack_pos));
+    }
     let result = t.filter(|_| hit).map(|t| {
         let r = strike(world, e, &la, t, target_limb, limb_pos);
         // The hit ends the attack.
@@ -1449,7 +1454,7 @@ fn stop(la: &mut super::LimbAttack) {
 }
 
 /// Carries the attack out (§9.4): (damage, killed).
-fn strike(
+pub(super) fn strike(
     world: &mut World,
     e: Entity,
     la: &super::LimbAttack,

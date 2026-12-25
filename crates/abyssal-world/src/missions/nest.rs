@@ -16,6 +16,7 @@ use abyssal_sim::{EntityId, Simulation};
 use super::elements::{amount, flag, float, int, item_prefab, text};
 use super::place::{Place, put_back, random_seed, synced, unsynced_amount};
 use super::positions;
+use crate::level::Level;
 use crate::level::math::Vec2;
 use crate::level::objects::LevelObject;
 use crate::round::level::{Nest as Walls, make_nest_objects};
@@ -67,24 +68,87 @@ fn distance(a: [f32; 2], b: [f32; 2]) -> f32 {
 }
 
 impl Nest {
+    /// What a client expects before the server tells of the nest.
+    pub fn expected(prefab: &MissionPrefab) -> Self {
+        let el = &prefab.element;
+        let item_radius = float(el, "itemspawnradius", 800.0);
+        let approach_radius = float(el, "approachitemsradius", item_radius * 2.0);
+        Self {
+            item_radius,
+            approach_radius,
+            monster_radius: float(el, "monsterspawnradius", approach_radius * 2.0),
+            delivery: flag(el, "requiredelivery", false),
+            ..Self::default()
+        }
+    }
+
+    /// The server's eggs are here; the nest's walls grow on every machine.
+    pub(super) fn receive(
+        &mut self,
+        prefab: &MissionPrefab,
+        sim: &mut Simulation,
+        s: &Place<'_>,
+        (cave, position): (Option<usize>, [f32; 2]),
+        items: &[EntityId],
+    ) {
+        (self.cave, self.position) = (cave, position);
+        if let (Some(cave), Some(level)) = (cave, s.level)
+            && cave < level.caves.len()
+        {
+            self.grow_walls(prefab, sim, s, level, cave);
+        }
+        for &item in items {
+            sim.hang_still(item);
+            self.eggs.push(Egg {
+                item,
+                approach: None,
+            });
+        }
+    }
+
+    /// Puts the objects of the nest into its cave.
+    fn grow_walls(
+        &mut self,
+        prefab: &MissionPrefab,
+        sim: &mut Simulation,
+        s: &Place<'_>,
+        level: &Level,
+        cave: usize,
+    ) {
+        let el = &prefab.element;
+        let mut rng = synced(sim);
+        let made = make_nest_objects(
+            s.content,
+            sim,
+            level,
+            Walls {
+                cave,
+                centre: Vec2::new(self.position[0], self.position[1]).trunc(),
+                radius: float(el, "nestobjectradius", self.item_radius * 2.0),
+                amount: int(el, "nestobjectamount", 10),
+            },
+            &mut rng,
+        );
+        put_back(sim, rng);
+        match made {
+            Ok(o) => self.objects = o,
+            Err(e) => tracing::error!("nest mission \"{}\": {e}", prefab.identifier),
+        }
+    }
+
     /// §7.5 "Start".
     pub fn start(prefab: &MissionPrefab, sim: &mut Simulation, s: &Place<'_>) -> Self {
         let el = &prefab.element;
         let types = positions::parse_types(text(el, "spawntype")).unwrap_or(CAVE | RUIN);
-        let item_radius = float(el, "itemspawnradius", 800.0);
-        let approach_radius = float(el, "approachitemsradius", item_radius * 2.0);
+        let multiplayer = sim.is_multiplayer();
         let mut out = Self {
             position: s.item_position(sim, types, &[RUIN, CAVE, WRECK]),
-            item_radius,
-            approach_radius,
-            monster_radius: float(el, "monsterspawnradius", approach_radius * 2.0),
             monsters: el
                 .children_named("monster")
-                .filter(|m| !flag(m, "multiplayeronly", false))
+                .filter(|m| multiplayer || !flag(m, "multiplayeronly", false))
                 .map(|m| (text(m, "character").to_owned(), amount(m)))
                 .collect(),
-            delivery: flag(el, "requiredelivery", false),
-            ..Self::default()
+            ..Self::expected(prefab)
         };
         let mut walls = Vec::new();
         if types == CAVE
@@ -102,26 +166,9 @@ impl Nest {
                 if d(b) < d(a) { b } else { a }
             });
             if let Some(cave) = out.cave {
-                let mut rng = synced(sim);
-                let made = make_nest_objects(
-                    s.content,
-                    sim,
-                    level,
-                    Walls {
-                        cave,
-                        centre: nest.trunc(),
-                        radius: float(el, "nestobjectradius", item_radius * 2.0),
-                        amount: int(el, "nestobjectamount", 10),
-                    },
-                    &mut rng,
-                );
-                put_back(sim, rng);
-                match made {
-                    Ok(o) => out.objects = o,
-                    Err(e) => tracing::error!("nest mission \"{}\": {e}", prefab.identifier),
-                }
+                out.grow_walls(prefab, sim, s, level, cave);
             }
-            (walls, out.item_radius) = level.nest_walls(nest, item_radius);
+            (walls, out.item_radius) = level.nest_walls(nest, out.item_radius);
         }
         for item in el.child("items").map_or(&[][..], |c| &c.children) {
             let Some(kind) = item_prefab(sim, item, &prefab.identifier) else {
@@ -180,8 +227,11 @@ impl Nest {
     ) -> i32 {
         match state {
             0 => {
-                if let Some(p) = s.player(sim) {
-                    self.approached(sim, distance(p, self.position), s);
+                let nearest = { s.players(sim).into_iter() }
+                    .map(|p| distance(p, self.position))
+                    .min_by(f32::total_cmp);
+                if let Some(d) = nearest {
+                    self.approached(sim, d, s);
                 }
                 if self.taken(sim, s) { DONE } else { 0 }
             }
@@ -241,7 +291,7 @@ impl Nest {
                 return true;
             };
             i.condition <= 0.0
-                || (i.holder.is_some() && i.holder == sim.controlled())
+                || i.holder.is_some_and(|h| sim.players().contains(&h))
                 || distance(i.position, self.position) > TAKEN.max(self.item_radius * 2.0)
                 || s.aboard(sim, e.item)
         })

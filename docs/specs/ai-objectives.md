@@ -956,7 +956,8 @@ target ratio and completion "`|target − ratio| < 0.05`".
      `DialogFoundUnconsciousTarget` (if the hull is visible and named; 1 s delay, 60 s,
      keyed per target), then go to it (close enough 100, `DialogCannotReachPatient`;
      abandoned → abandon) or, when in reach, select (grab) it; holding it → find a safe
-     hull with the find-safety best-hull search (`ai-human.md` §14.4; at most every ~1 s;
+     hull with the find-safety best-hull search (`ai-human.md` §14.4; not one the bot sees;
+     the sub may change; at most every ~1 s;
      unfinished → return) and drag
      it there with a go-to child (`DialogCannotReachPlace`; abandoned → the current hull
      counts as safe).
@@ -1234,8 +1235,8 @@ sub; U(0, 1) s delay, 20 s); drop follow and seek-ammo children; forget the retr
 when it is the bot's current hull and the enemy's hull is visible; drop a retreat go-to
 whose target differs. Outside any sub within 2000 of the enemy: reset steering, release
 the secondary item, steer away from the enemy and avoid obstacles. Otherwise find a hull
-with the find-safety best-hull search (`ai-human.md` §14.4; the sub may change except for
-friendly NPCs) at most
+with the find-safety best-hull search (`ai-human.md` §14.4; not one the bot sees; the sub
+may change except for friendly NPCs) at most
 every U(0.9, 1.1) s (unfinished search → simple escape step); go there with a go-to (no
 outside pathing, silent); go-to abandoned → stay and fight when the enemy's hull is visible,
 else abandon this objective.

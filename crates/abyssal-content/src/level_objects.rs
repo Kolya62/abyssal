@@ -747,11 +747,10 @@ fn collect<'a>(
             );
         }
     } else {
-        let identifier = match el
-            .attr("identifier")
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        // Matches original behaviour: spaces are part of an identifier. The
+        // game's own data has one with a space at the end, whose child object
+        // references therefore find nothing.
+        let identifier = match el.attr("identifier").filter(|s| !s.is_empty()) {
             Some(i) => i.to_owned(),
             None => {
                 if kind.wants_identifier {

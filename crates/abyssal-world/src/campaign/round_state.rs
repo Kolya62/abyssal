@@ -71,6 +71,14 @@ pub enum RoundNotice {
         /// Points.
         amount: i32,
     },
+    /// Somebody's wallet has got or lost money (`net-campaign.md` §6.1). Alone
+    /// the client sees it at the bank.
+    Money {
+        /// Whose.
+        character: EntityId,
+        /// How much.
+        amount: i32,
+    },
     /// A crew member learned a talent (`talents/06-ui.md` §6.1).
     Talent {
         /// The character.
@@ -124,9 +132,70 @@ pub enum BoxIcon {
     Style(&'static str),
 }
 
+/// Whose copy of the campaign a round has (ADR 0034 §1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CampaignRole {
+    /// One player plays alone.
+    #[default]
+    Alone,
+    /// The server's: nobody sits at this machine.
+    Server,
+    /// A client's: the server decides.
+    Client,
+}
+
+/// What the player of this machine may do in the campaign
+/// (`net-campaign.md` §4.1). Alone everything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rights {
+    /// Sell what they carry.
+    pub sell_own: bool,
+    /// Sell what lies in the submarine.
+    pub sell_sub: bool,
+    /// Have bought goods in their hands at once.
+    pub deliver_now: bool,
+    /// Order upgrades, exchanges and repairs.
+    pub refit: bool,
+    /// Hire, rename and fire bots, and send them to the reserve bench.
+    pub hire: bool,
+    /// Trade without standing beside the merchant.
+    pub from_afar: bool,
+}
+
+impl Default for Rights {
+    fn default() -> Self {
+        Self {
+            sell_own: true,
+            sell_sub: true,
+            deliver_now: true,
+            refit: true,
+            hire: true,
+            from_afar: false,
+        }
+    }
+}
+
 /// The campaign state of a running round.
 #[derive(Debug, Clone, Default)]
 pub struct CampaignRound {
+    /// Whose copy of the campaign this is.
+    pub role: CampaignRole,
+    /// Somebody else decides where the crew goes: this player only looks on
+    /// (`net-campaign.md` §4.1).
+    pub looks_on: bool,
+    /// What else they may do.
+    pub rights: Rights,
+    /// On a client: the characters of all players, who have money of their
+    /// own.
+    pub player_characters: Vec<EntityId>,
+    /// With permanent death a dead player can go on as one of the bots
+    /// (`net-campaign.md` §14.3).
+    pub dead_become_bots: bool,
+    /// On a client: its player's character is dead for good and they may go on
+    /// as somebody else (`net-campaign.md` §7.4).
+    pub replacing: Option<Replacing>,
+    /// The most money somebody may ask the bank for who may not use it.
+    pub most_to_ask_for: i32,
     /// The level and its ends.
     pub level: LoadedLevel,
     /// The level is mirrored.
@@ -154,6 +223,18 @@ pub struct CampaignRound {
     /// The crew record index (in the campaign's crew list) of each spawned
     /// crew character.
     pub crew_records: Vec<(usize, EntityId)>,
+    /// The players' characters. Only the server of a multiplayer campaign has
+    /// them; they are not in the crew list.
+    pub seats: Vec<super::players::Seat>,
+    /// On whose behalf something is done now: on a client always its player.
+    pub actor: Option<super::money::Actor>,
+    /// Who takes hold of a dead player keeps the money (server setting
+    /// `LootedMoneyDestination`); else the bank gets it.
+    pub loot_is_private: bool,
+    /// What a client's player wants that only the server can do.
+    pub asks: Vec<super::asks::CampaignAsk>,
+    /// What the end of the round takes from the dead among them.
+    pub losses: super::death::Losses,
     /// What the creatures of the round were restored from.
     pub creatures: super::creatures::CreatureRecords,
     /// Source elements of crew inventory items restored from the save.
@@ -167,6 +248,15 @@ pub struct CampaignRound {
     pub taken_before: HashSet<EntityId>,
     /// The round's missions (`missions.md` §6).
     pub missions: crate::missions::RoundMissions,
+    /// The places a lobby round's missions are between: it has no campaign map
+    /// (`net-missions.md` §3).
+    pub between: Option<std::sync::Arc<crate::map::CampaignMap>>,
+    /// How many players a lobby round starts with (0: nobody counted them,
+    /// one plays).
+    pub players: usize,
+    /// What events have changed on the server's map and its clients have to
+    /// be told, since the last take.
+    pub map_news: Vec<super::map_news::MapNews>,
     /// Notices for the client since the last take.
     pub notices: Vec<RoundNotice>,
     /// The transition evaluated last.
@@ -191,6 +281,15 @@ pub struct CampaignRound {
     pub summary: Option<RoundSummary>,
     /// The round content (for the session update on the game screen).
     pub content: Option<std::sync::Arc<RoundContent>>,
+}
+
+/// What somebody can hire in the place of a character that is dead for good.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Replacing {
+    /// How much of the usual price they pay (percent).
+    pub percent: f32,
+    /// They may hire at all.
+    pub allowed: bool,
 }
 
 /// What the session update asks the flow to do.
@@ -279,12 +378,11 @@ pub fn exit_input(round: &RoundView<'_>) -> ExitInput {
                 [l.end_exit.x as f32, l.end_exit.y as f32],
             )
         });
-    let players = sim
-        .controlled()
-        .and_then(|c| sim.character_brief(c))
+    let players = { sim.players().into_iter() }
+        .filter_map(|c| sim.character_brief(c))
         .filter(|b| b.alive && !b.removed)
-        .map(|b| vec![b.sub])
-        .unwrap_or_default();
+        .map(|b| b.sub)
+        .collect();
     ExitInput {
         outpost_level: round
             .campaign
@@ -344,10 +442,10 @@ pub fn refresh_transition(round: &mut RoundView<'_>, content: &RoundContent) {
         .sim
         .controlled()
         .and_then(|c| round.sim.character_brief(c));
+    // A friendly outpost is one of those submarines too: the button is there
+    // all over the station, not only aboard.
     let friendly_or_airlock = controlled.as_ref().is_some_and(|b| {
-        b.sub
-            .is_some_and(|s| exits.subs.get(s).is_some_and(|f| f.team1))
-            || b.hull.is_some_and(|h| hull_is_airlock(round, h))
+        round.sim.on_friendly_sub(b.id) || b.hull.is_some_and(|h| hull_is_airlock(round, h))
     });
     let facts = ButtonFacts {
         docked_to_end: docked(exits.end_outpost),
@@ -396,6 +494,10 @@ pub fn update(round: &mut RoundView<'_>, content: &RoundContent, dt: f32) -> Ses
     if round.session.is_none() || round.campaign.game_over() {
         return SessionSignal::None;
     }
+    if round.campaign.role == CampaignRole::Client {
+        follow(round, content);
+        return SessionSignal::None;
+    }
     round.campaign.duration += dt;
     round.campaign.ticks += 1;
     if round.campaign.ticks == 1 {
@@ -442,7 +544,10 @@ pub fn update(round: &mut RoundView<'_>, content: &RoundContent, dt: f32) -> Ses
             return SessionSignal::Transition(kind);
         }
     }
-    // §7.8.
+    // §7.8. A server's session knows who plays and who may come back.
+    if round.campaign.role == CampaignRole::Server {
+        return SessionSignal::None;
+    }
     let crew = round.sim.crew_members();
     let any_alive = crew.iter().any(|&c| round.sim.character_alive(c));
     if !round.campaign.crew_dead && !any_alive {
@@ -456,6 +561,25 @@ pub fn update(round: &mut RoundView<'_>, content: &RoundContent, dt: f32) -> Ses
         }
     }
     SessionSignal::None
+}
+
+/// What a client does itself in a tick of a campaign round, which the server
+/// plays (`missions::told::update` counts the ticks): the button that leads
+/// on, and what the player is shown.
+fn follow(round: &mut RoundView<'_>, content: &RoundContent) {
+    let balance = balance(round);
+    let now = round.campaign.ticks % 15 == 1;
+    if now || round.campaign.known_balance != balance {
+        super::facts::sync(round, content);
+        round.campaign.known_balance = balance;
+    }
+    skill_notices(round);
+    if now {
+        refresh_transition(round, content);
+        if round.campaign.looks_on {
+            round.campaign.button = None;
+        }
+    }
 }
 
 impl CampaignRound {
@@ -481,6 +605,8 @@ fn auto_trigger(round: &RoundView<'_>) -> Option<TransitionKind> {
         .is_some_and(|d| d.level_type == crate::map::LevelType::Outpost);
     let end_biome = round.campaign.end_biome;
     a.next.as_ref()?;
+    // A submarine nobody is left in goes nowhere (net-campaign.md §13.5).
+    let somebody = round.campaign.role != CampaignRole::Server || any_player_alive(round.sim);
     let docked = |o: Option<usize>| {
         a.leaving
             .zip(o)
@@ -489,10 +615,18 @@ fn auto_trigger(round: &RoundView<'_>) -> Option<TransitionKind> {
     match a.kind {
         TransitionKind::Teleport => Some(a.kind),
         TransitionKind::Next if outpost_level => end_biome.then_some(a.kind),
-        TransitionKind::Next if end_biome || docked(round.level.end_outpost) => Some(a.kind),
-        TransitionKind::Back if !outpost_level && docked(round.level.start_outpost) => Some(a.kind),
+        TransitionKind::Next if end_biome => Some(a.kind),
+        TransitionKind::Next if somebody && docked(round.level.end_outpost) => Some(a.kind),
+        TransitionKind::Back if somebody && !outpost_level && docked(round.level.start_outpost) => {
+            Some(a.kind)
+        }
         _ => None,
     }
+}
+
+/// Some player's character lives.
+pub fn any_player_alive(sim: &abyssal_sim::Simulation) -> bool {
+    { sim.players().into_iter() }.any(|c| sim.character_alive(c))
 }
 
 /// Skill notifications (`character-info.md` §4.6 step 6): the integer part
@@ -569,7 +703,7 @@ pub(crate) fn drain_events(
     if events.is_empty() {
         return false;
     }
-    let controlled = round.sim.controlled();
+    let players = round.sim.players();
     let location_faction = round.session.as_deref().and_then(|s| {
         s.map
             .current_location
@@ -618,7 +752,7 @@ pub(crate) fn drain_events(
                 continue;
             }
         };
-        if Some(attacker) != controlled {
+        if !players.contains(&attacker) {
             continue;
         }
         let Some(b) = round.sim.character_brief(npc) else {
@@ -776,7 +910,7 @@ fn scan_thefts(round: &mut RoundView<'_>) {
         return;
     };
     let mut found = Vec::new();
-    for c in round.sim.crew_members() {
+    for c in round.sim.session_crew() {
         let Some(inv) = store.character_inventory(c).and_then(|i| store.get(i)) else {
             continue;
         };

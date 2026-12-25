@@ -104,6 +104,8 @@ pub struct AreaSpawner {
     pub maximum_in_area: i32,
     /// Added to the area when they are counted.
     pub padding: f32,
+    /// Makes no creatures in a duel without monsters.
+    pub fair: bool,
     /// Switched on.
     pub on: bool,
     /// Made so far (not saved).
@@ -128,6 +130,7 @@ impl AreaSpawner {
             maximum: whole("maximumamount", 8),
             maximum_in_area: whole("maximumamountinarea", 8),
             padding: f32_attr(prefab, saved, "maximumamountrangepadding", 500.0),
+            fair: bool_attr(prefab, saved, "affectedbypvpspawnmonsterssetting", false),
             on: bool_attr(prefab, saved, "canspawn", true),
             made: 0,
             timer: 0.0,
@@ -154,6 +157,12 @@ fn with(world: &mut World, e: Entity, index: usize, f: impl FnOnce(&mut AreaSpaw
 
 /// One tick (§13.2).
 pub(crate) fn update(world: &mut World, e: Entity, power: Option<usize>, index: usize) {
+    let Some(s) = read(world, e, index) else {
+        return;
+    };
+    if s.fair && s.on && !s.species.trim().is_empty() && crate::sim::pvp::no_monsters(world) {
+        with(world, e, index, |s| s.on = false);
+    }
     let Some(s) = read(world, e, index) else {
         return;
     };
@@ -200,7 +209,8 @@ pub(crate) fn signal(world: &mut World, e: Entity, index: usize, name: &str, val
 
 /// May more appear (§13.4)?
 fn allowed(world: &World, e: Entity, s: &AreaSpawner, at: [f32; 2]) -> bool {
-    if !s.on || (s.maximum > 0 && s.made >= s.maximum) {
+    let unwanted = s.fair && !s.species.trim().is_empty() && crate::sim::pvp::no_monsters(world);
+    if !s.on || unwanted || (s.maximum > 0 && s.made >= s.maximum) {
         return false;
     }
     let order = world.resource::<EntityOrder>();

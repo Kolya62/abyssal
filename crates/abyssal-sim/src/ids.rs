@@ -10,6 +10,9 @@
 use abyssal_core::collections::HashMap;
 use std::collections::BTreeSet;
 
+/// Where [`EntityIds::far_free`] begins.
+const FAR: u16 = 65_000;
+
 /// A 16-bit entity id. 0 means "no entity".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct EntityId(pub u16);
@@ -57,6 +60,11 @@ pub struct EntityIds {
     /// thousands, and everything created during a round asks for the first
     /// free one.
     full_below: u16,
+    /// The id the next entity must get (a multiplayer client creates what
+    /// the server names).
+    given: Option<EntityId>,
+    /// The next entity list starts above this id, whatever is taken.
+    room: u16,
 }
 
 impl EntityIds {
@@ -88,10 +96,23 @@ impl EntityIds {
         Ok(id)
     }
 
+    /// Sets (or clears) the id the next entity gets instead of a free one.
+    pub fn give(&mut self, id: Option<EntityId>) {
+        self.given = id;
+    }
+
+    /// The id waiting for the next entity.
+    pub fn given(&self) -> Option<EntityId> {
+        self.given
+    }
+
     /// Takes the first free id searching upward from `from` (stopping below
     /// the submarine range), as an entity without a mapped id gets at
     /// creation (§4.4).
     pub fn take_first_free(&mut self, from: u16) -> Result<EntityId, IdError> {
+        if let Some(id) = self.given.take() {
+            return self.take(id);
+        }
         let lowest = from.max(1);
         let start = lowest.max(self.full_below);
         let mut candidate = start;
@@ -109,6 +130,16 @@ impl EntityIds {
             self.full_below = candidate + 1;
         }
         Ok(EntityId(candidate))
+    }
+
+    /// The highest free id that is far from everything: from 65 000 down. Submarines count down from
+    /// 65 532, everything else up from 1.
+    #[must_use]
+    pub fn far_free(&self) -> Option<EntityId> {
+        (1..=FAR)
+            .rev()
+            .find(|id| !self.taken.contains(id))
+            .map(EntityId)
     }
 
     /// Frees an id (entity removed, or a temporary entity such as a breach
@@ -133,6 +164,14 @@ impl EntityIds {
         Ok(id)
     }
 
+    /// Leaves room for entities up to `last` that come later: the next entity
+    /// lists start above it. A multiplayer client loads the respawn shuttle
+    /// before it creates what the server's missions brought, but the server
+    /// had that first (`net-missions.md` §3).
+    pub fn leave_room(&mut self, last: EntityId) {
+        self.room = last.0.min(EntityId::MAX_REGULAR);
+    }
+
     /// The offset for the next entity list: 1 + the largest id of an
     /// existing entity, ignoring submarine entities and the reserved ids
     /// above them (§4.3).
@@ -141,7 +180,9 @@ impl EntityIds {
             .iter()
             .rev()
             .find(|id| **id <= EntityId::MAX_REGULAR && !self.submarines.contains(id))
-            .map_or(1, |max| max.saturating_add(1))
+            .map_or(0, |max| *max)
+            .max(self.room)
+            .saturating_add(1)
     }
 }
 
@@ -312,5 +353,11 @@ mod tests {
         assert_eq!(ids.take_first_free(1).unwrap(), EntityId(4));
         assert_eq!(ids.take_first_free(1).unwrap(), EntityId(11));
         assert_eq!(ids.take_first_free(20).unwrap(), EntityId(20));
+        // Room for what comes later moves only the lists.
+        ids.leave_room(EntityId(40));
+        assert_eq!(ids.next_offset(), 41);
+        assert_eq!(ids.take_first_free(1).unwrap(), EntityId(12));
+        ids.leave_room(EntityId(5));
+        assert_eq!(ids.next_offset(), 21);
     }
 }

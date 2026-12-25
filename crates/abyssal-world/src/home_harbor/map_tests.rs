@@ -321,6 +321,8 @@ fn session(map: CampaignMap) -> GameSession {
         services: Default::default(),
         map_memory: Default::default(),
         home_harbor: Some(Box::default()),
+        players: None,
+        kept_experience: Vec::new(),
     }
 }
 

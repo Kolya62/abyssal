@@ -26,6 +26,7 @@ use super::effects::props::{PropType, Value};
 use super::effects::target::{item_hull, item_local_position};
 use super::fire::{FireReach, Fires};
 use super::inventory::{Inventories, Owner};
+use super::net::{NetAction, PlanterWork, actions};
 use super::water::HullState;
 use super::weapons::{entity_of, gid};
 use super::{ItemCondition, Simulation, Unsynced};
@@ -461,7 +462,29 @@ impl Simulation {
         else {
             return false;
         };
+        let asked = match work {
+            Work::PlantOrUproot => PlanterWork::Uproot,
+            Work::Empty => PlanterWork::Empty,
+        };
+        if self.ask_planter(planter, p, asked) {
+            return true;
+        }
         planter::start_work(self.world_mut(), c, p, work)
+    }
+
+    /// On a client: asks the server for work at a planter, and returns true.
+    fn ask_planter(&mut self, item: EntityId, e: Entity, work: PlanterWork) -> bool {
+        let component = self.world().get::<Planter>(e).map(|p| p.def.component);
+        let Some(component) = component.filter(|_| actions::asks(self.world())) else {
+            return false;
+        };
+        let asked = NetAction::Planter {
+            item,
+            component,
+            work,
+        };
+        actions::note(self.world_mut(), asked);
+        true
     }
 
     /// What would come of planting this item in the planter.
@@ -484,6 +507,9 @@ impl Simulation {
         else {
             return Ok(false);
         };
+        if self.ask_planter(planter, p, PlanterWork::Plant(seed)) {
+            return Ok(true);
+        }
         planter::plant_dragged(self.world_mut(), c, p, seed)
     }
 

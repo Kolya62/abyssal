@@ -33,7 +33,7 @@ Multithreaded · GPU-rendered with Vulkan · Compatible with the original's cont
 > [!IMPORTANT]
 > **Abyssal is not a game by itself.** It contains no code, art, sound, text or data
 > from the original game. You need your own installed copy of **Barotrauma**
-> (version 1.15.40.0); Abyssal loads all content from it.
+> (version 1.15.41.0 or 1.15.40.0); Abyssal loads all content from it.
 
 ## ✨ Goals
 

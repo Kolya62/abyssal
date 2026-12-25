@@ -20,6 +20,8 @@ const TRIES: i32 = 15;
 /// A place to scan.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Spot {
+    /// Its waypoint.
+    pub waypoint: EntityId,
     /// World position.
     pub position: [f32; 2],
     /// It was scanned.
@@ -38,7 +40,10 @@ pub struct Scan {
     wanted: i32,
 }
 
-/// `count` waypoints as far from each other as the ruin allows: the
+/// A room by the corner of its floor (px).
+type Room = [i32; 2];
+
+/// The numbers of `count` waypoints as far from each other as the ruin allows: the
 /// distance falls from `far` to `sure` with every try. `points` = room and
 /// position.
 fn spread<R: PartialEq + Copy>(
@@ -47,19 +52,23 @@ fn spread<R: PartialEq + Copy>(
     far: f32,
     sure: f32,
     mut pick: impl FnMut(usize) -> Option<usize>,
-) -> Vec<[f32; 2]> {
+) -> Vec<usize> {
     let mut out = Vec::new();
     for t in 0..TRIES {
         let f = (t as f32 / (TRIES - 1) as f32).powi(2);
         let min = far + (sure - far) * f;
         out.clear();
-        let mut left = points.to_vec();
+        let mut left: Vec<usize> = (0..points.len()).collect();
         for i in 0..count {
             let Some(k) = pick(left.len()) else { break };
-            let (room, at) = left.remove(k);
-            out.push(at);
+            let chosen = left.remove(k);
+            let (room, at) = points[chosen];
+            out.push(chosen);
             if i + 1 < count {
-                left.retain(|(r, p)| *r != room && (p[0] - at[0]).hypot(p[1] - at[1]) >= min);
+                left.retain(|&n| {
+                    let (r, p) = points[n];
+                    r != room && (p[0] - at[0]).hypot(p[1] - at[1]) >= min
+                });
             }
         }
         if out.len() >= count {
@@ -99,14 +108,14 @@ impl Scan {
         out.ruin = Some(sub);
         let count = out.wanted.max(0) as usize;
         // Rooms by their left side and floor.
-        let points: Vec<([i32; 2], [f32; 2])> = sim
+        let (waypoints, points): (Vec<EntityId>, Vec<(Room, [f32; 2])>) = sim
             .all_waypoints(sub)
             .into_iter()
-            .filter_map(|(_, p)| {
+            .filter_map(|(id, p)| {
                 let [left, _, floor] = sim.room_at(p)?;
-                Some(([left as i32, floor as i32], p))
+                Some((id, ([left as i32, floor as i32], p)))
             })
-            .collect();
+            .unzip();
         if points.len() < count {
             tracing::error!("scan mission \"{mission}\": too few places in the ruin");
             put_back(sim, rng);
@@ -121,12 +130,38 @@ impl Scan {
         }
         out.spots = spots
             .into_iter()
-            .map(|position| Spot {
-                position,
+            .map(|n| Spot {
+                waypoint: waypoints[n],
+                position: points[n].1,
                 scanned: false,
             })
             .collect();
         out
+    }
+
+    /// The places as clients are told of them.
+    pub(super) fn told_spots(&self) -> Vec<(EntityId, bool)> {
+        self.spots.iter().map(|s| (s.waypoint, s.scanned)).collect()
+    }
+
+    /// The server has named the places and what of them is done.
+    pub(super) fn told(&mut self, sim: &Simulation, spots: &[(EntityId, bool)]) {
+        self.wanted = spots.len() as i32;
+        self.spots = spots
+            .iter()
+            .filter_map(|&(waypoint, scanned)| {
+                let Some((sub, position)) = sim.waypoint_place(waypoint) else {
+                    tracing::warn!("no waypoint {} to scan", waypoint.0);
+                    return None;
+                };
+                self.ruin = Some(sub);
+                Some(Spot {
+                    waypoint,
+                    position,
+                    scanned,
+                })
+            })
+            .collect();
     }
 
     /// One update; the new state (events may be ahead of it).
@@ -190,6 +225,7 @@ mod tests {
         // 600 apart is impossible for three; 250 is what the ruin can do.
         let s = spread(&points, 3, 600.0, 250.0, |n| (n > 0).then_some(0));
         assert_eq!(s.len(), 3);
+        let s: Vec<[f32; 2]> = s.into_iter().map(|n| points[n].1).collect();
         for (i, a) in s.iter().enumerate() {
             for b in &s[i + 1..] {
                 assert!((a[0] - b[0]).abs() >= 250.0, "{s:?}");

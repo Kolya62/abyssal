@@ -3,14 +3,17 @@
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/BanList.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/server_settings/bans.rs"
+notes = "The tab of the settings window (net-admin.md §6.5)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/ChatMessage.cs"
 status = "implemented"
 rust = "crates/abyssal-ui/src/hud/crew/chat.rs"
 source = "reference"
-notes = "Signals: clients transmit received radio lines into local wifi. (spec: docs/specs/signals.md §11.5) Abyssal: client message display (chat.md)."
+notes = "Signals: clients transmit received radio lines into local wifi. (spec: docs/specs/signals.md §11.5) Abyssal: client message display (chat.md). Net serializer ClientWrite/ClientRead (base, non-order) in abyssal-net/src/chat.rs (net-ingame-framing.md); OrderChatMessage deferred."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/ChildServerRelay.cs"
@@ -18,7 +21,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/Client.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/client_session.rs"
+source = "reference"
+notes = "What a client knows of the others: the client list, permissions, pings (net-lobby.md). Gain, place and radio noise of their voices, volume and local muting: crates/abyssal/src/play/online/voice_mix.rs (spec: docs/specs/net-voice.md §6.2, §7.4)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/ConnectCommand.cs"
@@ -26,33 +32,52 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/EntitySpawner.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-net/src/entity_spawner.rs"
+notes = "ReadSpawnData: the spawner event body (bool isRemove -> u16 id, or u8 SpawnableType{Item=0,Character=1} + record). SpawnerEvent in abyssal-net/src/entity_spawner.rs (net-entity-events.md §3); dispatch is by the target entity's kind, not the type hash (0 for vanilla). Item spawn record fully modelled and CONFIRMED against the capture (round3.log: 2216/2216 item bodies decoded + fully consumed, 0 errors, real prefab ids; id->kind map 493 entities). Character spawn read head-only (its CharacterInfo/status tail deferred, net-entity-events.md §3.2 UNVERIFIED)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/FileTransfer/FileReceiver.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/files.rs"
+source = "reference"
+notes = "Submarines; what comes is checked by its hash and kept under our own name (net-files.md). Campaign saves with the campaign (net-campaign.md §13.4). Mods go to a file (net-mods.md)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/FileTransfer/ModReceiver.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/mods/shelf.rs"
+source = "reference"
+notes = "Only names a folder and an ending in the original. Abyssal keeps downloads and trusts nothing in them (net-mods.md §6, §7)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/GameClient.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Client network update after the world tick; write cadence; synced seed from the server. (spec: docs/specs/game-loop.md §9, §8.1)"
+notes = "Lobby, rounds, chat, orders, files, prediction (client_round.rs, client_requests.rs); specs net-lobby.md, net-round-start.md, net-replication.md, net-client-simulation.md, net-character-control.md §7. Requests of administrators: net-admin.md. Not: traitors, PvP."
+rust = "crates/abyssal-net/src/client_session.rs"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/KarmaManager.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/server_settings/model.rs"
+notes = "The rules in the settings window (net-admin.md §6.4). Karma itself is not there."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/NetEntityEvent/ClientEntityEventManager.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/replication.rs"
+source = "reference"
+notes = "Client read of the event batch mirrors the shared framing (EntityEventBatch::read in replication.rs, net-replication.md); the client's own event writes (EntityState bodies) are deferred with the components."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/NetEntityEvent/NetEntityEvent.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/event_queue.rs"
+source = "reference"
+notes = "net-replication.md ('The event queues')"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/NetStats.cs"
@@ -60,7 +85,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/OrderChatMessage.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/orders.rs"
+source = "reference"
+notes = "net-orders.md"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/Primitives/P2PSocket/DualStackP2PSocket.cs"
@@ -68,35 +96,45 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/Primitives/P2PSocket/P2PSocket.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/relay.rs"
+source = "reference"
+notes = "Our own shape: one Relay in abyssal-steam for both ends. Tested with the fake; real Steam UNVERIFIED (spec: docs/specs/net-steam.md §3)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/Primitives/P2PSocket/SteamConnectSocket.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-steam/src/worker.rs"
+source = "reference"
+notes = "Connection and reasons of its end. Tested with the fake; real Steam UNVERIFIED (spec: docs/specs/net-steam.md §4, §5)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/Primitives/P2PSocket/SteamListenSocket.cs"
-status = "todo"
-
-[[entry]]
-original = "Barotrauma/BarotraumaClient/ClientSource/Networking/Primitives/Peers/ClientPeer.cs"
-status = "todo"
-
-[[entry]]
-original = "Barotrauma/BarotraumaClient/ClientSource/Networking/Primitives/Peers/LidgrenClientPeer.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-steam/src/worker.rs"
+source = "reference"
+notes = "A second connection of an account replaces the first. Tested with the fake; real Steam UNVERIFIED (spec: docs/specs/net-steam.md §7)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/Primitives/Peers/P2PClientPeer.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/relay/client.rs"
+source = "reference"
+notes = "Handshake shared with the UDP client in client_peer.rs. Tested with the fake; real Steam UNVERIFIED (spec: docs/specs/net-steam.md §3, §4)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/Primitives/Peers/P2POwnerPeer.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/relay/server.rs"
+source = "reference"
+notes = "No pipe and no child process: the server thread listens itself; only what clients see is reproduced. Tested with the fake; real Steam UNVERIFIED (spec: docs/specs/net-steam.md §2, §7)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/RespawnManager.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/respawn.rs"
+source = "reference"
+notes = "State, texts and the warning (net-respawn.md §6, §7). The question after death: net-campaign.md §14.5 (abyssal/src/view/death.rs)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/ServerList/PingUtils.cs"
@@ -116,47 +154,79 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/ServerList/ServerProviders/SteamDedicatedServerProvider.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal/src/play/online/desk/servers.rs"
+source = "reference"
+notes = "Search in abyssal-steam/src/worker.rs, values in abyssal-net/src/listing.rs; no ICMP ping. Real Steam UNVERIFIED (spec: docs/specs/net-steam.md §9.2)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/ServerList/ServerProviders/SteamP2PServerProvider.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal/src/play/online/desk/servers.rs"
+source = "reference"
+notes = "Search in abyssal-steam/src/worker.rs, values in abyssal-net/src/listing.rs. Real Steam UNVERIFIED (spec: docs/specs/net-steam.md §9.2)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/ServerLog.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/net_lobby/server_log.rs"
+notes = "The tab in the lobby (net-admin.md §8). Not: the window during a round, names that can be clicked."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/ServerSettings.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/server_settings.rs"
+source = "reference"
+notes = "Reading the block, asking for changes (net-lobby.md §3-§5)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/ServerSettingsUI.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-ui/src/screens/server_settings/mod.rs"
+notes = "All four tabs, monsters, additional cargo, password (net-admin.md §6)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/Voip/VoipCapture.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-audio/src/voice/talk.rs"
+notes = "Gain, level, push to talk, noise gate, hold time in talk.rs; device and thread in microphone.rs; conversion of the sample rate in resample.rs; keys and modes in crates/abyssal/src/play/online/voice.rs. The frame before the first word is the real one (the original sends silence there). Without playovervc. (spec: docs/specs/net-voice.md §3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/Voip/VoipClient.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal/src/play/online/voice.rs"
+notes = "Sending pace and reading in abyssal-net/src/voice/mod.rs and client_session/voice.rs; range, noise, filters and room for voices in voice_mix.rs; the indicator in abyssal-ui/src/hud/crew/voice.rs. (spec: docs/specs/net-voice.md §4.1, §6, §7)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/Voip/VoipConfig.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-audio/src/voice/codec.rs"
+notes = "Encoder settings with opus-pure. (spec: docs/specs/net-voice.md §1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Networking/Voting.cs"
-status = "todo"
+status = "studying"
+source = "reference"
+notes = "A vote-type byte, per-type payload, trailing pad; how the votes stand, the running campaign vote, who is ready to start (abyssal-net/src/vote.rs, campaign/votes.rs). Verified against the recordings: 64/64 lobby votes sent, 33/33 vote states received; the answer to a campaign vote is 32 bits of which the server reads eight. The prompt: abyssal-ui/src/hud/vote.rs. (spec: docs/specs/net-ingame-framing.md §Vote, docs/specs/net-campaign.md §12)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Networking/BanList.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-net/src/bans.rs"
+notes = "By address, account or name; reads the original's file, writes its own (net-admin.md §3)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Networking/ChatMessage.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/chat.rs"
+source = "reference"
+notes = "Net serializer ServerWrite/ServerRead (base, non-order) in abyssal-net/src/chat.rs (net-ingame-framing.md); OrderChatMessage and the server-side spam/order handling are deferred."
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Networking/ChildServerRelay.cs"
@@ -164,86 +234,121 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Networking/Client.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/server_session.rs"
+source = "reference"
+notes = "Votes, permissions, chat queue (net-lobby.md). No permission presets, no karma. Taking over a bot: server_session/campaign_death.rs (net-campaign.md §7.4)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Networking/EntitySpawner.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-net/src/entity_spawner.rs"
+notes = "WriteSpawnData: the server side of the spawner event body; SpawnerEvent::write in abyssal-net/src/entity_spawner.rs round-trips removals and item spawns (net-entity-events.md §3). Character spawn write deferred with its CharacterInfo/status tail."
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Networking/FileTransfer/FileSender.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/files.rs"
+source = "reference"
+notes = "Submarines the lobby offers, campaign saves, mods (net-files.md, net-mods.md)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Networking/FileTransfer/ModSender.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/server_session/mods.rs"
+source = "reference"
+notes = "Packs a mod when somebody asks for it first, not all at the start (net-mods.md §8)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Networking/GameServer.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Server update after the world tick; reads client messages after simulation; writes at TickRate on wall clock; round seed. (spec: docs/specs/game-loop.md §9, §8.1) Signals: server transmits accepted radio chat and radio orders into wifi. (spec: docs/specs/signals.md §11.5)"
+notes = "Lobby, rounds, chat, orders, files, bans, votes (server_round.rs, server_watch.rs, server_crew.rs, host.rs); same specs. Campaign: server_session/campaign*.rs. Rights, kicks and bans, console, settings, log: net-admin.md (server_session/{rights,door,console,rulebook}.rs). Karma: server_session/karma.rs. Traitors: server_session/traitors.rs. Not: PvP. READY_TO_SPAWN and TAKEOVERBOT: server_session/campaign_death.rs. A client that comes back gets its living character again only in campaigns."
+rust = "crates/abyssal-net/src/server_session.rs"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Networking/KarmaManager.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "The rules of net-karma.md §3-§7: facts from the simulation (sim/net/deeds.rs), judged in karma.rs. Traitors only through the character's flag. Not yet: the original's log line colours in Abyssal's own log window."
+rust = "crates/abyssal-net/src/karma.rs"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Networking/NetEntityEvent/ServerEntityEventManager.cs"
-status = "studying"
+status = "implemented"
+rust = "crates/abyssal-net/src/event_queue.rs"
 source = "reference"
-notes = "Mid-round joiners: one unique event per entity and payload, written at send time; structures get their current wall state. (spec: docs/specs/wall-damage.md §11)"
+notes = "net-replication.md ('The event queues'): resending, removal, kicking, joining later. The changes are found by comparison (server_watch.rs, ADR 0033)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Networking/NetworkMember.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/server_session.rs"
+source = "reference"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Networking/OrderChatMessage.cs"
-status = "todo"
-
-[[entry]]
-original = "Barotrauma/BarotraumaServer/ServerSource/Networking/Primitives/Peers/Server/LidgrenServerPeer.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/orders.rs"
+source = "reference"
+notes = "net-orders.md"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Networking/Primitives/Peers/Server/P2PServerPeer.cs"
-status = "todo"
-
-[[entry]]
-original = "Barotrauma/BarotraumaServer/ServerSource/Networking/Primitives/Peers/Server/ServerPeer.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/relay/server.rs"
+source = "reference"
+notes = "Folded into server_peer.rs with the owner peer. Tested with the fake; real Steam UNVERIFIED (spec: docs/specs/net-steam.md §7)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Networking/RespawnManager.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/respawn.rs"
+source = "reference"
+notes = "net-respawn.md; campaigns: server_session/campaign_death.rs (net-campaign.md §14.3); left out: crush depth of the shuttle, tags per mission type."
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Networking/ServerSettings.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/server_settings.rs"
+source = "reference"
+notes = "net-lobby.md §3-§5; own copy of the file (ADR 0032)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Networking/Voip/VoipServer.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-net/src/server_session/voice.rs"
+notes = "Who hears whom in abyssal-sim/src/sim/crew/voice.rs, windows and pace in abyssal-net/src/voice/relay.rs. (spec: docs/specs/net-voice.md §4.2-§5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Networking/Voip/VoipServerDecoder.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-net/src/voice/relay.rs"
+notes = "Only the loudness for the monsters; the debug recording is left out. (spec: docs/specs/net-voice.md §5.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Networking/Voting.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-net/src/server_session.rs"
+source = "reference"
+notes = "Lobby votes, end of the round, kicks (net-lobby.md §5). Campaign votes: campaign/votes.rs, server_session/campaign_votes.rs (spec: docs/specs/net-campaign.md §12)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/BanList.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-net/src/bans.rs"
+notes = "net-admin.md §3"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/ChatMessage.cs"
 status = "implemented"
 rust = "crates/abyssal-sim/src/sim/crew/chat.rs"
 source = "reference"
-notes = "Signals: radio text max length 200 and distance garbling used by wifi chat lines; radio selection for chat (equipped, chat-linked, can transmit, largest range). (spec: docs/specs/signals.md §11.4, §11.5) Abyssal: message types, colours, garbling, hearing (chat.md); network parts not yet."
+notes = "Signals: radio text max length 200 and distance garbling used by wifi chat lines; radio selection for chat (equipped, chat-linked, can transmit, largest range). (spec: docs/specs/signals.md §11.4, §11.5) Abyssal: message types, colours, garbling, hearing (chat.md). Net enums and base-message serializer in abyssal-net/src/chat.rs (net-ingame-framing.md); OrderChatMessage deferred. ServerChatMessage decoded 612/612 real ChatMessage segments from a live capture with no error (`cargo xtask net-decode`, 2026-12-24)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/ChildServerRelay.cs"
@@ -251,11 +356,17 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/Client.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/client_list.rs"
+source = "reference"
+notes = "The TempClient [NetworkSerialize] struct (the client-list wire entry) is in abyssal-net/src/client_list.rs (net-session-segments.md); the Client class itself (permissions, voting, ping) is game-session logic, future. ClientListSegment decoded 612/612 real ClientList segments from a live capture with no error (`cargo xtask net-decode`, 2026-12-24)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/ClientPermissions.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-net/src/rights.rs"
+notes = "Flags, presets, the file of rights (net-admin.md §1)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/EntitySpawner.cs"
@@ -265,7 +376,10 @@ notes = "Single FIFO spawn/remove queue drained at the end of the map entity sta
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/FileTransfer/FileTransfer.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/files.rs"
+source = "reference"
+notes = "net-files.md §1"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/INetSerializable.cs"
@@ -273,11 +387,16 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/INetSerializableStruct.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Abyssal: net-serialize.md; abyssal-net/src/netstruct.rs (NetWrite/NetRead/NetSerialize/NetEnum). Reflection replaced by hand-written net_write/net_read per struct."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/KarmaManager.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Settings and presets (net-karma.md §2)."
+rust = "crates/abyssal-net/src/karma/presets.rs"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/NetConfig.cs"
@@ -287,39 +406,52 @@ notes = "Physics side only: max body velocity 64, max angular velocity 16. (spec
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/NetEntityEvent/NetEntityEvent.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/replication.rs"
+source = "reference"
+notes = "The on-wire event record (entity id, content-package type hash, length-delimited body) as EntityEvent in abyssal-net/src/replication.rs (net-replication.md). The body dispatch is specified in net-entity-events.md (bit-packed body, chosen by the target entity's kind; Item EventType 4 bits, Character EventType 5 bits). First body done: the entity spawner (entity_spawner.rs). The per-component IData payloads remain deferred."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/NetEntityEvent/NetEntityEventManager.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/replication.rs"
+source = "reference"
+notes = "Event-batch framing (pad, first event id, count, per-event {u16 entity id, u32 type hash, var-int length, body}) as EntityEventBatch in abyssal-net/src/replication.rs (net-replication.md). Per-component event bodies (WriteEvent) are the incremental work, deferred. Framing validated against a real in-game capture: 702/702 EntityEvent batches decoded with no error (`cargo xtask net-decode`, 2026-12-24)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/NetIdUtils.cs"
-status = "todo"
-
-[[entry]]
-original = "Barotrauma/BarotraumaShared/SharedSource/Networking/NetworkMember.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/ids.rs"
+source = "reference"
+notes = "net-replication.md ('Event ids and acks')"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/OrderChatMessage.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/orders.rs"
+source = "reference"
+notes = "net-orders.md §1"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/Primitives/AccountInfo.cs"
-status = "todo"
-
-[[entry]]
-original = "Barotrauma/BarotraumaShared/SharedSource/Networking/Primitives/Auth/AuthenticationTicket.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/client_list.rs"
+source = "reference"
+notes = "AccountInfo serializes inline as Option<AccountId> (presence bool + string) and an array of AccountId strings; modelled inside ClientListEntry in abyssal-net/src/client_list.rs (net-session-segments.md)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/Primitives/Auth/Authenticator.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/server_peer/proof.rs"
+source = "reference"
+notes = "Who has to prove what (spec: docs/specs/net-steam.md §6.3)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/Primitives/Auth/SteamAuthTicketForSteamHostAuthenticator.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/server_peer/proof.rs"
+source = "reference"
+notes = "Tickets, DLC and the owner of a copy; own time limit of 60 s. Tested with the fake; real Steam UNVERIFIED (spec: docs/specs/net-steam.md §6.2)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/Primitives/Endpoint/Endpoint.cs"
@@ -327,39 +459,57 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/Primitives/Endpoint/LidgrenEndpoint.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-ui/src/screens/server_list/model.rs"
+source = "reference"
+notes = "Parsing (net-lobby-screen.md); addresses are plain std socket addresses."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/Primitives/Endpoint/P2PEndpoint.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/endpoint.rs"
+source = "reference"
+notes = "Endpoint::Steam (spec: docs/specs/net-steam.md §8)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/Primitives/Endpoint/SteamP2PEndpoint.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/endpoint.rs"
+source = "reference"
+notes = "Endpoint::Steam (spec: docs/specs/net-steam.md §8)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/Primitives/Message/Fragmentation/MessageDefragmenter.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/relay.rs"
+source = "reference"
+notes = "Gatherer, with limits of our own (spec: docs/specs/net-steam.md §3.3)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/Primitives/Message/Fragmentation/MessageFragment.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/relay.rs"
+source = "reference"
+notes = "Piece (spec: docs/specs/net-steam.md §3.3)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/Primitives/Message/Fragmentation/MessageFragmenter.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/relay.rs"
+source = "reference"
+notes = "Writer::message. Lidgren cuts messages itself (fragments.rs) (spec: docs/specs/net-steam.md §3.3)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/Primitives/Message/IReadMessage.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Abyssal: net-bitstream.md; abyssal-net/src/bitstream.rs (BitReader)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/Primitives/Message/IWriteMessage.cs"
-status = "todo"
-
-[[entry]]
-original = "Barotrauma/BarotraumaShared/SharedSource/Networking/Primitives/Message/Message.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "Abyssal: net-bitstream.md; abyssal-net/src/bitstream.rs (BitWriter)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/Primitives/NetworkConnection/LidgrenConnection.cs"
@@ -379,21 +529,17 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/Primitives/NetworkConnection/SteamP2PConnection.cs"
-status = "todo"
-
-[[entry]]
-original = "Barotrauma/BarotraumaShared/SharedSource/Networking/Primitives/NetworkExtensions.cs"
-status = "todo"
-
-[[entry]]
-original = "Barotrauma/BarotraumaShared/SharedSource/Networking/Primitives/NetworkPeerStructs.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/relay/server.rs"
+source = "reference"
+notes = "Folded into the server side of the relay (spec: docs/specs/net-steam.md §7)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/RespawnManager.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Respawn shuttle walls repaired by −100000 per section (indestructible skipped). (spec: docs/specs/wall-damage.md §4.5)"
+notes = "net-respawn.md"
+rust = "crates/abyssal-net/src/respawn.rs"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/ServerListContentPackageInfo.cs"
@@ -401,20 +547,218 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/ServerLog.cs"
-status = "todo"
-
-[[entry]]
-original = "Barotrauma/BarotraumaShared/SharedSource/Networking/ServerSettings.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-net/src/server_log.rs"
+notes = "Kinds, files, sending (net-admin.md §8). What happens in a round is not logged yet."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/Voip/VoipConfig.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-net/src/voice/mod.rs"
+notes = "Constants. (spec: docs/specs/net-voice.md §1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/Voip/VoipQueue.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+rust = "crates/abyssal-net/src/voice/mod.rs"
+notes = "VoiceWindow (wire form, bytes checked against hand-written ones), Heard, VoiceReader. (spec: docs/specs/net-voice.md §2, §6.1)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Networking/Voting.cs"
-status = "todo"
+status = "implemented"
+
+# --- Entries outside the generator's scan (Libraries/ and SharedSource root). Keep by hand. ---
+rust = "crates/abyssal-net/src/vote.rs"
+source = "reference"
+notes = "net-lobby.md §5; campaign votes: net-campaign.md §12 (client_session/campaign_trade.rs, abyssal/src/view/votes.rs)."
+
+[[entry]]
+original = "Barotrauma/BarotraumaShared/SharedSource/NetStructBitField.cs"
+status = "implemented"
+source = "reference"
+notes = "Abyssal: net-serialize.md 'The bit field'; abyssal-net/src/netstruct.rs (BitFieldWriter/BitFieldReader, 7 payload bits/byte + bit-7 end marker)."
+
+[[entry]]
+original = "Libraries/BarotraumaLibs/BarotraumaCore/Networking/Primitives/NetworkEnums.cs"
+status = "implemented"
+source = "reference"
+notes = "DeliveryMethod, ConnectionInitialization, PacketHeader flags in abyssal-net/src/headers.rs."
+
+[[entry]]
+original = "Libraries/Lidgren.Network/NetBitWriter.cs"
+status = "parity"
+source = "reference"
+notes = "MIT (THIRD_PARTY_NOTICES.md). Bit packing reproduced in abyssal-net/src/bitstream.rs; net-bitstream.md 'Bit order'. Byte-parity against a live original capture via `cargo xtask net-decode` (1271/1271 datagrams re-encode exactly, 2026-12-24)."
+
+[[entry]]
+original = "Libraries/Lidgren.Network/NetUtility.cs"
+status = "implemented"
+source = "reference"
+notes = "MIT. BitsToHoldUInt (bits_to_hold), BytesToHoldBits (bytes_to_hold_bits), RelativeSequenceNumber and GetWindowSize in abyssal-net (bitstream.rs, lidgren.rs, channels.rs)."
+
+[[entry]]
+original = "Libraries/Lidgren.Network/NetConstants.cs"
+status = "implemented"
+source = "reference"
+notes = "MIT. HeaderByteSize, channels, sequence-number count in abyssal-net/src/lidgren.rs."
+
+[[entry]]
+original = "Libraries/Lidgren.Network/NetMessageType.cs"
+status = "parity"
+source = "reference"
+notes = "MIT. MessageType newtype + constants in abyssal-net/src/lidgren.rs; net-lidgren.md. Verified against a live original capture (Connect/ConnectResponse/ConnectionEstablished/Acknowledge/Ping/Pong/UserUnreliable/UserReliableOrdered all decoded, `cargo xtask net-decode`, 2026-12-24)."
+
+[[entry]]
+original = "Libraries/Lidgren.Network/NetOutgoingMessage.cs"
+status = "parity"
+source = "reference"
+notes = "MIT. Message header Encode reproduced in abyssal-net/src/lidgren.rs (RawMessage::encode/read_packet). Byte-parity against a live original capture (1271/1271 datagrams re-encode exactly via `cargo xtask net-decode`, 2026-12-24). Live send path (channels, resends) todo."
+
+[[entry]]
+original = "Libraries/Lidgren.Network/NetFragmentationHelper.cs"
+status = "implemented"
+source = "reference"
+notes = "MIT. WriteHeader/ReadHeader (4 var-ints) as FragmentHeader in abyssal-net/src/lidgren.rs. GetBestChunkSize/reassembly todo with the live connection."
+
+[[entry]]
+original = "Libraries/Lidgren.Network/NetConnection.Handshake.cs"
+status = "implemented"
+source = "reference"
+notes = "MIT. Connect/ConnectResponse/ConnectionEstablished handshake + ExecuteDisconnect in abyssal-net/src/connection.rs; net-lidgren.md 'Handshake'."
+
+[[entry]]
+original = "Libraries/Lidgren.Network/NetConnection.cs"
+status = "implemented"
+source = "reference"
+notes = "MIT. Connection heartbeat, ack queues, channel dispatch, resend delay in abyssal-net/src/connection.rs."
+
+[[entry]]
+original = "Libraries/Lidgren.Network/NetConnection.Latency.cs"
+status = "implemented"
+source = "reference"
+notes = "MIT. Ping/Pong, RTT smoothing, remote time offset, timeout in abyssal-net/src/connection.rs."
+
+[[entry]]
+original = "Libraries/Lidgren.Network/NetConnection.MTU.cs"
+status = "studying"
+source = "reference"
+notes = "MIT. MTU expansion deliberately not ported (Barotrauma fragments large messages itself); ExpandMTURequest is answered, not initiated. net-lidgren.md."
+
+[[entry]]
+original = "Libraries/Lidgren.Network/NetReliableSenderChannel.cs"
+status = "implemented"
+source = "reference"
+notes = "MIT. Selective-repeat reliable-ordered sender in abyssal-net/src/channels.rs (ReliableSender)."
+
+[[entry]]
+original = "Libraries/Lidgren.Network/NetUnreliableSenderChannel.cs"
+status = "implemented"
+source = "reference"
+notes = "MIT. Flow-controlled unreliable sender in abyssal-net/src/channels.rs (UnreliableSender)."
+
+[[entry]]
+original = "Libraries/Lidgren.Network/NetReliableOrderedReceiver.cs"
+status = "implemented"
+source = "reference"
+notes = "MIT. In-order receiver with withholding in abyssal-net/src/channels.rs (ReliableOrderedReceiver)."
+
+[[entry]]
+original = "Libraries/Lidgren.Network/NetUnreliableUnorderedReceiver.cs"
+status = "implemented"
+source = "reference"
+notes = "MIT. Unreliable receiver (acks + release) in abyssal-net/src/channels.rs (UnreliableReceiver)."
+
+[[entry]]
+original = "Libraries/Lidgren.Network/NetBitVector.cs"
+status = "implemented"
+source = "reference"
+notes = "MIT. Fixed-size bool vector for ack/received windows, in abyssal-net/src/channels.rs."
+
+[[entry]]
+original = "Libraries/Lidgren.Network/NetStoredReliableMessage.cs"
+status = "implemented"
+source = "reference"
+notes = "MIT. Stored message (msg, num_sent, last_sent) in abyssal-net/src/channels.rs."
+
+[[entry]]
+original = "Libraries/Lidgren.Network/NetPeerConfiguration.cs"
+status = "implemented"
+source = "reference"
+notes = "MIT. Defaults (MTU, ping interval, timeout, handshake resend/attempts) as connection::Config in abyssal-net."
+
+[[entry]]
+original = "Barotrauma/BarotraumaShared/SharedSource/Utils/SegmentTable.cs"
+status = "parity"
+source = "reference"
+notes = "Segment table framing for in-game/lobby updates in abyssal-net/src/segment_table.rs; net-serialize.md 'Segment tables'. Parsed 613 real UpdateLobby messages from a live capture into SyncIds/ClientList/ChatMessage/Vote segments with no error (`cargo xtask net-decode`, 2026-12-24)."
+
+[[entry]]
+original = "Barotrauma/BarotraumaShared/SharedSource/Networking/Primitives/NetworkPeerStructs.cs"
+status = "parity"
+source = "reference"
+notes = "Handshake structs (ClientAuthTicketAndVersion, ServerPeerContentPackageOrder, ServerContentPackage, password packets, PeerDisconnect) in abyssal-net/src/structs.rs; PeerPacketHeaders in peer.rs; net-connection.md. Byte-parity against a live original capture: PeerPacketHeaders 681/681 and the ClientAuthTicketAndVersion + ServerPeerContentPackageOrder bodies re-encode exactly (`cargo xtask net-decode`, 2026-12-24). An abyssal-net client completed the full auth-off handshake with the original dedicated server."
+
+[[entry]]
+original = "Barotrauma/BarotraumaClient/ClientSource/Networking/Primitives/Peers/ClientPeer.cs"
+status = "implemented"
+source = "reference"
+notes = "Client initialization handshake in abyssal-net/src/client_peer.rs."
+
+[[entry]]
+original = "Barotrauma/BarotraumaClient/ClientSource/Networking/Primitives/Peers/LidgrenClientPeer.cs"
+status = "implemented"
+source = "reference"
+notes = "Client peer-over-Lidgren (PeerPacketHeaders, compression, always-reliable send) folded into abyssal-net/src/client_peer.rs."
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Networking/Primitives/Peers/Server/ServerPeer.cs"
+status = "implemented"
+source = "reference"
+notes = "Server initialization handshake (pending clients, steps, auth hook) in abyssal-net/src/server_peer.rs."
+
+[[entry]]
+original = "Barotrauma/BarotraumaServer/ServerSource/Networking/Primitives/Peers/Server/LidgrenServerPeer.cs"
+status = "implemented"
+source = "reference"
+notes = "Server peer-over-Lidgren (approval, RequireAuthentication off = accept unauthenticated) folded into abyssal-net/src/server_peer.rs."
+
+[[entry]]
+original = "Barotrauma/BarotraumaShared/SharedSource/Networking/Primitives/Auth/AuthenticationTicket.cs"
+status = "implemented"
+rust = "crates/abyssal-net/src/structs.rs"
+source = "reference"
+notes = "AuthenticationTicket (kind + bytes); made in client_peer.rs from what the library returns (spec: docs/specs/net-steam.md §6.1)."
+
+[[entry]]
+original = "Libraries/BarotraumaLibs/BarotraumaCore/Networking/Primitives/AccountId/AccountId.cs"
+status = "implemented"
+source = "reference"
+notes = "AccountId serializes as its string representation; modelled as a plain String in abyssal-net handshake structs and in the client-list entry (client_list.rs)."
+
+[[entry]]
+original = "Barotrauma/BarotraumaShared/SharedSource/Networking/NetworkMember.cs"
+status = "implemented"
+source = "reference"
+notes = "IsCompatible (major.minor.build) as server_peer::version_compatible; DisconnectReason enum + names in abyssal-net/src/headers.rs. EntityPositionHeader (IsItem, PrefabUintIdentifier, EntityId) as EntityPositionHeader in abyssal-net/src/replication.rs (net-replication.md); the EntityPosition update framing decoded 2342/2342 real segments from an in-game capture (`cargo xtask net-decode`, 2026-12-24)."
+
+[[entry]]
+original = "Barotrauma/BarotraumaShared/SharedSource/Networking/ServerSettings.cs"
+status = "implemented"
+source = "reference"
+notes = "net-lobby.md §3, §4"
+rust = "crates/abyssal-net/src/server_settings.rs"
+
+[[entry]]
+original = "Barotrauma/BarotraumaShared/SharedSource/Networking/Primitives/NetworkExtensions.cs"
+status = "implemented"
+source = "reference"
+notes = "ToLidgren writes the message as whole bytes (LengthBytes); reflected in abyssal-net (app payloads are byte-aligned on the wire)."
+
+[[entry]]
+original = "Barotrauma/BarotraumaShared/SharedSource/Networking/Primitives/Message/Message.cs"
+status = "implemented"
+source = "reference"
+notes = "PrepareForSending / decompression (raw DEFLATE, 1000-byte threshold, 10 MiB bound) in abyssal-net/src/compress.rs."

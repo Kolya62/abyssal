@@ -284,17 +284,23 @@ impl CharacterHealth {
                 let p = &reg.prefabs[e.aff.prefab];
                 let speed = e.aff.speed_multiplier(p);
                 let s = e.aff.strength;
+                let mut weighs = None;
                 if let Some(aff) = self.aff_mut(slot) {
                     if p.flat_karma_change != 0.0 {
                         if s <= 0.0 || s < p.flat_karma_change_threshold {
                             aff.karma_reached = false;
                         } else if !aff.karma_reached {
-                            // Karma hook (server): the change applies to the
-                            // source as if it had attacked.
                             aff.karma_reached = true;
+                            weighs = aff.source;
                         }
                     }
                     aff.dps_timer += dt;
+                }
+                if let Some(source) = weighs {
+                    out.effects.push(HealthEffect::Weighs {
+                        source,
+                        change: p.flat_karma_change,
+                    });
                 }
                 self.speed_multipliers.push(speed);
             }

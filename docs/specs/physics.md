@@ -343,9 +343,12 @@ Built once per loaded sub, in sub-local coordinates (before entities move to H):
   are switched to **static** before the fixtures are added; outposts and ruins end up
   static (also set after load).
 - Fixtures, in this order:
-  1. every structure of the sub that has a body, is not a platform and not stairs:
+  1. every structure of the sub that has a body, does not have `DisableCollision`, is not a
+     platform and not stairs:
      a rotated rectangle `BodyWidth × BodyHeight`, density **50**, at the structure
-     rect centre plus its body offset, rotation −body rotation;
+     rect centre plus its body offset, rotation −body rotation (the centre is X + W div 2,
+     Y − H div 2 in whole pixels, for rooms too, and the offset is *not* scaled here: confirmed
+     against recorded rounds of an original server, where half a pixel decided about a waypoint);
   2. every hull of the sub: rectangle of the hull rect, density **100** (hull areas
      are solid from the outside; entry is decided by callbacks, §6.3);
   3. every door item: rectangle of the door body size, density **5** ("outside

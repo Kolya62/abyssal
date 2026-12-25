@@ -12,9 +12,11 @@
 use abyssal_content::outposts::OutpostContent;
 use abyssal_content::outposts::modules::LocationTypeRef;
 use abyssal_content::prefabs::MapPrefabs;
+use abyssal_content::prefabs::item::StaticBodyDef;
+use abyssal_content::prefabs::weapons::{WeaponDefs, mirrored_barrel};
 
 use super::GeneratedOutpost;
-use crate::entities::{EntityKind, MapEntity};
+use crate::entities::{EntityKind, MapEntity, Rect};
 use crate::sim::docking::placement::port_def;
 use crate::{EntityId, Submarine, World};
 
@@ -52,17 +54,52 @@ impl Borders {
     }
 }
 
+/// Turns `p` around `c` by a float angle, with the sine and cosine in double
+/// like the original.
 fn rotate(p: [f32; 2], c: [f32; 2], angle: f32) -> [f32; 2] {
-    let (s, co) = angle.sin_cos();
-    let d = [p[0] - c[0], p[1] - c[1]];
-    [c[0] + d[0] * co - d[1] * s, c[1] + d[0] * s + d[1] * co]
+    let (s, co) = f64::from(angle).sin_cos();
+    let d = [f64::from(p[0] - c[0]), f64::from(p[1] - c[1])];
+    [
+        (d[0] * co - d[1] * s + f64::from(c[0])) as f32,
+        (d[0] * s + d[1] * co + f64::from(c[1])) as f32,
+    ]
+}
+
+/// Half extents of an item's static shape around its centre (§16.5.1): a
+/// rectangle, a capsule lying or standing, or a circle. `None`: no shape.
+/// The capsules extend by the radius along their axis only.
+fn static_half_extents(body: &StaticBodyDef, scale: f32) -> Option<[f32; 2]> {
+    let (w, h, r) = (body.width * scale, body.height * scale, body.radius * scale);
+    if w > 0.0 && h > 0.0 {
+        Some([w / 2.0, h / 2.0])
+    } else if r > 0.0 && w > 0.0 {
+        Some([w / 2.0 + r, h / 2.0])
+    } else if r > 0.0 && h > 0.0 {
+        Some([w / 2.0, h / 2.0 + r])
+    } else if r > 0.0 {
+        Some([r, r])
+    } else {
+        None
+    }
 }
 
 /// Own borders B of a sub (§16.5.1): extents from the local origin over
-/// collider walls (rotated quads), hulls and items with a static body.
-/// Abyssal approximates an item's static shapes by its quad and a box of
-/// the body size around the item centre.
+/// collider walls (rotated quads), hulls and items with a static body
+/// (rotated quad and static shapes).
+///
+/// Level generation reads them (tunnel widths, ruin cuts), so a few pixels
+/// decide whether both sides of a multiplayer round get the same level.
 pub fn own_borders(sub: &Submarine, prefabs: &MapPrefabs) -> Borders {
+    extents(sub, prefabs, false)
+}
+
+/// The visible borders of a sub (§16.5.1): like [`own_borders`], but walls
+/// without a collider count too. This is the size submarine files store.
+pub fn visible_borders(sub: &Submarine, prefabs: &MapPrefabs) -> Borders {
+    extents(sub, prefabs, true)
+}
+
+fn extents(sub: &Submarine, prefabs: &MapPrefabs, with_decoration: bool) -> Borders {
     if !sub
         .entities
         .iter()
@@ -88,10 +125,18 @@ pub fn own_borders(sub: &Submarine, prefabs: &MapPrefabs) -> Borders {
                 let Some(p) = prefabs.structures.get(s.prefab) else {
                     continue;
                 };
-                if !p.body || p.platform || p.is_stairs() || s.disable_collision {
+                let solid =
+                    p.body && !p.platform && !p.is_stairs() && !s.disable_collision && !e.disabled;
+                if !solid && !with_decoration {
                     continue;
                 }
-                let angle = -s.rotation.to_radians();
+                // A single flip turns the wall the other way.
+                let turn = crate::sim::walls::rotation_from_degrees(s.rotation);
+                let angle = if s.flipped[0] != s.flipped[1] {
+                    turn
+                } else {
+                    -turn
+                };
                 for c in corners {
                     add(rotate(c, r.center(), angle));
                 }
@@ -104,18 +149,16 @@ pub fn own_borders(sub: &Submarine, prefabs: &MapPrefabs) -> Borders {
                 let Some(p) = prefabs.items.get(item.prefab) else {
                     continue;
                 };
-                let Some(sb) = &p.static_body else { continue };
-                if !(sb.radius > 0.0 || (sb.width > 0.0 && sb.height > 0.0)) {
-                    continue;
-                }
-                for c in corners {
-                    add(c);
-                }
+                let shape = p
+                    .static_body
+                    .as_ref()
+                    .and_then(|body| static_half_extents(body, e.scale));
+                let Some(half) = shape else { continue };
                 let c = r.center();
-                let half = [
-                    (sb.width / 2.0 + sb.radius) * e.scale,
-                    (sb.height / 2.0 + sb.radius) * e.scale,
-                ];
+                let angle = -crate::sim::walls::rotation_from_degrees(item.rotation);
+                for corner in corners {
+                    add(rotate(corner, c, angle));
+                }
                 add([c[0] - half[0], c[1] - half[1]]);
                 add([c[0] + half[0], c[1] + half[1]]);
             }
@@ -373,18 +416,24 @@ fn lowest_outpost_point(
                     let Some(p) = prefabs.items.get(item.prefab) else {
                         continue;
                     };
-                    if let Some(t) = &p.turret {
-                        // Barrel tip below the item (UNVERIFIED shape: the
-                        // barrel position only, no firing offset).
-                        e.rect.y as f32 - t.barrel_pos[1] * e.scale - 20.0
-                    } else {
-                        let c = e.rect.center();
-                        let inside = hulls.iter().any(|h| h.rect.contains(c));
-                        if p.static_body.is_none() || inside {
-                            continue;
-                        }
-                        e.rect.bottom() as f32
+                    let c = e.rect.center();
+                    let inside = hulls.iter().any(|h| h.rect.contains(c));
+                    if p.static_body.is_none() || inside {
+                        continue;
                     }
+                    let bottom = e.rect.bottom() as f32;
+                    // Only turrets have to be looked at more closely.
+                    let turret = { p.turret.as_ref() }.and_then(|_| WeaponDefs::parse(p).turret);
+                    turret.map_or(bottom, |t| {
+                        let mut barrel = t.barrel_pos;
+                        if item.flipped[0] {
+                            let width = e.rect.w as f32 / e.scale;
+                            barrel = mirrored_barrel(barrel, t.rotation_limits, width);
+                        }
+                        let [barrel, offset] =
+                            [barrel, t.firing_offset].map(|v| v.map(|v| v * e.scale));
+                        bottom.min(barrel_end(e.rect, barrel, offset[1]))
+                    })
                 }
                 _ => e.rect.bottom() as f32,
             };
@@ -392,6 +441,17 @@ fn lowest_outpost_point(
         }
     }
     lowest.map(|l| l + sub.position[1])
+}
+
+/// How low a turret reaches when its barrel points down (§16.3 step 1), local to the submarine.
+/// `barrel`: where the barrel begins, from the top left corner, and `muzzle`, how much higher than
+/// that it ends, both with the item's scale.
+fn barrel_end(rect: Rect, barrel: [f32; 2], muzzle: f32) -> f32 {
+    // Matches original behaviour: half a turn in radians is taken for degrees.
+    let (sin, cos) = std::f32::consts::PI.to_radians().sin_cos();
+    let (w, h) = (rect.w as f32, rect.h as f32);
+    let below_top = sin * (barrel[0] - w / 2.0) + cos * (barrel[1] - h / 2.0) + h / 2.0;
+    rect.y as f32 - below_top + muzzle - 20.0
 }
 
 /// Module height for the extension choice: the `dimensions` attribute's
@@ -635,4 +695,27 @@ pub fn find_spawn_pos(
         (h_level - (d.h / 2) as f32 - 200.0).max((d.h / 2 + 10) as f32),
     );
     [p[0] + offset - diff[0], p[1] - diff[1]]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_barrel_reaches_below_its_turret() {
+        let rect = Rect {
+            x: 100,
+            y: 1000,
+            w: 128,
+            h: 128,
+        };
+        // In the middle nothing turns.
+        assert_eq!(barrel_end(rect, [64.0, 64.0], -185.0), 731.0);
+        // 3.14 degrees, not half a turn: 64 to the right is 3.5 lower.
+        let end = barrel_end(rect, [128.0, 64.0], 0.0);
+        assert!(
+            (end - (1000.0 - 64.0 - 3.5073 - 20.0)).abs() < 0.01,
+            "{end}"
+        );
+    }
 }

@@ -14,17 +14,19 @@
 use std::sync::Arc;
 
 use abyssal_content::campaign_map::CampaignMapContent;
+use abyssal_content::events::actions::EventState;
 use abyssal_content::factions::{FactionPrefab, FactionPrefabs, FactionReputation};
-use abyssal_sim::Simulation;
+use abyssal_sim::EntityId;
 use abyssal_ui::Color;
 use abyssal_ui::hud::inventory::Icon;
 use abyssal_ui::hud::tab_menu::{
-    CampaignView, FactionView, LocationView, MissionEntry, MissionTabView, UnlockNotice,
+    CampaignView, FactionView, LocationView, MissionEntry, MissionTabView, MoneyAction, MoneyView,
+    UnlockNotice,
 };
 use abyssal_world::campaign::path_notice::{self, PathNotice};
-use abyssal_world::campaign::reputation;
-use abyssal_world::map::Location;
+use abyssal_world::campaign::{money, reputation};
 use abyssal_world::map::missions::Mission;
+use abyssal_world::map::{CampaignMap, Location};
 use abyssal_world::missions::texts::{self, Reward};
 use abyssal_world::round::{RoundContent, RoundView};
 use abyssal_world::session::GameSession;
@@ -74,17 +76,14 @@ fn portrait(looks: &CampaignMapContent, location: &Location) -> Option<Icon> {
     })
 }
 
-/// The campaign views of a round; `None` outside a campaign or without a
-/// level.
-pub fn views(
+/// What the crew owns and what the factions think of it.
+fn campaign_view(
     round: &RoundView<'_>,
-    looks: &CampaignMapContent,
+    session: &GameSession,
+    content: &RoundContent,
     sources: &mut Sources<'_>,
-) -> Option<(CampaignView, MissionTabView)> {
-    let session = round.session.as_deref()?;
-    let content = round.campaign.content.as_deref()?;
+) -> Option<CampaignView> {
     let campaign = session.campaign()?;
-    let level = round.campaign.level.data.as_ref()?;
     let notices = path_notice::notices(content, &session.map);
     let prefabs = sources.factions;
     let factions = prefabs
@@ -100,10 +99,51 @@ pub fn views(
             Some(faction_view(p, [value, start], notice, sources))
         })
         .collect();
+    Some(CampaignView {
+        factions,
+        bank: i64::from(campaign.wallet.balance),
+        money: round.campaign.actor.map(|actor| MoneyView {
+            default_salary: campaign.wallet.reward_distribution,
+            manages: actor.bank,
+            most_to_ask_for: round.campaign.most_to_ask_for,
+        }),
+    })
+}
+
+/// Carries out what the player wants done with money; on a server's client
+/// the server is asked to.
+pub fn move_money(round: &mut RoundView<'_>, actions: &[MoneyAction]) {
+    let who = |id: Option<u16>| id.map(EntityId);
+    for action in actions {
+        match *action {
+            MoneyAction::Transfer { from, to, amount } => {
+                money::transfer(round, who(from), who(to), amount);
+            }
+            MoneyAction::Salary { of, salary } => money::set_salary(round, who(of), salary),
+            MoneyAction::ResetSalaries => money::reset_salaries(round),
+        }
+    }
+}
+
+/// The campaign and mission views of a round; `None` without a level and in
+/// rounds that have neither. A mission round has no campaign.
+pub fn views(
+    round: &RoundView<'_>,
+    looks: &CampaignMapContent,
+    sources: &mut Sources<'_>,
+) -> Option<(Option<CampaignView>, MissionTabView)> {
+    let content = round.campaign.content.as_deref()?;
+    let map = abyssal_world::missions::places(round)?;
+    if round.session.is_some() && round.session.as_deref()?.campaign().is_none() {
+        return None;
+    }
+    let level = round.campaign.level.data.as_ref()?;
+    let campaign = { round.session.as_deref() }
+        .and_then(|session| campaign_view(round, session, content, sources));
     let index = round.campaign.level.start.or(round.campaign.level.end)?;
-    let location = session.map.locations.get(index)?;
+    let location = map.locations.get(index)?;
     let biome = (sources.text)(&format!("biomename.{}", level.biome));
-    let multiplier = session.settings().mission_reward_multiplier;
+    let multiplier = texts::reward_multiplier(round);
     let missions = round
         .campaign
         .missions
@@ -112,7 +152,7 @@ pub fn views(
         .filter(|m| m.mission.shown_in_menus())
         .map(|m| {
             let reward = m.reward(multiplier);
-            let mut e = mission_entry(&m.mission, reward, round.sim, session, content, sources);
+            let mut e = mission_entry(&m.mission, reward, round, map, content, sources);
             // The messages of the round, then the result so far.
             e.texts.extend(m.shown.iter().map(|(_, text)| text.clone()));
             if m.mission.prefab.presentation.completion_state {
@@ -122,10 +162,7 @@ pub fn views(
         })
         .collect();
     Some((
-        CampaignView {
-            factions,
-            bank: i64::from(campaign.wallet.balance),
-        },
+        campaign,
         MissionTabView {
             location: LocationView {
                 name: location.display_name.clone(),
@@ -141,7 +178,7 @@ pub fn views(
             },
             round_duration: round.campaign.duration,
             missions: Some(missions),
-            events: Vec::new(),
+            events: event_entries(round, content, sources),
             unread_events: false,
         },
     ))
@@ -197,11 +234,39 @@ fn type_name(l: &Location, content: &RoundContent, sources: &Sources<'_>) -> Str
 
 /// A mission entry (`tab-menu.md` §6.5): the reward and reputation lines,
 /// then the description.
+/// What the events have logged (`events.md` §12.5).
+fn event_entries(
+    round: &RoundView<'_>,
+    content: &RoundContent,
+    sources: &mut Sources<'_>,
+) -> Vec<MissionEntry> {
+    let mut entries = Vec::new();
+    for e in round.sim.event_log() {
+        let Some(p) = content.events.as_ref().and_then(|c| c.prefab(&e.event)) else {
+            continue;
+        };
+        let [r, g, b, a] = p.icon_color;
+        entries.push(MissionEntry {
+            header: crate::play::summary::event_name(p, sources.text),
+            texts: e.entries.into_iter().map(|(text, _)| text).collect(),
+            difficulty: crate::play::summary::event_difficulty(p),
+            icon: p.icon.as_ref().and_then(|el| (sources.icon)(el)),
+            icon_color: Color::rgba(r, g, b, a),
+            state: match e.state {
+                EventState::Incomplete => None,
+                state => Some(state == EventState::Completed),
+            },
+            ..MissionEntry::default()
+        });
+    }
+    entries
+}
+
 fn mission_entry(
     m: &Mission,
     reward: Option<Reward>,
-    sim: &Simulation,
-    session: &GameSession,
+    round: &RoundView<'_>,
+    map: &CampaignMap,
     content: &RoundContent,
     sources: &mut Sources<'_>,
 ) -> MissionEntry {
@@ -211,10 +276,11 @@ fn mission_entry(
         .map(|r| texts::reward_line(&content.texts, r, 0))
         .collect();
     texts.extend(
-        texts::reputation_line(content, session, sim, m)
+        { round.session.as_deref() }
+            .and_then(|session| texts::reputation_line(content, session, round.sim, m))
             .map(|(label, value)| (sources.colon)(&label, &value)),
     );
-    texts.push(texts::description(content, &session.map, m, reward));
+    texts.push(texts::description(content, map, m, reward));
     let c = p.icon_color();
     // One skull adds no experience, each further one 10 % (missions.md §3.3).
     let bonus = p.difficulty.map_or(0, |d| (d - 1) * 10);
@@ -235,5 +301,22 @@ fn mission_entry(
                 .replace("[bonus]", &bonus.to_string()),
         ),
         state: None,
+    }
+}
+
+/// Asks the server for another name for the player's own character.
+pub(super) fn rename(
+    sim: &abyssal_sim::Simulation,
+    campaign: &mut abyssal_world::campaign::CampaignRound,
+    who: EntityId,
+    name: &str,
+) {
+    use abyssal_world::campaign::asks::{CampaignAsk, CrewAsk};
+    if let Some(info) = sim.character_info(who).map(|i| i.id) {
+        campaign.asks.push(CampaignAsk::Crew(CrewAsk::Rename {
+            info,
+            name: name.to_owned(),
+            in_crew: true,
+        }));
     }
 }

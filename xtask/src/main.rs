@@ -13,7 +13,16 @@
 mod i18n;
 mod ledger;
 mod license;
+mod net_client;
+mod net_decode;
+mod net_decode_campaign;
+mod net_deeds;
+mod net_play;
+mod net_relay;
+mod net_round;
+mod net_voice;
 mod pgo;
+mod steam_check;
 
 use std::path::PathBuf;
 
@@ -32,7 +41,15 @@ fn main() -> Result<()> {
         ["ledger", "sync"] => ledger::sync(&root),
         ["license-check"] => license::check(&root),
         ["pgo"] => pgo::run(&root),
-        _ => bail!("usage: cargo xtask <i18n-check | ledger sync | license-check | pgo>"),
+        ["net-relay", rest @ ..] => net_relay::run(rest),
+        ["net-client", rest @ ..] => net_client::run(rest),
+        ["net-play", rest @ ..] => net_play::run(rest),
+        ["net-decode", rest @ ..] => net_decode::run(rest),
+        ["net-round", rest @ ..] => net_round::run(rest),
+        ["steam-check", rest @ ..] => steam_check::run(rest),
+        _ => bail!(
+            "usage: cargo xtask <i18n-check | ledger sync | license-check | pgo | net-relay | net-client | net-play | net-decode | net-round | steam-check>"
+        ),
     }
 }
 

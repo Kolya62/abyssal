@@ -475,7 +475,7 @@ fn choose_place(
 
 /// The level data of the place is adjusted for the mission (§6.1): only
 /// beacon missions do.
-fn adjust_level(map: &mut CampaignMap, location: usize, mission: &Mission) {
+pub(super) fn adjust_level(map: &mut CampaignMap, location: usize, mission: &Mission) {
     if mission.prefab.class != Some(MissionClass::Beacon) {
         return;
     }

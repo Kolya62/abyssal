@@ -213,44 +213,80 @@ pub fn panel_width(ui: &Ui) -> i32 {
     ((ui.scale().x_scale * width) as i32).max(1)
 }
 
+/// Whose money makes up the balance a window shows. Alone nobody asks: it is the campaign's.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Funds {
+    /// The player's own wallet, in a multiplayer campaign.
+    pub wallet: Option<i32>,
+    /// The bank, for those who may use it.
+    pub bank: Option<i32>,
+}
+
 /// The balance element (S2): label and amount at the right end of a row of
-/// `height` (relative). Returns the amount's text block.
-pub fn balance(ui: &mut Ui, parent: NodeId, height: f32, amount: i32, t: &dyn MenuTexts) -> NodeId {
+/// `height` (relative); with [`Funds`] own wallet, bank and total beside each other
+/// (`net-campaign.md` §6.5). Returns the text blocks of the amounts, the
+/// rightmost first.
+pub fn balance(
+    ui: &mut Ui,
+    parent: NodeId,
+    height: f32,
+    amount: i32,
+    funds: Funds,
+    t: &dyn MenuTexts,
+) -> Vec<NodeId> {
     let row = ui.group(
         Some(parent),
         Layout::rel(1.0, height),
         true,
         Anchor::TopRight,
     );
+    let columns: Vec<(&str, i32)> = match (funds.wallet, funds.bank) {
+        (Some(wallet), Some(bank)) => vec![
+            ("campaignstore.total", amount),
+            ("crewwallet.bank", bank),
+            ("crewwallet.wallet", wallet),
+        ],
+        (Some(wallet), None) => vec![("crewwallet.wallet", wallet)],
+        _ => vec![("campaignstore.balance", amount)],
+    };
+    let share = if funds.wallet.is_some() {
+        1.0 / 3.0
+    } else {
+        1.0
+    };
     let max = (120.0 * ui.resources().text_scale * ui.scale().scale) as i32;
-    let column = ui.group(
-        Some(row),
-        Layout::rel(1.0, 1.0).limits([0, 0], [max.max(1), i32::MAX]),
-        false,
-        Anchor::TopRight,
-    );
-    ui.set_group(column, 0, 0.005, false);
-    let label = ui.text(
-        Some(column),
-        Layout::rel(1.0, 0.5),
-        &t.game("campaignstore.balance"),
-        Alignment::BOTTOM_RIGHT,
-        StyleRef::Default,
-    );
-    ui.set_text_options(label, Some("Font"), false, Some(true));
-    ui.set_auto_scale(label, true, true);
-    let value = ui.text(
-        Some(column),
-        Layout::rel(1.0, 0.5),
-        &currency(t, amount),
-        Alignment::TOP_RIGHT,
-        StyleRef::Default,
-    );
-    ui.set_text_options(value, Some("SubHeadingFont"), false, None);
-    ui.set_text_color(value, Color::WHITE);
-    ui.set_auto_scale(value, true, true);
-    ui.set_text_scale(value, 1.1);
-    value
+    let mut values = Vec::new();
+    for (label, amount) in columns {
+        let column = ui.group(
+            Some(row),
+            Layout::rel(share, 1.0).limits([0, 0], [max.max(1), i32::MAX]),
+            false,
+            Anchor::TopRight,
+        );
+        ui.set_group(column, 0, 0.005, false);
+        let label = ui.text(
+            Some(column),
+            Layout::rel(1.0, 0.5),
+            &t.game(label),
+            Alignment::BOTTOM_RIGHT,
+            StyleRef::Default,
+        );
+        ui.set_text_options(label, Some("Font"), false, Some(true));
+        ui.set_auto_scale(label, true, true);
+        let value = ui.text(
+            Some(column),
+            Layout::rel(1.0, 0.5),
+            &currency(t, amount),
+            Alignment::TOP_RIGHT,
+            StyleRef::Default,
+        );
+        ui.set_text_options(value, Some("SubHeadingFont"), false, None);
+        ui.set_text_color(value, Color::WHITE);
+        ui.set_auto_scale(value, true, true);
+        ui.set_text_scale(value, 1.1);
+        values.push(value);
+    }
+    values
 }
 
 /// The heading of the crew and clinic tabs in its row: the personnel icon
@@ -303,6 +339,68 @@ pub fn same_scale(ui: &mut Ui, buttons: &[NodeId]) {
     if least.is_finite() {
         for b in buttons {
             ui.freeze_text_scale(*b, least);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::style::StyleRegistry;
+    use abyssal_core::collections::HashMap;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    struct Keys;
+
+    impl MenuTexts for Keys {
+        fn game(&self, key: &str) -> String {
+            key.to_owned()
+        }
+        fn own(&self, key: &str, _args: &[(&str, &str)]) -> String {
+            key.to_owned()
+        }
+    }
+
+    /// `net-campaign.md` §6.5: own money, bank and total from left to right,
+    /// or only the wallet; alone the balance.
+    #[test]
+    fn everybody_sees_the_money_they_can_spend() {
+        let res = UiResources {
+            styles: Arc::new(StyleRegistry::build(&[])),
+            fonts: Arc::new(HashMap::default()),
+            install_root: Arc::from(Path::new("/nonexistent")),
+            language: "English".into(),
+            hud_scale: 1.0,
+            inventory_scale: 1.0,
+            text_scale: 1.0,
+        };
+        let both = Funds {
+            wallet: Some(5),
+            bank: Some(10),
+        };
+        let own = Funds {
+            wallet: Some(5),
+            bank: None,
+        };
+        for size in [(1920, 1080), (1280, 720)] {
+            for (funds, count) in [(Funds::default(), 1), (own, 1), (both, 3)] {
+                let mut ui = Ui::new(res.clone(), size).expect("a tree");
+                let canvas = ui.canvas();
+                let parent = ui.frame(Some(canvas), Layout::abs(400, 60), StyleRef::None);
+                let values = balance(&mut ui, parent, 1.0, 15, funds, &Keys);
+                ui.recompute();
+                assert_eq!(values.len(), count);
+                let frame = ui.rect(parent);
+                let rects: Vec<_> = values.iter().map(|v| ui.rect(*v)).collect();
+                for pair in rects.windows(2) {
+                    assert!(pair[1].right() <= pair[0].x, "{size:?}: {rects:?}");
+                }
+                for r in rects {
+                    assert!(r.x >= frame.x && r.right() <= frame.right(), "{r:?}");
+                    assert!(r.y >= frame.y && r.bottom() <= frame.bottom(), "{r:?}");
+                }
+            }
         }
     }
 }

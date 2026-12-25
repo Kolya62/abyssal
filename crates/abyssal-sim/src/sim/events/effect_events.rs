@@ -13,9 +13,10 @@
 
 use std::sync::Arc;
 
-use abyssal_content::events::{EventPrefab, Issues};
+use abyssal_content::events::{ActionKind, EventPrefab, Issues};
 use bevy_ecs::prelude::{Entity, Resource, World};
 
+use super::runner::{Cx, St};
 use super::targets::Target;
 use super::{ActiveEvent, EventManager};
 use crate::sim::Simulation;
@@ -42,6 +43,61 @@ pub(crate) struct EffectRequests {
     heirs: Vec<(Entity, Entity)>,
     /// An outpost has turned on the crew.
     hostile: bool,
+    /// Items used, one after another.
+    uses: Vec<ItemUse>,
+    /// Items made in a fabricator, and by whom.
+    made: Vec<(Entity, Option<Entity>)>,
+}
+
+/// A component of an item was used successfully.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ItemUse {
+    /// The item.
+    pub item: Entity,
+    /// The component's name.
+    pub component: String,
+    /// By whom.
+    pub user: Option<Entity>,
+}
+
+/// An item was used (`WaitForItemUsedAction`).
+pub(crate) fn item_used(world: &mut World, item: Entity, component: &str, user: Option<Entity>) {
+    let component = component.to_owned();
+    requests(world).uses.push(ItemUse {
+        item,
+        component,
+        user,
+    });
+}
+
+/// An item was made in a fabricator (`WaitForItemFabricatedAction`).
+pub(crate) fn item_made(world: &mut World, item: Entity, user: Option<Entity>) {
+    requests(world).made.push((item, user));
+}
+
+/// Tells the actions that wait for an item to be made, wherever their events stand.
+fn count_made(sim: &mut Simulation, mgr: &mut EventManager, made: &[(Entity, Option<Entity>)]) {
+    let mut active = std::mem::take(&mut mgr.active);
+    for ev in active.iter_mut().filter_map(ActiveEvent::scripted_mut) {
+        let mut cx = Cx {
+            sim: &mut *sim,
+            sh: &mut mgr.shared,
+            ev: &mut ev.ctx,
+            dt: 0.0,
+        };
+        for node in &mut ev.nodes {
+            node.walk_mut(&mut |node| {
+                if let (ActionKind::WaitFabricated(d), St::Count(n)) =
+                    (&node.def.kind, &mut node.st)
+                {
+                    for &item in made {
+                        super::actions::count_made(d, n, item, &mut cx);
+                    }
+                }
+            });
+        }
+    }
+    mgr.active = active;
 }
 
 /// Tag of the events in which the outpost tells of a hostile crew.
@@ -124,6 +180,10 @@ pub(super) fn take_up(sim: &mut Simulation, mgr: &mut EventManager) {
     };
     if asked.hostile {
         announce(sim, mgr);
+    }
+    mgr.shared.uses = asked.uses;
+    if !asked.made.is_empty() {
+        count_made(sim, mgr, &asked.made);
     }
     for (event, tag, t) in asked.targets {
         let found = mgr

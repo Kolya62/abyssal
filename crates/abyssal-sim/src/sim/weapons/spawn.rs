@@ -145,6 +145,9 @@ pub(crate) fn create_saved(
         w,
         h,
     };
+    if crate::sim::net::is_client(world) && world.resource::<Ids>().0.given().is_none() {
+        return None;
+    }
     let id = world.resource_mut::<Ids>().0.take_first_free(1).ok()?;
     create(world, prefab, sub, rect, id, saved)
 }
@@ -380,7 +383,7 @@ pub fn remove_item(world: &mut World, e: Entity) {
     let Some(id) = world.get::<GameId>(e).map(|g| g.0) else {
         return;
     };
-    if world.get::<ItemRef>(e).is_none() {
+    if world.get::<ItemRef>(e).is_none() || crate::sim::net::must_wait(world) {
         return;
     }
     crate::sim::interaction::controller::release_users(world, e);

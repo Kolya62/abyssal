@@ -3,20 +3,36 @@
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Traitors/TraitorManager.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "net-traitors.md §4: the client marks its own character."
+rust = "crates/abyssal-net/src/client_session.rs"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Traitors/TraitorManager.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "net-traitors.md §2, §3, §6, §7: traitors.rs chooses, server_session/traitors.rs begins, tells and ends. No achievements."
+rust = "crates/abyssal-net/src/traitors.rs"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Traitors/TraitorEvent.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "net-traitors.md §3: targets, texts, code word."
+rust = "crates/abyssal-sim/src/sim/events/traitors.rs"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Traitors/TraitorEventPrefab.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "net-traitors.md §1."
+rust = "crates/abyssal-content/src/events/traitor.rs"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Traitors/TraitorManager.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "The results: net-traitors.md §6, TraitorResults."
+rust = "crates/abyssal-net/src/round_messages.rs"
+

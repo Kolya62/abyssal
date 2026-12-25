@@ -129,6 +129,9 @@ pub(crate) struct Builder<'a> {
     pub door_map: HashMap<usize, usize>,
     /// The element of each entity: module file and child of its root.
     pub elements: HashMap<EntityId, (u32, u32)>,
+    /// Synced draws the entities loaded last still have to make
+    /// ([`crate::wearable_draws`]).
+    pub wearables: usize,
 }
 
 /// Does the item prefab have a component of that name?
@@ -294,6 +297,7 @@ impl<'a> Builder<'a> {
             self.issues.push(format!("{}: {issue}", file.name));
         }
         self.hull_decals.extend(hull_decals);
+        self.wearables += crate::wearable_draws(&entities, self.prefabs);
         // Step 7: layers hidden by default.
         hide_layers(root, &mut entities);
         let next = entities
@@ -395,6 +399,13 @@ impl<'a> Builder<'a> {
 
     /// Loads module `k` of the placed list at the running offset; returns
     /// the next running offset.
+    /// Makes the synced draws of what has been loaded.
+    pub(crate) fn draw_wearables(&mut self, rng: &mut impl GameRng) {
+        for _ in 0..std::mem::take(&mut self.wearables) {
+            rng.next_double();
+        }
+    }
+
     pub(crate) fn load_module(
         &mut self,
         layout: &Layout,

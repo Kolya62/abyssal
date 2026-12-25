@@ -25,15 +25,18 @@ pub(crate) mod actions;
 mod campaign;
 mod combat;
 mod conversation;
+mod conversation_net;
 pub(crate) mod effect_events;
 pub mod level;
 mod monster;
+pub mod news;
 mod residents;
 pub mod round_start;
 mod runner;
 pub mod selected;
 pub mod targets;
 mod things;
+pub mod traitors;
 pub mod world;
 
 #[cfg(test)]
@@ -48,7 +51,7 @@ use bevy_ecs::prelude::{Entity, Resource};
 
 pub use actions::{SpawnPointQuery, combine_data};
 pub use campaign::{
-    CampaignFacts, CampaignRequest, MissionFact, MissionRequest, ResultActions, TradeFact,
+    CampaignFacts, CampaignRequest, MissionFact, MissionRequest, Payee, ResultActions, TradeFact,
 };
 pub use targets::Target;
 
@@ -344,6 +347,27 @@ pub(crate) struct Shared {
     pub questions: Vec<(u32, Option<bool>)>,
     /// Talks the campaign was asked to find words for, by action key.
     pub talks: Vec<(u32, Option<String>)>,
+    /// This is a server: what players see goes to them as news.
+    pub serves: bool,
+    /// What the players of a server are to be told.
+    pub news: Vec<(news::Audience, news::EventNews)>,
+    /// Answers of a server's players since the last update.
+    pub answers: Vec<(Entity, news::Answer)>,
+    /// Who saw a conversation last: the player's character, the event, its
+    /// conversation, when.
+    pub last_talks: Vec<(Entity, u64, u16, f64)>,
+    /// The conversation a client shows.
+    pub told_talk: Option<news::ToldTalk>,
+    /// Answers of a client's player for the server.
+    pub to_server: Vec<news::Answer>,
+    /// The items used since the last update.
+    pub uses: Vec<effect_events::ItemUse>,
+    /// Whom the players accuse of being the traitor.
+    pub accused: Option<Entity>,
+    /// Lines for the server's log.
+    pub server_log: Vec<String>,
+    /// The round is ending: its secrets may be told.
+    pub ending: bool,
 }
 
 impl Shared {
@@ -384,6 +408,35 @@ impl Shared {
         {
             Some(e) => e.1 = v,
             None => self.metadata.push((key.to_owned(), v)),
+        }
+    }
+
+    /// Writes a line into the event log. False when it was there already.
+    pub fn log_entry(&mut self, event: &str, entry: &str, text: &str, persistent: bool) -> bool {
+        let same = |e: &LogRecord| e.0.eq_ignore_ascii_case(event);
+        let record = match self.log.iter().position(same) {
+            Some(i) => i,
+            None => {
+                self.log
+                    .push((event.to_owned(), Default::default(), Vec::new()));
+                self.log.len() - 1
+            }
+        };
+        let entries = &mut self.log[record].2;
+        match entries
+            .iter_mut()
+            .find(|(id, ..)| id.eq_ignore_ascii_case(entry))
+        {
+            Some(x) => {
+                let news = x.1 != text;
+                x.1 = text.to_owned();
+                x.2 |= persistent;
+                news
+            }
+            None => {
+                entries.push((entry.to_owned(), text.to_owned(), persistent));
+                true
+            }
         }
     }
 
@@ -624,17 +677,16 @@ impl EventManager {
 
     fn new_instance(&mut self, prefab: &Arc<EventPrefab>) -> Result<ActiveEvent, EventError> {
         let run = match &prefab.kind {
-            EventKind::Scripted(def) | EventKind::Traitor(def)
-                if !round_start::destination_ok(def, &self.round.input.ways) =>
-            {
-                return Err(EventError::NoDestination(prefab.identifier.clone()));
-            }
-            EventKind::Scripted(def) | EventKind::Traitor(def) => {
+            EventKind::Scripted(_) | EventKind::Traitor(_) => {
+                let def = prefab.scripted().cloned().unwrap_or_default();
+                if !round_start::destination_ok(&def, &self.round.input.ways) {
+                    return Err(EventError::NoDestination(prefab.identifier.clone()));
+                }
                 self.next_uid += 1;
                 self.shared.event_seed = self.round_seed;
                 Run::Scripted(Box::new(ScriptedEvent::new(
                     Arc::clone(prefab),
-                    Arc::clone(def),
+                    def,
                     self.next_uid,
                     &mut self.shared,
                 )))
@@ -923,7 +975,11 @@ impl Simulation {
     /// continue arrow of a dialog without options is option 0).
     pub fn event_conversation_response(&mut self, id: u16, option: i32) {
         if let Some(mut m) = self.events_mut() {
-            m.shared.responses.push((id, option));
+            if m.shared.told_talk.is_some() {
+                news::chosen_here(&mut m.shared, id, option);
+            } else {
+                m.shared.responses.push((id, option));
+            }
         }
     }
 
@@ -959,6 +1015,7 @@ impl Simulation {
         let Some(mut mgr) = self.world_mut().remove_resource::<EventManager>() else {
             return;
         };
+        mgr.shared.ending = true;
         let mut active = std::mem::take(&mut mgr.active);
         for e in &mut active {
             if let Some(ev) = e.scripted_mut() {

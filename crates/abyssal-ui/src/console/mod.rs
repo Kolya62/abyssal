@@ -32,6 +32,22 @@ pub use message::{Kind, Message, Stamp, Translate, colors, key_text};
 /// Messages kept in the message list (§6.5).
 pub const MAX_MESSAGES: usize = 300;
 
+/// The command of an [`Invocation`] whose argument is a line for the server.
+pub const SERVER_LINE: &str = "server line";
+
+/// What the console and the screen do by themselves on a server too.
+pub const OWN_COMMANDS: [&str; 9] = [
+    "help",
+    "dumptofile",
+    "bindkey",
+    "unbindkey",
+    "savebinds",
+    "gameversion",
+    "verboselogging",
+    "fpscounter",
+    "showperf",
+];
+
 /// A command for the screen to run: the primary name and the arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invocation {
@@ -132,6 +148,8 @@ pub struct ConsoleCore {
     pub action_keys: Vec<(String, String)>,
     version_text: String,
     paused: bool,
+    /// Lines go to a server.
+    remote: bool,
 }
 
 impl std::fmt::Debug for ConsoleCore {
@@ -168,6 +186,7 @@ impl ConsoleCore {
             bindings: Bindings::from_config(&config.bindings),
             action_keys: Vec::new(),
             version_text: config.version_text,
+            remote: false,
             paused: false,
         }
     }
@@ -427,6 +446,12 @@ impl ConsoleCore {
         lines.iter().flat_map(|l| self.execute(l)).collect()
     }
 
+    /// On a server everything but [`OWN_COMMANDS`] is the server's business
+    /// (`net-admin.md` §7).
+    pub fn set_remote(&mut self, remote: bool) {
+        self.remote = remote;
+    }
+
     /// Runs input of one or more lines (§5.1–§5.2).
     pub fn execute(&mut self, input: &str) -> Vec<Invocation> {
         let mut out = Vec::new();
@@ -455,7 +480,17 @@ impl ConsoleCore {
             if !name.eq_ignore_ascii_case("admin") {
                 self.add(Kind::Command, line);
             }
-            let Some(def) = commands::find(&self.commands, name).copied() else {
+            let found = commands::find(&self.commands, name).copied();
+            // Also what is not known here: the server may know it.
+            if self.remote && !found.is_some_and(|d| OWN_COMMANDS.contains(&d.primary())) {
+                self.say("console-server-command", &[("line", line)], colors::CYAN);
+                out.push(Invocation {
+                    command: SERVER_LINE,
+                    args: vec![line.to_owned()],
+                });
+                continue;
+            }
+            let Some(def) = found else {
                 self.fail("console-unknown-command", &[("name", name)]);
                 continue;
             };

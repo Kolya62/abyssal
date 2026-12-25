@@ -13,7 +13,7 @@ pub mod hiring;
 pub mod refit;
 pub mod shipyard;
 
-use crate::campaign::reputation;
+use crate::campaign::{money, reputation};
 use crate::home_harbor::outpost::money_spent;
 use crate::map::Location;
 use crate::round::{RoundContent, RoundView};
@@ -31,12 +31,9 @@ pub struct Services {
     pub shipyard: shipyard::Shipyard,
 }
 
-/// The campaign's money.
+/// The money whoever buys can spend: alone the campaign's.
 pub fn balance(view: &RoundView<'_>) -> i32 {
-    view.session
-        .as_deref()
-        .and_then(|s| s.campaign())
-        .map_or(0, |c| c.wallet.balance)
+    money::balance(view)
 }
 
 /// The current location.
@@ -59,21 +56,14 @@ fn discount(view: &RoundView<'_>, content: &RoundContent, most: f32) -> f32 {
         })
 }
 
-/// Takes `price` from the campaign's money; false (and nothing taken) when
+/// Takes `price` from the money of whoever buys ([`money::spend`]); false (and nothing taken) when
 /// there is not enough (`campaign-ui/README.md` S4).
 pub fn pay(view: &mut RoundView<'_>, content: &RoundContent, price: i32) -> bool {
-    let Some(s) = view.session.as_deref_mut() else {
-        return false;
-    };
-    let Some(c) = s.campaign_mut() else {
-        return false;
-    };
-    if c.wallet.balance < price {
+    if !money::spend(view, price) {
         return false;
     }
-    if price != 0 {
-        c.wallet.set_balance(c.wallet.balance.saturating_sub(price));
+    if let Some(s) = view.session.as_deref_mut() {
+        money_spent(&mut s.map, &content.map, price);
     }
-    money_spent(&mut s.map, &content.map, price);
     true
 }

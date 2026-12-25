@@ -39,7 +39,9 @@ save data (perks are never saved in a campaign save). The content type must stil
 (content packages list it) so that mods with perk files are not refused
 (`content-packages.md`).
 
-## 2. Data (for the multiplayer spec)
+## 2. Data
+
+What a server does with them: `net-pvp.md` §5; the lobby's page: `net-lobby-screen.md` §7.2.
 
 Content type `DisembarkPerks` (file element `<DisembarkPerk file="…"/>` in the package
 list). Root `<DisembarkPerks>`; each `<DisembarkPerk>`:

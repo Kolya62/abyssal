@@ -647,7 +647,7 @@ impl RefitScreen {
         let frame = self.at(parent, right, StyleRef::None);
         let ui = &mut self.window.ui;
         ui.set_focusable(frame, false);
-        balance(ui, frame, 0.8, model.balance, t);
+        balance(ui, frame, 0.8, model.balance, model.funds, t);
         let line = ui.frame(
             Some(frame),
             Layout::rel(0.5, 0.1).anchor(Anchor::BottomRight),
@@ -1084,9 +1084,11 @@ impl RefitScreen {
             t.game("upgrades.installeditem")
                 .replace("[itemname]", &s.title)
         };
-        let button =
-            s.can_uninstall
-                .then_some(("WeaponUninstallButton", true, Control::Uninstall(s.id)));
+        let button = s.can_uninstall.then_some((
+            "WeaponUninstallButton",
+            !model.refused,
+            Control::Uninstall(s.id),
+        ));
         self.entry(
             0.35,
             &Entry {
@@ -1128,7 +1130,11 @@ impl RefitScreen {
                     } else {
                         currency(t, c.price)
                     },
-                    button: Some((style, model.balance >= c.price, Control::Swap(s.id, c.item))),
+                    button: Some((
+                        style,
+                        model.balance >= c.price && !model.refused,
+                        Control::Swap(s.id, c.item),
+                    )),
                     ..Entry::default()
                 },
             );
@@ -1355,9 +1361,9 @@ impl RefitScreen {
             let place = Rect::new(m.x, m.y + k as i32 * (h + GAP), w, h);
             let frame = self.at(parent, place, StyleRef::Named("UpgradeUIFrame"));
             let affordable = model.balance >= r.price;
-            let enabled = r.needed && affordable;
+            let enabled = r.needed && affordable && !model.refused;
             let ui = &mut self.window.ui;
-            if r.what == Repair::Shuttles {
+            if r.what == Repair::Shuttles || model.refused {
                 ui.set_enabled(frame, enabled);
             }
             let inner = [scale_i(w, 0.9), scale_i(h, 0.85)];

@@ -18,6 +18,7 @@ use crate::sim::effects::{Target, Value};
 use crate::sim::interaction::Interactor;
 use crate::sim::interaction::reach::{Spaces, ray};
 use crate::sim::inventory::Inventories;
+use crate::sim::level::LevelState;
 use crate::sim::{EntityIndex, HullState, Physics, Simulation};
 
 /// Components that carry `cameraaimoffset` (the Holdable family).
@@ -111,6 +112,22 @@ impl Simulation {
             Value::Float(v) => Some(v).filter(|v| v.is_finite()),
             _ => None,
         }
+    }
+
+    /// The submarine that is closest to a point; those that wait above the level do not count
+    /// (the free camera goes with it, §3.1).
+    pub fn closest_submarine(&self, point: [f32; 2]) -> Option<usize> {
+        let level = self.world.get_resource::<LevelState>();
+        let physics = self.physics();
+        (0..physics.submarine_count())
+            .filter_map(|sub| {
+                let at = physics.submarine_world_position(sub)?;
+                let below = !level.is_some_and(|l| l.info.above(at[1]));
+                let distance = (at[0] - point[0]).powi(2) + (at[1] - point[1]).powi(2);
+                below.then_some((sub, distance))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(sub, _)| sub)
     }
 
     /// The camera inputs of character `id` after the last tick; `None` for

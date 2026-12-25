@@ -12,6 +12,7 @@ use abyssal_xml::format::{float_s, parse_float_any};
 use bevy_ecs::prelude::{Component, World};
 
 use super::decals::{HullDecals, MAX_DECALS_PER_HULL, SECTION_SIZE};
+use super::net::stains::NetPaint;
 use super::{EntityIndex, EntityOrder, HullState, Simulation};
 use crate::{EntityId, EntityKind};
 
@@ -95,6 +96,14 @@ impl HullPaint {
         c.add(strength);
     }
 
+    /// The paint of a cell; `None` if there is no such cell.
+    pub(crate) fn cell(&self, section: usize) -> Option<NetPaint> {
+        self.cells.get(section).map(|c| NetPaint {
+            color: c.color,
+            strength: c.strength,
+        })
+    }
+
     /// Takes paint or dirt off a cell (`v` < 0, §8.1 step 2).
     pub(crate) fn clean(&mut self, section: usize, v: f32) {
         if let Some(c) = self.cells.get_mut(section) {
@@ -149,6 +158,25 @@ impl HullPaint {
             })
             .collect();
         cells.join(";")
+    }
+}
+
+/// Makes a cell of a hull what another machine has.
+pub(crate) fn set(
+    world: &mut World,
+    hull: bevy_ecs::prelude::Entity,
+    section: usize,
+    told: NetPaint,
+) {
+    // Creates the cells.
+    paint(world, hull, &[], [0; 4], 0.0);
+    if let Some(mut p) = world.get_mut::<HullPaint>(hull)
+        && let Some(c) = p.cells.get_mut(section)
+    {
+        *c = Cell::new(told.color);
+        if told.strength.is_finite() {
+            c.add(told.strength);
+        }
     }
 }
 

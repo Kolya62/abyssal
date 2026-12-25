@@ -14,6 +14,18 @@ settings-remote-content = 從遊戲網站載入新聞
 # review
 settings-remote-content-tooltip = 在主選單顯示新聞欄，並使用遊戲網站上的垃圾伺服器清單。預設關閉：未經您允許，Abyssal 不會連線任何伺服器。
 # review
+settings-use-steam = 在多人遊戲中使用 Steam
+# review
+settings-use-steam-tooltip = 公共伺服器、好友以及其他玩家的伺服器需要它。開啟多人遊戲畫面時會啟動 Steam。從那時起直到您離開遊戲，它會顯示您正在遊戲並記錄時間。關閉後，Abyssal 完全不會載入 Steam，您可以透過位址加入伺服器。
+# review
+steam-off-by-setting = 設定中已關閉 Steam：不顯示公共伺服器和好友。您可以透過位址加入。
+# review
+steam-off-no-library = 此遊戲副本沒有適用於本系統的 Steam 函式庫：不顯示公共伺服器和好友。您可以透過位址加入。
+# review
+steam-off-failed = 無法啟動 Steam：不顯示公共伺服器和好友。您可以透過位址加入。
+# review
+steam-off-logged-off = 您尚未登入 Steam：不顯示公共伺服器和好友。您可以透過位址加入。
+# review
 settings-recommended = { $name }（建議）
 # review
 settings-texture-compression-tooltip = 紋理占用的顯示記憶體約為原來的四分之一，肉眼看不出差別。壓縮副本在背景產生，因此從下次啟動起才會見效。
@@ -77,3 +89,32 @@ gfx-world-resolution-window = 與視窗相同
 gfx-mipmaps = 多級漸遠紋理
 # review
 gfx-mipmaps-tooltip = 減少鏡頭拉遠時細小部分的閃爍。多佔用三分之一的顯示記憶體。原版遊戲沒有此功能。
+
+# review
+server-start-failed = 無法啟動伺服器：{ $error }
+
+# review
+net-mods-code-note = 模組中的程式碼（C#、Lua、WebAssembly）不會被安裝，也不會執行。
+# review
+net-mods-code-found = 以下模組包含不會執行的程式碼，因此你的遊戲可能與伺服器不同：{ $mods }
+# review
+net-mods-other-game = 伺服器的遊戲檔案與你的不同。雙方需要相同版本的遊戲。
+# review
+net-mods-failed = 無法下載模組「{ $mod }」。{ $reason }
+# review
+net-mods-error-disk = 無法讀取或寫入其檔案。
+# review
+net-mods-error-large = 它太大了。
+# review
+net-mods-error-broken = 伺服器傳送的檔案已損壞或不被允許。
+# review
+net-mods-error-manifest = 無法載入。
+# review
+net-mods-error-plugin = 它包含伺服器不得傳送的外掛程式。
+# review
+net-mods-error-hash = 伺服器傳送的模組與它使用的不同。
+# review
+net-mods-content-failed = 無法使用伺服器的模組載入遊戲：{ $reason }
+
+# review
+server-settings-without-effect = * 在 Abyssal 伺服器上尚未生效。

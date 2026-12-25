@@ -12,7 +12,7 @@ goes into the repository (code, comments, docs, commit messages) is in English.
 
 You can contribute when all of these hold:
 
-1. **You can test against Barotrauma 1.15.40.0** (the target version) installed on
+1. **You can test against Barotrauma 1.15.41.0** (the target version) installed on
    your machine. Abyssal never ships game files.
 2. **You agree to license your contribution** under
    `GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception`

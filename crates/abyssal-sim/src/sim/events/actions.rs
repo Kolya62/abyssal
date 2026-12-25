@@ -11,27 +11,32 @@
 use std::sync::Arc;
 
 use abyssal_content::events::actions::{
-    ActionDef, ActionKind, Check, CheckItemDef, CountTargetsDef, DataOp, SpawnDef, TagDef, TextDef,
-    TriggerDef, VisibilityDef,
+    ActionDef, ActionKind, Check, CheckItemDef, CountTargetsDef, DataOp, FabricatedDef,
+    MessageBoxDef, SpawnDef, TagDef, TextDef, TriggerDef, UsedDef, VisibilityDef,
 };
 use abyssal_content::home_harbor::events::Deed;
 use abyssal_content::status_effects::{LogicOp, check_conditionals, item_matches, matches};
 use abyssal_core::random::{GameRng, random_index, range_f32, vector};
 use bevy_ecs::prelude::{Entity, World};
 
+use super::news::{Audience, EventNews, ObjectiveNews};
 use super::residents::{self, Stage};
 use super::runner::{Cx, St};
 use super::targets::{Predicate, Target};
 use super::world::{self as w, Requirements};
-use super::{CampaignRequest, EventUi, MetaValue, Objective, Shared, campaign};
+use super::{CampaignRequest, EventUi, MetaValue, Objective, Payee, Shared, campaign};
+use crate::sim::Simulation;
 use crate::sim::effects::WorldEnv;
 use crate::sim::interaction::Interactor;
 
 /// Finished? of the actions with their own state.
 pub(crate) fn finished(def: &ActionDef, st: &mut St, cx: &mut Cx<'_>) -> (bool, Option<String>) {
     match (&def.kind, st) {
+        (ActionKind::WaitFabricated(d), St::Count(n)) => (*n >= d.amount, None),
+        // One use at least, whatever the content asks for.
+        (ActionKind::WaitUsed(d), St::Count(n)) => (*n >= d.count.max(1), None),
         (ActionKind::Spawn(s), St::Spawn { spawned, entity }) => {
-            if requirements_fail(s) {
+            if requirements_fail(s, cx) {
                 (true, None)
             } else {
                 (*spawned && (*entity || s.continue_if_failed), None)
@@ -71,6 +76,7 @@ pub(crate) fn finished(def: &ActionDef, st: &mut St, cx: &mut Cx<'_>) -> (bool, 
 /// Reset of the actions with their own state.
 pub(crate) fn reset(def: &ActionDef, st: &mut St, key: u32, cx: &mut Cx<'_>) {
     match (&def.kind, st) {
+        (_, St::Count(n)) => *n = 0,
         (ActionKind::Spawn(_), St::Spawn { spawned, entity }) => {
             *spawned = false;
             *entity = false;
@@ -122,8 +128,11 @@ pub(crate) fn reset(def: &ActionDef, st: &mut St, key: u32, cx: &mut Cx<'_>) {
 /// Update of the actions with their own state and the one-shot actions.
 pub(crate) fn update(def: &ActionDef, st: &mut St, key: u32, cx: &mut Cx<'_>) {
     match (&def.kind, st) {
+        (ActionKind::WaitUsed(d), St::Count(n)) => count_uses(d, n, cx),
+        // Counted wherever the event stands ([`count_made`]).
+        (ActionKind::WaitFabricated(_), _) => {}
         (ActionKind::Spawn(s), St::Spawn { spawned, entity }) => {
-            if requirements_fail(s) || *spawned {
+            if requirements_fail(s, cx) || *spawned {
                 return;
             }
             *entity = spawn(s, cx);
@@ -195,17 +204,25 @@ fn once(def: &ActionDef, kind: &ActionKind, cx: &mut Cx<'_>) -> bool {
             };
             cx.sh.cancel.push(id);
         }
-        ActionKind::SetEventState { state } => {
+        ActionKind::SetEventState { state, target_tag } => {
             cx.ev.state = *state;
             let id = cx.ev.prefab.identifier.clone();
-            match cx
-                .sh
-                .log
-                .iter_mut()
-                .find(|(e, ..)| e.eq_ignore_ascii_case(&id))
-            {
+            // Nobody else may learn of a traitor's task before the round is over.
+            let secret = cx.ev.plot.is_some() && !cx.sh.ending;
+            let to = match target_tag.as_str() {
+                "" if secret => cx.audience(super::traitors::ANY_TRAITOR),
+                "" => Audience::Everyone,
+                tag => cx.audience(tag),
+            };
+            let news = EventNews::LogState {
+                event: id.clone(),
+                state: *state,
+            };
+            cx.sh.tell(to, news);
+            let log = &mut cx.sh.log;
+            match { log.iter_mut() }.find(|(e, ..)| e.eq_ignore_ascii_case(&id)) {
                 Some(r) => r.1 = *state,
-                None => cx.sh.log.push((id, *state, Vec::new())),
+                None => log.push((id, *state, Vec::new())),
             }
         }
         ActionKind::ClearTag { tag } => cx.ev.targets.remove_tag(tag),
@@ -277,11 +294,13 @@ fn once(def: &ActionDef, kind: &ActionKind, cx: &mut Cx<'_>) -> bool {
                 );
             }
         }
-        // Outside a campaign these only finish. `TargetTag` of the money
-        // means a player's wallet, which only multiplayer has.
-        ActionKind::Money { amount, .. } => {
-            if cx.sh.campaign {
-                campaign::request(cx.sim, CampaignRequest::Money { amount: *amount });
+        // Outside a campaign these only finish.
+        ActionKind::Money { amount, target_tag } => {
+            if cx.sh.campaign
+                && let Some(payee) = payee(cx, target_tag)
+            {
+                let amount = *amount;
+                campaign::request(cx.sim, CampaignRequest::Money { amount, payee });
             }
         }
         ActionKind::Reputation {
@@ -333,6 +352,24 @@ fn once(def: &ActionDef, kind: &ActionKind, cx: &mut Cx<'_>) -> bool {
                 devices: *devices,
             }),
         ActionKind::Combat(c) => super::combat::start(c, cx),
+        ActionKind::AddScore {
+            team,
+            target_tag,
+            amount,
+        } => {
+            use abyssal_content::jobs::Team;
+            let team = if target_tag.is_empty() {
+                team_of(*team)
+            } else {
+                let first = characters(cx, target_tag).first().copied();
+                first.map_or(Team::None, |e| crate::sim::info::team_of(cx.sim.world(), e))
+            };
+            if team == Team::None {
+                // Until somebody is there to have the points.
+                return false;
+            }
+            crate::sim::pvp::score(cx.sim.world_mut(), team, *amount);
+        }
         ActionKind::GiveExp { amount, target_tag } => {
             for e in characters(cx, target_tag) {
                 crate::sim::info::give_experience(cx.sim.world_mut(), e, *amount);
@@ -464,11 +501,25 @@ fn once(def: &ActionDef, kind: &ActionKind, cx: &mut Cx<'_>) -> bool {
             objective_tag,
             can_be_completed,
             parent,
+            target_tag,
             text_tag: box_text,
             autoplay_video,
             video_file,
             size,
         } => {
+            if cx.sh.serves {
+                let to = cx.audience(target_tag);
+                let news = EventNews::Objective(ObjectiveNews {
+                    op: *op,
+                    identifier: identifier.clone(),
+                    objective_tag: objective_tag.clone(),
+                    text_tag: box_text.clone(),
+                    parent: parent.clone(),
+                    can_be_completed: *can_be_completed,
+                });
+                cx.sh.tell(to, news);
+                return true;
+            }
             let text_tag = if objective_tag.is_empty() {
                 identifier.clone()
             } else {
@@ -638,7 +689,26 @@ pub(crate) fn display_text(def: &TextDef, cx: &mut Cx<'_>) -> String {
     for var in ["[location]", "[location1]", "[location2]"] {
         text = text.replace(var, "");
     }
+    if cx.ev.plot.is_some() {
+        text = plot_text(text, cx);
+    }
     text
+}
+
+/// The words of a traitor event (`net-traitors.md` §3).
+fn plot_text(text: String, cx: &mut Cx<'_>) -> String {
+    let target = cx.targets("target").first().copied();
+    let target = target.filter(|t| t.character().is_some());
+    let target = target.and_then(|t| entity_name(cx.sim.world(), t));
+    let drawn = cx.sh.text("traitor.codeword");
+    let Some(plot) = &mut cx.ev.plot else {
+        return text;
+    };
+    // The same word in all texts of the event.
+    let word = plot.code_word.get_or_insert(drawn);
+    text.replace("[traitor]", &plot.name)
+        .replace("[target]", target.as_deref().unwrap_or("none"))
+        .replace("[codeword]", word)
 }
 
 /// The scripted event's replacement hook (§9.6).
@@ -655,10 +725,68 @@ fn replacement(value: &str, cx: &mut Cx<'_>) -> String {
     String::new()
 }
 
+/// `WaitForItemUsedAction` (§10.26), with the uses since the last update.
+fn count_uses(d: &UsedDef, n: &mut i32, cx: &mut Cx<'_>) {
+    let uses = std::mem::take(&mut cx.sh.uses);
+    for u in &uses {
+        if *n >= d.count.max(1) {
+            break;
+        }
+        let item = Target::Item(u.item);
+        let by = u.user.map(Target::Character);
+        if !cx.targets(&d.item_tag).contains(&item)
+            || !d.component.is_empty() && !u.component.eq_ignore_ascii_case(&d.component)
+            || !d.user_tag.is_empty() && !by.is_some_and(|by| cx.targets(&d.user_tag).contains(&by))
+        {
+            continue;
+        }
+        *n += 1;
+        if *n < d.count {
+            continue;
+        }
+        cx.tag(&d.tag_item, item);
+        if let Some(by) = by {
+            cx.tag(&d.tag_user, by);
+        }
+        if let Some(h) = w::hull_of(cx.sim.world(), item) {
+            cx.tag(&d.tag_hull, Target::Hull(h));
+            cx.tag(&d.tag_linked_hulls, Target::Hull(h));
+            for l in w::linked_hulls(cx.sim.world(), h) {
+                cx.tag(&d.tag_linked_hulls, Target::Hull(l));
+            }
+        }
+    }
+    cx.sh.uses = uses;
+}
+
+/// `WaitForItemFabricatedAction` (§10.25): somebody has made an item.
+pub(super) fn count_made(
+    d: &FabricatedDef,
+    n: &mut i32,
+    (item, who): (Entity, Option<Entity>),
+    cx: &mut Cx<'_>,
+) {
+    let by = who.map(Target::Character);
+    if !d.character_tag.is_empty()
+        && !by.is_some_and(|by| cx.targets(&d.character_tag).contains(&by))
+    {
+        return;
+    }
+    let world = cx.sim.world();
+    let named = !d.identifier.is_empty()
+        && w::item_identifier(world, item).is_some_and(|i| i.eq_ignore_ascii_case(&d.identifier));
+    if named || !d.tag.is_empty() && w::item_has_tag(world, item, &d.tag) {
+        cx.tag(&d.apply_tag, Target::Item(item));
+        *n += 1;
+    }
+}
+
 /// Spawn requirements (§6.2 step 1): single player counts as one
 /// player.
-fn requirements_fail(s: &SpawnDef) -> bool {
-    s.multiplayer_only || s.min_player_count > 1
+fn requirements_fail(s: &SpawnDef, cx: &Cx<'_>) -> bool {
+    let players = || i32::try_from(w::player_and_bot_counts(cx.sim.world()).0).unwrap_or(1);
+    let count = if cx.sh.serves { players() } else { 1 };
+    s.multiplayer_only && !cx.sh.serves || s.min_player_count > count.max(1)
 }
 
 fn parse_meta(value: &str) -> MetaValue {
@@ -720,15 +848,41 @@ fn status_effects(
     effects: &[Arc<abyssal_content::status_effects::StatusEffectDef>],
     cx: &mut Cx<'_>,
 ) {
-    use crate::sim::effects::{EffectRef, StateKey, Target as T};
     let targets = cx.targets(target_tag);
+    if cx.sh.serves {
+        let world = cx.sim.world();
+        let ids = targets
+            .iter()
+            .filter_map(|t| w::game_id(world, t.entity()?))
+            .collect();
+        let news = EventNews::Effects {
+            event: cx.ev.prefab.identifier.clone(),
+            action: def.index,
+            targets: ids,
+        };
+        cx.sh.tell(Audience::Everyone, news);
+    }
+    let key = (cx.ev.uid << 24, def.index);
+    apply_status_effects(cx.sim, effects, &targets, key, cx.dt);
+}
+
+/// Applies the effects of a `StatusEffectAction` to its targets; `key`: the
+/// event and the number of the action in it.
+pub(super) fn apply_status_effects(
+    sim: &mut Simulation,
+    effects: &[Arc<abyssal_content::status_effects::StatusEffectDef>],
+    targets: &[Target],
+    key: (u64, u32),
+    dt: f32,
+) {
+    use crate::sim::effects::{EffectRef, StateKey, Target as T};
     for (i, eff) in effects.iter().enumerate() {
         let r = EffectRef {
             def: Arc::clone(eff),
-            key: StateKey::External((cx.ev.uid << 24) ^ (u64::from(def.index) << 8) ^ i as u64),
+            key: StateKey::External(key.0 ^ (u64::from(key.1) << 8) ^ i as u64),
         };
-        for &t in &targets {
-            let world = cx.sim.world_mut();
+        for &t in targets {
+            let world = sim.world_mut();
             let pos = w::position(world, t);
             match t {
                 Target::Item(e) => {
@@ -738,7 +892,7 @@ fn status_effects(
                         world,
                         &r,
                         eff.action,
-                        cx.dt,
+                        dt,
                         Some(e),
                         objs,
                         pos,
@@ -748,7 +902,7 @@ fn status_effects(
                     world,
                     &r,
                     eff.action,
-                    cx.dt,
+                    dt,
                     Some(e),
                     T::Character(e),
                     pos,
@@ -757,7 +911,7 @@ fn status_effects(
                     world,
                     &r,
                     eff.action,
-                    cx.dt,
+                    dt,
                     None,
                     T::Hull(e),
                     pos,
@@ -766,7 +920,7 @@ fn status_effects(
                     world,
                     &r,
                     eff.action,
-                    cx.dt,
+                    dt,
                     None,
                     T::Structure(e),
                     pos,
@@ -776,7 +930,7 @@ fn status_effects(
                         world,
                         &r,
                         eff.action,
-                        cx.dt,
+                        dt,
                         None,
                         Vec::new(),
                         pos,
@@ -846,14 +1000,8 @@ fn change_team(
     remove: bool,
     cx: &mut Cx<'_>,
 ) {
-    use abyssal_content::events::actions::TeamId;
     use abyssal_content::jobs::Team;
-    let new = match team {
-        TeamId::None => Team::None,
-        TeamId::Team1 => Team::Team1,
-        TeamId::Team2 => Team::Team2,
-        TeamId::FriendlyNpc => Team::FriendlyNpc,
-    };
+    let new = team_of(team);
     let player_team = matches!(new, Team::Team1 | Team::Team2);
     for e in characters(cx, npc_tag) {
         if w::dead(cx.sim.world(), e) {
@@ -1029,13 +1177,22 @@ fn contained_items(world: &World, e: Entity, index: i32, recursive: bool) -> Vec
 }
 
 /// `MessageBoxAction` (§11.4).
-fn message_box(m: &abyssal_content::events::actions::MessageBoxDef, cx: &mut Cx<'_>) {
+fn message_box(m: &MessageBoxDef, cx: &mut Cx<'_>) {
+    if cx.sh.serves {
+        let to = cx.audience(&m.target_tag);
+        cx.sh.tell(to, EventNews::MessageBox(Box::new(m.clone())));
+    } else {
+        show_message_box(m, cx.sh);
+    }
+}
+
+/// Makes or closes a message box for the player of this machine.
+pub(super) fn show_message_box(m: &MessageBoxDef, sh: &mut Shared) {
     match m.op {
-        2 => cx
-            .sh
+        2 => sh
             .outbox
             .push(EventUi::CloseMessageBoxes { tag: m.tag.clone() }),
-        3 => cx.sh.outbox.push(EventUi::ClearMessageBoxes),
+        3 => sh.outbox.push(EventUi::ClearMessageBoxes),
         op => {
             let conditions = [
                 (1, &m.close_on_input),
@@ -1056,11 +1213,12 @@ fn message_box(m: &abyssal_content::events::actions::MessageBoxDef, cx: &mut Cx<
                     m.identifier.clone()
                 }
             });
-            cx.sh.outbox.push(EventUi::MessageBox {
+            let (header, text) = (sh.text(&m.header), sh.text(&m.text));
+            sh.outbox.push(EventUi::MessageBox {
                 identifier: m.identifier.clone(),
                 tag: m.tag.clone(),
-                header: cx.sh.text(&m.header),
-                text: cx.sh.text(&m.text),
+                header,
+                text,
                 icon_style: m.icon_style.clone(),
                 style: m.style,
                 hide_close_button: m.hide_close_button,
@@ -1069,15 +1227,9 @@ fn message_box(m: &abyssal_content::events::actions::MessageBoxDef, cx: &mut Cx<
             });
             if let Some(id) = objective {
                 let connect = op == 1;
-                if !connect
-                    || !cx
-                        .sh
-                        .objectives
-                        .iter()
-                        .any(|o| o.id.eq_ignore_ascii_case(&id))
-                {
+                if !connect || !sh.objectives.iter().any(|o| o.id.eq_ignore_ascii_case(&id)) {
                     objective_op(
-                        cx.sh,
+                        sh,
                         1,
                         &id,
                         &m.objective_tag,
@@ -1168,7 +1320,7 @@ pub(crate) fn objective_op(
     sh.outbox.push(EventUi::Objectives(v));
 }
 
-/// `EventLogAction` (§11.1), single player.
+/// `EventLogAction` (§11.1).
 fn event_log(l: &abyssal_content::events::actions::EventLogDef, cx: &mut Cx<'_>) {
     let event = if l.event_identifier.is_empty() {
         cx.ev.prefab.identifier.clone()
@@ -1177,35 +1329,31 @@ fn event_log(l: &abyssal_content::events::actions::EventLogDef, cx: &mut Cx<'_>)
     };
     if l.remove {
         cx.sh.log.retain(|(e, ..)| !e.eq_ignore_ascii_case(&event));
+        cx.sh.tell(
+            Audience::Everyone,
+            EventNews::LogRemove {
+                event: event.clone(),
+            },
+        );
         cx.sh.outbox.push(EventUi::LogRemove { event });
         return;
     }
     let entry = format!("{}{}", l.id, l.target_tag);
     let text = display_text(&l.text, cx);
-    let record = match cx
-        .sh
-        .log
-        .iter()
-        .position(|(e, ..)| e.eq_ignore_ascii_case(&event))
-    {
-        Some(i) => i,
-        None => {
-            cx.sh
-                .log
-                .push((event.clone(), Default::default(), Vec::new()));
-            cx.sh.log.len() - 1
-        }
-    };
-    let entries = &mut cx.sh.log[record].2;
-    match entries
-        .iter_mut()
-        .find(|(id, ..)| id.eq_ignore_ascii_case(&entry))
-    {
-        Some(x) => {
-            x.1 = text.clone();
-            x.2 |= l.persistent;
-        }
-        None => entries.push((entry.clone(), text.clone(), l.persistent)),
+    let news = cx.sh.log_entry(&event, &entry, &text, l.persistent);
+    if news && cx.sh.serves && cx.ev.plot.is_some() {
+        cx.sh.server_log.push(text.clone());
+    }
+    if cx.sh.serves && news {
+        let to = cx.audience(&l.target_tag);
+        let news = EventNews::LogEntry {
+            event: event.clone(),
+            entry: entry.clone(),
+            text: text.clone(),
+            send_message: l.send_message,
+            persistent: l.persistent,
+        };
+        cx.sh.tell(to, news);
     }
     cx.sh.outbox.push(EventUi::LogEntry {
         event,
@@ -1238,6 +1386,15 @@ fn tag_action(t: &TagDef, not_found: &mut bool, recheck: &mut bool, cx: &mut Cx<
         let predicate = match key.as_str() {
             "players" | "player" => Some((Predicate::Player(r.clone()), t.tag.clone())),
             "bot" => Some((Predicate::Bot(r.clone()), t.tag.clone())),
+            // Matches original behaviour: these have tags of their own, whatever the action says.
+            "traitor" | "nontraitor" | "nontraitorplayer" => {
+                let predicate = Predicate::Traitor {
+                    are: key == "traitor",
+                    players: key == "nontraitorplayer",
+                    filter: r.clone(),
+                };
+                Some((predicate, key.clone()))
+            }
             "structureidentifier" => Some((
                 Predicate::StructureIdentifier(value.clone(), r.clone()),
                 t.tag.clone(),
@@ -1318,10 +1475,6 @@ fn tag_action(t: &TagDef, not_found: &mut bool, recheck: &mut bool, cx: &mut Cx<
                         let list = cx.targets(value);
                         let world = cx.sim.world();
                         list.into_iter().filter(|x| r.general(world, *x)).collect()
-                    }
-                    "traitor" | "nontraitor" | "nontraitorplayer" => {
-                        // Single player has no traitors.
-                        continue;
                     }
                     _ => {
                         // playersubmarineoutpostentrancehull: needs docking
@@ -1693,7 +1846,7 @@ pub struct SpawnPointQuery {
     pub far_from_airlock: bool,
 }
 
-impl crate::sim::Simulation {
+impl Simulation {
     /// The spawn point of a search: its id and world position.
     pub fn find_spawn_point(&mut self, q: &SpawnPointQuery) -> Option<(EntityIdOf, [f32; 2])> {
         let points = spawn_points(self.world(), q)?;
@@ -2605,10 +2758,17 @@ pub(crate) fn evaluate(def: &ActionDef, check: &Check, key: u32, cx: &mut Cx<'_>
                 }
             }
         }
-        // Single player: the shared bank, with or without a target (§9.12).
         Check::HomeHarbor(q) => return campaign::ask(cx, key, q),
         Check::Workstation(p) => residents::works(p, cx),
-        Check::Money { amount, .. } => cx.sh.facts.balance.is_some_and(|b| b >= *amount),
+        Check::Money { amount, target_tag } => {
+            let bank = cx.sh.facts.balance;
+            let has = |b: i32| b >= *amount;
+            match payee(cx, target_tag) {
+                Some(Payee::Player(who)) => bank.is_some() && has(cx.sim.purse(who).money),
+                Some(_) => bank.is_some_and(has),
+                None => false,
+            }
+        }
         Check::Mission {
             kind,
             identifier,
@@ -2682,6 +2842,11 @@ pub(crate) fn evaluate(def: &ActionDef, check: &Check, key: u32, cx: &mut Cx<'_>
         }
         Check::Rng { chance } => cx.rng().0.next_double() <= f64::from(*chance),
         Check::Visibility(v) => check_visibility(v, cx),
+        Check::TraitorState { state } => cx.ev.state == *state,
+        Check::TraitorVote { target_tag } => {
+            let accused = cx.sh.accused.map(Target::Character);
+            accused.is_some_and(|a| cx.targets(target_tag).contains(&a))
+        }
         Check::Unsupported => {
             cx.sh.report_unsupported(&def.name);
             false
@@ -3208,4 +3373,19 @@ fn count_targets(d: &CountTargetsDef, cx: &mut Cx<'_>) -> bool {
         !((d.min_percentage > -1.0 && pct < d.min_percentage)
             || (d.max_percentage > -1.0 && pct > d.max_percentage))
     }
+}
+
+/// Whose money an action with this target tag is about: alone always the bank's (§9.12, §10.11), in a
+/// multiplayer campaign that of the first player among the targets. `None`: there is none.
+fn payee(cx: &mut Cx<'_>, tag: &str) -> Option<Payee> {
+    if tag.is_empty() || !cx.sh.serves {
+        return Some(Payee::Bank);
+    }
+    let players = crate::sim::net::players::players(cx.sim.world());
+    let found = cx.targets(tag).into_iter().find_map(|t| match t {
+        Target::Character(e) if players.contains(&e) => Some(e),
+        _ => None,
+    })?;
+    let id = cx.sim.world().get::<crate::sim::GameId>(found)?;
+    Some(Payee::Player(id.0))
 }

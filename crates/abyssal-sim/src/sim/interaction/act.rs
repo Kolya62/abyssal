@@ -681,6 +681,13 @@ pub(crate) fn door_toggle(
     if changed {
         // §5.1 step 3: every character's picking of this door stops.
         picking::cancel_item(world, item);
+        if forced
+            && crate::sim::net::actions::tells(world)
+            && let Some(door) = world.get::<GameId>(item).map(|g| g.0)
+        {
+            let news = crate::sim::net::NetAction::DoorForced { item: door };
+            crate::sim::net::actions::note(world, news);
+        }
         emit(
             world,
             InteractionEvent::DoorToggled {

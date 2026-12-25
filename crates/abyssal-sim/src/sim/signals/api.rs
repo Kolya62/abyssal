@@ -8,6 +8,7 @@
 use super::logic::{self, Logic, LogicParts};
 use super::{SentSignal, Signal, SignalBus, SignalStats, send_named};
 use crate::EntityId;
+use crate::sim::net::{NetAction, actions};
 use crate::sim::power::PowerNet;
 use crate::sim::{EntityIndex, Simulation, items};
 
@@ -153,8 +154,40 @@ impl Simulation {
         })
     }
 
+    /// Notes what a player did at the first component of item `id` that `is`
+    /// accepts; true when only the server may do it.
+    fn note_panel(
+        &mut self,
+        id: EntityId,
+        is: impl Fn(&Logic) -> bool,
+        action: impl FnOnce(usize) -> NetAction,
+    ) -> bool {
+        let asks = actions::asks(&self.world);
+        if !asks && !actions::tells(&self.world) {
+            return false;
+        }
+        let parts = self.signal_components(id);
+        let component = parts.and_then(|p| Some(p.0.iter().find(|s| is(&s.kind))?.component));
+        if let Some(component) = component {
+            actions::note(&mut self.world, action(component));
+        }
+        asks
+    }
+
     /// A player enters text on the terminal of item `id` (§25.1).
     pub fn enter_terminal_text(&mut self, id: EntityId, text: &str) -> bool {
+        let asked = self.note_panel(
+            id,
+            |k| matches!(k, Logic::Terminal(_)),
+            |component| NetAction::TerminalText {
+                item: id,
+                component,
+                text: text.to_owned(),
+            },
+        );
+        if asked {
+            return true;
+        }
         self.panel_action(id, |k| match k {
             Logic::Terminal(t) => Some(t.enter(text)),
             _ => None,
@@ -163,6 +196,18 @@ impl Simulation {
 
     /// Presses button `button` of the button terminal of item `id` (§25.2).
     pub fn press_terminal_button(&mut self, id: EntityId, button: usize) -> bool {
+        let asked = self.note_panel(
+            id,
+            |k| matches!(k, Logic::ButtonTerminal(_)),
+            |component| NetAction::ButtonTerminal {
+                item: id,
+                component,
+                button,
+            },
+        );
+        if asked {
+            return true;
+        }
         self.panel_action(id, |k| match k {
             Logic::ButtonTerminal(t) => Some(t.press(button, None)),
             _ => None,
@@ -185,6 +230,20 @@ impl Simulation {
     /// Presses button element `element` of the custom interface of item
     /// `id` (§25.3).
     pub fn press_interface_button(&mut self, id: EntityId, element: usize) -> bool {
+        let user = self.controlled();
+        let asked = self.note_panel(
+            id,
+            |k| matches!(k, Logic::CustomInterface(_)),
+            |component| NetAction::InterfaceButton {
+                item: id,
+                component,
+                element,
+                user,
+            },
+        );
+        if asked {
+            return true;
+        }
         let pressed = self.panel_action(id, |k| match k {
             Logic::CustomInterface(c) => Some(c.press(element, None)),
             _ => None,

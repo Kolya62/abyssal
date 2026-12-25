@@ -35,6 +35,7 @@ use bevy_ecs::prelude::{Component, Entity, Resource, World};
 use super::effects::{ApplyArgs, apply_component_effects};
 use super::items::{ItemParts, Part};
 use super::machines::ItemLinks;
+use super::net::{NetAction, actions};
 use super::power::PowerNet;
 use super::signals::{self, Signal};
 use super::water::{GapState, HullState};
@@ -571,6 +572,9 @@ pub(crate) fn adjacent(world: &World, p: Entity) -> Option<Entity> {
 
 /// `dock(P, Q)` (§5).
 pub(crate) fn dock(world: &mut World, p: Entity, q: Entity) {
+    if crate::sim::net::must_wait(world) {
+        return;
+    }
     let (Some(sp), Some(sq)) = (sub_of(world, p), sub_of(world, q)) else {
         return;
     };
@@ -826,6 +830,9 @@ fn connect_wire(world: &mut World, p: Entity, q: Entity) {
 
 /// `undock(P, applyEffects)` (§9).
 pub(crate) fn undock(world: &mut World, p: Entity, apply_effects: bool) {
+    if crate::sim::net::must_wait(world) {
+        return;
+    }
     let Some(port) = world.get::<DockingPort>(p).cloned() else {
         return;
     };
@@ -1360,7 +1367,7 @@ pub(crate) fn update(world: &mut World, p: Entity) {
                     && force_lock < rules::FORCE_LOCK_TIME
                 {
                     nudge(world, p, q, dm);
-                } else {
+                } else if !crate::sim::net::is_client(world) {
                     lock(world, p, true, true);
                 }
             } else {
@@ -1433,6 +1440,10 @@ pub(crate) fn signal(world: &mut World, p: Entity, connection: &str, value: &str
     let Some(port) = world.get::<DockingPort>(p).cloned() else {
         return;
     };
+    // The server docks and undocks (`net-client-simulation.md`).
+    if crate::sim::net::is_client(world) {
+        return;
+    }
     let want = match connection {
         "toggle" => {
             if value == "0" {
@@ -2103,6 +2114,23 @@ impl super::Simulation {
             .is_none()
         {
             return false;
+        }
+        let pressed = |sim: &Self| {
+            let e = sim.world().resource::<EntityIndex>().get(terminal)?;
+            Some(NetAction::DockingButton {
+                item: terminal,
+                component: sim.world().get::<super::SteeringState>(e)?.component,
+                user,
+            })
+        };
+        let asks = actions::asks(self.world());
+        if (asks || actions::tells(self.world()))
+            && let Some(action) = pressed(self)
+        {
+            actions::note(self.world_mut(), action);
+        }
+        if asks {
+            return true;
         }
         let sender = user.and_then(|u| self.world().resource::<EntityIndex>().get(u));
         signals::send_named(

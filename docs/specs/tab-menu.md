@@ -337,7 +337,7 @@ Style `InnerFrame`, the holder width × the remaining height (§3.4).
   crew manager (only the debug test screen), a dummy character.
 - **Teams**: one team (Team 1) except PvP, where each distinct team of the crew gets its
   own list (own team first, multiplayer). With teams the lists get a coloured team name
-  header (`CoalitionIcon` / `SeparatistIcon`, PvP only, boundary).
+  header (`CoalitionIcon` / `SeparatistIcon`, PvP only: `net-pvp.md` §6).
 - Per character: info name, job (CI §3), job UI colour, job icon (CI §3.2), head (CR),
   personality trait (CI §5.5), skills (CI §4), effective skill level (CI §4.5), dead flag.
 
@@ -1198,7 +1198,8 @@ Since 2026-12-22 the area works as `talents/06-ui.md` says (D3 is settled).
 Wallet frame under the character panel (1 × 0.35 at relative offset (0, 1.02)): header
 with `CrewWalletIconLarge`, `crewwallet.wallet`, balance; salary slider; a transfer menu
 that slides out below (animation in §2.5: open state eases 1 → 0.15 → 0.25 at 10 / s);
-transfer and salary network messages. All multiplayer-campaign, later.
+transfer and salary network messages. The rules: `net-campaign.md` §6.6. Abyssal has the wallet column and
+the frame with its drawer, which opens at once; the other columns of §9.1 are later.
 
 ---
 

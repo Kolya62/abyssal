@@ -429,7 +429,7 @@ fn saved_missions_are_written_back_unchanged() {
         old.len(),
         missions(&el).len()
     );
-    if version == "1.15.40.0" {
+    if version.starts_with("1.15.4") {
         assert_eq!(added, 0);
     }
     // Everything else is unchanged, attribute order included.
@@ -565,7 +565,7 @@ fn generation_differences(
     diffs
 }
 
-/// §15.2 with a fresh campaign saved by the original 1.15.40.0: its seed
+/// §15.2 with a fresh campaign saved by the original 1.15.40.0 or later: its seed
 /// gives the same map, field by field, with missions at the same locations.
 #[test]
 #[ignore = "needs ABYSSAL_GAME_DIR and ABYSSAL_SAVE_DIR"]
@@ -574,8 +574,9 @@ fn generate_a_fresh_1_15_save() {
         eprintln!("ABYSSAL_SAVE_DIR not set or no save; skipped");
         return;
     };
-    if el.attr("version") != Some("1.15.40.0") || el.attr("worldstepcount") != Some("0") {
-        eprintln!("not a fresh 1.15.40.0 campaign; skipped");
+    let recent = el.attr("version").is_some_and(|v| v.starts_with("1.15.4"));
+    if !recent || el.attr("worldstepcount") != Some("0") {
+        eprintln!("not a fresh campaign of 1.15.40 or later; skipped");
         return;
     }
     let (content, store) = content();

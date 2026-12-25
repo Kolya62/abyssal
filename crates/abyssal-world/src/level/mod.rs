@@ -68,7 +68,8 @@ pub use params::{Biome, CaveGenerationParams, LevelGenContent, LevelGenerationPa
 pub use resources::{ClusterLocation, LevelItem, MissionResources, PathPoint, ResourceCluster};
 pub use rng::{CheckStage, CheckValues, LevelRng};
 pub use round::{
-    BuiltLevel, LevelLocation, MainSubPlacement, RoundContent, RoundRequest, build_level,
+    BuiltLevel, LevelLocation, MainSubPlacement, Rival, RoundContent, RoundRequest, build_level,
+    flip_group,
 };
 pub use thalamus::Thalamus;
 pub use wrecks::{BeaconRequest, WreckRequest};

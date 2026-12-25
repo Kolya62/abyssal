@@ -166,7 +166,7 @@ behaviour. These rules keep it that way.
 
 ## 5. Compatibility rules
 
-- Target game version: **1.15.40.0** (see `HANDOFF.md` if it changes).
+- Target game version: **1.15.41.0** (see `HANDOFF.md` if it changes); 1.15.40.0 is played too.
 - Content loading must accept everything vanilla and common mods use: lenient
   case-insensitive XML names, `%ModDir%`, `<Override>`, `variantof`/`inherit`, load
   order. On errors the original refuses the **whole** package
@@ -207,7 +207,7 @@ behaviour. These rules keep it that way.
   is compatibility-critical: change it only with a parity test that proves it
   still matches.
 - Compatibility is pinned to the target game version. When it changes, update
-  everything through `cargo xtask version-diff`, not by hand.
+  everything as `docs/ARCHITECTURE.md` §1.1 describes, and note there what differs.
 
 ### 5.3 Physics
 
@@ -322,3 +322,5 @@ Before you finish, update `HANDOFF.md`:
 - **Gotchas** discovered (things the next agent would otherwise waste time on).
 
 Keep it short and current: replace stale content instead of appending a diary.
+What is finished moves unchanged into `docs/handoff-archive/` (its `README.md` says how) and leaves at
+most one line behind; what is still open always stays in `HANDOFF.md`.

@@ -125,8 +125,8 @@ impl ShipyardView {
                     self.buy(view, &content, &name);
                 }
                 ShipyardAction::BuyAndSwitch(name, transfer) => {
-                    if self.buy(view, &content, &name) {
-                        shipyard::switch(view, &content, &name, transfer);
+                    if let Some(s) = self.installed.iter().find(|s| s.info.name == name) {
+                        shipyard::buy_and_switch(view, &content, &s.info, transfer);
                     }
                 }
                 ShipyardAction::Switch(name, transfer) => {
@@ -155,11 +155,24 @@ impl ShipyardView {
         shipyard::buy(view, content, &s.info)
     }
 
+    /// The crew's submarines. A client does not have the file of one that was
+    /// bought in this round.
+    fn owned(&self, view: &RoundView<'_>) -> Vec<SubInfo> {
+        let mut out = shipyard::owned(view);
+        let installed = self.installed.iter().map(|s| &s.info);
+        let new: Vec<SubInfo> = installed
+            .filter(|i| shipyard::is_owned(view, &i.name) && out.iter().all(|o| o.name != i.name))
+            .cloned()
+            .collect();
+        out.extend(new);
+        out
+    }
+
     fn read(&mut self, view: &RoundView<'_>, content: &RoundContent, sh: &Shared) {
         let t = &sh.texts;
         let next = shipyard::current_or_pending(view);
         let mut infos: Vec<SubInfo> = match self.model.kind {
-            Kind::Terminal => shipyard::owned(view),
+            Kind::Terminal => self.owned(view),
             Kind::Shop => self
                 .installed
                 .iter()
@@ -219,8 +232,8 @@ impl ShipyardView {
                 .or_insert_with(|| shipyard::crush_depth(view, content, &s.info));
             (s.info.name.clone(), depth)
         });
-        let current_label = shipyard::owned(view)
-            .iter()
+        let owned = self.owned(view);
+        let current_label = { owned.iter() }
             .find(|i| i.name == next)
             .map_or_else(|| next.clone(), |i| sub_label(i, t).name);
         let mut model = ShipyardModel {
@@ -228,6 +241,7 @@ impl ShipyardView {
             kind: self.model.kind,
             title,
             balance: abyssal_world::services::balance(view),
+            funds: super::funds(view),
             ships,
             current: shipyard::current(view),
             pending: shipyard::pending_switch(view).map(|p| (p.name.clone(), p.transfer)),

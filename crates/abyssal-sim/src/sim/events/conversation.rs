@@ -1,16 +1,15 @@
 // Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
-//! `ConversationAction` in single player: speaker and talk interaction,
-//! starting and showing the dialog, interruption, options, reset and
-//! jumps.
+//! `ConversationAction`: speaker and talk interaction, starting and
+//! showing the dialog, interruption, options, reset and jumps. What a
+//! server does for several players is in [`super::conversation_net`].
 //!
-//! Rules: `docs/specs/event-actions.md` §5.1–§5.6, §5.8.
+//! Rules: `docs/specs/event-actions.md` §5.1–§5.8.
 //!
 //! Not modelled yet: the speaker's forced follow order, facing and the
 //! remembered idle/go-to objectives (§5.4.1, §5.4.2 step 3), the human
-//! AI's "campaign interaction allowed" test, input-blocking menus, and the
-//! multiplayer paths (§5.7).
+//! AI's "campaign interaction allowed" test, and input-blocking menus.
 
 use abyssal_content::events::actions::{ActionKind, ConversationDef};
 use bevy_ecs::prelude::Entity;
@@ -43,6 +42,10 @@ pub(crate) struct Conv {
     pub from_parent: bool,
     pub options: Vec<Grp>,
     pub interrupt: Option<Grp>,
+    /// Characters of a server's players who see the dialog.
+    pub shown_to: Vec<Entity>,
+    /// Those who do not want to see it, and until when.
+    pub ignoring: Vec<(Entity, f64)>,
 }
 
 impl Conv {
@@ -63,6 +66,8 @@ impl Conv {
                 .map(|o| Grp::new(&o.actions, sh))
                 .collect(),
             interrupt: def.interrupt.as_ref().map(|g| Grp::new(g, sh)),
+            shown_to: Vec::new(),
+            ignoring: Vec::new(),
         }
     }
 
@@ -83,6 +88,10 @@ impl Conv {
             {
                 self.release(key, cx);
                 self.interrupted = true;
+                return;
+            }
+            if self.opened && cx.sh.serves {
+                self.keep_shown(cx);
                 return;
             }
             if self.opened {
@@ -110,7 +119,7 @@ impl Conv {
                         .into_iter()
                         .find(|t| matches!(t, Target::Character(_) | Target::Item(_)));
                     if self.force_say.is_some() {
-                        self.start(def, None, key, cx);
+                        self.start(def, None, None, key, cx);
                     }
                     return;
                 };
@@ -127,7 +136,7 @@ impl Conv {
                     return;
                 }
                 if !def.wait_for_interaction || self.from_parent {
-                    self.start(def, Some(speaker), key, cx);
+                    self.start(def, Some(speaker), None, key, cx);
                 } else if !cx.sh.interactions.iter().any(|i| i.owner == key) {
                     cx.sh.interactions.retain(|i| i.npc != speaker);
                     cx.sh.interactions.push(CampaignInteraction {
@@ -139,7 +148,7 @@ impl Conv {
                 }
                 return;
             }
-            self.start(def, None, key, cx);
+            self.start(def, None, None, key, cx);
             return;
         }
         if self.should_interrupt(def, false, cx) {
@@ -160,7 +169,7 @@ impl Conv {
         cx: &mut Cx<'_>,
     ) {
         if self.speaker == Some(npc) && !self.opened {
-            self.start(def, Some(npc), key, cx);
+            self.start(def, Some(npc), Some(who), key, cx);
             if self.opened {
                 self.invoker = Some(who);
                 if !def.invoker_tag.is_empty() {
@@ -192,7 +201,7 @@ impl Conv {
         }
     }
 
-    fn valid_targets(&self, def: &ConversationDef, cx: &mut Cx<'_>) -> Vec<Entity> {
+    pub(super) fn valid_targets(&self, def: &ConversationDef, cx: &mut Cx<'_>) -> Vec<Entity> {
         let world_targets = cx.targets(&def.target_tag);
         let world = cx.sim.world();
         world_targets
@@ -203,6 +212,7 @@ impl Conv {
                     && !w::dead(world, e)
                     && !w::incapacitated(world, e)
                     && w::is_player(world, e)
+                    && (self.opened || !self.ignores(e, cx.sh.time))
             })
             .collect()
     }
@@ -249,21 +259,38 @@ impl Conv {
             || (self.opened && w::incapacitated(world, speaker))
     }
 
-    fn blocked(&self, cx: &Cx<'_>) -> bool {
+    fn blocked(&self, targets: &[Entity], cx: &Cx<'_>) -> bool {
+        if cx.sh.serves {
+            return self.blocked_for(targets, BLOCK_TIME, cx);
+        }
         cx.sh.last_conversation.is_some_and(|(uid, t)| {
             uid != cx.ev.uid && !cx.sh.finished_uids.contains(&uid) && cx.sh.time - t < BLOCK_TIME
         })
     }
 
-    /// Starting the conversation (§5.4.2).
-    fn start(&mut self, def: &ConversationDef, speaker: Option<Entity>, key: u32, cx: &mut Cx<'_>) {
+    /// Starting the conversation (§5.4.2); `who` has asked the speaker.
+    fn start(
+        &mut self,
+        def: &ConversationDef,
+        speaker: Option<Entity>,
+        who: Option<Entity>,
+        key: u32,
+        cx: &mut Cx<'_>,
+    ) {
         if !def.target_tag.is_empty() {
             let valid = self.valid_targets(def, cx);
-            if valid.is_empty() || self.blocked(cx) {
+            if valid.is_empty() || self.blocked(&valid, cx) {
                 return;
             }
-        } else if self.blocked(cx) {
-            return;
+            // Somebody it is not meant for.
+            if who.is_some_and(|w| !valid.contains(&w)) {
+                return;
+            }
+        } else {
+            let asked: Vec<Entity> = who.into_iter().collect();
+            if cx.sh.serves && !self.anybody_there(cx) || self.blocked(&asked, cx) {
+                return;
+            }
         }
         if def.force_say && !def.force_say_only_others {
             let text = if def.force_say_text.is_empty() {
@@ -292,6 +319,35 @@ impl Conv {
             Some(n) => text.replace("[speakername]", &n),
             None => text,
         };
+        if cx.sh.serves {
+            self.show(def, speaker, who, text, cx);
+        } else {
+            self.show_here(def, speaker, text, cx);
+        }
+        // Direct sub-conversations open without another interaction.
+        for g in &mut self.options {
+            for n in &mut g.nodes {
+                if let (ActionKind::Conversation(_), St::Conv(c)) = (&n.def.kind, &mut n.st) {
+                    c.speaker = speaker;
+                    c.force_say = self.force_say;
+                    c.invoker = self.invoker;
+                    c.from_parent = true;
+                }
+            }
+        }
+        self.speaker = speaker;
+        self.opened = true;
+        cx.sh.interactions.retain(|i| i.owner != key);
+    }
+
+    /// Shows the dialog to the player of this machine.
+    fn show_here(
+        &self,
+        def: &ConversationDef,
+        speaker: Option<Entity>,
+        text: String,
+        cx: &mut Cx<'_>,
+    ) {
         let options: Vec<String> = def.options.iter().map(|o| cx.sh.text(&o.text)).collect();
         cx.sh.outbox.push(EventUi::Conversation {
             id: self.id,
@@ -310,20 +366,6 @@ impl Conv {
         }
         cx.sh.fade = def.fade_to_black;
         cx.sh.last_conversation = Some((cx.ev.uid, cx.sh.time));
-        // Direct sub-conversations open without another interaction.
-        for g in &mut self.options {
-            for n in &mut g.nodes {
-                if let (ActionKind::Conversation(_), St::Conv(c)) = (&n.def.kind, &mut n.st) {
-                    c.speaker = speaker;
-                    c.force_say = self.force_say;
-                    c.invoker = self.invoker;
-                    c.from_parent = true;
-                }
-            }
-        }
-        self.speaker = speaker;
-        self.opened = true;
-        cx.sh.interactions.retain(|i| i.owner != key);
     }
 
     /// Releasing the speaker (§5.4.1).
@@ -340,6 +382,9 @@ impl Conv {
     ) -> (bool, Option<String>) {
         if self.interrupted {
             if self.opened {
+                if cx.sh.serves {
+                    self.tell_interrupted(cx);
+                }
                 remove_from_box(cx.sh, self.id);
                 self.release(key, cx);
                 self.opened = false;
@@ -407,7 +452,7 @@ impl Conv {
 }
 
 /// Closes the conversation box (every conversation in it).
-fn close_box(sh: &mut Shared) {
+pub(super) fn close_box(sh: &mut Shared) {
     for id in std::mem::take(&mut sh.conversation_box) {
         sh.outbox.push(EventUi::CloseConversation { id });
     }

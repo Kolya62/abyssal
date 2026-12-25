@@ -8,13 +8,10 @@
 //! (§14.3 step 2, §7.1–§7.2), the hull search and the in-room escape
 //! (§14.3 step 3, §14.5).
 //!
-//! The best-hull search rates every hull 0 for crew bots inside a
-//! submarine (§14.4, quirk confirmed in the shipped build), so a crew bot
-//! inside only uses the in-room escape and can drown in a flooded room it
-//! could walk out of. Abyssal deviation (user decision 2026-12-21, on by
-//! default, [`AiTweaks::crew_seeks_safe_hull`]): crew bots inside rate the
-//! candidates with the path rules the original applies to friendly NPCs and
-//! walk to the best hull. Outside, every bot looks for the way in, and with
+//! Inside a submarine every bot rates the hulls by the path to them and
+//! walks to the best one; those who may not change submarine stay out of
+//! airlock modules. (Until 1.15.40.0 the original's crew bots found no hull
+//! at all.) Outside, every bot looks for the way in, and with
 //! nowhere to go it starts the return objective ([`super::go_back`]).
 
 use abyssal_physics::Vec2;
@@ -42,12 +39,19 @@ const MAX_RETRIES: u32 = 2;
 const SEARCH_SOON: f32 = 1.0;
 const SEARCH_INTERVAL: f32 = 3.0;
 
-/// One best-hull search in progress (§14.4): candidates left to examine.
+/// Which hulls a best-hull search may give (§14.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Choice {
+    /// Hulls of other submarines, and the airlock modules that lead there.
+    pub other_subs: bool,
+    /// Hulls the bot sees.
+    pub visible: bool,
+}
+
+/// One best-hull search in progress (§14.4).
 #[derive(Debug, Clone, PartialEq, Default)]
 struct HullSearch {
-    left: usize,
-    /// Rated candidates (hull, suitability), best first; empty when every
-    /// candidate rates 0 (the original's crew rule).
+    /// Rated candidates (hull, suitability), best first; never empty.
     candidates: Vec<(Entity, f32)>,
     next: usize,
     best: Option<(Entity, f32)>,
@@ -60,11 +64,6 @@ struct HullSearch {
 /// reason).
 #[derive(bevy_ecs::prelude::Resource, Debug, Clone, PartialEq)]
 pub struct AiTweaks {
-    /// Crew bots inside a submarine search for a safe hull and walk there
-    /// (the original's friendly-NPC rule, `ai-human.md` §14.4) instead of
-    /// only escaping inside their room (§23 item 1). On by default: the
-    /// original's quirk leaves bots drowning in flooded ballast tanks.
-    pub crew_seeks_safe_hull: bool,
     /// Bots put diving gear they take off back into the container they
     /// took it from (else the best container, §7.5), also when they are
     /// busy; without a reachable container, or suffocating in the suit,
@@ -91,7 +90,6 @@ pub struct AiTweaks {
 impl Default for AiTweaks {
     fn default() -> Self {
         Self {
-            crew_seeks_safe_hull: true,
             return_diving_gear: true,
             leave_forbidden_rooms: true,
             dwellers_leave_players_items: true,
@@ -351,7 +349,7 @@ impl FindSafety {
         }
         if self.search_timer > 0.0 {
             self.search_timer -= cx.dt;
-        } else if !self.search_step(cx) {
+        } else if !self.search_step(cx, own_choice(cx)) {
             self.escape(cx);
             return;
         } else {
@@ -471,16 +469,17 @@ impl FindSafety {
     }
 
     /// One step of the best-hull search for a retreat (§10.10 of
-    /// `ai-objectives.md`): `None` while it runs, then the hull found.
-    pub(crate) fn best_hull(&mut self, cx: &mut Cx<'_>) -> Option<Option<Entity>> {
-        self.search_step(cx).then(|| self.found.take())
+    /// `ai-objectives.md`) or a patient (§8.2): `None` while it runs, then
+    /// the hull found.
+    pub(crate) fn best_hull(&mut self, cx: &mut Cx<'_>, choice: Choice) -> Option<Option<Entity>> {
+        self.search_step(cx, choice).then(|| self.found.take())
     }
 
     /// One step of the best-hull search (§14.4); true when finished, with
     /// the result in `found`.
-    fn search_step(&mut self, cx: &mut Cx<'_>) -> bool {
+    fn search_step(&mut self, cx: &mut Cx<'_>, choice: Choice) -> bool {
         if self.search.is_none() {
-            let Some(search) = self.start_search(cx) else {
+            let Some(search) = self.start_search(cx, choice) else {
                 self.found = None;
                 return true;
             };
@@ -489,17 +488,6 @@ impl FindSafety {
         let Some(mut s) = self.search.take() else {
             return true;
         };
-        if s.candidates.is_empty() {
-            // Each call examines one candidate; crew bots inside rate it 0
-            // in the original.
-            s.left = s.left.saturating_sub(1);
-            if s.left == 0 {
-                self.found = None;
-                return true;
-            }
-            self.search = Some(s);
-            return false;
-        }
         if cx.body.hull.is_none() {
             if let Some(&(h, value)) = s.candidates.get(s.next) {
                 let airlock = hulls::is_airlock(cx.world, h);
@@ -512,7 +500,7 @@ impl FindSafety {
         } else if let Some(&(h, value)) = s.candidates.get(s.next)
             && s.best.is_none_or(|(_, b)| value > b)
         {
-            let v = self.rate_path(cx, h, value, s.all_unsafe);
+            let v = self.rate_path(cx, h, value, s.all_unsafe, choice);
             if v > 0.0 && s.best.is_none_or(|(_, b)| v > b) {
                 s.best = Some((h, v));
             }
@@ -526,15 +514,23 @@ impl FindSafety {
         false
     }
 
-    /// The path rules of the search (§14.4, friendly-NPC branch): a hull
+    /// The path rules of the search for a bot inside (§14.4): a hull
     /// the bot cannot reach rates 0 and is marked unreachable; unsafe hulls
     /// on the way lower the rating, a dangerous one zeroes it.
-    fn rate_path(&mut self, cx: &mut Cx<'_>, h: Entity, value: f32, all_unsafe: bool) -> f32 {
+    fn rate_path(
+        &mut self,
+        cx: &mut Cx<'_>,
+        h: Entity,
+        value: f32,
+        all_unsafe: bool,
+        choice: Choice,
+    ) -> f32 {
         if Some(h) == cx.body.hull {
             return value;
         }
-        // Outpost dwellers do not flee into the modules that lead out.
-        if team_is_npc(cx)
+        // Those who stay in their submarine do not flee into the modules
+        // that lead out of it.
+        if !choice.other_subs
             && crate::sim::events::world::hull_in_module(cx.world, h, &["airlock".to_owned()])
         {
             return 0.0;
@@ -592,8 +588,8 @@ impl FindSafety {
     }
 
     /// A new search: `None` = finished at once (no candidates, or the
-    /// shortcut of §14.4 step 2), else the candidate count.
-    fn start_search(&mut self, cx: &mut Cx<'_>) -> Option<HullSearch> {
+    /// shortcut of §14.4 step 2), else the rated candidates.
+    fn start_search(&mut self, cx: &mut Cx<'_>, choice: Choice) -> Option<HullSearch> {
         let current = cx.body.hull;
         let sub = cx.body.sub;
         let hulls_list = cx.world.resource::<crate::sim::EntityOrder>().hulls.clone();
@@ -636,7 +632,6 @@ impl FindSafety {
                 .get_resource::<crate::sim::docking::DockedSubs>()
                 .map_or_else(|| vec![s], |d| d.connected(s))
         });
-        let npc = team_is_npc(cx);
         let ruins: Vec<bool> = cx
             .world
             .get_resource::<crate::sim::ai::enemy::SubInfo>()
@@ -648,12 +643,13 @@ impl FindSafety {
             .filter(|&h| {
                 cx.world.get::<HullState>(h).is_some_and(|s| {
                     !ruins.get(s.sub).copied().unwrap_or(false)
-                        && (!npc || Some(s.sub) == sub)
+                        && (choice.other_subs || Some(s.sub) == sub)
                         && connected.as_ref().is_none_or(|c| c.contains(&s.sub))
                 })
             })
             .filter(|&h| {
                 !cx.brain.unreachable.contains(&h)
+                    && (choice.visible || !cx.brain.visible.contains(&h))
                     && cx
                         .world
                         .get::<HullState>(h)
@@ -663,29 +659,20 @@ impl FindSafety {
         if candidates.is_empty() {
             return None;
         }
-        let seek = current.is_none()
-            || npc
-            || cx
-                .world
-                .get_resource::<AiTweaks>()
-                .is_some_and(|t| t.crew_seeks_safe_hull);
+        let me = cx.me();
+        let pos = cx.body.pos;
+        let from = cx.body.world;
         let mut rated = Vec::new();
-        if seek {
-            let me = cx.me();
-            let pos = cx.body.pos;
-            let from = cx.body.world;
-            for &h in &candidates {
-                let list = hulls::connected(cx.world, h, 1, false);
-                let safety = cx.brain.safety(cx.world, me, Some(h), Some(&list), pos);
-                let p = super::hull_world(cx.world, h).unwrap_or(from);
-                let v = safety * super::distance_factor(from, p, 0.9, 3.0, 10_000.0, 1.0);
-                rated.push((h, v));
-            }
-            // Best first; equal ratings keep the hull order.
-            rated.sort_by(|a, b| b.1.total_cmp(&a.1));
+        for &h in &candidates {
+            let list = hulls::connected(cx.world, h, 1, false);
+            let safety = cx.brain.safety(cx.world, me, Some(h), Some(&list), pos);
+            let p = super::hull_world(cx.world, h).unwrap_or(from);
+            let v = safety * super::distance_factor(from, p, 0.9, 3.0, 10_000.0, 1.0);
+            rated.push((h, v));
         }
+        // Best first; equal ratings keep the hull order.
+        rated.sort_by(|a, b| b.1.total_cmp(&a.1));
         Some(HullSearch {
-            left: candidates.len(),
             candidates: rated,
             next: 0,
             best: None,
@@ -739,6 +726,15 @@ impl FindSafety {
     }
 }
 
+/// A bot looking for its own safety: anywhere, but outpost dwellers stay in
+/// their outpost.
+fn own_choice(cx: &Cx<'_>) -> Choice {
+    Choice {
+        other_subs: !team_is_npc(cx),
+        visible: true,
+    }
+}
+
 fn team_is_npc(cx: &Cx<'_>) -> bool {
     crate::sim::info::team_of(cx.world, cx.me()) == abyssal_content::jobs::Team::FriendlyNpc
 }
@@ -768,7 +764,8 @@ fn hull_team_friendly(cx: &Cx<'_>, h: Entity) -> bool {
 }
 
 fn on_main_sub(cx: &Cx<'_>, h: Entity) -> bool {
-    let main = crate::sim::events::actions::main_sub(cx.world);
+    let team = crate::sim::info::team_of(cx.world, cx.me());
+    let main = crate::sim::pvp::home_of(cx.world, team);
     cx.world
         .get::<HullState>(h)
         .is_some_and(|s| Some(s.sub) == main)

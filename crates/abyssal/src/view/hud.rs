@@ -35,6 +35,7 @@ use abyssal_ui::hud::character::{
     TreatmentItem, bar_slice_of,
 };
 use abyssal_ui::hud::inventory::{HudTexts, Icon};
+use abyssal_ui::hud::portrait::Portrait;
 use abyssal_ui::{
     Color, CursorKind, InputEvent, Key, MouseButton, Ui, UiDrawList, UiResources, UiSound,
 };
@@ -976,7 +977,7 @@ impl HudView {
         size: (u32, u32),
         drift: [f32; 2],
         inventory: (bool, bool, bool),
-        heads: &dyn Fn(EntityId) -> Option<(Arc<Path>, [f32; 4])>,
+        heads: &dyn Fn(EntityId) -> Option<Portrait>,
         dt: f32,
     ) -> CharHudOutput {
         let people = abyssal_sim::sim::characters::snapshot(sim.world());
@@ -1565,7 +1566,7 @@ impl HudView {
         camera: &abyssal_render::world::Camera,
         size: (u32, u32),
         drift: [f32; 2],
-        heads: &dyn Fn(EntityId) -> Option<(Arc<Path>, [f32; 4])>,
+        heads: &dyn Fn(EntityId) -> Option<Portrait>,
     ) -> CharHudModel {
         let draw = |p: [f32; 2]| [p[0] - drift[0], p[1] - drift[1]];
         let mut model = CharHudModel {
@@ -1751,6 +1752,7 @@ impl HudView {
                 interaction: npc
                     .as_ref()
                     .is_some_and(|n| n.kind != abyssal_sim::sim::npcs::InteractionType::None),
+                clear_name: sim.duel().is_some(),
                 mood,
             });
         }
@@ -1923,7 +1925,7 @@ impl HudView {
         sim: &Simulation,
         s: &CharacterSnapshot,
         characters: &CharacterPrefabs,
-        heads: &dyn Fn(EntityId) -> Option<(Arc<Path>, [f32; 4])>,
+        heads: &dyn Fn(EntityId) -> Option<Portrait>,
     ) -> Option<HudHealth> {
         let h = sim.character_health(s.id)?;
         let snap = s.health.as_ref()?;
@@ -2009,11 +2011,7 @@ impl HudView {
             name,
             job_name,
             job_icon,
-            head: heads(s.id).map(|(texture, source)| Icon {
-                texture,
-                source,
-                origin: [0.5, 0.5],
-            }),
+            head: heads(s.id),
             vitality: snap.vitality,
             max_vitality: m,
             min_vitality: h.min_vitality(),
@@ -2337,6 +2335,7 @@ mod frame_placement_tests {
             focused: false,
             title: None,
             interaction: false,
+            clear_name: false,
             mood: None,
         }
     }

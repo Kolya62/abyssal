@@ -14,6 +14,18 @@ settings-remote-content = ゲームのウェブサイトからニュースを読
 # review
 settings-remote-content-tooltip = メインメニューにニュース欄を表示し、ゲームのウェブサイトのスパムサーバーリストを使用します。既定ではオフです。許可なしに Abyssal がサーバーへ接続することはありません。
 # review
+settings-use-steam = マルチプレイで Steam を使う
+# review
+settings-use-steam-tooltip = 公開サーバー、フレンド、他のプレイヤーのサーバーに必要です。Steam はマルチプレイ画面を開いたときに起動します。それ以降、ゲームを終了するまでプレイ中と表示され、時間が記録されます。オフにすると Abyssal は Steam を一切読み込まず、サーバーにはアドレスで参加します。
+# review
+steam-off-by-setting = 設定で Steam がオフになっています。公開サーバーとフレンドは表示されません。アドレスで参加できます。
+# review
+steam-off-no-library = このゲームにはこのシステム用の Steam ライブラリがありません。公開サーバーとフレンドは表示されません。アドレスで参加できます。
+# review
+steam-off-failed = Steam を起動できませんでした。公開サーバーとフレンドは表示されません。アドレスで参加できます。
+# review
+steam-off-logged-off = Steam にログオンしていません。公開サーバーとフレンドは表示されません。アドレスで参加できます。
+# review
 settings-recommended = { $name }（推奨）
 # review
 settings-texture-compression-tooltip = テクスチャのビデオメモリ使用量が約4分の1になり、見た目の違いは分かりません。圧縮データは裏で作成されるため、効果は次回の起動から表れます。
@@ -77,3 +89,32 @@ gfx-world-resolution-window = ウィンドウと同じ
 gfx-mipmaps = ミップマップ
 # review
 gfx-mipmaps-tooltip = カメラが遠いときの細部のちらつきを抑えます。グラフィックメモリを3分の1多く使います。オリジナルのゲームにはない機能です。
+
+# review
+server-start-failed = サーバーを起動できませんでした: { $error }
+
+# review
+net-mods-code-note = MOD内のコード（C#、Lua、WebAssembly）はインストールも実行もされません。
+# review
+net-mods-code-found = 次のMODには実行されないコードが含まれているため、サーバーのゲームと異なる場合があります: { $mods }
+# review
+net-mods-other-game = サーバーのゲームファイルがあなたのものと一致しません。両方で同じバージョンのゲームが必要です。
+# review
+net-mods-failed = MOD「{ $mod }」をダウンロードできませんでした。{ $reason }
+# review
+net-mods-error-disk = ファイルの読み書きに失敗しました。
+# review
+net-mods-error-large = サイズが大きすぎます。
+# review
+net-mods-error-broken = サーバーから届いたファイルは破損しているか、許可されていません。
+# review
+net-mods-error-manifest = 読み込めません。
+# review
+net-mods-error-plugin = サーバーが送信してはならないプラグインが含まれています。
+# review
+net-mods-error-hash = サーバーが使用しているMODとは別のものが届きました。
+# review
+net-mods-content-failed = サーバーのMODでゲームを読み込めませんでした: { $reason }
+
+# review
+server-settings-without-effect = * Abyssalのサーバーではまだ効果がありません。

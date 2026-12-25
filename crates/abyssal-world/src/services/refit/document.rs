@@ -546,8 +546,43 @@ pub fn write_marks(root: &mut RawElement, marks: &BTreeMap<i64, Marks>, prefabs:
 
 // ---- carrying it out -------------------------------------------------------------------------
 
-/// Exchanges every item that waits for it. Returns how many.
-pub fn swap_items(root: &mut RawElement, prefabs: &MapPrefabs, issues: &mut Vec<String>) -> usize {
+/// What an exchanged item comes with, when that is not written into the
+/// document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Supply {
+    /// The id of the item it goes into, as in the document.
+    pub into: i64,
+    /// The identifiers, one per free slot.
+    pub items: Vec<String>,
+}
+
+/// Where the things a new item comes with go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Supplies {
+    /// Into the document: they are there when it is loaded.
+    InDocument,
+    /// Nowhere yet. In multiplayer they would shift the ids of everything
+    /// loaded afterwards; the server makes them when the round runs
+    /// (`net-campaign.md` §13.3).
+    Later,
+}
+
+/// What [`swap_items`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Swapped {
+    /// How many items were exchanged.
+    pub count: usize,
+    /// What still has to be put into them ([`Supplies::Later`]).
+    pub later: Vec<Supply>,
+}
+
+/// Exchanges every item that waits for it.
+pub fn swap_items(
+    root: &mut RawElement,
+    prefabs: &MapPrefabs,
+    supplies: Supplies,
+    issues: &mut Vec<String>,
+) -> Swapped {
     let sub_type = sub_type(root).to_owned();
     let mut next = root
         .elements()
@@ -555,7 +590,7 @@ pub fn swap_items(root: &mut RawElement, prefabs: &MapPrefabs, issues: &mut Vec<
         .max()
         .unwrap_or(0);
     let mut extra = Vec::new();
-    let mut count = 0;
+    let mut done = Swapped::default();
     each(root, |el| {
         let Some(wanted) = el
             .is("Item")
@@ -574,15 +609,25 @@ pub fn swap_items(root: &mut RawElement, prefabs: &MapPrefabs, issues: &mut Vec<
             ));
             return;
         };
-        let (made, inside) = swapped(el, old, new, &sub_type, &mut next, prefabs);
+        let id = int(el, "ID");
+        let (made, inside) = swapped(el, old, new, (&sub_type, supplies), &mut next, prefabs);
         *el = made;
-        extra.extend(inside);
-        count += 1;
+        match (supplies, id) {
+            (Supplies::InDocument, _) => extra.extend(inside),
+            (Supplies::Later, Some(into)) if !inside.is_empty() => done.later.push(Supply {
+                into,
+                items: { inside.iter() }
+                    .filter_map(|e| e.attr("identifier").map(str::to_owned))
+                    .collect(),
+            }),
+            (Supplies::Later, _) => {}
+        }
+        done.count += 1;
     });
     for e in extra {
         root.push(e);
     }
-    count
+    done
 }
 
 /// Turns a point by an angle in radians.
@@ -635,7 +680,7 @@ fn swapped(
     el: &RawElement,
     old: &ItemPrefab,
     new: &ItemPrefab,
-    sub_type: &str,
+    (sub_type, supplies): (&str, Supplies),
     next: &mut i64,
     prefabs: &MapPrefabs,
 ) -> (RawElement, Vec<RawElement>) {
@@ -746,7 +791,13 @@ fn swapped(
         .is_some_and(|v| values::parse_bool(v).unwrap_or(false));
     let mut inside = Vec::new();
     if let Some(s) = swap.filter(|s| bought && !s.spawn_with.is_empty()) {
-        inside = fill(&mut parts, new, s, rect, next, prefabs);
+        // Without the things themselves the slots must stay free.
+        let mut spare = parts.clone();
+        let into = match supplies {
+            Supplies::InDocument => &mut parts,
+            Supplies::Later => &mut spare,
+        };
+        inside = fill(into, new, s, rect, next, prefabs);
     }
     for p in parts.into_iter().flatten() {
         out.push(p);

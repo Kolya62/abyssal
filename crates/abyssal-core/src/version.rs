@@ -1,14 +1,19 @@
 // Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
-//! Game version numbers as written in content packages (`gameversion="1.15.40.0"`).
+//! Game version numbers as written in content packages (`gameversion="1.15.41.0"`).
 
 use std::fmt;
 use std::str::FromStr;
 
-/// Game versions Abyssal targets. Content and saves from other versions load
-/// with a warning; multiplayer requires an exact match.
-pub const SUPPORTED_GAME_VERSIONS: &[GameVersion] = &[GameVersion::new(1, 15, 40, 0)];
+/// The game version Abyssal reproduces, and stamps into what it writes.
+pub const TARGET_GAME_VERSION: GameVersion = GameVersion::new(1, 15, 41, 0);
+
+/// Game versions Abyssal can play with, the target first. Content and saves from other versions load
+/// with a warning. 1.15.40.0 differs from the target in nothing but how bots look for safety, which
+/// no client notices.
+pub const SUPPORTED_GAME_VERSIONS: &[GameVersion] =
+    &[TARGET_GAME_VERSION, GameVersion::new(1, 15, 40, 0)];
 
 /// A four-part version number (`major.minor.build.revision`).
 ///
@@ -26,6 +31,13 @@ pub struct GameVersion {
 }
 
 impl GameVersion {
+    /// The version to name to other players with these files installed: both sides of a session must
+    /// have the same one, and the hashes of the files give away the real one anyway.
+    #[must_use]
+    pub fn to_play_as(installed: Option<Self>) -> Self {
+        { installed.filter(Self::is_supported) }.unwrap_or(TARGET_GAME_VERSION)
+    }
+
     /// Creates a version from its four parts.
     pub const fn new(major: u32, minor: u32, build: u32, revision: u32) -> Self {
         Self {
@@ -106,5 +118,14 @@ mod tests {
         let b: GameVersion = "1.15.40.0".parse().unwrap();
         assert!(a < b);
         assert!(b.is_supported());
+    }
+
+    #[test]
+    fn plays_as_what_is_installed_if_it_can() {
+        let older = GameVersion::new(1, 15, 40, 0);
+        assert_eq!(GameVersion::to_play_as(Some(older)), older);
+        let unknown = GameVersion::new(1, 9, 0, 0);
+        assert_eq!(GameVersion::to_play_as(Some(unknown)), TARGET_GAME_VERSION);
+        assert_eq!(GameVersion::to_play_as(None), TARGET_GAME_VERSION);
     }
 }

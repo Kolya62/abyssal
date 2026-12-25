@@ -221,12 +221,10 @@ fn hulls(world: &World, r: &mut Reading) {
         let Some(h) = world.get::<HullState>(e) else {
             continue;
         };
-        if !player_sub(world, h.sub)
-            || !matches!(
-                super::ai::conduct::sub_team(world, h.sub),
-                Team::Team1 | Team::None
-            )
-        {
+        if !player_sub(world, h.sub) || {
+            let team = super::ai::conduct::sub_team(world, h.sub);
+            team != Team::None && !super::pvp::plays(world, team)
+        } {
             continue;
         }
         if let Some(f) = world.get::<HullFires>(e) {

@@ -55,7 +55,7 @@ world steps of the round: `campaign-map.md` §10.4.
 - **Crew list**: list box 1 × 1, padding (4, 10, 0, 0) × GUI scale, scroll bar always shown
   (not auto-hidden), transparent content background. Rows: the crew infos of every team
   except `Team2`, ordered by crew list index (`crew-and-orders.md`); kill-count ordering
-  applies only in multiplayer PvP (all zero here, stable).
+  applies only in multiplayer PvP (all zero here, stable; two crews: `net-pvp.md` §6).
 - **Row** (one per info): frame of (list content width, trunc(45 g)), style `ListBoxElement`,
   not focusable, user data = the info; colour = the tab menu's own-character background colour
   (`tab-menu.md` §4.3) when the info is the controlled character's, else transparent. In it a

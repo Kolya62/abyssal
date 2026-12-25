@@ -61,6 +61,13 @@ pub enum TalentAction {
         /// Character id.
         character: u16,
     },
+    /// Give the own character another name.
+    Rename {
+        /// Character id.
+        character: u16,
+        /// The name.
+        name: String,
+    },
 }
 
 /// The corner style and the background colour of a stage

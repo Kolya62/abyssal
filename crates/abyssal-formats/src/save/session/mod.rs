@@ -1,9 +1,10 @@
 // Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
-//! The session document (`gamesession.xml`) of a single-player save as a
-//! typed model that writes back losslessly.
-//! Rules: `docs/specs/save-format.md` §4, §5, §9, §12.2–§12.6.
+//! The session document (`gamesession.xml`) of a save as a typed model that
+//! writes back losslessly, and the players' characters of a multiplayer save.
+//! Rules: `docs/specs/save-format.md` §4, §5, §9, §12.2–§12.6;
+//! `docs/specs/net-campaign.md` §15.
 //!
 //! Every record keeps its [`Source`]: the element it was read from, with its
 //! unknown attributes and children in place. Writing starts from the source
@@ -14,6 +15,7 @@
 
 mod campaign;
 mod character;
+mod players;
 mod record;
 
 use std::cmp::Ordering;
@@ -21,20 +23,21 @@ use std::cmp::Ordering;
 use abyssal_xml::{RawDocument, RawElement};
 
 pub use campaign::{
-    Campaign, Cargo, CargoItem, Creature, Creatures, EventLog, EventManager, LogEntry, LoggedEvent,
-    MAX_MONEY, MapData, MetaEntry, MetaValue, Metadata, PendingUpgrade, PetBehavior,
-    SettingsRecord, Stats, UnlockedRecipe, UpgradeManager, Wallet,
+    Campaign, CampaignKind, Cargo, CargoItem, Creature, Creatures, EventLog, EventManager,
+    LogEntry, LoggedEvent, MAX_MONEY, MapData, MetaEntry, MetaValue, Metadata, Opaque,
+    PendingUpgrade, PetBehavior, SettingsRecord, Stats, UnlockedRecipe, UpgradeManager, Wallet,
 };
 pub use character::{
     Affliction, CharacterInfo, Crew, Head, Health, Inventory, InventoryItem, Job, LimbHealth,
     Order, OrderTarget, Orders, SavedStat, SavedStats, Skill, Talent, Talents,
 };
+pub use players::{CharacterData, PlayerRecord, UNAUTHENTICATED, same_account, same_address};
 pub use record::{Issue, Level, Source};
 
 use record::{Ctx, Out};
 
 /// The version Abyssal reproduces (`save-format.md` §1).
-pub const TARGET_VERSION: GameVersion = GameVersion([1, 15, 40, 0]);
+pub const TARGET_VERSION: GameVersion = GameVersion([1, 15, 41, 0]);
 
 /// Error that refuses a session document as the original does (§7, §11).
 #[derive(Debug, thiserror::Error)]
@@ -141,6 +144,30 @@ struct Layout {
     indent: String,
 }
 
+impl Layout {
+    /// Takes the document apart: what is around the root, and the root.
+    fn split(doc: RawDocument) -> (Self, RawElement) {
+        let layout = Self {
+            prolog: doc.prolog,
+            epilog: doc.epilog,
+            newline: doc.newline,
+            indent: doc.indent,
+        };
+        (layout, doc.root)
+    }
+
+    /// Puts it around a root again.
+    fn wrap(&self, root: RawElement) -> RawDocument {
+        RawDocument {
+            prolog: self.prolog.clone(),
+            root,
+            epilog: self.epilog.clone(),
+            newline: self.newline.clone(),
+            indent: self.indent.clone(),
+        }
+    }
+}
+
 impl Default for Layout {
     fn default() -> Self {
         let d = RawDocument::with_declaration(RawElement::new("x"));
@@ -181,11 +208,13 @@ pub struct Session {
     pub content_packages: Vec<String>,
     /// `respawnmode` (enum name, `None` in single player).
     pub respawn_mode: String,
+    /// `campaignid`: the server's number for a multiplayer campaign.
+    pub campaign_id: Option<i32>,
     /// `ownedsubmarines` children.
     pub owned_submarines: Vec<OwnedSub>,
     /// `permadeaths` children.
     pub permadeaths: Vec<Permadeath>,
-    /// The `SinglePlayerCampaign` element (legacy `gamemode`).
+    /// The campaign element of either kind.
     pub campaign: Option<Campaign>,
     /// Root source form.
     pub source: Source,
@@ -261,6 +290,7 @@ impl Session {
             map_seed: None,
             content_packages: Vec::new(),
             respawn_mode: "None".to_owned(),
+            campaign_id: None,
             owned_submarines: Vec::new(),
             permadeaths: Vec::new(),
             campaign: None,
@@ -283,13 +313,7 @@ impl Session {
     }
 
     fn from_document(doc: RawDocument, ctx: &mut Ctx) -> Result<Self, SessionError> {
-        let layout = Layout {
-            prolog: doc.prolog,
-            epilog: doc.epilog,
-            newline: doc.newline,
-            indent: doc.indent,
-        };
-        let root = doc.root;
+        let (layout, root) = Layout::split(doc);
         ctx.enter(root.name().to_owned());
         // §9.1: the compatibility test uses the exact attribute name.
         let Some(version_text) = root.attr_exact("version") else {
@@ -331,6 +355,9 @@ impl Session {
             respawn_mode: record::text(&root, "respawnmode")
                 .unwrap_or("None")
                 .to_owned(),
+            campaign_id: root
+                .attr("campaignid")
+                .map(|_| record::int(ctx, &root, "campaignid", 0)),
             owned_submarines: Vec::new(),
             permadeaths: Vec::new(),
             campaign: None,
@@ -346,10 +373,8 @@ impl Session {
                 Some(R_OWNED)
             } else if c.is("permadeaths") {
                 Some(R_PERMADEATHS)
-            } else if c.is("SinglePlayerCampaign") || c.is("gamemode") {
-                Some(R_CAMPAIGN)
             } else {
-                None
+                CampaignKind::of(c).map(|_| R_CAMPAIGN)
             }
         });
         session.source = source;
@@ -395,7 +420,8 @@ impl Session {
                     if session.campaign.is_some() {
                         ctx.warn("duplicate campaign element; the last one is used");
                     }
-                    session.campaign = Some(Campaign::parse(ctx, cut.el, cut.slot)?);
+                    let kind = CampaignKind::of(&cut.el).unwrap_or_default();
+                    session.campaign = Some(Campaign::parse(ctx, cut.el, cut.slot, kind)?);
                 }
             }
         }
@@ -480,6 +506,7 @@ impl Session {
             out.el.set_attr("selectedcontentpackagenames", joined);
         }
         out.string("respawnmode", &self.respawn_mode);
+        out.opt("campaignid", self.campaign_id.map(i64::from), Out::int);
 
         let mut owned = Out::new(&self.owned_source, "ownedsubmarines");
         for sub in &self.owned_submarines {
@@ -503,13 +530,7 @@ impl Session {
             let (slot, el) = c.write();
             out.child(R_CAMPAIGN, slot, el);
         }
-        RawDocument {
-            prolog: self.layout.prolog.clone(),
-            root: out.finish(),
-            epilog: self.layout.epilog.clone(),
-            newline: self.layout.newline.clone(),
-            indent: self.layout.indent.clone(),
-        }
+        self.layout.wrap(out.finish())
     }
 
     /// The document's bytes (§4.1).

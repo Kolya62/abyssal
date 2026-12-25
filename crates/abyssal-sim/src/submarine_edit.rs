@@ -140,8 +140,15 @@ impl World {
         }
     }
 
+    /// The number of something new in a submarine: the first free one from where the submarine's own
+    /// begin, whatever is free before (`submarine-format.md` §4.4).
+    fn free_id_in(&mut self, sub: usize) -> Result<EntityId, IdError> {
+        let from = self.submarines.get(sub).map_or(1, |s| s.id_offset);
+        self.ids.take_first_free(from)
+    }
+
     /// Creates an item with the prefab's values in a submarine, its centre
-    /// at `centre` (sub-local). It takes the next free id.
+    /// at `centre` (sub-local).
     pub fn add_item(
         &mut self,
         sub: usize,
@@ -150,7 +157,7 @@ impl World {
         centre: [f32; 2],
     ) -> Result<EntityId, IdError> {
         let p = prefabs.items.get(prefab).ok_or(IdError::Exhausted)?;
-        let id = self.ids.take_first_free(1)?;
+        let id = self.free_id_in(sub)?;
         let [w, h] = p.size;
         let mut item = default_item_record(prefab, p);
         item.containers = p
@@ -185,7 +192,7 @@ impl World {
         rect: Rect,
     ) -> Result<EntityId, IdError> {
         let p = prefabs.structures.get(prefab).ok_or(IdError::Exhausted)?;
-        let id = self.ids.take_first_free(1)?;
+        let id = self.free_id_in(sub)?;
         let s = Structure {
             prefab,
             flipped: [false; 2],
@@ -315,6 +322,38 @@ mod tests {
     use super::*;
     use abyssal_content::prefabs::{PrefabFile, PrefabKind};
     use abyssal_xml::Document;
+
+    /// Two wrecks, one of them with a hole among its numbers: what grows in the other one stays
+    /// with it, and whatever is loaded next begins behind that.
+    #[test]
+    fn something_new_gets_a_number_of_its_own_submarine() {
+        let items = r#"<Items><Item identifier="gem"><Sprite texture="g.png" sourcerect="0,0,8,8"/></Item></Items>"#;
+        let items = Document::parse(items).expect("items");
+        let prefabs = MapPrefabs::build(&[PrefabFile {
+            root: &items.root,
+            priority: 0,
+            package: "Test",
+            folder: String::new(),
+            resolve: &|_| None,
+            kind: PrefabKind::Item,
+        }]);
+        let wreck = r#"<Submarine name="W" gameversion="1.15.40.0">
+  <Hull ID="1" rect="-100,100,300,200"/>
+  <Item ID="2" name="" identifier="gem" rect="60,20,8,8"/>
+  <Item ID="3" name="" identifier="gem" rect="60,20,8,8"/>
+</Submarine>"#;
+        let wreck = Document::parse(wreck).expect("a wreck");
+        let mut world = World::new();
+        for _ in 0..2 {
+            { world.load_submarine(&wreck.root, &prefabs, [0.0; 2]) }.expect("loads");
+        }
+        world.remove_entities(0, &HashSet::from_iter([EntityId(2)]));
+        world.remove_entities(1, &HashSet::from_iter([EntityId(5)]));
+        let mut grow = || world.add_item(1, 0, &prefabs, [0.0; 2]).expect("a number");
+        assert_eq!([grow(), grow()], [EntityId(5), EntityId(7)]);
+        assert_eq!(world.ids.next_offset(), 8);
+        assert_eq!(world.add_item(0, 0, &prefabs, [0.0; 2]), Ok(EntityId(2)));
+    }
 
     #[test]
     fn mirroring_a_ruin() {

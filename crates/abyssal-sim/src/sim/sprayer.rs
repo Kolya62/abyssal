@@ -15,6 +15,7 @@ use super::characters::{Character, Ragdoll};
 use super::crew::CrewState;
 use super::decals::{self, DecalRegistry, SECTION_SIZE};
 use super::interaction::reach::{Spaces, ray};
+use super::net::NetAction;
 use super::repair_tool::RepairToolEvent;
 use super::repair_tool::ray::{hull_at_world, tool_frame};
 use super::weapons::{sub_origin, to_world};
@@ -167,9 +168,40 @@ pub(crate) fn use_by_character(
     Some(true)
 }
 
+/// The colour of the liquid in a sprayer (alpha 0: it cleans) and how far it reaches (px); `None` if
+/// it is empty.
+pub(crate) fn spray_of(world: &World, item: EntityId) -> Option<([u8; 4], f32)> {
+    let item = world.get_resource::<EntityIndex>()?.get(item)?;
+    let s = sprayer(world, item, None)?;
+    let mut inside = Vec::new();
+    super::effects::contained_items(world, item, false, &mut inside);
+    let liquid = super::events::world::item_identifier(world, *inside.first()?)?.to_lowercase();
+    let paint = s.paints.iter().find(|(i, _)| *i == liquid);
+    Some((paint.map_or([0; 4], |(_, c)| *c), s.range))
+}
+
 /// Paints or cleans the aimed sections for one tick.
 fn mark(world: &mut World, a: &Aim, s: &Sprayer, color: [u8; 4]) {
     let share = DT / a.sections.len().max(1) as f32;
+    if super::net::actions::asks(world)
+        && let Some(hull) = world.get::<GameId>(a.hull).map(|g| g.0)
+    {
+        let decals = world.get::<decals::HullDecals>(a.hull);
+        let under = |d: &decals::Decal| {
+            let covers = |s: &usize| d.sections.is_some_and(|r| r.contains(*s));
+            color[3] == 0 && a.sections.iter().any(covers)
+        };
+        let decals = decals.map_or_else(Vec::new, |d| {
+            let found = d.list.iter().enumerate().filter(|(_, d)| under(d));
+            found.map(|(i, _)| i).collect()
+        });
+        let stained = NetAction::Stained {
+            hull,
+            sections: a.sections.clone(),
+            decals,
+        };
+        super::net::actions::note(world, stained);
+    }
     if color[3] > 0 {
         hull_paint::paint(world, a.hull, &a.sections, color, s.spray_strength * share);
         return;

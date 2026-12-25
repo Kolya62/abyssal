@@ -269,10 +269,12 @@ fn garble_amount_rules() {
     let a = Ear {
         pos: [0.0, 0.0],
         hull: None,
+        sub: None,
     };
     let b = Ear {
         pos: [1100.0, 0.0],
         hull: None,
+        sub: None,
     };
     assert_eq!(
         garble_amount(None, Some(&b), 2200.0, 3.0, &none, &|| true),
@@ -294,10 +296,12 @@ fn garble_amount_rules() {
     let l = Ear {
         pos: [0.0, 0.0],
         hull: Some(h1),
+        sub: None,
     };
     let s = Ear {
         pos: [200.0, 0.0],
         hull: Some(h2),
+        sub: None,
     };
     let amount = garble_amount(Some(&l), Some(&s), 2200.0, 3.0, &none, &|| true);
     assert!((amount - 900.0 / 2200.0).abs() < 1e-6);
@@ -345,7 +349,11 @@ fn radio(item: u16, pos: [f32; 2], channel: i32) -> chat::Radio {
 
 fn speaker(pos: [f32; 2], radios: Vec<chat::Radio>) -> chat::Speaker {
     chat::Speaker {
-        ear: Ear { pos, hull: None },
+        ear: Ear {
+            pos,
+            hull: None,
+            sub: None,
+        },
         alive: true,
         has_inventory: true,
         impediment: 0.0,

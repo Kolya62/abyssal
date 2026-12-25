@@ -13,6 +13,7 @@ use abyssal_content::afflictions::AfflictionPrefabs;
 
 use crate::color::Color;
 use crate::hud::inventory::{Icon, ItemId};
+use crate::hud::portrait::Portrait;
 
 /// The camera of the drawn frame (world → screen, y up in the world).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -137,8 +138,8 @@ pub struct HudHealth {
     pub job_name: Option<String>,
     /// Job icon and UI colour.
     pub job_icon: Option<(Icon, Color)>,
-    /// Head sprite (portrait, window name row).
-    pub head: Option<Icon>,
+    /// The head (portrait, window name row).
+    pub head: Option<Portrait>,
     /// Vitality.
     pub vitality: f32,
     /// Max vitality.
@@ -256,6 +257,8 @@ pub struct OtherCharacter {
     /// The character offers a campaign interaction: the name tag is drawn
     /// at full alpha (§12.3).
     pub interaction: bool,
+    /// The name is never faint: in a duel one has to see who is who (`net-pvp.md` §6).
+    pub clear_name: bool,
     /// The mood of a pet (`pets.md` §9).
     pub mood: Option<MoodIcon>,
 }

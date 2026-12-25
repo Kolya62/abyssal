@@ -9,6 +9,7 @@
 //! Fluent files in `i18n/` (used by the launcher).
 
 pub mod fluent;
+pub mod server_message;
 
 use abyssal_core::collections::HashMap;
 use std::borrow::Cow;
@@ -215,6 +216,8 @@ pub struct TextStore(Arc<Texts>);
 
 #[derive(Debug, Default)]
 struct Texts {
+    /// The selected language's name.
+    language: Box<str>,
     selected: Arc<Language>,
     /// English beside another language.
     fallback: Option<Arc<Language>>,
@@ -233,8 +236,9 @@ fn lower(key: &str) -> Cow<'_, str> {
 }
 
 impl Texts {
-    fn new(selected: Arc<Language>, fallback: Option<Arc<Language>>) -> Self {
+    fn new(name: &str, selected: Arc<Language>, fallback: Option<Arc<Language>>) -> Self {
         let mut out = Self {
+            language: name.into(),
             selected,
             fallback,
             pinned: HashMap::default(),
@@ -276,7 +280,13 @@ impl TextStore {
         };
         let english = language.eq_ignore_ascii_case(DEFAULT_LANGUAGE);
         let fallback = (!english).then(|| of(DEFAULT_LANGUAGE));
-        Self(Arc::new(Texts::new(of(language), fallback)))
+        Self(Arc::new(Texts::new(language, of(language), fallback)))
+    }
+
+    /// The language the texts are in, as the original names it (empty for an empty store).
+    #[must_use]
+    pub fn language(&self) -> &str {
+        &self.0.language
     }
 
     /// The candidate texts for `key` after override rules, in the selected
@@ -451,9 +461,9 @@ impl TextLibrary {
         let english = english.get_or_insert_with(|| self.language(DEFAULT_LANGUAGE));
         let english = Arc::clone(english);
         let texts = if is_english(language) {
-            Texts::new(english, None)
+            Texts::new(language, english, None)
         } else {
-            Texts::new(self.language(language), Some(english))
+            Texts::new(language, self.language(language), Some(english))
         };
         let store = TextStore(Arc::new(texts));
         stores.insert(key, store.clone());

@@ -14,6 +14,7 @@ use crate::EntityId;
 use crate::sim::characters::{Character, Ragdoll, SIM_TO_DISPLAY};
 use crate::sim::having::having;
 use crate::sim::inventory::Inventories;
+use crate::sim::net::{NetAction, actions};
 use crate::sim::{EntityOrder, GameId, Physics, SubFrames};
 
 const DT: f32 = crate::sim::clock::STEP as f32;
@@ -167,7 +168,7 @@ fn held_update(world: &mut World, e: Entity, wire: EntityId, user: Entity) {
         }
     };
     pull_back(world, user, dir);
-    if length > max * limits::SNAP_FACTOR {
+    if length > max * limits::SNAP_FACTOR && !crate::sim::net::is_client(world) {
         rules::clear(world, wire);
         world
             .resource_mut::<WiringEvents>()
@@ -215,9 +216,14 @@ pub(crate) fn use_wire(world: &mut World, character: Entity, item: Entity) -> bo
     {
         return false;
     }
+    // Clients place the nodes and tell the server.
+    if actions::tells(world) {
+        return false;
+    }
     let Some(mut w) = world.get_mut::<WireState>(item) else {
         return false;
     };
+    let before = w.nodes.len();
     if let Some(next) = w.next_node
         && w.edit_delay <= 0.0
         && let Some(&last) = w.nodes.last()
@@ -231,18 +237,33 @@ pub(crate) fn use_wire(world: &mut World, character: Entity, item: Entity) -> bo
         w.next_node = None;
     }
     w.edit_delay = limits::EDIT_DELAY;
+    let changed = w.nodes.len() != before;
+    nodes_changed(world, item, changed);
     true
+}
+
+/// A client tells the server of the nodes its player placed or took off.
+fn nodes_changed(world: &mut World, item: Entity, changed: bool) {
+    let id = world.get::<GameId>(item).map(|g| g.0);
+    if let Some(item) = id.filter(|_| changed && actions::asks(world)) {
+        actions::note(world, NetAction::WireNodes { item });
+    }
 }
 
 /// Secondary use with a held wire (§7.5): removes the last node.
 pub(crate) fn secondary_use_wire(world: &mut World, item: Entity) -> bool {
+    if actions::tells(world) {
+        return false;
+    }
     let Some(mut w) = world.get_mut::<WireState>(item) else {
         return false;
     };
-    if w.nodes.len() >= 2 && w.edit_delay <= 0.0 {
+    let changed = w.nodes.len() >= 2 && w.edit_delay <= 0.0;
+    if changed {
         w.nodes.pop();
     }
     w.edit_delay = limits::EDIT_DELAY;
+    nodes_changed(world, item, changed);
     true
 }
 

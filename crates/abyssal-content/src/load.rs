@@ -108,6 +108,32 @@ pub fn load_package_files_with_progress(
         .collect()
 }
 
+/// The hash of a package without parsing its files. A file that cannot be found does not count,
+/// like everywhere (`docs/specs/content-hash.md` §3).
+pub fn package_hash_of(
+    pkg: &ContentPackage,
+    installed: &[ContentPackage],
+    install_root: &Path,
+    resolver: &CaseInsensitiveResolver,
+) -> Md5Hash {
+    let digests: Vec<Option<Md5Hash>> = pkg
+        .files
+        .par_iter()
+        .map(|entry| {
+            let wanted = entry.path.resolve(pkg, install_root, installed).ok()?;
+            let found = resolver.resolve(&wanted)?;
+            let rule = hash::rule_for(&entry.kind);
+            if rule == FileHashRule::Blank {
+                return Some(Md5Hash::BLANK);
+            }
+            let bytes = std::fs::read(&found.path).ok()?;
+            Some(hash::file_digest(rule, &bytes))
+        })
+        .collect();
+    let known = pkg.files.iter().zip(digests);
+    hash::package_hash(pkg, known.filter_map(|(entry, d)| Some((entry, d?))))
+}
+
 fn load_entry(
     pkg: &ContentPackage,
     entry: &ContentFileEntry,

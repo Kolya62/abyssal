@@ -163,6 +163,14 @@ pub(crate) fn link(world: &mut World, item: Entity, character: Entity) {
     }
 }
 
+/// The item stands for nobody any more.
+pub(crate) fn unlink(world: &mut World, item: Entity) {
+    if let Some(mut o) = world.get_mut::<Occupant>(item) {
+        o.character = None;
+        o.time = 1.0;
+    }
+}
+
 fn is_there(world: &World, character: Entity) -> bool {
     world
         .get::<Character>(character)

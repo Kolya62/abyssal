@@ -304,6 +304,11 @@ pub(crate) fn steering_inverted(world: &World, e: Entity) -> bool {
         .is_some_and(|rd| rd.anim.inverted)
 }
 
+/// The AI of a multiplayer round thinks on the server only.
+fn decides(role: Option<bevy_ecs::prelude::Res<crate::sim::net::NetRole>>) -> bool {
+    role.is_none_or(|r| *r != crate::sim::net::NetRole::Client)
+}
+
 /// Registers the AI stage: after the character update's interaction
 /// stage, in the character set.
 pub(crate) fn add_systems(schedule: &mut Schedule) {
@@ -316,7 +321,14 @@ pub(crate) fn add_systems(schedule: &mut Schedule) {
         )
             .chain()
             .in_set(TickSet::Characters)
-            .after(crate::sim::interaction::after_characters),
+            .after(crate::sim::interaction::after_characters)
+            .run_if(decides),
+    );
+    schedule.add_systems(
+        enemy::told::follow
+            .in_set(TickSet::Characters)
+            .after(crate::sim::interaction::after_characters)
+            .run_if(bevy_ecs::prelude::not(decides)),
     );
     schedule.add_systems(targets::update_hulls.in_set(TickSet::Hulls));
 }
@@ -350,6 +362,9 @@ impl Simulation {
     /// The current objective of a bot (`None` without AI or objective).
     pub fn ai_objective(&self, id: EntityId) -> Option<ObjectiveView> {
         let world = self.world();
+        if crate::sim::net::is_client(world) {
+            return crate::sim::net::crew::told_objective(world, id);
+        }
         let e = items::entity_of(world, id)?;
         let c = world.get_resource::<HumanAis>()?.0.get(&e)?;
         let cur = c.manager.current_objective()?;
@@ -490,18 +505,6 @@ impl Simulation {
             .get_resource_mut::<objectives::safety::AiTweaks>()
         {
             t.return_diving_gear = on;
-        }
-    }
-
-    /// Abyssal deviation switch: crew bots inside search for a safe hull
-    /// and walk there (on by default; off = the original's in-room escape,
-    /// `ai-human.md` §14.4, §23 item 1).
-    pub fn set_crew_seeks_safe_hull(&mut self, on: bool) {
-        if let Some(mut t) = self
-            .world_mut()
-            .get_resource_mut::<objectives::safety::AiTweaks>()
-        {
-            t.crew_seeks_safe_hull = on;
         }
     }
 

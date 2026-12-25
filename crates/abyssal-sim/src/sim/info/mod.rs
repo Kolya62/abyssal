@@ -38,7 +38,7 @@ use bevy_ecs::prelude::{Component, Entity, Resource, World};
 use crate::EntityId;
 use crate::sim::{EntityIndex, GameId, Simulation};
 
-pub use crew::SpawnPoint;
+pub use crew::{Arrival, Muster, SpawnPoint};
 pub use idcard::IdCard;
 pub use skills::{give_experience, skill_level, stat_value};
 
@@ -57,6 +57,9 @@ pub struct Crew {
     pub pvp: bool,
     /// The info id counter (§5.7).
     pub ids: InfoIdCounter,
+    /// Tags every own ID card gets with those of its spawn point: missions of
+    /// mission mode open doors with them.
+    pub card_tags: Vec<String>,
 }
 
 impl Default for Crew {
@@ -66,6 +69,7 @@ impl Default for Crew {
             campaign: false,
             pvp: false,
             ids: InfoIdCounter::default(),
+            card_tags: Vec::new(),
         }
     }
 }
@@ -402,6 +406,9 @@ impl Simulation {
     /// Replaces the crew content (jobs, skill settings, names, traits) and
     /// the game mode flags.
     pub fn set_crew_content(&mut self, content: Arc<CrewContent>, campaign: bool, pvp: bool) {
+        if !content.orders.orders.is_empty() {
+            self.set_order_prefabs(Arc::clone(&content.orders));
+        }
         let mut crew = self.world_mut().resource_mut::<Crew>();
         crew.content = content;
         crew.campaign = campaign;

@@ -37,7 +37,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Utils/P2POwnerDoSProtection.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/relay/flood.rs"
+source = "reference"
+notes = "Limit and patience of the original (spec: docs/specs/net-steam.md §7)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Utils/RichTextData.cs"
@@ -73,7 +76,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Utils/RateLimiter.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/server_session/clinic.rs"
+source = "reference"
+notes = "Only where the clinic uses it: count, exempt clients, a line in the log. (spec: docs/specs/net-campaign.md §8)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Utils/XnaToConsoleColor.cs"
@@ -143,7 +149,10 @@ notes = "verified with a real Workshop expectedhash (spec: docs/specs/content-ha
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Utils/NetStructs/NetCollection.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-net/src/campaign/fields.rs"
+source = "reference"
+notes = "A struct with one list of any 16-bit length; written as a plain `Vec` (NetFields). (spec: docs/specs/net-campaign.md §8, §11.3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Utils/NetStructs/NetDictionary.cs"
@@ -187,7 +196,7 @@ original = "Barotrauma/BarotraumaShared/SharedSource/Utils/SaveUtil.cs"
 status = "implemented"
 rust = "crates/abyssal-formats/src/save.rs"
 source = "reference"
-notes = "Reading: archive, session root fast path, save records, times, folders, backups, delete. Writing and full extraction todo. (spec: docs/specs/save-list.md) Writer side, save sequence, backup index choice, temp folder: docs/specs/save-format.md §3, §8, §12.9. Abyssal: container writer, backups (§8.4), atomic replace, whole-save read/write implemented (crates/abyssal-formats/src/save/write.rs, archive.rs); the save sequence waits for the campaign hook (§12.10); Windows hidden attribute todo. Sub editor: user data folder (tooltips), downloaded-subs folder. (spec: docs/specs/sub-editor/05-sub-info-and-load.md §10.1, §11.3) Sub editor: gzip string writer (create/truncate, default level). (spec: docs/specs/sub-editor/06-saving.md §5.1) Save points in the round flow. (spec: docs/specs/round-flow.md §10) Abyssal: on-load save and save-and-quit through the flow save writer (crates/abyssal-world/src/flow/save_writer.rs)."
+notes = "Reading: archive, session root fast path, save records, times, folders, backups, delete. Writing and full extraction todo. (spec: docs/specs/save-list.md) Writer side, save sequence, backup index choice, temp folder: docs/specs/save-format.md §3, §8, §12.9. Abyssal: container writer, backups (§8.4), atomic replace, whole-save read/write implemented (crates/abyssal-formats/src/save/write.rs, archive.rs); the save sequence waits for the campaign hook (§12.10); Windows hidden attribute todo. Sub editor: user data folder (tooltips), downloaded-subs folder. (spec: docs/specs/sub-editor/05-sub-info-and-load.md §10.1, §11.3) Sub editor: gzip string writer (create/truncate, default level). (spec: docs/specs/sub-editor/06-saving.md §5.1) Save points in the round flow. (spec: docs/specs/round-flow.md §10) Abyssal: on-load save and save-and-quit through the flow save writer (crates/abyssal-world/src/flow/save_writer.rs). Abyssal 2026-12-25: the file of the players' characters with its backups and on deletion, new save names (abyssal-formats/src/save/{write,mod,name}.rs), what a client accepts from a server (archive.rs read_download). (spec: docs/specs/net-campaign.md §13.4, §15.3)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Utils/SegmentTable.cs"
@@ -195,7 +204,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Utils/SerializableDateTime.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-net/src/campaign/setup.rs"
+source = "reference"
+notes = "Its form on the wire: ticks and minutes from UTC, with bounds. (spec: docs/specs/net-campaign.md §11.1) Abyssal 2026-12-25: wire form and Unix seconds (setup.rs Date); the text form is read in crates/abyssal-formats/src/save/mod.rs."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Utils/Shapes/Quad2D.cs"

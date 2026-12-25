@@ -181,6 +181,18 @@ pub struct Interactor {
     /// The animation's ladder grip comes from the selected ladder (the
     /// debug grip of `set_character_ladder` is left alone).
     pub climbing_selected: bool,
+    /// What a player on another machine points at; it takes the place of
+    /// the search under the cursor (`net-character-control.md` §7).
+    pub told_focus: Option<ToldFocus>,
+}
+
+/// What a player on another machine points at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ToldFocus {
+    /// An item.
+    pub item: Option<Entity>,
+    /// A character.
+    pub character: Option<Entity>,
 }
 
 impl Interactor {

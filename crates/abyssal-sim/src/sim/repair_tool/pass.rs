@@ -23,6 +23,7 @@ use crate::sim::effects::triggers::item_in_water;
 use crate::sim::fire::{self, FireStart, Fires};
 use crate::sim::gardening::Tends;
 use crate::sim::gardening::planter::{self, Planter, Supply};
+use crate::sim::net::deeds::{self, What};
 use crate::sim::water::HullState;
 use crate::sim::weapons::{self, turret::Mount};
 use crate::sim::{EntityOrder, ItemCondition, LocalRect, Physics, SubIndex, Unsynced, WallState};
@@ -198,7 +199,10 @@ fn pass(
             points.push(weapons::to_world(world, space, p));
             x += EXTINGUISH_STEP;
         }
-        fire::extinguish_at(world, &points, ctx.hull, def.extinguish_amount);
+        let (_, real) = fire::extinguish_real_at(world, &points, ctx.hull, def.extinguish_amount);
+        if real > 0 {
+            deeds::plain(world, ctx.user, What::Extinguished(real));
+        }
     }
     water_plants(world, ctx, r, mask);
     // §6.7: authority only; drawn every pass.

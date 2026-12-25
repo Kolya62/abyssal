@@ -11,12 +11,13 @@
 //!
 //! The faction elements are the tab menu's (`docs/specs/tab-menu.md` §7).
 
+mod crew_panel;
+
 use abyssal_core::collections::HashMap;
 
 use crate::color::Color;
 use crate::hud::character::paint::{measure, named};
 use crate::hud::inventory::Icon;
-use crate::hud::tab_menu::build::{OWN_ROW, limit};
 use crate::hud::tab_menu::rules::{difficulty_color, mission_icon_size};
 use crate::hud::tab_menu::{Custom, FactionView, draw_custom, faction_list};
 use crate::rect::Anchor;
@@ -25,6 +26,7 @@ pub use crate::style::SpriteDef;
 use crate::text::Alignment;
 use crate::ui::{Layout, NodeId, StyleRef, Ui, UiEvent};
 use crate::{InputEvent, UiDrawList, UiResources};
+use crew_panel::{CrewPanel, Parts, inner_panel, title};
 
 /// A crew row (`round-flow.md` §12 "Crew panel").
 #[derive(Debug, Clone, PartialEq)]
@@ -43,6 +45,23 @@ pub struct SummaryCrewRow {
     pub status_color: Color,
     /// The controlled character's row.
     pub own: bool,
+    /// The crew has accused them: the tool tip of the picture that says so.
+    pub accused: Option<String>,
+    /// How many they have killed and how often they have died, in a round where that counts.
+    pub counts: Option<[String; 2]>,
+}
+
+/// A team of a round between two (`net-pvp.md` §6).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SummaryTeam {
+    /// Its name.
+    pub title: String,
+    /// Victory or defeat, in its colour.
+    pub result: Option<(String, Color)>,
+    /// Its people.
+    pub crew: Vec<SummaryCrewRow>,
+    /// Kills and deaths are listed, not how everybody is.
+    pub counts: bool,
 }
 
 /// A mission of the mission panel (`campaign-ui/05-round-summary.md` §4.2,
@@ -59,6 +78,8 @@ pub struct SummaryMissionRow {
     pub icon: Option<(SpriteDef, Color)>,
     /// Completed (`Some(true)`) or failed (`Some(false)`) mark over it.
     pub state: Option<bool>,
+    /// Without an icon of its own that of traitors, in this colour.
+    pub traitor: Option<Color>,
 }
 
 /// Everything the summary shows, already in the player's language.
@@ -72,12 +93,18 @@ pub struct SummaryModel {
     pub reputation_title: String,
     /// Crew rows.
     pub crew: Vec<SummaryCrewRow>,
+    /// Two teams instead of the one crew.
+    pub teams: Option<[SummaryTeam; 2]>,
     /// The factions with their values now and at the round start.
     pub factions: Vec<FactionView>,
     /// `timeonmission.label` and its value when the round had world steps.
     pub steps: Option<(String, String)>,
     /// The missions (§4.2); empty: `nomission`.
     pub missions: Vec<SummaryMissionRow>,
+    /// What events have logged, below them.
+    pub events: Vec<SummaryMissionRow>,
+    /// Whom the crew has accused, above it (`net-traitors.md` §6).
+    pub accusation: Option<SummaryMissionRow>,
     /// `nomission`.
     pub no_mission: String,
     /// Game-over state (§13.1): Close hidden, Quit and Load shown.
@@ -105,8 +132,12 @@ pub enum SummaryAction {
 pub struct RoundSummaryUi {
     ui: Ui,
     root: Option<NodeId>,
-    /// The row holders of the crew, the reputation and the mission list.
+    /// The row holders of the crew and, in a campaign, the reputation.
     rows: Vec<NodeId>,
+    /// The heads of the columns of every crew.
+    heads: Vec<Vec<NodeId>>,
+    /// The one of the mission list.
+    mission_rows: Option<NodeId>,
     buttons: Vec<(NodeId, SummaryAction)>,
     waiting: Option<NodeId>,
     waiting_text: String,
@@ -149,12 +180,18 @@ fn mission_row(ui: &mut Ui, list: NodeId, m: &SummaryMissionRow, g: f32) -> Miss
     let width = ui.rect(list).w;
     let row = ui.group(Some(list), Layout::abs(width, size), true, Anchor::TopLeft);
     ui.set_group(row, gap, 0.0, true);
-    let icon = ui.image(Some(row), Layout::abs(size, size), StyleRef::None);
+    let style = match (&m.icon, m.traitor) {
+        (None, Some(_)) => StyleRef::Named("TraitorMissionIcon"),
+        _ => StyleRef::None,
+    };
+    let icon = ui.image(Some(row), Layout::abs(size, size), style);
     ui.set_fixed_size(icon, true);
     ui.set_focusable(icon, false);
     if let Some((sprite, color)) = &m.icon {
         ui.set_image_sprite(icon, Some(sprite.clone()));
         ui.set_color(icon, *color);
+    } else if let Some(color) = m.traitor {
+        ui.set_color(icon, color);
     }
     let mut mark = None;
     if let Some(done) = m.state {
@@ -307,6 +344,8 @@ impl RoundSummaryUi {
             ui: Ui::new(res, screen)?,
             root: None,
             rows: Vec::new(),
+            heads: Vec::new(),
+            mission_rows: None,
             buttons: Vec::new(),
             waiting: None,
             waiting_text: String::new(),
@@ -351,21 +390,34 @@ impl RoundSummaryUi {
         // §5 placement.
         let total_h = crew_size[1] + ps + mission_size[1];
         let top = (sh as i32 - total_h) / 2;
-        let crew_x = -(crew_size[0] + ps) / 2;
-        let crew_frame = ui.frame(
-            Some(root),
-            Layout::abs(crew_size[0], crew_size[1])
-                .anchor(Anchor::TopCenter)
-                .offset(crew_x, top),
-            StyleRef::Default,
-        );
-        let rep_frame = ui.frame(
-            Some(root),
-            Layout::abs(crew_size[0], crew_size[1])
-                .anchor(Anchor::TopCenter)
-                .offset((crew_size[0] + ps) / 2, top),
-            StyleRef::Default,
-        );
+        // Without a campaign there is no reputation, and the crew is alone, unless there are two.
+        let campaign = !m.factions.is_empty();
+        let half = (crew_size[0] + ps) / 2;
+        let places: &[i32] = match &m.teams {
+            Some(_) => &[-half, half],
+            None if campaign => &[-half],
+            None => &[0],
+        };
+        let crew_frames: Vec<NodeId> = { places.iter() }
+            .map(|x| {
+                ui.frame(
+                    Some(root),
+                    Layout::abs(crew_size[0], crew_size[1])
+                        .anchor(Anchor::TopCenter)
+                        .offset(*x, top),
+                    StyleRef::Default,
+                )
+            })
+            .collect();
+        let rep_frame = campaign.then(|| {
+            ui.frame(
+                Some(root),
+                Layout::abs(crew_size[0], crew_size[1])
+                    .anchor(Anchor::TopCenter)
+                    .offset((crew_size[0] + ps) / 2, top),
+                StyleRef::Default,
+            )
+        });
         let mission_frame = ui.frame(
             Some(root),
             Layout::abs(mission_size[0], mission_size[1])
@@ -375,11 +427,16 @@ impl RoundSummaryUi {
         );
         // §3 header: above the crew frame, spanning both panels.
         let mut header_node = None;
-        let mut appearing: Vec<Appearing> = Vec::new();
+        let appearing: Vec<Appearing> = Vec::new();
         if !m.header.is_empty() {
+            let header_w = if campaign || m.teams.is_some() {
+                2 * crew_size[0] + ps
+            } else {
+                crew_size[0]
+            };
             let header = ui.text(
                 Some(root),
-                Layout::abs(2 * crew_size[0] + ps, crew_size[1] / 2)
+                Layout::abs(header_w, crew_size[1] / 2)
                     .anchor(Anchor::TopCenter)
                     .pivot(Anchor::BottomCenter)
                     .offset(0, top),
@@ -390,160 +447,45 @@ impl RoundSummaryUi {
             fit_header(ui, header, top);
             header_node = Some(header);
         }
-        // §2 crew panel.
-        let inner = |ui: &mut Ui, frame: NodeId, size: [i32; 2], width: f32| {
-            let f = ui.frame(
-                Some(frame),
-                Layout::abs(size[0] - 2 * pd, size[1] - 2 * pd).anchor(Anchor::Center),
-                StyleRef::Named("InnerFrame"),
-            );
-            let content = ui.group(
-                Some(f),
-                Layout::rel(width, 0.95).anchor(Anchor::Center),
-                false,
-                Anchor::TopLeft,
-            );
-            ui.set_group(content, 0, 0.0, true);
-            content
+        // §2 crew panels: one crew, or two teams.
+        let mut parts = Parts {
+            appearing,
+            custom: HashMap::default(),
+            heads: Vec::new(),
         };
-        let crew_content = inner(ui, crew_frame, crew_size, 0.95);
-        let title = |ui: &mut Ui, parent: NodeId, text: &str| {
-            let t = ui.text(
-                Some(parent),
-                Layout::rel(1.0, 0.0),
-                text,
-                Alignment::TOP_LEFT,
-                StyleRef::Default,
-            );
-            ui.set_text_options(t, Some("SubHeadingFont"), false, None);
-            let h = ui.fit_text_height(t);
-            ui.set_abs_size(t, [ui.rect(parent).w, (2.0 * h as f32 * g) as i32]);
-            ui.set_fixed_size(t, true);
-        };
-        title(ui, crew_content, &m.crew_title);
-        // The column heads; the rows below use their widths.
-        let heads = ui.group(
-            Some(crew_content),
-            Layout::rel(1.0, 0.0),
-            true,
-            Anchor::TopLeft,
-        );
-        let head_h = (30.0 * g) as i32;
-        ui.set_limits(heads, [0, head_h], [i32::MAX, head_h]);
-        ui.set_group(heads, 2, 0.0, true);
-        let columns = [
-            ("tabmenu.job", 0.05),
-            ("name", 0.35),
-            ("label.statuslabel", 0.25),
-        ]
-        .map(|(key, w)| {
-            let b = ui.button(
-                Some(heads),
-                Layout::rel(w, 1.0),
-                &t.game(key),
-                Alignment::CENTER,
-                StyleRef::Named("GUIButtonSmallFreeScale"),
-            );
-            ui.set_text_options(b, Some("HotkeyFont"), false, Some(true));
-            ui.set_focusable(b, false);
-            b
-        });
-        let crew_list = ui.list_box(Some(crew_content), Layout::rel(1.0, 1.0), StyleRef::Default);
-        ui.set_list_scroll_always(crew_list, true);
-        let pad = [4.0 * g, 10.0 * g].map(|v| v as i32);
-        ui.set_list_padding(crew_list, [pad[0], pad[1], 0, 0]);
-        ui.recompute();
-        let row_h = (45.0 * g) as i32;
-        let crew_rows = ui.list_content(crew_list);
-        let list_w = ui.rect(crew_rows).w.max(1);
-        // The heads end where the scroll bar begins.
-        ui.set_abs_size(heads, [list_w + pad[0], head_h]);
-        ui.set_fixed_size(heads, true);
-        // The job column holds its head's word, also a long one.
-        let job = columns[0];
-        let needed = ui.text_width(job).ceil() as i32 + 26;
-        ui.recompute();
-        if ui.rect(job).w < needed {
-            let rest = list_w - needed - 4;
-            let name = (rest as f32 * 0.35 / 0.6) as i32;
-            for (c, w) in columns.into_iter().zip([needed, name, rest - name]) {
-                ui.set_abs_size(c, [w, head_h]);
-                ui.set_fixed_size(c, true);
-            }
-            ui.recompute();
+        let mut crew_rows = Vec::new();
+        for (i, frame) in crew_frames.iter().enumerate() {
+            let panel = match &m.teams {
+                Some(teams) => CrewPanel::of_team(&teams[i]),
+                None => CrewPanel {
+                    title: &m.crew_title,
+                    accusation: m.accusation.as_ref(),
+                    result: None,
+                    rows: &m.crew,
+                    counts: false,
+                },
+            };
+            let content = inner_panel(ui, *frame, crew_size, 0.95);
+            crew_rows.push(panel.build(ui, content, t, &mut parts));
         }
-        let columns = columns.map(|c| ui.rect(c).w);
-        let mut custom: HashMap<NodeId, (Custom, f32)> = HashMap::default();
-        for (i, r) in m.crew.iter().enumerate() {
-            let after = APPEAR_STEP * (i + 1) as f32;
-            let row = ui.frame(
-                Some(crew_rows),
-                Layout::abs(list_w, row_h),
-                StyleRef::Named("ListBoxElement"),
-            );
-            ui.set_normal_color(row, if r.own { OWN_ROW } else { Color::TRANSPARENT });
-            let cells = ui.group(
-                Some(row),
-                Layout::rel(1.0, 0.9).anchor(Anchor::Center),
-                true,
-                Anchor::TopLeft,
-            );
-            ui.set_group(cells, 2, 0.0, true);
-            ui.recompute();
-            let h = ui.rect(cells).h;
-            let job = ui.frame(Some(cells), Layout::abs(columns[0], h), StyleRef::None);
-            if let Some(icon) = r.icon.clone() {
-                let node = ui.custom(Some(job), Layout::rel(1.0, 1.0));
-                let color = r.name_color;
-                custom.insert(node, (Custom::Icon { icon, color }, after));
-                ui.set_tooltip(node, Some(r.job.clone()));
-            }
-            let texts = [
-                (columns[1], &r.name, r.name_color, "Font"),
-                (columns[2], &r.status, r.status_color, "SmallFont"),
-            ];
-            for (w, text, color, font) in texts {
-                let shown = limit(ui, font, text, w as f32 - 4.0);
-                let id = ui.text(
-                    Some(cells),
-                    Layout::abs(w, h),
-                    &shown,
-                    Alignment::CENTER,
-                    StyleRef::Default,
-                );
-                ui.set_text_options(id, Some(font), false, None);
-                ui.set_text_padding(id, [0.0; 4]);
-                ui.set_text_color(id, color);
-                if font == "SmallFont" {
-                    ui.set_tooltip(id, Some(text.clone()));
-                }
-                appearing.push(Appearing {
-                    after,
-                    colors: [color; 5],
-                    node: id,
-                    text: true,
-                    pulse: None,
-                });
-            }
-            if let Some(colors) = ui.state_colors(row) {
-                appearing.push(Appearing {
-                    after,
-                    colors,
-                    node: row,
-                    text: false,
-                    pulse: None,
-                });
-            }
-        }
+        let Parts {
+            mut appearing,
+            mut custom,
+            heads,
+        } = parts;
         // §4.1 reputation panel.
-        let rep_content = inner(ui, rep_frame, crew_size, 0.98);
-        title(ui, rep_content, &m.reputation_title);
-        let rep_list = ui.list_box(Some(rep_content), Layout::rel(1.0, 1.0), StyleRef::Default);
-        ui.set_list_selectable(rep_list, false);
-        ui.recompute();
-        let rep_rows = ui.list_content(rep_list);
-        for (node, part) in faction_list(ui, rep_rows, &m.factions, t) {
-            custom.insert(node, (part, f32::NEG_INFINITY));
+        let mut rep_rows = None;
+        if let Some(rep_frame) = rep_frame {
+            let rep_content = inner_panel(ui, rep_frame, crew_size, 0.98);
+            title(ui, rep_content, &m.reputation_title);
+            let rep_list = ui.list_box(Some(rep_content), Layout::rel(1.0, 1.0), StyleRef::Default);
+            ui.set_list_selectable(rep_list, false);
+            ui.recompute();
+            let rows = ui.list_content(rep_list);
+            for (node, part) in faction_list(ui, rows, &m.factions, t) {
+                custom.insert(node, (part, f32::NEG_INFINITY));
+            }
+            rep_rows = Some(rows);
         }
         // §4.2 mission panel.
         let mcontent = ui.group(
@@ -594,7 +536,7 @@ impl RoundSummaryUi {
             ui.set_focusable(line, false);
         }
         let mut mission_rows = None;
-        if m.missions.is_empty() {
+        if m.missions.is_empty() && m.events.is_empty() {
             let row = ui.group(Some(mgroup), Layout::rel(1.0, 0.4), true, Anchor::TopLeft);
             ui.set_group(row, 0, 0.025, true);
             ui.recompute();
@@ -621,7 +563,14 @@ impl RoundSummaryUi {
             let rows = ui.list_content(list);
             mission_rows = Some(rows);
             let mut built = Vec::new();
-            for (i, row) in m.missions.iter().enumerate() {
+            // Without a mission the events stand below the word that there was none.
+            let none = SummaryMissionRow {
+                header: m.no_mission.clone(),
+                ..SummaryMissionRow::default()
+            };
+            let none = m.missions.is_empty().then_some(&none);
+            let all = none.into_iter().chain(&m.missions).chain(&m.events);
+            for (i, row) in all.enumerate() {
                 if i > 0 {
                     let line = ui.frame(
                         Some(rows),
@@ -638,7 +587,9 @@ impl RoundSummaryUi {
                 b.fit(ui);
             }
             // One mark after another, after the crew.
-            let mut after = APPEAR_STEP * (m.crew.len() + 1) as f32;
+            let teams = m.teams.iter().flatten().map(|t| t.crew.len());
+            let last = teams.chain([m.crew.len()]).max().unwrap_or(0);
+            let mut after = APPEAR_STEP * (last + 1) as f32;
             for (b, node) in built.iter().filter_map(|b| Some((b, b.mark?))) {
                 appearing.push(Appearing {
                     after,
@@ -681,8 +632,9 @@ impl RoundSummaryUi {
             buttons.push((b, action));
         }
         self.root = Some(root);
-        self.rows = vec![crew_rows, rep_rows];
-        self.rows.extend(mission_rows);
+        self.rows = crew_rows.into_iter().chain(rep_rows).collect();
+        self.heads = heads;
+        self.mission_rows = mission_rows;
         self.buttons = buttons;
         self.header = header_node;
         self.appearing = appearing;
@@ -780,7 +732,14 @@ impl RoundSummaryUi {
     /// expect none.
     pub fn layout_problems(&self) -> Vec<String> {
         let mut out = Vec::new();
-        for &list in self.rows.iter().take(2) {
+        for heads in &self.heads {
+            let places: Vec<_> = heads.iter().map(|h| self.ui.rect(*h)).collect();
+            let wide = |h: &NodeId| self.ui.text_width(*h) > self.ui.rect(*h).w as f32;
+            if heads.iter().any(wide) || places.windows(2).any(|p| p[0].right() > p[1].x) {
+                out.push(format!("the heads of the columns: {places:?}"));
+            }
+        }
+        for &list in &self.rows {
             for row in self.ui.children(list) {
                 self.texts_outside(row, row, &mut out);
             }
@@ -794,7 +753,7 @@ impl RoundSummaryUi {
                 ));
             }
         }
-        let Some(&list) = self.rows.get(2) else {
+        let Some(list) = self.mission_rows else {
             return out;
         };
         let ui = &self.ui;
@@ -1178,6 +1137,8 @@ mod tests {
             status: "OK".to_owned(),
             status_color: GREEN,
             own: true,
+            accused: None,
+            counts: None,
         };
         let m = SummaryModel {
             header: "Done".to_owned(),
@@ -1256,6 +1217,8 @@ mod tests {
                 status: "OK".into(),
                 status_color: GREEN,
                 own: true,
+                accused: None,
+                counts: None,
             }],
             close: "Close".into(),
             ..SummaryModel::default()
@@ -1271,6 +1234,12 @@ mod tests {
         let (a, b) = (s.ui.rect(rows[0]), s.ui.rect(rows[1]));
         assert_eq!(a.h, 45);
         assert!(b.y >= a.y + a.h, "{a:?} {b:?}");
+        // Without a campaign the crew is alone in the middle, under its header.
+        let crew = s.ui.rect(s.ui.children(s.root.expect("open"))[0]);
+        let header = s.ui.rect(s.header.expect("a header"));
+        assert_eq!((crew.x + crew.w / 2, crew.w), (960, 672));
+        assert_eq!((header.x, header.w), (crew.x, crew.w));
+        assert_eq!(s.layout_problems(), Vec::<String>::new());
         // Escape closes while Close is shown.
         assert_eq!(s.update(0.016, true), Some(SummaryAction::Close));
         m.game_over = true;
@@ -1293,6 +1262,7 @@ mod tests {
                 texts: vec![long.clone(), "Short.".into()],
                 icon: None,
                 state,
+                traitor: None,
             };
             s.open(
                 &SummaryModel {
@@ -1303,7 +1273,8 @@ mod tests {
                 &Keys,
             );
             s.ui.recompute();
-            let list = s.rows[2];
+            assert_eq!(s.rows.len(), 1, "no reputation without a campaign");
+            let list = s.mission_rows.expect("a list");
             let rows = s.ui.children(list);
             assert_eq!(rows.len(), 5, "three missions, two separators");
             let list = s.ui.rect(list);

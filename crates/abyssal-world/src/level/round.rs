@@ -25,8 +25,8 @@ use abyssal_content::level_objects::LevelObjectPrefabs;
 use abyssal_content::outposts::OutpostContent;
 use abyssal_content::prefabs::MapPrefabs;
 use abyssal_core::random::SyncedStreams;
-use abyssal_sim::outpost::GeneratedOutpost;
 use abyssal_sim::outpost::dock::{Placement, docked_borders, find_spawn_pos, place_sub_at_outpost};
+use abyssal_sim::outpost::{GeneratedOutpost, OutpostChoice};
 use abyssal_sim::physics::category;
 use abyssal_sim::{EntityId, World};
 
@@ -104,6 +104,15 @@ pub enum MainSubPlacement {
     },
 }
 
+/// The submarine of the second team (`net-pvp.md` §2.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rival {
+    /// The submarine in the world.
+    pub sub: usize,
+    /// It is mirrored once it is in its place.
+    pub flip: bool,
+}
+
 /// The round's choices for the level.
 #[derive(Debug, Clone)]
 pub struct RoundRequest<'a> {
@@ -147,6 +156,12 @@ pub struct RoundRequest<'a> {
     pub campaign: bool,
     /// Where to put the main sub afterwards.
     pub place_main_sub: MainSubPlacement,
+    /// The second team's submarine in a duel: it goes to the end.
+    pub rival: Option<Rival>,
+    /// Two teams fight: neither end of the level may be worse than the other.
+    pub duel: bool,
+    /// Which pre-built outposts the players can fight over.
+    pub outpost_choice: Option<OutpostChoice>,
     /// Set by another thread to stop the build between stages
     /// ([`LevelGenError::Cancelled`]).
     pub cancel: Option<Arc<AtomicBool>>,
@@ -176,6 +191,9 @@ impl<'a> RoundRequest<'a> {
             beacon: super::BeaconRequest::default(),
             campaign: false,
             place_main_sub: MainSubPlacement::Start { dock: true },
+            rival: None,
+            duel: false,
+            outpost_choice: None,
             cancel: None,
         }
     }
@@ -286,6 +304,7 @@ pub fn build_level_with(
     };
     late.run()?;
     let main_sub_placement = late.place_main_sub();
+    late.place_rival();
     let generated_outposts = late.generated.iter().map(|(_, g)| g.clone()).collect();
     Ok(BuiltLevel {
         level: late.g.level,
@@ -532,10 +551,22 @@ impl Late<'_, '_, '_, '_> {
         }
     }
 
-    /// `outpost-generation.md` §16.2: the main sub at the start or end.
+    /// The second team's submarine at the end, looking the other way.
+    fn place_rival(&mut self) {
+        let Some(rival) = self.req.rival else { return };
+        self.place_sub(rival.sub, MainSubPlacement::End { dock: false });
+        if rival.flip {
+            flip_group(self.world, self.content.prefabs, rival.sub);
+        }
+    }
+
     fn place_main_sub(&mut self) -> Option<Placement> {
-        let m = self.req.main_sub?;
-        let (at_start, dock) = match self.req.place_main_sub {
+        self.place_sub(self.req.main_sub?, self.req.place_main_sub)
+    }
+
+    /// `outpost-generation.md` §16.2: a submarine at the start or end.
+    fn place_sub(&mut self, m: usize, place: MainSubPlacement) -> Option<Placement> {
+        let (at_start, dock) = match place {
             MainSubPlacement::None => return None,
             MainSubPlacement::Start { dock } => (true, dock),
             MainSubPlacement::End { dock } => (false, dock),
@@ -588,6 +619,30 @@ impl Late<'_, '_, '_, '_> {
         // Its shuttles and drones come along.
         abyssal_sim::outpost::dock::move_with_docked(self.world, m, p);
         None
+    }
+}
+
+/// Mirrors a submarine and what is docked to it (`submarine-format.md` §7.2).
+pub fn flip_group(world: &mut World, prefabs: &MapPrefabs, sub: usize) {
+    let mut group = vec![(sub, sub)];
+    let mut k = 0;
+    while let Some(&(s, _)) = group.get(k) {
+        for (i, other) in world.submarines.iter().enumerate() {
+            if other.parent == Some(s) && !other.left_here && group.iter().all(|g| g.0 != i) {
+                group.push((i, s));
+            }
+        }
+        k += 1;
+    }
+    // Everyone moves to the other side of the one it hangs on, from the inside out; that is the
+    // same as the other side of the first.
+    let x = world.submarines[sub].position[0];
+    for (s, _) in group {
+        if s != sub {
+            let p = &mut world.submarines[s].position;
+            p[0] = -(p[0] - x) + x;
+        }
+        abyssal_sim::flip_x(&mut world.submarines[s], prefabs);
     }
 }
 

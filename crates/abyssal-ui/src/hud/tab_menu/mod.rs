@@ -14,14 +14,17 @@ pub(crate) mod build;
 mod campaign;
 mod character;
 pub mod model;
+mod rename;
 pub mod rules;
 mod talents;
 #[cfg(test)]
 mod talents_tests;
+mod teams;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tooltip_install_tests;
+mod wallets;
 
 use abyssal_core::collections::HashMap;
 
@@ -29,6 +32,7 @@ use crate::color::Color;
 use crate::draw::UiDrawList;
 use crate::hud::character::paint;
 use crate::hud::inventory::Icon;
+use crate::hud::portrait::Portrait;
 use crate::input::InputEvent;
 use crate::rect::Rect;
 use crate::screens::main_menu::MenuTexts;
@@ -43,6 +47,7 @@ pub use model::{
 };
 pub use rules::Tab;
 pub use talents::TalentAction;
+pub use wallets::{MoneyAction, MoneyView, WalletView};
 
 /// One frame of input (bindings resolved by the client).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -79,13 +84,15 @@ pub struct TabMenuOutput {
     pub toggled: bool,
     /// What the player did in the talent tree.
     pub talents: Vec<TalentAction>,
+    /// What the player wants done with money.
+    pub money: Vec<MoneyAction>,
 }
 
 /// A custom-drawn component.
 #[derive(Debug, Clone)]
 pub(crate) enum Custom {
     /// A head portrait: top-left aligned (§4.5) or centred (§8.2).
-    Head { icon: Icon, centred: bool },
+    Head { head: Portrait, centred: bool },
     /// An icon fitted and centred in its rectangle.
     Icon { icon: Icon, color: Color },
     /// A location's picture: covers its rectangle, the rest is cut (§6.2).
@@ -117,10 +124,14 @@ struct Built {
     holder_build_h: i32,
     custom: HashMap<NodeId, Custom>,
     crew_list: Option<NodeId>,
+    /// The lists of two teams instead of it.
+    teams: Vec<teams::TeamList>,
     /// Row, character, alive at build.
     rows: Vec<(NodeId, u16, bool)>,
     /// The job and name column widths (§4.2).
     columns: (i32, i32),
+    /// The width of the wallets' column (0: there is none).
+    wallet_column: i32,
     panel: Option<NodeId>,
     manage: Option<(NodeId, u16)>,
     preview: Option<NodeId>,
@@ -132,6 +143,10 @@ struct Built {
     talents: Option<talents::Area>,
     /// The root of the showcase popups.
     popups: Option<NodeId>,
+    /// Wallets and salaries.
+    money: wallets::Built,
+    /// The button for another name, and whose.
+    rename: Option<(NodeId, u16)>,
 }
 
 /// The info tab menu.
@@ -145,11 +160,14 @@ pub struct TabMenu {
     /// A mouse button was clicked or the wheel moved since the last frame.
     pointer_used: bool,
     actions: Vec<TalentAction>,
+    money: wallets::State,
     /// Characters whose reset the player put off, and the refund points
     /// they had then: a new point asks again.
     declined: HashMap<u16, i32>,
     /// The submarine's picture was clicked (§5.1a).
     preview_wanted: bool,
+    /// The question for another name.
+    renaming: Option<rename::RenameBox>,
 }
 
 impl std::fmt::Debug for TabMenu {
@@ -173,8 +191,10 @@ impl TabMenu {
             resized: false,
             pointer_used: false,
             actions: Vec::new(),
+            money: wallets::State::default(),
             declined: HashMap::default(),
             preview_wanted: false,
+            renaming: None,
         })
     }
 
@@ -264,6 +284,7 @@ impl TabMenu {
     /// Closes the menu (round end, toggle); the selected tab stays.
     pub fn close(&mut self) {
         self.open = false;
+        self.renaming = None;
         self.ui.clear();
         self.built = Built::default();
     }
@@ -301,12 +322,16 @@ impl TabMenu {
                 self.build(model, t);
             }
             self.menu_update(model, t);
+            self.update_money(model, t);
             self.update_talents(model, input, t);
             let events = self.ui.update(input.dt);
             self.handle_events(&events, model, t);
             self.hold_talents(input.dt);
             self.arrow_keys(input, model, t);
-            if (input.info_tab || input.escape) && !input.text_focus {
+            let typing = input.text_focus || self.has_text_focus();
+            if input.escape && self.renaming.is_some() {
+                self.close_rename();
+            } else if (input.info_tab || input.escape) && !typing {
                 self.toggle(model, t);
             }
         }
@@ -314,6 +339,7 @@ impl TabMenu {
             self.ui.update(0.0);
         }
         out.talents = std::mem::take(&mut self.actions);
+        out.money = std::mem::take(&mut self.money.actions);
         out.sounds = self.ui.take_sounds();
         out.open = self.open;
         out.toggled = self.open != was_open;
@@ -340,10 +366,16 @@ impl TabMenu {
         {
             self.refresh_rows(model, t);
         }
+        if self.selected == Tab::Crew && !self.built.teams.is_empty() && self.teams_changed(model) {
+            self.fill_teams(model);
+        }
     }
 
     fn handle_events(&mut self, events: &[UiEvent], model: &TabMenuModel, t: &dyn MenuTexts) {
         for ev in events {
+            if self.rename_event(ev, model, t) || self.money_event(ev, model, t) {
+                continue;
+            }
             match ev {
                 UiEvent::Clicked(id) => {
                     if let Some((tab, _)) = self.built.tabs.iter().find(|(_, b)| b == id) {
@@ -366,6 +398,11 @@ impl TabMenu {
                 }
                 UiEvent::Chosen(list, index) if Some(*list) == self.built.crew_list => {
                     if let Some(&(_, id, _)) = self.built.rows.get(*index) {
+                        self.show_panel(id, model, t);
+                    }
+                }
+                UiEvent::Chosen(list, index) => {
+                    if let Some(id) = self.team_choice(*list, *index) {
                         self.show_panel(id, model, t);
                     }
                 }
@@ -490,22 +527,13 @@ impl TabMenu {
 
 pub(crate) fn draw_custom(ui: &mut Ui, list: &mut UiDrawList, c: &Custom, r: Rect) {
     match c {
-        Custom::Head { icon, centred } => {
-            let [_, _, w, h] = icon.source;
-            if w <= 0.0 || h <= 0.0 {
-                return;
+        Custom::Head { head, centred } => {
+            let mut at = r.to_f32();
+            if !centred {
+                let [w, h] = head.fitted([at[2], at[3]]);
+                (at[2], at[3]) = (w, h);
             }
-            let k = (r.w as f32 / w).min(r.h as f32 / h);
-            let (dw, dh) = (w * k, h * k);
-            let (x, y) = if *centred {
-                (
-                    r.x as f32 + (r.w as f32 - dw) / 2.0,
-                    r.y as f32 + (r.h as f32 - dh) / 2.0,
-                )
-            } else {
-                (r.x as f32, r.y as f32)
-            };
-            paint::icon_quad(list, icon, [x, y, dw, dh], Color::WHITE);
+            head.draw(list, at, false, 1.0);
         }
         Custom::Icon { icon, color } => {
             paint::icon_fit(list, icon, r.to_f32(), *color, 1.0);

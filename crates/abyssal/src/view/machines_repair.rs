@@ -16,8 +16,8 @@ use abyssal_sim::{EntityId, Simulation};
 use abyssal_ui::UiSound;
 use abyssal_ui::hud::inventory::HudTexts;
 use abyssal_ui::hud::machines::{
-    GuiFrameDef, HudProps, PanelKind, PanelModel, QuickTimeView, RepairModel, RepairRequest,
-    RepairSkillLine, RepairUiAction,
+    GuiFrameDef, PanelKind, PanelModel, QuickTimeView, RepairModel, RepairRequest, RepairSkillLine,
+    RepairUiAction,
 };
 
 use super::MachineView;
@@ -189,7 +189,7 @@ impl MachineView {
             out.push(PanelModel {
                 component: v.component,
                 frame,
-                props: HudProps::parse(&def.element, None),
+                props: super::window_props(sim, item, v.component, &def.element),
                 kind: PanelKind::Repair(Box::new(model)),
             });
         }
@@ -251,6 +251,7 @@ impl MachineView {
 mod tests {
     use super::*;
     use abyssal_ui::hud::machines::GuiFrameDef;
+    use abyssal_ui::hud::machines::HudProps;
 
     fn panel(priority: i32) -> (i32, PanelModel) {
         let el = abyssal_xml::Document::parse(&format!(

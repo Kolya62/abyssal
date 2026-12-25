@@ -484,7 +484,8 @@ again recolours it and extends its lifetime to max(remaining, duration). Its lif
 decreases in the character's client update. Drawn with the character's front overlays (CHUD
 §12.3, also for C): sprite `SpeechBubbleIcon` (`MainIconsAtlas.png` 385, 449, 66, 60, origin
 centre) at the name-tag position raised by 5, colour × min(lifetime, 1), scale min(lifetime,
-1).
+1). Abyssal places it at the default height of the name tag (78, CHUD §12.1), also under a low
+ceiling.
 
 ---
 

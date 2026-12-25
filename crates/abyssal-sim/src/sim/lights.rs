@@ -323,7 +323,7 @@ fn device_on(world: &World, e: Entity, index: usize) -> bool {
 }
 
 /// Switches light component `k` (its `IsOn` and active flag, §4.1).
-fn set_on(world: &mut World, e: Entity, k: usize, on: bool) {
+pub(crate) fn set_on(world: &mut World, e: Entity, k: usize, on: bool) {
     let Some(d) = world
         .get::<ItemLights>(e)
         .and_then(|l| l.0.iter().find(|s| s.component == k))

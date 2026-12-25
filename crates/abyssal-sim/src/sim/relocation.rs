@@ -46,7 +46,7 @@ pub(crate) fn mark(world: &mut World, bot: Entity, item: Entity, own_outpost: bo
     let Some(sub) = conduct::sub_of(world, item) else {
         return;
     };
-    if main_sub(world).is_none_or(|m| m == sub) {
+    if super::pvp::home_of(world, team).is_none_or(|m| m == sub) {
         return;
     }
     let outpost = world

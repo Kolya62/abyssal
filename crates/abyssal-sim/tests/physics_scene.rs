@@ -308,6 +308,22 @@ fn submarine_body_and_hidden_space() {
     );
 }
 
+/// §3.3 item 1: nothing from outside runs into it either.
+#[test]
+fn a_wall_without_collision_is_no_part_of_the_submarine_body() {
+    let mut fx = Fixture::new(0.0);
+    let ceiling = fx.structures("wall")[1];
+    let wall = { fx.world.submarines[0].entities.iter_mut() }.find(|e| e.id == ceiling);
+    if let EntityKind::Structure(s) = &mut wall.expect("the ceiling").kind {
+        s.disable_collision = true;
+    }
+    let scene = fx.scene(SceneOptions::default());
+    assert!(scene.body(ceiling).is_none());
+    let outside = scene.submarine_body(0).expect("sub body");
+    let outside = scene.solver().body(outside).expect("live");
+    assert_eq!(outside.fixtures().len(), 7, "three walls are left");
+}
+
 #[test]
 fn density_from_min_and_max_uses_the_entity_id() {
     let fx = Fixture::new(0.0);

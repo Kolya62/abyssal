@@ -394,7 +394,7 @@ pub fn bot_priority(world: &World, item: Entity) -> f32 {
 /// The usable items of a kind left in the main submarine, when the bot is
 /// aboard it: what the "running low" lines count.
 pub fn left_aboard(world: &World, me: Entity, tag: &str) -> Option<usize> {
-    let main = crate::sim::events::actions::main_sub(world);
+    let main = crate::sim::pvp::home_of(world, crate::sim::info::team_of(world, me));
     let sub_of = super::conduct::sub_of;
     if main.is_none() || sub_of(world, me) != main {
         return None;

@@ -32,7 +32,7 @@ const FILE: &str = r#"<RandomEvents>
       <NoSuchAction/>
       <StatusEffect/>
       <OnRoundEndAction><SetDataAction identifier="k" value="1"/></OnRoundEndAction>
-      <AddScoreAction/>
+      <PersistentTagCharacterAction/>
     </ScriptedEvent>
     <MonsterEvent identifier="mon" characterfile="Crawler" amount="3" spawntype="mainpath,Cave"/>
     <WeirdEvent identifier="odd"/>
@@ -70,7 +70,7 @@ fn loads_prefabs_sets_and_actions() {
             "Label",
             "tutorialsegmentaction",
             "CheckItemAction",
-            "AddScoreAction"
+            "PersistentTagCharacterAction"
         ]
     );
     assert!(def.on_round_end.is_some());

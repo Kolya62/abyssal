@@ -19,6 +19,7 @@ use super::elements::{flag, float, int, item_prefab, text};
 use super::people::{People, Rules};
 use super::place::{Place, unsynced_index};
 use super::positions;
+use super::told::{Brought, Salvaged};
 
 // Matches original behaviour: an item of the level is the wanted one this
 // close to the drawn position (§7.1, squared px).
@@ -49,6 +50,18 @@ pub enum Retrieval {
 }
 
 impl Retrieval {
+    /// The state with this number.
+    fn from_number(n: u8) -> Option<Self> {
+        [
+            Self::None,
+            Self::Interact,
+            Self::PickedUp,
+            Self::RetrievedToSub,
+        ]
+        .into_iter()
+        .find(|s| *s as u8 == n)
+    }
+
     fn parse(s: &str) -> Option<Self> {
         [
             ("none", Self::None),
@@ -88,6 +101,10 @@ pub struct Target {
     pub state: Retrieval,
     container: Option<EntityId>,
     placing_failed: bool,
+    /// It was in the level before the mission.
+    existing: bool,
+    /// The status effects that ran at the start: which list, which of it.
+    executed: Vec<(u8, u8)>,
 }
 
 impl Target {
@@ -140,6 +157,8 @@ impl Target {
             state: Retrieval::None,
             container: None,
             placing_failed: false,
+            existing: false,
+            executed: Vec::new(),
         }
     }
 
@@ -228,6 +247,11 @@ pub fn targets(prefab: &MissionPrefab, seed: &str) -> Vec<Target> {
     out
 }
 
+/// The key of the state of a target's status effect.
+fn effect_key(prefab: &MissionPrefab, target: usize, list: usize) -> u64 {
+    (u64::from(prefab.numeric_id) << 16) | ((target as u64) << 8) | list as u64
+}
+
 /// A message about the items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Message {
@@ -260,6 +284,93 @@ impl Salvage {
             .any(|t| t.required == Retrieval::RetrievedToSub && !t.retrieved())
     }
 
+    /// What a client expects before the server tells of the items.
+    pub fn expected(prefab: &MissionPrefab, seed: &str) -> Self {
+        Self {
+            targets: targets(prefab, seed),
+            required_share: float(&prefab.element, "requireddeliveryamount", 0.98),
+            wreck_tags: wreck_tags(prefab),
+            ..Self::default()
+        }
+    }
+
+    /// What clients are told of the start.
+    pub(super) fn brought(&self) -> Brought {
+        let target = |t: &Target| {
+            Some(Salvaged {
+                item: t.item?,
+                existing: t.existing,
+                parent: { t.parent }.and_then(|p| self.targets.get(p)?.item),
+                effects: t.executed.clone(),
+            })
+        };
+        Brought::Salvage {
+            people: self.people.all.clone(),
+            targets: self.targets.iter().map(target).collect(),
+        }
+    }
+
+    /// The server's items and people are here.
+    pub(super) fn receive(
+        &mut self,
+        prefab: &MissionPrefab,
+        sim: &mut Simulation,
+        people: Vec<EntityId>,
+        targets: Vec<Option<Salvaged>>,
+    ) {
+        self.people.all = people;
+        for (i, (t, told)) in self.targets.iter_mut().zip(targets).enumerate() {
+            let Some(told) = told else { continue };
+            t.item = Some(told.item);
+            (t.existing, t.container) = (told.existing, told.parent);
+            for &(k, j) in &told.effects {
+                let effect = t
+                    .effects
+                    .get(usize::from(k))
+                    .and_then(|l| l.get(usize::from(j)));
+                if let Some(effect) = effect {
+                    sim.apply_mission_effect(told.item, effect, effect_key(prefab, i, k.into()));
+                }
+            }
+            t.executed = told.effects;
+            sim.hang_still(told.item);
+        }
+    }
+
+    /// How far every item is, as clients are told.
+    pub(super) fn told_states(&self) -> Vec<u8> {
+        self.targets.iter().map(|t| t.state as u8).collect()
+    }
+
+    /// The server says how far every item is; the messages that go with it.
+    pub(super) fn told(&mut self, sim: &Simulation, states: &[u8]) -> Vec<Message> {
+        let (mut retrieved, mut picked) = (false, false);
+        for (t, &state) in self.targets.iter_mut().zip(states) {
+            let Some(state) = Retrieval::from_number(state) else {
+                tracing::warn!("a salvage state {state} does not exist");
+                continue;
+            };
+            let before = (t.retrieved(), t.state);
+            t.state = state;
+            retrieved |= !before.0 && t.retrieved();
+            picked |= before.1 != Retrieval::PickedUp && state == Retrieval::PickedUp;
+        }
+        let mut messages = Vec::new();
+        if retrieved {
+            messages.push(if self.delivered(sim) {
+                Message::All
+            } else {
+                Message::Partial
+            });
+        }
+        if picked {
+            messages.push(Message::PickedUp);
+        }
+        messages.retain(|m| !self.shown.contains(m));
+        self.shown.extend(&messages);
+        messages
+    }
+
     /// Places the items (§7.1 "Start"); `taken` = items other salvage
     /// missions look for.
     pub fn start(
@@ -270,12 +381,7 @@ impl Salvage {
         s: &Place<'_>,
         taken: &[EntityId],
     ) -> Self {
-        let mut out = Self {
-            targets: targets(prefab, seed),
-            required_share: float(&prefab.element, "requireddeliveryamount", 0.98),
-            wreck_tags: wreck_tags(prefab),
-            ..Self::default()
-        };
+        let mut out = Self::expected(prefab, seed);
         // The characters come first: what they carry can be a target.
         let first = out.targets.first().map_or(0, |t| t.spawn_type);
         let sub =
@@ -290,9 +396,10 @@ impl Salvage {
             } else {
                 s.item_position(sim, types, &[RUIN, CAVE, WRECK, OUTPOST])
             };
-            let item = out.find_or_create(i, prefab, sim, s, at, taken);
+            let (item, existing) = out.find_or_create(i, prefab, sim, s, at, taken).unzip();
             let t = &mut out.targets[i];
             t.item = item;
+            t.existing = existing == Some(true);
             let Some(item) = item else { continue };
             if t.required == Retrieval::Interact {
                 sim.watch_item(item);
@@ -303,8 +410,10 @@ impl Salvage {
                     random_index(&mut u.0, list.len())
                 };
                 if let Some(j) = pick {
-                    let key = (u64::from(prefab.numeric_id) << 16) | ((i as u64) << 8) | k as u64;
-                    sim.apply_mission_effect(item, &list[j], key);
+                    sim.apply_mission_effect(item, &list[j], effect_key(prefab, i, k));
+                    if let (Ok(k), Ok(j)) = (u8::try_from(k), u8::try_from(j)) {
+                        t.executed.push((k, j));
+                    }
                 }
             }
         }
@@ -382,9 +491,10 @@ impl Salvage {
         s: &Place<'_>,
         at: [f32; 2],
         taken: &[EntityId],
-    ) -> Option<EntityId> {
+    ) -> Option<(EntityId, bool)> {
         let t = &self.targets[index];
-        let id = match self.existing(index, sim, s, at, taken) {
+        let found = self.existing(index, sim, s, at, taken);
+        let id = match found {
             Some(i) => i,
             None => {
                 let mut el = Element::default();
@@ -420,7 +530,7 @@ impl Salvage {
                 sim.combine_items(fitting[i], id, None);
             }
         }
-        Some(id)
+        Some((id, found.is_some()))
     }
 
     /// One update: the new mission state (if it changes) and the messages.

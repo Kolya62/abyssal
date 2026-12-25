@@ -15,8 +15,9 @@ use std::sync::Arc;
 use abyssal_content::outposts::params::{LocationType, OutpostGenerationParams};
 use abyssal_sim::outpost::dock::own_borders;
 use abyssal_sim::outpost::{self, OutpostRequest};
+use abyssal_sim::physics::{placed_at, point_in_level};
 use abyssal_sim::sim::docking::placement::port_def;
-use abyssal_sim::{EntityId, EntityKind, Submarine, flip_x};
+use abyssal_sim::{EntityId, EntityKind, MapEntity, Submarine, flip_x};
 
 use super::graph::CellType;
 use super::math::{IPoint, Rect, Vec2, rect_intersection_world};
@@ -59,7 +60,7 @@ pub fn kept_ruin_params(
 /// points; first hull in list order containing the point, edges
 /// included).
 pub(super) fn gap_hulls(sub: &Submarine) -> HashMap<EntityId, Vec<EntityId>> {
-    let hulls: Vec<&abyssal_sim::MapEntity> = sub
+    let hulls: Vec<&MapEntity> = sub
         .entities
         .iter()
         .filter(|e| matches!(e.kind, EntityKind::Hull(_)))
@@ -188,6 +189,7 @@ impl Late<'_, '_, '_, '_> {
             level_height: Some(self.g.level.height as f32),
             unnamed_sub_name: self.content.unnamed_sub_name.to_owned(),
             factions: self.content.outposts.factions.clone(),
+            choice: None,
         };
         let generated = match outpost::generate(self.world, &mut *self.g.rng, &request) {
             Ok(g) => g,
@@ -210,16 +212,24 @@ impl Late<'_, '_, '_, '_> {
         let body_slot = self.g.level.bodies.len();
         self.g.level.submarine_body_slots.push((s, body_slot));
         if self.g.level.mirrored {
-            flip_x(&mut self.world.submarines[s], self.content.prefabs);
+            let ruin = &mut self.world.submarines[s];
+            flip_x(ruin, self.content.prefabs);
+            // Matches original behaviour: it is put there again.
+            ruin.position = placed_at(ruin.position);
         }
         let borders = own_borders(&self.world.submarines[s], self.content.prefabs);
-        let pos = self.world.submarines[s].position;
+        let pos = placed_at(self.world.submarines[s].position);
         let bx = borders.x + pos[0] as i32;
         let by = borders.y + pos[1] as i32;
         let area = Rect::new(bx, by - borders.h, borders.w, borders.h);
         let ruin_index = self.g.level.ruins.len();
         // Step 9: positions of interest.
+        let hidden = self.hidden_position(s);
         let sub = &self.world.submarines[s];
+        let place_of = |e: &MapEntity| {
+            let [x, y] = point_in_level(sub.position, hidden, e.rect.center());
+            Vec2::new(x, y).trunc()
+        };
         let waypoints: Vec<IPoint> = sub
             .entities
             .iter()
@@ -227,18 +237,14 @@ impl Late<'_, '_, '_, '_> {
                 EntityKind::WayPoint(w) => Some((e, w)),
                 _ => None,
             })
-            .map(|(e, _)| {
-                let c = e.rect.center();
-                IPoint::new((pos[0] + c[0]) as i32, (pos[1] + c[1]) as i32)
-            })
+            .map(|(e, _)| place_of(e))
             .collect();
         let enemies: Vec<IPoint> = sub
             .entities
             .iter()
             .filter_map(|e| match &e.kind {
                 EntityKind::WayPoint(w) if w.spawn.split(',').any(|t| t.trim() == "Enemy") => {
-                    let c = e.rect.center();
-                    Some(IPoint::new((pos[0] + c[0]) as i32, (pos[1] + c[1]) as i32))
+                    Some(place_of(e))
                 }
                 _ => None,
             })
@@ -456,21 +462,20 @@ impl Late<'_, '_, '_, '_> {
         multiplier: Option<&dyn Fn(Vec2) -> f32>,
         filter: &dyn Fn(&Self, WaypointId) -> bool,
     ) -> Option<WaypointId> {
-        let mut best: Option<(WaypointId, f32)> = None;
+        // Starting from infinity rules out the candidates a multiplier
+        // excludes with an infinite distance.
+        let (mut best, mut closest) = (None, f32::INFINITY);
         for &wp in list {
             let wpos = self.g.level.waypoints[wp].position();
             let mut d = wpos.distance_squared(p);
             if let Some(m) = multiplier {
                 d *= m(wpos);
             }
-            if best.is_some_and(|(_, b)| d >= b) {
-                continue;
-            }
-            if filter(self, wp) {
-                best = Some((wp, d));
+            if d < closest && filter(self, wp) {
+                (best, closest) = (Some(wp), d);
             }
         }
-        best.map(|(wp, _)| wp)
+        best
     }
 
     /// §2.4: entrance waypoints of submarine `s` connected to `ring`.
@@ -487,10 +492,6 @@ impl Late<'_, '_, '_, '_> {
         let pos = sub.position;
         let links = gap_hulls(&sub);
         let is_outpost = sub.sub_type.eq_ignore_ascii_case("outpost");
-        let world_of = |r: abyssal_sim::Rect| {
-            let c = r.center();
-            Vec2::new(pos[0] + c[0], pos[1] + c[1])
-        };
         let ports: Vec<Vec2> = self
             .world
             .submarines
@@ -533,19 +534,18 @@ impl Late<'_, '_, '_, '_> {
                     continue;
                 }
             }
-            // Step 2: the gap's waypoint.
-            let Some(gap_wp) = sub
-                .entities
-                .iter()
-                .find(|w| matches!(&w.kind, EntityKind::WayPoint(wp) if wp.gap == Some(e.id)))
-            else {
+            // Step 2: the gap's waypoint. The generator disables those of
+            // the doors it does not use; they are no entrances.
+            let Some(gap_wp) = sub.entities.iter().find(|w| {
+                !w.disabled && matches!(&w.kind, EntityKind::WayPoint(wp) if wp.gap == Some(e.id))
+            }) else {
                 continue;
             };
             let Some(hull) = sub.entity(hulls[0]) else {
                 continue;
             };
-            let gp = world_of(e.rect);
-            let hp = world_of(hull.rect);
+            let gp = self.point_in_level(s, e.rect.center());
+            let hp = self.point_in_level(s, hull.rect.center());
             let sign = |v: f32| {
                 if v > 0.0 {
                     1.0
@@ -562,9 +562,13 @@ impl Late<'_, '_, '_, '_> {
             };
             let entrance_p = gp + dir * 64.0;
             let entrance = self.g.point_waypoint(entrance_p, None);
+            // Matches original behaviour: everything below measures from the
+            // waypoint, whose position is in whole pixels. The choice of the
+            // ring waypoint is that sensitive.
+            let entrance_p = self.g.level.waypoints[entrance].position();
             self.g.level.waypoints[entrance].submarine = None;
             created.push(entrance);
-            let gap_wp_pos = world_of(gap_wp.rect);
+            let gap_wp_pos = self.point_in_level(s, gap_wp.rect.center());
             let gap_wp_id = gap_wp.id;
             self.g
                 .level
@@ -585,7 +589,7 @@ impl Late<'_, '_, '_, '_> {
                     }
                 };
                 let target = self.closest_waypoint(ring, entrance_p, Some(&mult), &|l, wp| {
-                    l.ray_clear(entrance_p, l.g.level.waypoints[wp].position())
+                    l.ray_clear(l.g.level.waypoints[wp].position(), entrance_p)
                 });
                 if let Some(t) = target
                     && !used.contains(&t)
@@ -617,7 +621,7 @@ impl Late<'_, '_, '_, '_> {
                             continue;
                         }
                         let target = self.closest_waypoint(ring, end_p, None, &|l, wp| {
-                            l.ray_clear(end_p, l.g.level.waypoints[wp].position())
+                            l.ray_clear(l.g.level.waypoints[wp].position(), end_p)
                         });
                         let Some(target) = target else {
                             continue;
@@ -627,7 +631,8 @@ impl Late<'_, '_, '_, '_> {
                             None => {
                                 let d = self.g.point_waypoint(drop_p, None);
                                 created.push(d);
-                                created.extend(self.g.connect_with_points(entrance, d, interval));
+                                // Matches original behaviour: linked without points between.
+                                self.g.level.link(entrance, d);
                                 drop = Some(d);
                                 d
                             }

@@ -27,6 +27,7 @@ use crate::input::{InputEvent, Key};
 use crate::rect::{Anchor, Rect, ScaleBasis};
 use crate::screens::main_menu::MenuTexts;
 use crate::screens::message_box::MessageBox;
+use crate::screens::service_window::balance;
 use crate::text::Alignment;
 use crate::ui::{Layout, NodeId, StyleRef, Ui, UiEvent, UiResources, UiSound};
 
@@ -412,17 +413,7 @@ impl StoreScreen {
             Prompt::Delivery(b) => {
                 if let Some(i) = b.clicked(events) {
                     self.close_prompt();
-                    let immediate = i == 0;
-                    out.actions.push(StoreAction::Purchase { immediate });
-                    if !immediate {
-                        let header = t.game("newsupplies");
-                        let body = t
-                            .game("suppliespurchasedmessage")
-                            .replace("[location]", &model.location);
-                        let ok = [t.game("Ok")];
-                        let b = MessageBox::build(&mut self.ui, &header, &body, &ok, None);
-                        self.prompt = Some(Prompt::Info(b));
-                    }
+                    self.purchase(i == 0, out, model, t);
                 }
             }
             Prompt::SellWarning(b, tab) => {
@@ -492,7 +483,7 @@ impl StoreScreen {
                         continue;
                     }
                     if Some(*id) == self.built.confirm {
-                        self.confirm(t);
+                        self.confirm(out, model, t);
                         return;
                     }
                     if Some(*id) == self.built.clear_all {
@@ -578,10 +569,31 @@ impl StoreScreen {
         }
     }
 
+    /// Buys the crate and says where the goods will be.
+    fn purchase(
+        &mut self,
+        immediate: bool,
+        out: &mut StoreOutput,
+        model: &StoreModel,
+        t: &dyn MenuTexts,
+    ) {
+        out.actions.push(StoreAction::Purchase { immediate });
+        if !immediate {
+            let header = t.game("newsupplies");
+            let body = t
+                .game("suppliespurchasedmessage")
+                .replace("[location]", &model.location);
+            let ok = [t.game("Ok")];
+            let b = MessageBox::build(&mut self.ui, &header, &body, &ok, None);
+            self.prompt = Some(Prompt::Info(b));
+        }
+    }
+
     /// The confirm button (§9.8): the delivery box on Buy, the sell warning
     /// on the sell tabs.
-    fn confirm(&mut self, t: &dyn MenuTexts) {
+    fn confirm(&mut self, out: &mut StoreOutput, model: &StoreModel, t: &dyn MenuTexts) {
         match self.tab {
+            StoreTab::Buy if model.no_hurry => self.purchase(false, out, model, t),
             StoreTab::Buy => {
                 let buttons = [
                     t.game("suppliespurchased.deliverymethod.deliverimmediately"),
@@ -941,34 +953,7 @@ impl StoreScreen {
         // 2. Player balance.
         let pb = ui.frame(Some(crate_panel), row(0.75), StyleRef::None);
         ui.set_focusable(pb, false);
-        let pcol = ui.group(
-            Some(pb),
-            rel(1.0, 1.0)
-                .anchor(Anchor::TopRight)
-                .limits([0, 0], [(120.0 * scale.scale) as i32, i32::MAX]),
-            false,
-            Anchor::TopRight,
-        );
-        let bl = ui.text(
-            Some(pcol),
-            rel(1.0, 0.5),
-            &t.game("campaignstore.balance"),
-            Alignment::BOTTOM_RIGHT,
-            StyleRef::Default,
-        );
-        ui.set_text_options(bl, Some("Font"), false, Some(true));
-        ui.set_auto_scale(bl, true, false);
-        let bank = ui.text(
-            Some(pcol),
-            rel(1.0, 0.5),
-            &currency(t, model.bank),
-            Alignment::TOP_RIGHT,
-            StyleRef::Default,
-        );
-        ui.set_text_options(bank, Some("SubHeadingFont"), false, None);
-        ui.set_text_scale(bank, 1.1);
-        ui.set_text_color(bank, Color::WHITE);
-        ui.set_auto_scale(bank, true, false);
+        balance(ui, pb, 1.0, model.bank, model.funds, t);
         // 3. Divider.
         let div = ui.frame(Some(crate_panel), row(0.6), StyleRef::None);
         ui.set_focusable(div, false);
@@ -1058,9 +1043,12 @@ impl StoreScreen {
         );
         ui.set_text_options(clear_all, None, false, Some(true));
         let has_crate = !tm.crate_rows.is_empty();
-        ui.set_enabled(confirm, model.active && has_crate && tm.affordable);
+        ui.set_enabled(
+            confirm,
+            model.active && has_crate && tm.affordable && !tm.refused,
+        );
         ui.set_visible(confirm, model.active);
-        ui.set_enabled(clear_all, has_crate);
+        ui.set_enabled(clear_all, has_crate && !tm.refused);
         if tab == StoreTab::Buy {
             ui.set_click_sound(confirm, UiSound::ConfirmTransaction);
         }
@@ -1456,6 +1444,7 @@ impl StoreScreen {
         let content = self.ui.list_content(list);
         let row_w = self.ui.rect(content).w.max(1);
         let deal_color = self.deal_color();
+        let refused = tm.refused;
         // The crate lists sort by category (§9.6).
         let mut rows: Vec<&CrateRow> = tm.crate_rows.iter().collect();
         let cmp_i = |o: std::cmp::Ordering| o as i32;
@@ -1548,7 +1537,7 @@ impl StoreScreen {
                 StyleRef::Named("GUIPlusButton"),
             );
             ui.set_click_sound(plus, UiSound::Increase);
-            ui.set_enabled(plus, r.quantity < r.max);
+            ui.set_enabled(plus, r.quantity < r.max && !refused);
             let minus = ui.button(
                 Some(buttons),
                 Layout::abs(bw, bw),
@@ -1557,7 +1546,7 @@ impl StoreScreen {
                 StyleRef::Named("GUIMinusButton"),
             );
             ui.set_click_sound(minus, UiSound::Decrease);
-            ui.set_enabled(minus, r.quantity > 0);
+            ui.set_enabled(minus, r.quantity > 0 && !refused);
             let owned = ui.text(
                 Some(input_row),
                 Layout::abs((area_w - number_w - 4).max(1), input_h),
@@ -1581,6 +1570,8 @@ impl StoreScreen {
                 StyleRef::Named("StoreRemoveFromCrateButton"),
             );
             ui.set_click_silent(remove);
+            ui.set_enabled(remove, !refused);
+            ui.set_enabled(input, !refused);
             let c = &mut self.built.controls;
             c.insert(remove, Control::Remove(tab, r.item.clone()));
             c.insert(minus, Control::Minus(tab, r.item.clone()));

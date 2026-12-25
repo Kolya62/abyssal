@@ -178,11 +178,7 @@ const CODE_FOLDERS: &[&str] = &["Lua", "CSharp"];
 /// compared ignoring case, from a directory listing). Unreadable folders
 /// count as no code folder.
 pub fn has_code(package: &ContentPackage) -> bool {
-    if package
-        .files
-        .iter()
-        .any(|f| f.kind.eq_ignore_ascii_case("PluginInfo"))
-    {
+    if package.has_plugin() {
         return true;
     }
     let Ok(entries) = std::fs::read_dir(&package.dir) else {

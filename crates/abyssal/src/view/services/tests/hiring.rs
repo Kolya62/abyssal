@@ -17,6 +17,13 @@ impl Game {
             .unwrap_or_else(|| panic!("{list:?} {id} has no row"))
     }
 
+    /// The number of somebody of the crew list who is in the round.
+    fn member(&self, record: usize) -> usize {
+        let mut live = self.round.campaign.crew_records.iter();
+        let (_, id) = live.find(|(r, _)| *r == record).expect("here");
+        usize::from(self.round.sim.character_info(*id).expect("an info").id)
+    }
+
     fn fits(&self, what: &str) {
         let problems = self.services.hiring.screen.layout_problems();
         assert!(problems.is_empty(), "{what}: {problems:#?}");
@@ -71,7 +78,8 @@ fn a_hire_is_in_the_next_round() {
     let ok = g.services.hiring.screen.first_answer().expect("a message");
     g.click(ok);
     // Fire Bo, who is here.
-    let (_, fire) = g.person(List::Crew, 1);
+    let bo = g.member(1);
+    let (_, fire) = g.person(List::Crew, bo);
     g.click(fire);
     g.picture("hiring-fire");
     let yes = g.services.hiring.screen.first_answer().expect("a question");
@@ -146,7 +154,7 @@ fn no_text_leaves_its_place() {
                     .map(|c| c.info.id)
                     .collect();
                 for id in &ids[..4] {
-                    abyssal_world::services::hiring::add_pending(&mut view, *id);
+                    abyssal_world::services::hiring::add_pending(&mut view, *id, false);
                 }
             }
             g.services.open(InteractionType::Crew, &mut g.round.view());
@@ -160,7 +168,7 @@ fn no_text_leaves_its_place() {
             g.frames(3);
             g.fits(&format!("{what}, preview"));
             g.picture(&format!("hiring-{language}-{}-long", size.0));
-            let (row, _) = g.person(List::Crew, 1);
+            let (row, _) = g.person(List::Crew, g.member(1));
             g.click(Rect::new(row.x + 40, row.y + 6, 30, 12));
             assert!(g.services.hiring.screen.name_box().is_some(), "{what}");
             g.fits(&format!("{what}, nickname"));

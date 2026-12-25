@@ -1338,7 +1338,7 @@ pub(crate) fn create_character_inventory(
 impl Simulation {
     /// Runs an inventory operation with the world's facts, then applies its
     /// events. `None` when the inventories are not built.
-    pub(super) fn with_inventories<R>(
+    pub(crate) fn with_inventories<R>(
         &mut self,
         op: impl FnOnce(&mut Inventories, &EcsFacts<'_>) -> R,
     ) -> Option<R> {

@@ -9,16 +9,15 @@
 
 use abyssal_content::events::actions::Group;
 use abyssal_core::random::range_i32;
-use abyssal_formats::save::session::MAX_MONEY;
 use abyssal_sim::sim::events::combine_data;
 
 use super::RoundMission;
 use super::texts::{self, ReputationChange, reputation_changes};
 use crate::campaign::facts;
-use crate::campaign::reputation;
 use crate::campaign::round_state::{RoundNotice, drain_events};
 use crate::campaign::summary::SummaryMission;
 use crate::campaign::talents::{MissionPay, count_mission};
+use crate::campaign::{money, reputation};
 use crate::map::StoreTexts;
 use crate::map::missions::{self, Mission};
 use crate::map::model::PendingTypeChange;
@@ -143,9 +142,12 @@ fn completion_step(
     let xp = pay.give_experience(round.sim, xp);
     let reward = pay.money(round.sim, reward);
     let changes: Vec<_> = reputation_changes(content, &session.map, mission);
-    if let Some(c) = session.campaign_mut() {
-        if reward > 0 {
-            c.wallet.balance = c.wallet.balance.saturating_add(reward).clamp(0, MAX_MONEY);
+    // Players with a salary get their share, the bank the rest.
+    let for_bank = money::share_reward(round, reward);
+    if let Some(c) = round.session.as_deref_mut()?.campaign_mut() {
+        if for_bank > 0 {
+            c.wallet
+                .set_balance(c.wallet.balance.saturating_add(for_bank));
         }
         count_mission(round.sim);
         for ReputationChange {
@@ -247,18 +249,18 @@ pub fn run_outcomes(round: &mut RoundView<'_>, content: &RoundContent) {
 
 /// The missions of the round summary (§9.4).
 pub fn summary(content: &RoundContent, round: &RoundView<'_>) -> Vec<SummaryMission> {
-    let Some(session) = round.session.as_deref() else {
+    let Some(map) = super::places(round) else {
         return Vec::new();
     };
-    let map = &session.map;
-    let multiplier = session.settings().mission_reward_multiplier;
+    let session = round.session.as_deref();
+    let multiplier = texts::reward_multiplier(round);
     let t = |tag: &str| content.texts.lookup(tag);
     let entry = |m: &Mission, reputation: bool| SummaryMission {
         identifier: m.prefab.identifier.clone(),
         header: texts::header(&t, &m.prefab),
         difficulty: m.prefab.difficulty.map_or(0, |d| d.max(0) as u32),
         reputation: reputation
-            .then(|| texts::reputation_line(content, session, round.sim, m))
+            .then(|| texts::reputation_line(content, session?, round.sim, m))
             .flatten(),
         texts: Vec::new(),
         state: None,
@@ -278,7 +280,13 @@ pub fn summary(content: &RoundContent, round: &RoundView<'_>) -> Vec<SummaryMiss
                 .push(texts::reward_line(&content.texts, &shown, paid - total));
         }
         let neutral = m.prefab.neutral_text(&t);
-        let message = if m.completed {
+        let fight = match &r.runtime {
+            super::Runtime::Combat(x) => Some(x),
+            _ => None,
+        };
+        let message = if let Some(x) = fight.filter(|_| m.completed) {
+            super::combat::success(&t, &m.prefab, x.winner).unwrap_or_default()
+        } else if m.completed {
             m.prefab.success_text(&t)
         } else {
             match neutral {
@@ -286,12 +294,23 @@ pub fn summary(content: &RoundContent, round: &RoundView<'_>) -> Vec<SummaryMiss
                 _ => m.prefab.failure_text(&t),
             }
         };
-        e.texts
-            .push(texts::fill(&content.texts, map, m, reward, &message));
-        if m.prefab.presentation.completion_state && (m.completed || m.failed) {
+        if !message.is_empty() {
+            e.texts
+                .push(texts::fill(&content.texts, map, m, reward, &message));
+        }
+        if let Some(x) = fight {
+            // For everybody it is their own team that counts.
+            let me = round.sim.controlled();
+            let team = me.and_then(|c| round.sim.character_info(c)).map(|i| i.team);
+            let shown = m.prefab.presentation.completion_state;
+            e.state = shown.then(|| x.winner.is_some() && x.winner == team);
+        } else if m.prefab.presentation.completion_state && (m.completed || m.failed) {
             e.state = Some(m.completed);
         }
         out.push(e);
+    }
+    if session.is_none() {
+        return out;
     }
     // Selected missions that were not played: those of the start location
     // that take place there or lead to the selected destination, and its

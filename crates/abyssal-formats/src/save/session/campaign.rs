@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 //! The campaign element and its campaign-wide children.
-//! Rules: `docs/specs/save-format.md` §5.2–§5.8, §5.10–§5.15, §9.3, §12.5.
+//! Rules: `docs/specs/save-format.md` §5.2–§5.8, §5.10–§5.15, §9.3, §12.5;
+//! multiplayer campaigns: `docs/specs/net-campaign.md` §15.1.
 
 use abyssal_config::CampaignSettings;
 use abyssal_xml::RawElement;
@@ -16,42 +17,144 @@ use super::{ContentIndex, SessionError};
 // Matches original behaviour: the wallet clamp.
 pub const MAX_MONEY: i32 = 1_073_741_823;
 
-// Child kinds of the campaign element, in the original's write order (§5.2).
-const K_SETTINGS: u8 = 0;
-const K_STATS: u8 = 1;
-const K_EVENTS: u8 = 2;
-const K_EVENTLOG: u8 = 3;
-const K_RECIPE: u8 = 4;
-const K_CREATURES: u8 = 5;
-const K_CREW: u8 = 6;
-const K_METADATA: u8 = 7;
-const K_MAP: u8 = 8;
-const K_CARGO: u8 = 9;
-const K_UPGRADES: u8 = 10;
-const K_WALLET: u8 = 11;
-
-fn campaign_kind(el: &RawElement) -> Option<u8> {
-    let n = el.name().to_ascii_lowercase();
-    Some(match n.as_str() {
-        "campaignsettings" => K_SETTINGS,
-        "stats" => K_STATS,
-        "eventmanager" => K_EVENTS,
-        "eventlog" => K_EVENTLOG,
-        "unlockedrecipe" => K_RECIPE,
-        "creatures" | "pets" => K_CREATURES,
-        "crew" => K_CREW,
-        "metadata" => K_METADATA,
-        "map" => K_MAP,
-        "cargo" => K_CARGO,
-        "upgrademanager" | "pendingupgrades" => K_UPGRADES,
-        "wallet" => K_WALLET,
-        _ => return None,
-    })
+/// Which campaign an element holds; its name in the file decides.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CampaignKind {
+    /// `SinglePlayerCampaign` (legacy `gamemode`).
+    #[default]
+    SinglePlayer,
+    /// `MultiPlayerCampaign` (`net-campaign.md` §15.1).
+    MultiPlayer,
 }
 
-/// The `SinglePlayerCampaign` element (§5.2).
+/// The children of a campaign element.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Settings,
+    Stats,
+    Traitors,
+    Events,
+    EventLog,
+    Recipe,
+    Creatures,
+    Crew,
+    Metadata,
+    Map,
+    Cargo,
+    Upgrades,
+    Wallet,
+}
+
+// Each kind has its own write order (§5.2; `net-campaign.md` §15.1).
+const SINGLE_ORDER: &[Part] = &[
+    Part::Settings,
+    Part::Stats,
+    Part::Events,
+    Part::EventLog,
+    Part::Recipe,
+    Part::Creatures,
+    Part::Crew,
+    Part::Metadata,
+    Part::Map,
+    Part::Cargo,
+    Part::Upgrades,
+    Part::Wallet,
+];
+const MULTI_ORDER: &[Part] = &[
+    Part::Settings,
+    Part::Stats,
+    Part::Traitors,
+    Part::Wallet,
+    Part::Events,
+    Part::EventLog,
+    Part::Recipe,
+    Part::Metadata,
+    Part::Map,
+    Part::Cargo,
+    Part::Upgrades,
+    Part::Creatures,
+    Part::Crew,
+];
+
+impl CampaignKind {
+    /// The element's name.
+    #[must_use]
+    pub fn element(self) -> &'static str {
+        match self {
+            Self::SinglePlayer => "SinglePlayerCampaign",
+            Self::MultiPlayer => "MultiPlayerCampaign",
+        }
+    }
+
+    /// The kind of a child of the root, `None` for anything but a campaign.
+    pub(super) fn of(el: &RawElement) -> Option<Self> {
+        if el.is("SinglePlayerCampaign") || el.is("gamemode") {
+            Some(Self::SinglePlayer)
+        } else if el.is("MultiPlayerCampaign") {
+            Some(Self::MultiPlayer)
+        } else {
+            None
+        }
+    }
+
+    /// The element with the crew.
+    fn crew_element(self) -> &'static str {
+        match self {
+            Self::SinglePlayer => "crew",
+            Self::MultiPlayer => "bots",
+        }
+    }
+
+    fn order(self) -> &'static [Part] {
+        match self {
+            Self::SinglePlayer => SINGLE_ORDER,
+            Self::MultiPlayer => MULTI_ORDER,
+        }
+    }
+
+    /// The place of a part in the write order; `None` if this kind has no such part.
+    fn rank(self, part: Part) -> Option<u8> {
+        let at = self.order().iter().position(|p| *p == part)?;
+        u8::try_from(at).ok()
+    }
+
+    /// The part a child holds, as its place in the write order.
+    fn classify(self, el: &RawElement) -> Option<u8> {
+        let n = el.name().to_ascii_lowercase();
+        let part = match n.as_str() {
+            "campaignsettings" => Part::Settings,
+            "stats" => Part::Stats,
+            "traitormanager" => Part::Traitors,
+            "eventmanager" => Part::Events,
+            "eventlog" => Part::EventLog,
+            "unlockedrecipe" => Part::Recipe,
+            "creatures" | "pets" => Part::Creatures,
+            "metadata" => Part::Metadata,
+            "map" => Part::Map,
+            "cargo" => Part::Cargo,
+            "upgrademanager" | "pendingupgrades" => Part::Upgrades,
+            "wallet" => Part::Wallet,
+            name if name == self.crew_element() => Part::Crew,
+            _ => return None,
+        };
+        self.rank(part)
+    }
+}
+
+/// An element Abyssal writes back exactly as it was read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Opaque {
+    /// The whole element.
+    pub element: RawElement,
+    /// Position in the source parent; `None` for records created by Abyssal.
+    pub slot: Option<usize>,
+}
+
+/// The campaign element (§5.2; in a multiplayer save `net-campaign.md` §15.1).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Campaign {
+    /// Which campaign it is.
+    pub kind: CampaignKind,
     /// `purchasedlostshuttles`.
     pub purchased_lost_shuttles: bool,
     /// `purchasedhullrepairs`.
@@ -82,8 +185,11 @@ pub struct Campaign {
     pub cargo: Cargo,
     /// `upgrademanager` (§5.13).
     pub upgrades: UpgradeManager,
-    /// `Wallet` (§5.14).
+    /// `Wallet` (§5.14); the bank of a multiplayer campaign.
     pub wallet: Wallet,
+    /// `TraitorManager`: what the original's server remembers of earlier
+    /// traitors. Only in a multiplayer campaign.
+    pub traitors: Option<Opaque>,
     /// Source form: unknown attributes and children (plugin data, §5.15).
     pub source: Source,
     /// Position in the source parent; `None` for records created by Abyssal.
@@ -91,9 +197,30 @@ pub struct Campaign {
 }
 
 impl Campaign {
-    pub(super) fn parse(ctx: &mut Ctx, el: RawElement, slot: usize) -> Result<Self, SessionError> {
-        ctx.enter("SinglePlayerCampaign".to_owned());
+    /// An empty multiplayer campaign as a server begins it.
+    #[must_use]
+    pub fn multiplayer() -> Self {
+        let mut traitors = RawElement::new("TraitorManager");
+        traitors.set_attr("version", super::TARGET_VERSION.to_string());
+        Self {
+            kind: CampaignKind::MultiPlayer,
+            traitors: Some(Opaque {
+                element: traitors,
+                slot: None,
+            }),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn parse(
+        ctx: &mut Ctx,
+        el: RawElement,
+        slot: usize,
+        kind: CampaignKind,
+    ) -> Result<Self, SessionError> {
+        ctx.enter(kind.element().to_owned());
         let mut c = Self {
+            kind,
             purchased_lost_shuttles: record::boolean(ctx, &el, "purchasedlostshuttles", false),
             purchased_hull_repairs: record::boolean(ctx, &el, "purchasedhullrepairs", false),
             purchased_item_repairs: record::boolean(ctx, &el, "purchaseditemrepairs", false),
@@ -110,48 +237,58 @@ impl Campaign {
             cargo: Cargo::default(),
             upgrades: UpgradeManager::default(),
             wallet: Wallet::default(),
+            traitors: None,
             source: Source::default(),
             slot: Some(slot),
         };
         // Legacy (§9.3): money before wallets; a Wallet element overrides it.
         let legacy_money = record::int(ctx, &el, "money", 0);
-        let (source, cuts) = record::split(el, campaign_kind);
+        let (source, cuts) = record::split(el, |child| kind.classify(child));
         c.source = source;
-        let mut seen = [false; 12];
+        let mut seen: Vec<Part> = Vec::new();
         let mut has_map = false;
         let mut has_wallet = false;
         for cut in cuts {
-            let kind = cut.rank;
-            if kind != K_RECIPE && std::mem::replace(&mut seen[usize::from(kind)], true) {
+            let Some(&part) = kind.order().get(usize::from(cut.rank)) else {
+                continue;
+            };
+            if part != Part::Recipe && seen.contains(&part) {
                 ctx.warn(format!(
                     "duplicate {} element; the last one is used",
                     cut.el.name()
                 ));
             }
+            seen.push(part);
             let slot = Some(cut.slot);
-            match kind {
-                K_SETTINGS => c.settings = SettingsRecord::parse(cut.el, slot),
-                K_STATS => c.stats = Stats::parse(ctx, cut.el, slot),
-                K_EVENTS => c.event_manager = EventManager::parse(cut.el, slot),
-                K_EVENTLOG => c.event_log = EventLog::parse(ctx, cut.el, slot),
-                K_RECIPE => {
+            match part {
+                Part::Settings => c.settings = SettingsRecord::parse(cut.el, slot),
+                Part::Stats => c.stats = Stats::parse(ctx, cut.el, slot),
+                Part::Events => c.event_manager = EventManager::parse(cut.el, slot),
+                Part::EventLog => c.event_log = EventLog::parse(ctx, cut.el, slot),
+                Part::Recipe => {
                     if let Some(r) = UnlockedRecipe::parse(ctx, cut.el, slot) {
                         c.unlocked_recipes.push(r);
                     }
                 }
-                K_CREATURES => c.creatures = Creatures::parse(ctx, cut.el, slot)?,
-                K_CREW => c.crew = Crew::parse(ctx, cut.el, slot)?,
-                K_METADATA => c.metadata = Metadata::parse(ctx, cut.el, slot),
-                K_MAP => {
+                Part::Creatures => c.creatures = Creatures::parse(ctx, cut.el, slot)?,
+                Part::Crew => c.crew = Crew::parse(ctx, cut.el, slot, kind.crew_element())?,
+                Part::Traitors => {
+                    c.traitors = Some(Opaque {
+                        element: cut.el,
+                        slot,
+                    });
+                }
+                Part::Metadata => c.metadata = Metadata::parse(ctx, cut.el, slot),
+                Part::Map => {
                     has_map = true;
                     c.map = MapData {
                         element: cut.el,
                         slot,
                     };
                 }
-                K_CARGO => c.cargo = Cargo::parse(ctx, cut.el, slot),
-                K_UPGRADES => c.upgrades = UpgradeManager::parse(ctx, cut.el, slot),
-                _ => {
+                Part::Cargo => c.cargo = Cargo::parse(ctx, cut.el, slot),
+                Part::Upgrades => c.upgrades = UpgradeManager::parse(ctx, cut.el, slot),
+                Part::Wallet => {
                     has_wallet = true;
                     c.wallet = Wallet::parse(ctx, cut.el, slot);
                 }
@@ -168,9 +305,10 @@ impl Campaign {
     }
 
     pub(super) fn resolve(&mut self, ctx: &mut Ctx, content: &dyn ContentIndex) {
-        ctx.enter("SinglePlayerCampaign".to_owned());
+        ctx.enter(self.kind.element().to_owned());
+        let crew = self.kind.crew_element();
         for (i, ch) in self.crew.characters.iter_mut().enumerate() {
-            ctx.enter(format!("crew/Character[{i}]"));
+            ctx.enter(format!("{crew}/Character[{i}]"));
             ch.resolve(ctx, content);
             ctx.leave();
         }
@@ -215,30 +353,63 @@ impl Campaign {
     }
 
     pub(super) fn write(&self) -> (Option<usize>, RawElement) {
-        let mut out = Out::new(&self.source, "SinglePlayerCampaign");
+        let multiplayer = self.kind == CampaignKind::MultiPlayer;
+        // A part this kind does not have is not written at all, see below.
+        let rank = |part| self.kind.rank(part).unwrap_or(u8::MAX);
+        let mut out = Out::new(&self.source, self.kind.element());
         out.bool_x("purchasedlostshuttles", self.purchased_lost_shuttles);
         out.bool_x("purchasedhullrepairs", self.purchased_hull_repairs);
         out.bool_x("purchaseditemrepairs", self.purchased_item_repairs);
         out.bool_x("cheatsenabled", self.cheats_enabled);
         out.remove("money");
-        out.child(K_SETTINGS, self.settings.slot, self.settings.write());
-        out.child(K_STATS, self.stats.slot, self.stats.write());
         out.child(
-            K_EVENTS,
+            rank(Part::Settings),
+            self.settings.slot,
+            self.settings.write(),
+        );
+        out.child(rank(Part::Stats), self.stats.slot, self.stats.write());
+        out.child(
+            rank(Part::Events),
             self.event_manager.slot,
             self.event_manager.write(),
         );
-        out.child(K_EVENTLOG, self.event_log.slot, self.event_log.write());
+        out.child(
+            rank(Part::EventLog),
+            self.event_log.slot,
+            self.event_log.write(),
+        );
         for r in &self.unlocked_recipes {
-            out.child(K_RECIPE, r.slot, r.write());
+            out.child(rank(Part::Recipe), r.slot, r.write());
         }
-        out.child(K_CREATURES, self.creatures.slot, self.creatures.write());
-        out.child(K_CREW, self.crew.slot, self.crew.write());
-        out.child(K_METADATA, self.metadata.slot, self.metadata.write());
-        out.child(K_MAP, self.map.slot, self.map.element.clone());
-        out.child(K_CARGO, self.cargo.slot, self.cargo.write());
-        out.child(K_UPGRADES, self.upgrades.slot, self.upgrades.write());
-        out.child(K_WALLET, self.wallet.slot, self.wallet.write());
+        // The original's server leaves the element out until there are some.
+        if !multiplayer || self.creatures.slot.is_some() || !self.creatures.list.is_empty() {
+            out.child(
+                rank(Part::Creatures),
+                self.creatures.slot,
+                self.creatures.write(),
+            );
+        }
+        out.child(rank(Part::Crew), self.crew.slot, self.crew.write(self.kind));
+        out.child(
+            rank(Part::Metadata),
+            self.metadata.slot,
+            self.metadata.write(),
+        );
+        out.child(rank(Part::Map), self.map.slot, self.map.element.clone());
+        out.child(rank(Part::Cargo), self.cargo.slot, self.cargo.write());
+        out.child(
+            rank(Part::Upgrades),
+            self.upgrades.slot,
+            self.upgrades.write(),
+        );
+        out.child(rank(Part::Wallet), self.wallet.slot, self.wallet.write());
+        if multiplayer && let Some(traitors) = &self.traitors {
+            out.child(
+                rank(Part::Traitors),
+                traitors.slot,
+                traitors.element.clone(),
+            );
+        }
         (self.slot, out.finish())
     }
 }
@@ -1111,7 +1282,7 @@ pub struct Wallet {
 }
 
 impl Wallet {
-    fn parse(ctx: &mut Ctx, el: RawElement, slot: Option<usize>) -> Self {
+    pub(super) fn parse(ctx: &mut Ctx, el: RawElement, slot: Option<usize>) -> Self {
         Self {
             balance: record::int(ctx, &el, "balance", 0).clamp(0, MAX_MONEY),
             // Matches original behaviour: the money clamp, not 0…100.
@@ -1126,7 +1297,7 @@ impl Wallet {
         self.balance = v.clamp(0, MAX_MONEY);
     }
 
-    fn write(&self) -> RawElement {
+    pub(super) fn write(&self) -> RawElement {
         let mut out = Out::new(&self.source, "Wallet");
         out.int("balance", i64::from(self.balance));
         out.int("rewarddistribution", i64::from(self.reward_distribution));

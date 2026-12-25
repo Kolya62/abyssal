@@ -232,7 +232,7 @@ pub(crate) fn detached(world: &mut World, e: Entity) {
 }
 
 /// Takes the item off its wall (§9.3); it stays where it is.
-fn detach(world: &mut World, e: Entity) {
+pub(crate) fn detach(world: &mut World, e: Entity) {
     if let Some(mut i) = world.get_mut::<ItemInteract>(e) {
         i.attached = false;
     }
@@ -319,6 +319,14 @@ impl Simulation {
                 self.add_mineral_cluster(g.clone());
             }
         }
+    }
+
+    /// How an item of the level is turned (rad).
+    pub fn level_item_rotation(&self, id: EntityId) -> Option<f32> {
+        let placements = self
+            .world()
+            .get_resource::<crate::sim::inventory::Placements>()?;
+        placements.0.get(&id).map(|p| p.rotation)
     }
 
     /// Adds a mission's group of resources to what the scanner shows.

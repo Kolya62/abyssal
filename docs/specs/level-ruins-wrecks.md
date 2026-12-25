@@ -128,7 +128,9 @@ requires a ruin".
    whole-submarine flip, `submarine-format.md` §7.2 (mirrors about the sub's local origin;
    creates no entities and draws nothing).
 8. **Area** (world, Y up, y0 = lower edge) = the submarine borders moved by its world
-   position: (bx, by − bh, bw, bh) with (bx, by) = borders top-left + world position.
+   position: (bx, by − bh, bw, bh) with (bx, by) = borders top-left + world position, cut to whole
+   pixels (world positions here and in step 9: `outpost-generation.md` §16.6; a mirrored ruin is put
+   in its place twice).
 9. **Positions of interest**: take every waypoint that belongs to the ruin submarine (or is
    linked to this ruin; none yet), in waypoint list order; each of spawn type `Enemy` adds a
    position of interest of type Ruin (point = its world position truncated, linked to this
@@ -200,10 +202,18 @@ For each gap in the gap list (creation order) that belongs to the submarine, is 
 room-to-room and has at least one linked hull:
 1. Skip it if it has a door and the position of any docking port item lies inside the door
    item's rectangle (it is a docking hatch).
-2. Its waypoint := the first waypoint connected to this gap; none → skip.
+2. Its waypoint := the first **enabled** waypoint connected to this gap; none → skip. The outpost
+   generator disables the waypoints of the doors between modules that it leaves unused, so those
+   doors are no entrances (a ruin of a real server had ten such doors: ten waypoints too many
+   shifted every later entity id).
 3. Outward direction: horizontal gap → (2 × sign(gap x − first linked hull x), 0); vertical →
    (0, 2 × sign(gap y − first linked hull y)). Entrance waypoint (Path, no sub) at gap world
    position + direction × 64, connected to the gap's waypoint.
+   Everything below measures from the *waypoint*, whose position is cut to whole pixels, not from the
+   exact point; rays go from the candidate waypoint **to** the entrance (a ray does not hit a body it
+   starts in, so the direction counts). Both confirmed against recorded rounds. The gap's world position
+   is that of `outpost-generation.md` §16.6 "Single precision counts here": it can be a hair below a
+   whole number and then loses a pixel.
 4. For each preferred direction d: the closest ring waypoint (§2.5) to the entrance point with
    (filter) a clear Level/Wall ray between them and (distance multiplier) 1 if d is zero, else
    with t = dot(normalize(d), waypoint − entrance): +∞ if t ≤ 0, else 1 ÷ t². If found and not
@@ -213,7 +223,7 @@ room-to-room and has at least one linked hull:
    entrance → drop is clear: for side −1 then +1: end x = the smallest (−1) or largest (+1) x
    among the ring waypoints; end point = (end x, drop y); skip the side if the ray drop → end
    is blocked; target = the closest ring waypoint to the end point with a clear ray to it; none
-   → skip the side; create the drop waypoint on first use (connected from the entrance), a
+   → skip the side; create the drop waypoint on first use (linked to the entrance directly, without points between), a
    waypoint at the end point, connect drop → end and end → target with intermediate points;
    mark the target used.
 6. Nothing used → warning (bots cannot path through that entrance from outside).
@@ -224,8 +234,9 @@ Returns every waypoint created (entrance, intermediates, drop, end points) in cr
 ### 2.5 Closest waypoint search
 
 Over a list in order: squared float distance to the point, times the multiplier if any; a
-candidate is considered only if strictly closer than the best so far, and then only if it
-passes the filter. Returns the best (first wins on ties) or none.
+candidate is considered only if strictly closer than the best so far (at first +∞, so an infinite
+multiplier rules a candidate out even when there is no other), and then only if it passes the
+filter. Returns the best (first wins on ties) or none.
 
 ### 2.6 Ruin contents and runtime hooks (summary for implementers)
 
@@ -349,7 +360,9 @@ side is already free, the move is just one ground cast.
 ### 3.6 On success
 
 1. Load the submarine from the file with the given type (`submarine-format.md`; this creates
-   its entities with ids, `level-generation.md` §26 item 9).
+   its entities with ids, `level-generation.md` §26 item 9). Every wearable component of its items
+   makes one synced draw, `Range(1, variants + 1)`, when it is created, also without variants
+   (one clown mask in a beacon station moves every later draw of the stage by one).
 2. Wreck: §4.4. Beacon station: a position of interest of type BeaconStation at the spawn point
    (truncated, linked to the sub); sonar markers hidden on it and on every sub docked to it; its
    body made static; team None.
@@ -716,7 +729,10 @@ Synced draws, in order:
 Entities created (id order, `level-generation.md` §26): ruin submarine and modules; ruin ring
 waypoints (with removals freeing ids), entrance and path waypoints (stage 18); wreck
 submarines in placement order, each followed by its turret ammunition items, brain item and
-background structure (and the removal of unused Thalamus entities); the beacon station sub.
+background structure (and the removal of unused Thalamus entities); the beacon station sub. What is made in
+a wreck takes the first free id from the wreck's own offset on, not from 1 (`submarine-format.md` §4.4): with two
+wrecks the holes of the first one stay open, and the beacon station begins higher (confirmed by a recorded round:
+eleven ids).
 
 ## 10. Edge cases and quirks (reproduce)
 

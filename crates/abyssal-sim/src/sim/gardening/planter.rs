@@ -79,6 +79,8 @@ pub struct Planter {
     work: Work,
     /// The seed that is being planted by drag and drop.
     stash: Option<EntityId>,
+    /// The last timed action ran to its end.
+    pub last_work_done: bool,
     /// Text key over the bar of the running action.
     pub work_text: &'static str,
     /// Component index of the plain `Powered`.
@@ -118,6 +120,7 @@ impl Planter {
             midpoint: [0.0; 2],
             work: Work::default(),
             stash: None,
+            last_work_done: false,
             work_text: "",
             powered: None,
         };
@@ -323,7 +326,7 @@ pub(super) fn refresh_plants(world: &mut World, planter: Entity) {
 }
 
 /// The middle of everything that grows here (§3).
-pub(super) fn update_midpoint(world: &mut World, planter: Entity) {
+pub(crate) fn update_midpoint(world: &mut World, planter: Entity) {
     let Some(p) = world.get::<Planter>(planter) else {
         return;
     };
@@ -830,6 +833,7 @@ fn begin(
         return false;
     }
     let Some(k) = world.get_mut::<Planter>(planter).map(|mut p| {
+        p.last_work_done = false;
         p.work = work;
         p.stash = stash;
         p.work_text = text;
@@ -878,10 +882,10 @@ pub fn plant_dragged(
 
 /// A timed action is done (§4.4).
 pub(crate) fn finish_work(world: &mut World, character: Entity, planter: Entity) -> bool {
-    let Some((k, work, stash)) = world
-        .get_mut::<Planter>(planter)
-        .map(|mut p| (p.def.component, std::mem::take(&mut p.work), p.stash))
-    else {
+    let Some((k, work, stash)) = world.get_mut::<Planter>(planter).map(|mut p| {
+        p.last_work_done = true;
+        (p.def.component, std::mem::take(&mut p.work), p.stash)
+    }) else {
         return false;
     };
     if work == Work::Empty {

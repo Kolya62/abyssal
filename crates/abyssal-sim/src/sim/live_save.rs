@@ -490,6 +490,13 @@ impl Simulation {
                 }
             }
             own_state(world, e, usize::from(k), &kind, &mut attrs);
+            // What players have changed by name and nothing above knows.
+            let edited = world.get_resource::<super::net::properties::Edited>();
+            for (name, text) in edited.map_or_else(Vec::new, |all| all.saved(e, usize::from(k))) {
+                if !attrs.0.iter().any(|a| a.name.eq_ignore_ascii_case(name)) {
+                    attrs.text(name, text, "");
+                }
+            }
             out.push(LiveComponent {
                 component: usize::from(k),
                 name,

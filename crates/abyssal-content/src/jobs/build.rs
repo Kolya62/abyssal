@@ -33,6 +33,12 @@ pub struct CrewContent {
     pub names: HashMap<String, SpeciesNames>,
     /// Talents and talent trees.
     pub talents: std::sync::Arc<crate::talents::TalentContent>,
+    /// What a crew can be told to do.
+    pub orders: std::sync::Arc<crate::orders::OrderPrefabs>,
+    /// What bots talk about.
+    pub conversations: std::sync::Arc<crate::conversations::Conversations>,
+    /// What the crews of a lobby round can have from the start.
+    pub perks: std::sync::Arc<crate::perks::Perks>,
     /// Content errors: (package index, message), jobs' included.
     pub errors: Vec<(usize, String)>,
 }
@@ -102,6 +108,9 @@ impl CrewContent {
             traits,
             names: HashMap::default(),
             talents: Default::default(),
+            orders: Default::default(),
+            conversations: Default::default(),
+            perks: Default::default(),
             errors,
         }
     }
@@ -194,6 +203,8 @@ pub fn build_from_reports(
     let mut jobs = Vec::new();
     let mut settings = Vec::new();
     let mut traits = Vec::new();
+    let mut orders = crate::orders::OrderPrefabs::default();
+    let mut conversations = crate::conversations::Conversations::default();
     for report in reports {
         for (entry, result) in &report.files {
             let Ok(loaded) = result else { continue };
@@ -208,6 +219,8 @@ pub fn build_from_reports(
                 }),
                 "skillsettings" => settings.push((&doc.root, report.package)),
                 "npcpersonalitytraits" => traits.push((&doc.root, report.package)),
+                "orders" => orders.add_file(&doc.root),
+                "npcconversations" => conversations.add_file(&doc.root),
                 _ => {}
             }
         }
@@ -231,5 +244,8 @@ pub fn build_from_reports(
     };
     out.add_names(characters, &resolve, vanilla.as_deref(), &read);
     out.talents = std::sync::Arc::new(crate::talents::build_from_reports(reports));
+    out.orders = std::sync::Arc::new(orders);
+    out.conversations = std::sync::Arc::new(conversations);
+    out.perks = std::sync::Arc::new(crate::perks::build_from_reports(reports));
     out
 }

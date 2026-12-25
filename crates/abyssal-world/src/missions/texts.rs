@@ -105,8 +105,8 @@ fn preview_plan(
 /// chosen when the round begins: nothing until then (§7.9). Cargo rewards depend on what is selected: ask again
 /// after every change.
 pub fn reward(round: &RoundView<'_>, mission: &Mission) -> Option<Reward> {
-    let session = round.session.as_deref()?;
-    let multiplier = session.settings().mission_reward_multiplier;
+    let map = super::places(round)?;
+    let multiplier = reward_multiplier(round);
     if let Some(m) = mission
         .round_slot
         .and_then(|s| round.campaign.missions.list.get(s))
@@ -124,11 +124,16 @@ pub fn reward(round: &RoundView<'_>, mission: &Mission) -> Option<Reward> {
             cargo: None,
         }),
         Some(MissionClass::Cargo) => Some(
-            preview_plan(&session.map, round.sim, round.info.main_sub, mission)
+            preview_plan(map, round.sim, round.info.main_sub, mission)
                 .map_or(plain, |p| Reward::of_plan(&p, multiplier)),
         ),
         _ => Some(plain),
     }
+}
+
+/// The factor on every reward: a campaign setting, 1 in other rounds.
+pub fn reward_multiplier(round: &RoundView<'_>) -> f32 {
+    { round.session.as_deref() }.map_or(1.0, |s| s.settings().mission_reward_multiplier)
 }
 
 /// A number with thousands separators, as the original's invariant format.

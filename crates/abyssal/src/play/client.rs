@@ -91,7 +91,7 @@ impl MenuTexts for Texts {
 }
 
 /// The machine's current UTC offset in seconds (`save-list.md` §2.8).
-fn utc_offset() -> i64 {
+pub(crate) fn utc_offset() -> i64 {
     i64::from(
         jiff::tz::TimeZone::system()
             .to_offset(jiff::Timestamp::now())
@@ -128,8 +128,6 @@ enum Purpose {
     Confirm(Confirm),
     /// A question of the Host Server panel.
     Host(HostConfirm),
-    /// A notice with an OK button.
-    Info(String),
     /// Delete this save? (`save-list.md` §3.9)
     DeleteSave(PathBuf, String),
     /// The save folder could not be opened (folder, error).
@@ -140,6 +138,8 @@ enum Purpose {
     StartConfirm(StartConfirm),
     /// A round could not be started (`round-flow.md` §25, ADR 0021 §6).
     RoundError(String),
+    /// The player's server could not be started.
+    ServerError(String),
 }
 
 /// The system clipboard for text boxes.
@@ -157,7 +157,7 @@ impl Clipboard for SystemClipboard {
     }
 }
 
-fn system_clipboard() -> Option<Box<dyn Clipboard>> {
+pub(crate) fn system_clipboard() -> Option<Box<dyn Clipboard>> {
     match arboard::Clipboard::new() {
         Ok(c) => Some(Box::new(SystemClipboard(c))),
         Err(e) => {
@@ -191,6 +191,8 @@ struct Client {
     preview: Option<ScreenPreview>,
     /// Start commands for the round flow, taken by the menu loop.
     requests: Vec<super::flow::MenuRequest>,
+    /// How the player goes online, taken by the menu loop.
+    online: Option<super::online::Start>,
     /// Last enabling attempt per package manifest (`workshop-menu.md`
     /// §5.2).
     attempts: HashMap<PathBuf, EnablingAttempt>,
@@ -232,7 +234,7 @@ impl Client {
 
     fn build_menu(
         ui: &mut Ui,
-        texts: &Texts,
+        texts: &dyn MenuTexts,
         settings: &Settings,
         tutorials: &[TutorialInfo],
         credits: Option<&abyssal_xml::Element>,
@@ -241,7 +243,7 @@ impl Client {
         ui.clear();
         let resolver = abyssal_platform::CaseInsensitiveResolver::new();
         let resolve = |p: &str| resolver.resolve(&install_root.join(p)).map(|r| r.path);
-        let v = &abyssal_core::version::SUPPORTED_GAME_VERSIONS[0];
+        let v = abyssal_core::TARGET_GAME_VERSION;
         let language = ui.resources().language.clone();
         let data = MenuData {
             tutorials,
@@ -308,6 +310,10 @@ impl Client {
 
     /// Builds the Host Server panel into its frame (`host-server-menu.md`).
     fn build_host(&mut self) {
+        // Once a server has been started its settings are Abyssal's own.
+        if let Some(defaults) = super::online::host_defaults(&self.settings_path) {
+            self.content.host.defaults = defaults;
+        }
         let Some(frame) = self.menu.panel_frame(Panel::HostServer) else {
             return;
         };
@@ -490,15 +496,7 @@ impl Client {
             match action {
                 HostAction::Confirm(c) => self.show_box(Purpose::Host(c)),
                 HostAction::Start(s) => {
-                    // Launching the dedicated server belongs to the
-                    // networking work (`host-server-menu.md` §6.3).
-                    tracing::info!(
-                        "would start {} {:?}",
-                        s.executable_path(cfg!(windows)).display(),
-                        s.args()
-                    );
-                    let body = self.texts.own("menu-not-implemented", &[]);
-                    self.show_box(Purpose::Info(body));
+                    self.online = Some(super::online::Start::Host(s));
                 }
             }
         }
@@ -798,7 +796,12 @@ impl Client {
                 let (header, body, buttons) = c.texts(t);
                 (header, body, buttons, None)
             }
-            Purpose::Info(body) => (String::new(), body.clone(), vec![t.game("Ok")], None),
+            Purpose::ServerError(error) => (
+                t.game("error"),
+                t.own("server-start-failed", &[("error", error)]),
+                vec![t.game("Ok")],
+                None,
+            ),
             Purpose::RoundError(error) => (
                 t.game("error"),
                 t.own("round-start-failed", &[("error", error)]),
@@ -874,6 +877,9 @@ impl Client {
                 } else {
                     Some(Panel::Tutorials)
                 };
+                if panel.is_none() {
+                    self.online = Some(super::online::Start::List);
+                }
                 if let Some(panel) = panel {
                     let mut actions = Vec::new();
                     self.menu.select(&mut self.ui, panel, &mut actions);
@@ -892,8 +898,8 @@ impl Client {
                 }
             }
             Purpose::Confirm(_)
-            | Purpose::Info(_)
             | Purpose::RoundError(_)
+            | Purpose::ServerError(_)
             | Purpose::ShowFolderError(..)
             | Purpose::Message(..) => {}
             Purpose::StartConfirm(_) => {
@@ -982,11 +988,35 @@ impl Client {
     }
 }
 
+/// The main menu with nothing of it to be seen but its background, for the
+/// screens that lie over it.
+pub(crate) fn backdrop(
+    ui: &mut Ui,
+    texts: &dyn MenuTexts,
+    settings: &Settings,
+    install_root: &Path,
+) -> MainMenu {
+    let menu = Client::build_menu(ui, texts, settings, &[], None, install_root);
+    menu.set_visible(ui, false);
+    menu
+}
+
+/// What went wrong before the menu came back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Trouble {
+    /// A round could not be started.
+    Round(String),
+    /// The player's server could not.
+    Server(String),
+}
+
 /// Why the menu loop ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuExit {
     /// The round flow left the menu (a round loads).
     Flow,
+    /// The player goes online ([`run`] puts how into `online`).
+    Online,
     /// Quit was clicked.
     Quit,
     /// The window closed.
@@ -1002,7 +1032,8 @@ pub enum MenuExit {
 pub fn run(
     screens: super::flow::Screens,
     flow: &mut super::flow::Flow,
-    error: Option<String>,
+    error: Option<Trouble>,
+    online: &mut Option<super::online::Start>,
 ) -> (Option<super::flow::Screens>, MenuExit) {
     let super::flow::Screens {
         content,
@@ -1012,6 +1043,7 @@ pub fn run(
         size: start_size,
         rate_hz,
         sound: start_sound,
+        steam,
         backdrop: _,
         summary: _,
         console_feed,
@@ -1112,6 +1144,7 @@ pub fn run(
             new_game: None,
             preview: None,
             requests: Vec::new(),
+            online: None,
             attempts: HashMap::default(),
             mods_page: None,
             capture: None,
@@ -1121,8 +1154,10 @@ pub fn run(
         client.build_new_game();
         client.build_host();
         client.build_load();
-        if let Some(e) = error {
-            client.show_box(Purpose::RoundError(e));
+        match error {
+            Some(Trouble::Round(e)) => client.show_box(Purpose::RoundError(e)),
+            Some(Trouble::Server(e)) => client.show_box(Purpose::ServerError(e)),
+            None => {}
         }
         // The mouse may rest since the last screen: the cursor shows at
         // once.
@@ -1238,6 +1273,9 @@ pub fn run(
                         client.open_settings(tab.and_then(Tab::from_id).unwrap_or(Tab::Graphics));
                     }
                     MenuAction::CloseSettings => client.close_settings(),
+                    MenuAction::JoinServer => {
+                        client.online = Some(super::online::Start::List);
+                    }
                     MenuAction::HostServerOpened
                     | MenuAction::LoadGameOpened
                     | MenuAction::NewGameOpened => {
@@ -1319,6 +1357,11 @@ pub fn run(
                 client.sound.play_ui(sound);
             }
             client.sound.update(dt);
+            if let Some(start) = client.online.take() {
+                console_feed.keep(&console.core, &overlay);
+                *online = Some(start);
+                return Ok(MenuExit::Online);
+            }
             // Start commands go to the round flow (`campaign-setup.md` §7.2
             // step 4, `save-list.md` §3.12).
             for request in std::mem::take(&mut client.requests) {
@@ -1371,6 +1414,7 @@ pub fn run(
         rate_hz,
         // The menu's music plays on until the game screen's fits better.
         sound: Some(client.sound),
+        steam,
         backdrop: None,
         summary: None,
         console_feed,

@@ -1122,7 +1122,7 @@ ranged float of 8 bits, scale as a ranged float [0, 2] of 8 bits.
 - Spawn: create the flora with first growth (root id 1) at the offset; drain timer from
   the trailer.
 - BranchCreate: build the branch (pulse draw) at (x × 32, y × 32) — root growths lose their
-  sub-cell position — with id, root-growth flag, type, connected sides, configurations,
+  sub-cell position, and with them all that grows from them — with id, root-growth flag, type, connected sides, configurations,
   max health; health stays at the constructor's 100 (not set). Parent link by the
   **index** into the client's own list; the `parent id` field only feeds the linking step
   (§7.4; unknown → warning, linked without parent). Append and run the success hooks
@@ -1476,7 +1476,9 @@ Tests: `abyssal-content` unit tests (§25 item 1); `abyssal-sim/tests/ballast_fl
 minutes of growth, breakthrough, claims and drain).
 
 Deviations and gaps:
-- Karma (§20) and the network (§19) are not done (no multiplayer); client hints (§14) are not shown.
+- Karma (§20) is not done; client hints (§14) are not shown.
+- The network (§19) is done since 2026-12-25 (`ballast_flora/net.rs`, `abyssal-net`: `map_watch.rs`,
+  `bridge/map.rs`; when what is told and the differences: `net-client-simulation.md`, "The map" §1).
 - `showballastflorasprite` exists as `Simulation::toggle_infected_sprites` but has no
   console command (debug-build command).
 - The infected-item overlay uses the prefab's sprite colour and depth (the instance's

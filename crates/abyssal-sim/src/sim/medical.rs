@@ -15,6 +15,7 @@
 //! treatment cooldown (0.5 s wall clock) belongs to the client; the
 //! server event and its cooldown wait for networking.
 
+use crate::sim::net::NetAction;
 use abyssal_content::characters::LimbType;
 use abyssal_content::prefabs::MapPrefabs;
 use abyssal_content::status_effects::ActionType;
@@ -204,6 +205,14 @@ pub fn apply_treatment(
     }
     if fact.require_amputable_limb && limb.is_none() {
         return Err(TreatmentRefusal::RequiresLimbSelection);
+    }
+    if crate::sim::net::actions::asks(world) {
+        let id = |e| world.get::<GameId>(e).map(|g| g.0);
+        if let (Some(item), Some(target)) = (id(item), id(patient)) {
+            let asked = NetAction::Treatment { item, target, limb };
+            crate::sim::net::actions::note(world, asked);
+        }
+        return Ok(());
     }
     // 2. The analytics sample (no gameplay effect). The prefab does not
     // record its package, so every item draws (see the spec's status).

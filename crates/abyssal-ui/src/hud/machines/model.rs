@@ -1062,6 +1062,10 @@ pub enum MachineAction {
     RechargeSpeed(ItemId, f32),
     /// Text entered on a terminal.
     TerminalInput(ItemId, String),
+    /// The player has let go of a window they moved (item, component, offset).
+    MoveWindow(ItemId, usize, [i32; 2]),
+    /// The player has fixed a window in its place, or freed it (item, component).
+    LockWindow(ItemId, usize, bool),
     /// A custom interface element: button pressed (`None`) or tick box
     /// state.
     InterfaceElement(ItemId, usize, Option<String>),

@@ -111,7 +111,7 @@ The `savepath` config value replaces the default as the folder where new saves a
 the temp folder go. A save is written back to the path it was loaded from (also
 when that is a legacy `Data/Saves` folder inside the game folder; Abyssal: §12.9).
 
-### 2.2 Multiplayer saves (out of scope, for orientation)
+### 2.2 Multiplayer saves (details: `net-campaign.md` §15)
 
 Multiplayer campaign saves live in the `Multiplayer` sub-folder of each save folder,
 have `ismultiplayer="true"`, a `MultiPlayerCampaign` element instead of
@@ -119,8 +119,7 @@ have `ismultiplayer="true"`, a `MultiPlayerCampaign` element instead of
 `.save`. Their backups also back up the companion file as
 `.<name>_CharacterData.xml.bk<N>`. The server uses `<save folder>/temp_server` as its
 temp folder. The single-player client refuses to load a session whose campaign
-element is multiplayer only by never listing it (`save-list.md` §1.2). Specified with
-phase 6.
+element is multiplayer only by never listing it (`save-list.md` §1.2).
 
 ### 2.3 New save names
 
@@ -316,7 +315,7 @@ Children, in order:
    Read: `account` children with `id` (an account id text) and `permadeathcount` (int);
    a child with a bad value logs a warning and is skipped. Multiplayer data.
 3. `SinglePlayerCampaign` (§5.2). Read also under the legacy name `gamemode`.
-   `multiplayercampaign` exists for multiplayer saves.
+   `multiplayercampaign` exists for multiplayer saves (`net-campaign.md` §15.1).
 
 Any other root child and any other root attribute: ignored on load (derived), not
 written back by the original.
@@ -917,6 +916,8 @@ With save path *P* and the on-load flag:
   - 3 or more → the index of the backup with the **oldest** save time (it is
     overwritten).
 - Any failure while backing up → console error; the save continues.
+- The players' characters of a multiplayer save are copied with it under the same index
+  (`net-campaign.md` §15.3).
 - Abyssal: §12.9.
 
 ### 8.5 Failure summary
@@ -1182,6 +1183,8 @@ C1–C4, D1–D7, R1–R4, R6, F1–F3, U1, U2. Not yet:
   → save and quit → load keeps crew, skills, inventories, wallet), install test
   `round_install::the_users_campaign_continues_into_the_next_round` (a copy of the user's
   save).
+- Multiplayer saves (`net-campaign.md` §15) since 2026-12-25: both kinds of campaign elements, the players'
+  characters (`session/players.rs`), their backups.
 - §8.4 hidden attribute on Windows (needs a Windows file-attribute call).
 - §16 item 1 (legacy `Data/Saves`): the writer takes any path; choosing the save folder
   path belongs to the hook.

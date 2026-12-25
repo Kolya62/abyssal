@@ -4,33 +4,7 @@
 //! Splitting a console line into tokens.
 //! Rules: docs/specs/debug-console.md §4.4.
 
-/// Splits a line into tokens: quotes group spaces, `\` escapes the next
-/// `\` or `"` (an escaped ordinary character is dropped), whitespace-only
-/// tokens disappear.
-pub fn split_command(line: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut quoted = false;
-    let mut escaping = false;
-    for c in line.trim().chars() {
-        match c {
-            '\\' if !escaping => {
-                escaping = true;
-                continue;
-            }
-            '\\' => current.push('\\'),
-            '"' if escaping => current.push('"'),
-            '"' => quoted = !quoted,
-            ' ' if !quoted => tokens.push(std::mem::take(&mut current)),
-            _ if escaping => {}
-            _ => current.push(c),
-        }
-        escaping = false;
-    }
-    tokens.push(current);
-    tokens.retain(|t| !t.trim().is_empty());
-    tokens
-}
+pub use abyssal_core::command_line::split_command;
 
 /// Re-joins tokens with single spaces, quoting those that contain a space
 /// (completion, §4.3).

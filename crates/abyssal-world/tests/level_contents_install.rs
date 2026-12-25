@@ -283,7 +283,7 @@ fn wrecks_and_corpses_follow_the_rules() {
             for &id in &dead {
                 let (state, ragdoll) = sim.character(id).expect("corpse");
                 assert!(!state.alive);
-                purses += i32::from(sim.carried_money(id) > 0);
+                purses += i32::from(sim.purse(id).money > 0);
                 let sub = ragdoll.sub;
                 assert!(sub.is_some_and(|s| expected.contains(&s)), "{sub:?}");
             }

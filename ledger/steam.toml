@@ -7,7 +7,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Steam/Lobby.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-steam/src/worker.rs"
+source = "reference"
+notes = "Values in abyssal-net/src/listing.rs, told by abyssal-net/src/host.rs. Joining a lobby from the game is missing. Real Steam UNVERIFIED (spec: docs/specs/net-steam.md §9.1)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Steam/RemoteStorageHelper.cs"
@@ -21,7 +24,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Steam/SteamManager.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal/src/play/steam.rs"
+source = "reference"
+notes = "Only what multiplayer needs; starts with the multiplayer screens (Abyssal decision). Achievements, statistics and the overlay are missing. Real Steam UNVERIFIED (spec: docs/specs/net-steam.md §11)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Steam/SteamTimelineManager.cs"
@@ -86,7 +92,10 @@ notes = "search name match (primary name, ordinal ignore case via simple upperca
 
 [[entry]]
 original = "Barotrauma/BarotraumaServer/ServerSource/Steam/SteamManager.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-steam/src/flat/game_server.rs"
+source = "reference"
+notes = "With `abyssal server --steam`. Real Steam UNVERIFIED (spec: docs/specs/net-steam.md §9.1)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Steam/AuthTicket.cs"

@@ -13,6 +13,7 @@ use super::{MiscKind, MiscParts, STEP, attr, bool_attr, f32_attr, gid};
 use crate::EntityId;
 use crate::sim::effects::{Target, Value, props};
 use crate::sim::interaction::reach;
+use crate::sim::net::{NetAction, actions};
 use crate::sim::power::PowerNet;
 use crate::sim::signals::{self, Signal, SignalBus};
 use crate::sim::weapons::{Weapon, turret};
@@ -21,6 +22,9 @@ use crate::sim::{EntityIndex, Simulation};
 /// How long one press of the button fires (s): a held one presses again
 /// in every frame.
 const PRESS: f32 = 0.1;
+/// Matches original behaviour: a press that came over the network holds this long, until the next
+/// word (s).
+const NET_PRESS: f32 = 0.5;
 
 /// The panel's state.
 #[derive(Debug, Clone, PartialEq)]
@@ -57,6 +61,29 @@ impl GunPanel {
             user: None,
             turrets: Vec::new(),
         }
+    }
+
+    /// Its button counts as pressed.
+    pub fn firing(&self) -> bool {
+        self.firing > 0.0
+    }
+
+    /// Who works it.
+    pub fn user(&self) -> Option<Entity> {
+        self.user
+    }
+
+    /// What the network tells: where the knob points, and whether the button is pressed.
+    pub(crate) fn told(&mut self, rotation: Option<f32>, firing: bool) {
+        if let Some(to) = rotation.filter(|r| r.is_finite()) {
+            self.rotation = to;
+        }
+        self.firing = if firing { NET_PRESS } else { 0.0 };
+    }
+
+    /// Sets who works it.
+    pub(crate) fn set_user(&mut self, user: Option<Entity>) {
+        self.user = user;
     }
 
     /// What it tells the turrets: whole degrees, 0 is to the right.
@@ -244,6 +271,11 @@ impl Simulation {
         let Some(e) = self.world().resource::<EntityIndex>().get(item) else {
             return false;
         };
+        if actions::asks(self.world()) {
+            actions::note(self.world_mut(), NetAction::Launch { item, component });
+            self.select_item(who, None);
+            return true;
+        }
         let part = Target::Component(e, component as u16);
         let on = props::write(self.world_mut(), part, "isactive", Value::Bool(true));
         self.select_item(who, None);

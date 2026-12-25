@@ -63,12 +63,21 @@ struct Popup {
     rows: Vec<Treatable>,
     /// What "treat all" adds: the values of the last change.
     all: Vec<Treatable>,
+    /// Whether these are the values of a server.
+    told: bool,
 }
 
 impl Popup {
     /// Follows the patient (§4.4): only a change of which afflictions there
     /// are counts.
-    fn follow(&mut self, now: &[Treatable]) {
+    fn follow(&mut self, now: &[Treatable], told: bool) {
+        // The server's answer takes the place of what this client believes
+        // (`net-campaign.md` §8).
+        if std::mem::replace(&mut self.told, told) != told {
+            self.rows = now.to_vec();
+            self.all = now.to_vec();
+            return;
+        }
         let same =
             now.len() == self.all.len() && now.iter().all(|a| self.all.iter().any(|b| a.same(b)));
         if same {
@@ -261,6 +270,7 @@ impl ClinicScreen {
                     at,
                     rows: p.afflictions.clone(),
                     all: p.afflictions.clone(),
+                    told: p.told,
                 });
                 self.revision = None;
                 None
@@ -313,7 +323,7 @@ impl ClinicScreen {
         match self.popup.take() {
             Some(mut p) if model.patient(p.patient).is_some() => {
                 if let Some(now) = model.patient(p.patient) {
-                    p.follow(&now.afflictions);
+                    p.follow(&now.afflictions, now.told);
                 }
                 self.show_popup(&p, model, t);
                 self.popup = Some(p);
@@ -537,7 +547,7 @@ impl ClinicScreen {
         let ui = &mut self.window.ui;
         let r = ui.rect(column);
         let top = ui.frame(Some(column), Layout::abs(r.w, head), StyleRef::None);
-        balance(ui, top, 1.0, model.balance, t);
+        balance(ui, top, 1.0, model.balance, model.funds, t);
         let (_, inner, r) = self.panel(column, head);
         // Heading, list and footer ask for 0.05 + 0.9 + 0.1.
         let share = |s: f32| scale_i(r.h, 0.97 * s / 1.05);
@@ -916,6 +926,11 @@ impl ClinicScreen {
     /// none.
     pub fn layout_problems(&self) -> Vec<String> {
         self.window.ui.text_problems()
+    }
+
+    /// The patient whose afflictions are listed beside their entry.
+    pub fn shown(&self) -> Option<i32> {
+        self.popup.as_ref().map(|p| p.patient)
     }
 
     /// Where somebody's entry is on screen (tests).

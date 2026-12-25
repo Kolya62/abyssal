@@ -20,6 +20,7 @@
 //! highlight map (§10.3).
 
 use abyssal_core::collections::{HashMap, HashSet};
+use std::cell::RefCell;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -43,6 +44,7 @@ use abyssal_sim::EntityId;
 use abyssal_sim::sim::lights::LightView;
 use abyssal_sim::sim::presentation::SkinLook;
 use abyssal_sim::sim::{CharacterSnapshot, LimbSnapshot};
+use abyssal_ui::screens::new_game::{CrewArt, HeadPainter};
 
 use super::deform::{Deformation, combine};
 use super::items::anim::{self, DecoState};
@@ -576,6 +578,8 @@ pub struct CharacterViews {
     places: HashMap<EntityId, places::Place>,
     /// The lights of held items.
     held_lights: Vec<LightView>,
+    /// Paints the heads of people for the interface.
+    faces: RefCell<HeadPainter>,
 }
 
 impl std::fmt::Debug for CharacterViews {
@@ -644,7 +648,15 @@ impl CharacterViews {
             focus: Vec::new(),
             places: HashMap::default(),
             held_lights: Vec::new(),
+            faces: RefCell::new(HeadPainter::new(None, portrait::PORTRAITS)),
         }
+    }
+
+    /// The interface shows people with what `art` knows of heads.
+    #[must_use]
+    pub fn with_faces(mut self, art: Option<Arc<CrewArt>>) -> Self {
+        self.faces = RefCell::new(HeadPainter::new(art, portrait::PORTRAITS));
+        self
     }
 
     /// The light sources on limbs found by the last [`Self::frame`].

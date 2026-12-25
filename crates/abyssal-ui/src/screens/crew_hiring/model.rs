@@ -7,6 +7,7 @@ use abyssal_content::characters::appearance::HeadChoice;
 
 use crate::color::Color;
 use crate::hud::inventory::Icon;
+use crate::screens::service_window::Funds;
 
 /// A skill as the hover preview lists it.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -38,6 +39,8 @@ pub struct Person {
     pub faction_color: Option<Color>,
     /// The faction trusts the player enough (true without one).
     pub trusted: bool,
+    /// They sit on the reserve bench, or will.
+    pub bench: bool,
     /// Level of the shown skill.
     pub skill: Option<f32>,
     /// Icon of the shown skill with its colour.
@@ -67,6 +70,8 @@ pub struct HiringModel {
     pub reputation_changes: u64,
     /// The campaign's money.
     pub balance: i32,
+    /// Whose money that is.
+    pub funds: Funds,
     /// Candidates that are not pending; `None`: the location offers nobody.
     pub candidates: Option<Vec<Person>>,
     /// Pending hires in order.
@@ -83,12 +88,32 @@ pub struct HiringModel {
     pub location: String,
     /// Label of the primary mouse button (tooltip).
     pub mouse_label: String,
+    /// The crew has a reserve bench (`net-campaign.md` §7.3).
+    pub benches: bool,
+    /// The player only looks: nothing can be changed.
+    pub looks_on: bool,
+    /// The player's character is dead for good, and they look for another
+    /// (`net-campaign.md` §7.4).
+    pub replacing: Option<Replacing>,
+}
+
+/// How a player whose character is dead for good can go on as somebody from here.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Replacing {
+    /// The player may hire for this.
+    pub allowed: bool,
 }
 
 impl HiringModel {
-    /// No room for another pending hire.
+    /// No room for another pending hire in active service.
     pub fn full(&self) -> bool {
-        self.pending.len() + self.crew_size >= self.crew_max
+        let joining = self.pending.iter().filter(|p| !p.bench).count();
+        joining + self.crew_size >= self.crew_max
+    }
+
+    /// The player may hire somebody.
+    pub fn may_hire(&self, p: &Person) -> bool {
+        !self.looks_on && p.trusted
     }
 
     /// The pending hires can be paid.
@@ -111,8 +136,14 @@ pub enum List {
 /// What the client must do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HiringAction {
-    /// Mark a candidate for hiring.
+    /// Mark a candidate for hiring into active service.
     Add(usize),
+    /// Mark a candidate for hiring onto the reserve bench.
+    AddToBench(usize),
+    /// Move somebody between active service and the reserve bench.
+    Bench(usize),
+    /// Hire a candidate and go on as them.
+    TakeOver(usize),
     /// Put a pending hire back.
     Remove(usize),
     /// Put all of them back.

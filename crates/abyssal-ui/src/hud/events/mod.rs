@@ -33,7 +33,7 @@ use crate::rect::Rect;
 use crate::style::State;
 use crate::ui::{Ui, UiSound};
 
-pub use conversation::{ConversationBox, EventSprite, Portrait, Row};
+pub use conversation::{ConversationBox, EventSprite, Row};
 pub use message_box::{CloseOn, TutorialBox};
 
 /// Matches original behaviour: the default flash lasts 1.5 s

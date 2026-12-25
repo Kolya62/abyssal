@@ -36,6 +36,7 @@ impl TabMenu {
             self.ui.remove(c);
         }
         self.built.crew_list = None;
+        self.built.teams.clear();
         self.built.rows.clear();
         self.built.panel = None;
         self.built.manage = None;
@@ -162,7 +163,7 @@ impl TabMenu {
             self.add_custom(
                 portrait,
                 Custom::Head {
-                    icon: h,
+                    head: h,
                     centred: true,
                 },
             );
@@ -223,7 +224,8 @@ impl TabMenu {
         ui.set_fixed_size(h, true);
         let list = ui.list_box(Some(skills), Layout::rel(1.0, 1.0), StyleRef::None);
         ui.set_list_selectable(list, false);
-        ui.recompute();
+        self.rename_button(skills, m, t);
+        self.ui.recompute();
         self.fill_skills(list, m);
         list
     }

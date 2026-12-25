@@ -10,8 +10,8 @@ use std::sync::Arc;
 use abyssal_content::characters::CharacterPrefabs;
 use abyssal_content::characters::appearance::HeadLooks;
 use abyssal_content::jobs::info::{JobChoice, NewInfo, has_specifier_tags};
-use abyssal_content::jobs::{CharacterInfo, JobPrefab, Team};
-use abyssal_core::random::{GameRng, range_i32, shuffle};
+use abyssal_content::jobs::{CharacterInfo, InfoIdCounter, JobPrefab, Team};
+use abyssal_core::random::{GameRng, random_index, range_i32, shuffle};
 use bevy_ecs::prelude::{Mut, Resource, World};
 
 use super::idcard::{IdCard, add_spawn_point_tags, cards_of, init_card};
@@ -20,6 +20,28 @@ use crate::EntityId;
 use crate::sim::characters::SpawnError;
 use crate::sim::characters::health::{AfflictionRegistry, Healths};
 use crate::sim::{Simulation, Unsynced};
+
+/// Somebody of a crew that has just appeared.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Arrival {
+    /// The character.
+    pub id: EntityId,
+    /// Their spawn point in the submarine they belong to.
+    pub home: Option<SpawnPoint>,
+}
+
+/// Whose crew appears where.
+#[derive(Debug, Clone, Copy)]
+pub struct Muster<'a> {
+    /// Their team.
+    pub team: Team,
+    /// The submarine they belong to; `None`: they live where they appear.
+    pub home: Option<usize>,
+    /// Where they appear if there are no `places`.
+    pub sub: usize,
+    /// The spawn points they appear at (in an outpost).
+    pub places: &'a [SpawnPoint],
+}
 
 /// A waypoint as the crew spawner sees it (`character-info.md` §7).
 #[derive(Debug, Clone, PartialEq)]
@@ -354,8 +376,11 @@ impl Simulation {
                 .insert(IdCard::from_element(&def));
             init_card(self.world_mut(), e, c, point);
         }
-        // Wi-Fi components of runtime items are not in the signal bus yet:
-        // their team is a hook.
+        // In a duel the radios of the two teams do not hear each other.
+        if pvp && let Some(info) = self.character_info(character) {
+            let team = info.team;
+            self.set_radio_team(id, team);
+        }
         if let Some(parent) = parent {
             self.combine_items(parent, id, None);
         }
@@ -389,30 +414,44 @@ impl Simulation {
             library.id_cards.get(r.prefab)?.clone()
         });
         let Some(def) = def else { return };
-        let points: Vec<SpawnPoint> = self
-            .waypoints()
-            .iter()
-            .filter(|p| p.sub == main_sub)
-            .cloned()
-            .collect();
         let job = self
             .character_info(owner)
             .and_then(|i| Some(i.job.as_ref()?.identifier().to_owned()));
+        let point = self.crew_point(main_sub, job);
+        let point = point.as_ref();
+        let world = self.world_mut();
+        world.entity_mut(e).insert(IdCard::from_element(&def));
+        init_card(world, e, c, point);
+    }
+
+    /// A place in a submarine for one more of the crew with this job (§7.1).
+    pub fn crew_point(&mut self, sub: usize, job: Option<String>) -> Option<SpawnPoint> {
+        let all = self.waypoints().iter();
+        let points: Vec<SpawnPoint> = all.filter(|p| p.sub == sub).cloned().collect();
         let world = self.world_mut();
         let chosen = world.resource_scope(|world, mut unsynced: Mut<Unsynced>| {
             let mut synced = world.resource_mut::<SyncedRng>();
             let own = |p: &SpawnPoint| p.job.clone();
             select_crew_points(&points, &[job], &own, &mut unsynced.0, &mut synced.0)
         });
-        let point = chosen.first().copied().flatten().map(|k| &points[k]);
-        world.entity_mut(e).insert(IdCard::from_element(&def));
-        init_card(world, e, c, point);
+        chosen.first().copied().flatten().map(|k| points[k].clone())
     }
 
     /// Initialises a spawned crew member (§10.4): job items at the point
     /// unless given before, every ID card unbound from submarines, spawn
     /// point tags, start items given.
     pub fn initialize_crew_member(&mut self, character: EntityId, point: Option<&SpawnPoint>) {
+        self.equip_crew_member(character, point, point);
+    }
+
+    /// The same for somebody who appears at `point` but belongs to `home`: their belongings are
+    /// those of the home spawn point, their card opens the doors of both.
+    fn equip_crew_member(
+        &mut self,
+        character: EntityId,
+        home: Option<&SpawnPoint>,
+        point: Option<&SpawnPoint>,
+    ) {
         let Some(c) = entity_of(self.world(), character) else {
             return;
         };
@@ -420,16 +459,14 @@ impl Simulation {
             .character_info(character)
             .is_some_and(|i| i.start_items_given);
         if !given {
-            self.give_job_items(character, point);
+            self.give_job_items(character, home);
             for card in cards_of(self.world(), c) {
                 if let Some(mut k) = self.world_mut().get_mut::<IdCard>(card) {
                     k.submarine_specific_id = 0;
                 }
             }
         }
-        if let Some(p) = point {
-            // The main-sub point and the spawn point are the same here.
-            self.give_id_card_tags(character, p);
+        for p in [home, point].into_iter().flatten() {
             self.give_id_card_tags(character, p);
         }
         if let Some(mut info) = self.world_mut().get_mut::<Info>(c) {
@@ -452,24 +489,126 @@ impl Simulation {
             let mut rng = self.world_mut().resource_mut::<Unsynced>();
             content.jobs.test_mode_crew(&mut rng.0)
         };
-        let mut infos: Vec<CharacterInfo> = crew
+        let infos: Vec<CharacterInfo> = crew
             .into_iter()
             .map(|(job, variant)| self.create_info(characters, "human", Some((job, variant)), ""))
             .collect();
+        self.spawn_crew(characters, infos, main_sub, main_sub)
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    /// The counter of the numbers new infos get.
+    pub fn info_ids(&self) -> InfoIdCounter {
+        self.world().resource::<Crew>().ids
+    }
+
+    /// Goes on counting from here.
+    pub fn set_info_ids(&mut self, ids: InfoIdCounter) {
+        self.world_mut().resource_mut::<Crew>().ids = ids;
+    }
+
+    /// Spawns a crew on `Team1` and gives everybody their belongings: the main submarine and the
+    /// subs linked to it join the team, and the spawn points are chosen by §7.1. They appear in
+    /// `sub`: the main submarine, or the shuttle that brings them back (`net-respawn.md` §4). One
+    /// entry per info, `None` if it could not be spawned.
+    pub fn spawn_crew(
+        &mut self,
+        characters: &CharacterPrefabs,
+        infos: Vec<CharacterInfo>,
+        main_sub: usize,
+        sub: usize,
+    ) -> Vec<Option<EntityId>> {
         {
-            let mut access = self.world_mut().resource_mut::<SubAccess>();
-            for (i, s) in access.0.iter_mut().enumerate() {
-                if i == main_sub || s.parent == Some(main_sub) {
-                    s.team = Team::Team1;
-                }
+            self.spawn_crew_at(characters, infos, main_sub, sub, &[])
+                .into_iter()
+        }
+        .map(|a| a.map(|a| a.id))
+        .collect()
+    }
+
+    /// Tags every ID card gets from now on with those of its owner's spawn
+    /// point.
+    pub fn set_card_tags(&mut self, tags: Vec<String>) {
+        self.world_mut().resource_mut::<Crew>().card_tags = tags;
+    }
+
+    /// A crew's submarine and those linked to it are its team's. A client,
+    /// which creates no crew, has to say so itself.
+    pub fn claim_submarines(&mut self, home: usize, team: Team) {
+        let mut access = self.world_mut().resource_mut::<SubAccess>();
+        for (i, s) in access.0.iter_mut().enumerate() {
+            if i == home || s.parent == Some(home) {
+                s.team = team;
             }
         }
-        let points: Vec<SpawnPoint> = self
-            .waypoints()
+    }
+
+    /// [`Simulation::spawn_crew`], but the crew appears at `places` if there
+    /// are any (in an outpost); their belongings are those of their points in
+    /// the submarine.
+    pub fn spawn_crew_at(
+        &mut self,
+        characters: &CharacterPrefabs,
+        infos: Vec<CharacterInfo>,
+        main_sub: usize,
+        sub: usize,
+        places: &[SpawnPoint],
+    ) -> Vec<Option<Arrival>> {
+        let muster = Muster {
+            team: Team::Team1,
+            home: Some(main_sub),
+            sub,
+            places,
+        };
+        self.muster(characters, infos, &muster)
+    }
+
+    /// The spawn points for people of a crew that begins in an outpost, in their order: each one
+    /// for their job, else one for nobody's, else any (`net-pvp.md` §2.2).
+    pub fn draw_places(&mut self, infos: &[CharacterInfo], from: &[SpawnPoint]) -> Vec<SpawnPoint> {
+        if from.is_empty() {
+            return Vec::new();
+        }
+        let mut unsynced = self.world_mut().resource_mut::<Unsynced>();
+        infos
             .iter()
-            .filter(|p| p.sub == main_sub)
-            .cloned()
-            .collect();
+            .filter_map(|info| {
+                let job = info.job.as_ref().map(|j| j.identifier());
+                let of = |f: &dyn Fn(Option<&str>) -> bool| -> Vec<&SpawnPoint> {
+                    from.iter().filter(|p| f(p.job.as_deref())).collect()
+                };
+                let own = |p: Option<&str>| {
+                    p.is_some_and(|p| job.is_some_and(|j| j.eq_ignore_ascii_case(p)))
+                };
+                let list = [of(&own), of(&|p| p.is_none()), of(&|_| true)]
+                    .into_iter()
+                    .find(|l| !l.is_empty())?;
+                let i = random_index(&mut unsynced.0, list.len())?;
+                Some(list[i].clone())
+            })
+            .collect()
+    }
+
+    /// Spawns a crew and gives everybody their belongings: those of their spawn point at home, else
+    /// of the place where they appear. The submarines of their home join the team.
+    pub fn muster(
+        &mut self,
+        characters: &CharacterPrefabs,
+        mut infos: Vec<CharacterInfo>,
+        muster: &Muster<'_>,
+    ) -> Vec<Option<Arrival>> {
+        let Muster {
+            team,
+            home,
+            sub,
+            places,
+        } = *muster;
+        let content = self.crew_content();
+        if let Some(home) = home {
+            self.claim_submarines(home, team);
+        }
         let jobs: Vec<Option<String>> = infos
             .iter()
             .map(|i| i.job.as_ref().map(|j| j.identifier().to_owned()))
@@ -487,27 +626,68 @@ impl Simulation {
                 }
             }
         };
-        let chosen = {
-            let world = self.world_mut();
-            world.resource_scope(|world, mut unsynced: Mut<Unsynced>| {
-                let mut synced = world.resource_mut::<SyncedRng>();
-                select_crew_points(&points, &jobs, &point_job, &mut unsynced.0, &mut synced.0)
-            })
+        let mut choose = |of: usize| -> Vec<Option<SpawnPoint>> {
+            let all = self.waypoints().iter();
+            let points: Vec<SpawnPoint> = all.filter(|p| p.sub == of).cloned().collect();
+            let chosen = self
+                .world_mut()
+                .resource_scope(|world, mut unsynced: Mut<Unsynced>| {
+                    let mut synced = world.resource_mut::<SyncedRng>();
+                    select_crew_points(&points, &jobs, &point_job, &mut unsynced.0, &mut synced.0)
+                });
+            chosen
+                .into_iter()
+                .map(|k| k.and_then(|k| points.get(k)).cloned())
+                .collect()
         };
+        let aboard = if home.is_none() && !places.is_empty() {
+            Vec::new()
+        } else {
+            choose(sub)
+        };
+        let homes = match home {
+            Some(home) if home != sub => choose(home),
+            _ => aboard.clone(),
+        };
+        let mut places = places.to_vec();
+        if !places.is_empty() {
+            // As many as there are people: too many go, too few serve twice.
+            let mut unsynced = self.world_mut().resource_mut::<Unsynced>();
+            while places.len() != infos.len() {
+                let i = range_i32(&mut unsynced.0, 0, places.len() as i32) as usize;
+                if places.len() > infos.len() {
+                    places.remove(i);
+                } else {
+                    places.push(places[i].clone());
+                }
+                if places.is_empty() {
+                    break;
+                }
+            }
+        }
         let mut out = Vec::new();
         for (i, info) in infos.iter_mut().enumerate() {
-            info.team = Team::Team1;
-            let point = chosen[i].and_then(|k| points.get(k));
-            let at = point.map_or_else(
-                || crate::sim::weapons::sub_origin(self.world(), main_sub),
+            info.team = team;
+            // Who has no submarine lives at the place.
+            let lodging = places.get(i).filter(|_| home.is_none());
+            let point = lodging.or_else(|| aboard.get(i).and_then(Option::as_ref));
+            let home = lodging.or_else(|| homes.get(i).and_then(Option::as_ref));
+            let at = places.get(i).or(point).map_or_else(
+                || crate::sim::weapons::sub_origin(self.world(), sub),
                 |p| self.spawn_point_position(p),
             );
             match self.spawn_with_info(characters, info.clone(), at) {
                 Ok(id) => {
-                    self.initialize_crew_member(id, point);
-                    out.push(id);
+                    self.equip_crew_member(id, home, point);
+                    out.push(Some(Arrival {
+                        id,
+                        home: home.cloned(),
+                    }));
                 }
-                Err(e) => tracing::warn!("cannot spawn crew member {}: {e}", info.name),
+                Err(e) => {
+                    tracing::warn!("cannot spawn crew member {}: {e}", info.name);
+                    out.push(None);
+                }
             }
         }
         out

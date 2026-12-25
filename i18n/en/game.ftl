@@ -8,6 +8,12 @@ menu-disclaimer = Abyssal is an unofficial reimplementation of the game engine. 
 menu-not-implemented = Not implemented yet
 settings-remote-content = Load news from the game's website
 settings-remote-content-tooltip = Shows the news column in the main menu and uses the server spam list from the game's website. Off by default: Abyssal contacts no server unless you allow it.
+settings-use-steam = Use Steam in multiplayer
+settings-use-steam-tooltip = Needed for the public servers, for friends and to join servers of other players. Steam is started when you open the multiplayer screens. From then on it shows that you are playing and counts the time until you quit the game. If this is off, Abyssal does not load Steam at all, and you join servers by address.
+steam-off-by-setting = Steam is turned off in the settings: no public servers or friends. You can join by address.
+steam-off-no-library = This copy of the game has no Steam library for this system: no public servers or friends. You can join by address.
+steam-off-failed = Steam could not be started: no public servers or friends. You can join by address.
+steam-off-logged-off = You are not logged on to Steam: no public servers or friends. You can join by address.
 settings-recommended = { $name } (recommended)
 settings-texture-compression-tooltip = Textures then take about a quarter of the graphics memory; no difference can be seen. The compressed copies are made in the background, so the saving shows from the next start.
 
@@ -51,3 +57,19 @@ gfx-world-resolution-tooltip = Draws the world larger than the window and scales
 gfx-world-resolution-window = As the window
 gfx-mipmaps = Mipmaps
 gfx-mipmaps-tooltip = Calms flickering of small details when the camera is far away. Takes a third more graphics memory. Not part of the original game.
+
+server-start-failed = The server could not be started: { $error }
+
+net-mods-code-note = Code in mods (C#, Lua, WebAssembly) is not installed and does not run.
+net-mods-code-found = These mods contain code that will not run, so your game may differ from the server's: { $mods }
+net-mods-other-game = The server's game files are not the same as yours. Both need the same version of the game.
+net-mods-failed = The mod "{ $mod }" could not be downloaded. { $reason }
+net-mods-error-disk = Its files could not be read or written.
+net-mods-error-large = It is too large.
+net-mods-error-broken = What the server has sent is damaged or not allowed.
+net-mods-error-manifest = It cannot be loaded.
+net-mods-error-plugin = It contains a plugin, which a server must not send.
+net-mods-error-hash = What the server has sent is not the mod it plays with.
+net-mods-content-failed = The game could not be loaded with the server's mods: { $reason }
+
+server-settings-without-effect = * Has no effect on Abyssal's servers yet.

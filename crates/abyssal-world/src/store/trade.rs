@@ -81,6 +81,11 @@ pub struct SoldItem {
     pub id: abyssal_sim::EntityId,
     /// Sold from the submarine (else from the inventory).
     pub from_sub: bool,
+    /// It has left the world. On a client false until the server has sold
+    /// it.
+    pub removed: bool,
+    /// The number of the player who sold it (0 alone).
+    pub seller: u8,
 }
 
 /// A money change of the bank (round-flow §18.1).
@@ -200,6 +205,32 @@ impl Trade {
             .map_or(&[], |(_, c)| c.tabs[tab.index()].as_slice())
     }
 
+    /// A tab's crates of all stores that have anything in them.
+    pub fn crates(&self, tab: Tab) -> impl Iterator<Item = (&str, &[CrateLine])> {
+        self.crates
+            .iter()
+            .map(move |(key, c)| (key.as_str(), c.tabs[tab.index()].as_slice()))
+            .filter(|(_, lines)| !lines.is_empty())
+    }
+
+    /// Replaces a tab's crates of all stores with what a server says
+    /// (`net-campaign.md` §3.2).
+    pub fn set_crates(&mut self, tab: Tab, crates: Vec<(String, Vec<CrateLine>)>) {
+        for (_, c) in &mut self.crates {
+            c.tabs[tab.index()].clear();
+        }
+        for (key, lines) in crates {
+            entry(&mut self.crates, &key).tabs[tab.index()] = lines;
+        }
+        self.bump();
+    }
+
+    /// Replaces the purchases of all stores with what a server says.
+    pub fn set_purchased(&mut self, purchased: Vec<(String, Vec<PurchasedLine>)>) {
+        self.purchased = purchased;
+        self.bump();
+    }
+
     /// The crate quantity of an item.
     pub fn crate_quantity(&self, key: &str, tab: Tab, item: &str) -> i32 {
         self.crate_lines(key, tab)
@@ -215,6 +246,17 @@ impl Trade {
             .filter(|(k, _)| id_eq(k, key))
             .flat_map(|(_, lines)| lines.iter())
             .filter(|l| id_eq(&l.item, item))
+            .map(|l| l.quantity)
+            .sum()
+    }
+
+    /// The quantity of an item bought at a store this round with one way of
+    /// delivery.
+    pub fn bought(&self, key: &str, item: &str, immediate: bool) -> i32 {
+        let store = self.purchased.iter().find(|(k, _)| id_eq(k, key));
+        let lines = store.into_iter().flat_map(|(_, lines)| lines);
+        lines
+            .filter(|l| l.immediate == immediate && id_eq(&l.item, item))
             .map(|l| l.quantity)
             .sum()
     }
@@ -353,37 +395,59 @@ impl Trade {
         unlocked: &dyn Fn(&str) -> bool,
         bank: &mut i32,
     ) -> Option<PurchaseOutcome> {
-        let price_key = |item: &str| stores.get(key).map_or(key, |s| s.price_key(item));
-        let lines: Vec<CrateLine> = self
-            .crate_lines(key, Tab::Buy)
-            .iter()
-            .filter(|l| {
-                content.item(&l.item).is_some_and(|i| {
-                    can_buy(i, price_key(&l.item), view)
-                        && (!i.prices.default.as_ref().is_some_and(|d| d.requires_unlock)
-                            || unlocked(&i.identifier))
-                })
-            })
-            .cloned()
-            .collect();
-        let store = stores.get(key)?;
-        // Step 1: per-unit prices before any money moves.
-        let priced: Vec<(CrateLine, i32)> = lines
-            .into_iter()
-            .filter_map(|l| {
-                let unit = pricing.buy_price(store, content.item(&l.item)?, true);
-                Some((l, unit))
-            })
-            .collect();
-        let total = priced
-            .iter()
+        let lines = self.crate_lines(key, Tab::Buy);
+        let priced = priced(key, lines, stores, view, content, pricing, unlocked);
+        let total = { priced.iter() }
             .map(|(l, p)| l.quantity.saturating_mul(*p))
             .fold(0i32, i32::saturating_add);
         if priced.is_empty() || *bank < total {
             return None;
         }
+        let (out, bought) = self.buy(key, priced, stores, immediate, buyer, bank);
+        // Step 4: the bought quantities leave the crate.
+        for line in bought {
+            self.change_crate(key, Tab::Buy, &line.item, -line.quantity, i32::MAX);
+        }
+        self.bump();
+        Some(out)
+    }
+
+    /// Buys goods without a crate, line by line as far as the money goes
+    /// (`net-campaign.md` §4 step 6b).
+    #[allow(clippy::too_many_arguments)]
+    pub fn purchase_lines(
+        &mut self,
+        key: &str,
+        lines: &[CrateLine],
+        stores: &mut LocationStores,
+        view: &LocationView<'_>,
+        content: &StoreContent,
+        pricing: &Pricing<'_>,
+        immediate: bool,
+        buyer: i32,
+        unlocked: &dyn Fn(&str) -> bool,
+        bank: &mut i32,
+    ) -> PurchaseOutcome {
+        let priced = priced(key, lines, stores, view, content, pricing, unlocked);
+        let (out, bought) = self.buy(key, priced, stores, immediate, buyer, bank);
+        if !bought.is_empty() {
+            self.bump();
+        }
+        out
+    }
+
+    /// Buys lines at the given unit prices; returns what was bought.
+    fn buy(
+        &mut self,
+        key: &str,
+        priced: Vec<(CrateLine, i32)>,
+        stores: &mut LocationStores,
+        immediate: bool,
+        buyer: i32,
+        bank: &mut i32,
+    ) -> (PurchaseOutcome, Vec<CrateLine>) {
         let mut out = PurchaseOutcome::default();
-        let mut bought: Vec<(String, i32)> = Vec::new();
+        let mut bought = Vec::new();
         for (line, unit) in priced {
             if line.quantity <= 0 {
                 continue;
@@ -417,14 +481,9 @@ impl Trade {
                 out.immediate
                     .push((line.item.clone(), line.quantity, buyer));
             }
-            bought.push((line.item, line.quantity));
+            bought.push(line);
         }
-        // Step 4: the bought quantities leave the crate.
-        for (item, qty) in bought {
-            self.change_crate(key, Tab::Buy, &item, -qty, i32::MAX);
-        }
-        self.bump();
-        Some(out)
+        (out, bought)
     }
 
     /// Confirms a sell crate after the warning box (§6.4). `groups` are the
@@ -493,6 +552,8 @@ impl Trade {
                     item: line.item.clone(),
                     id,
                     from_sub: tab == Tab::SellSub,
+                    removed: true,
+                    seller: 0,
                 });
                 out.removed.push(id);
             }
@@ -507,6 +568,77 @@ impl Trade {
         }
         self.bump();
         Some(out)
+    }
+
+    /// Sells chosen items one by one (`net-campaign.md` §4 step 6d); returns
+    /// those that were sold.
+    pub fn sell_items(
+        &mut self,
+        key: &str,
+        items: Vec<SoldItem>,
+        stores: &mut LocationStores,
+        content: &StoreContent,
+        pricing: &Pricing<'_>,
+        bank: &mut i32,
+    ) -> Vec<abyssal_sim::EntityId> {
+        let Some(store) = stores.get_mut(key) else {
+            return Vec::new();
+        };
+        // The prices are those before the first sale.
+        let units: Vec<Option<i32>> = { items.iter() }
+            .map(|i| {
+                let item = content.item(&i.item)?;
+                item.price_info(store.price_key(&i.item))?;
+                Some(pricing.sell_price(store, item, true))
+            })
+            .collect();
+        let mut out = Vec::new();
+        for (item, unit) in items.into_iter().zip(units) {
+            let Some(unit) = unit.filter(|u| *u <= store.balance) else {
+                continue;
+            };
+            store.balance -= unit;
+            receive(bank, unit);
+            out.push(item.id);
+            entry(&mut self.sold, key).push(item);
+        }
+        if !out.is_empty() {
+            self.bump();
+        }
+        out
+    }
+
+    /// What was sold at a store this round.
+    pub fn sold_at(&self, key: &str) -> &[SoldItem] {
+        let of = self.sold.iter().find(|(k, _)| id_eq(k, key));
+        of.map_or(&[], |(_, sold)| sold.as_slice())
+    }
+
+    /// The sales of a store from the given one on wait for the server: it
+    /// removes the items, and picks those from the submarine.
+    pub fn await_sales(&mut self, key: &str, from: usize, seller: u8) {
+        let sold = entry(&mut self.sold, key);
+        for sale in sold.iter_mut().skip(from) {
+            sale.removed = false;
+            sale.seller = seller;
+            if sale.from_sub {
+                sale.id = abyssal_sim::EntityId(0);
+            }
+        }
+    }
+
+    /// How many of an item were sold from the submarine without the server
+    /// having chosen which.
+    pub fn unnamed_sales(&self, item: &str) -> usize {
+        let all = self.sold.iter().flat_map(|(_, sold)| sold);
+        all.filter(|s| s.id.0 == 0 && !s.removed && id_eq(&s.item, item))
+            .count()
+    }
+
+    /// Replaces the sales of all stores with what a server says.
+    pub fn set_sold(&mut self, sold: Vec<(String, Vec<SoldItem>)>) {
+        self.sold = sold;
+        self.bump();
     }
 
     /// An entity was sold this round (§6.1 rule 4).
@@ -561,6 +693,31 @@ impl Trade {
         self.bump();
         out
     }
+}
+
+/// The lines that can be bought here with their unit prices, before any
+/// money moves (§5.2 step 1).
+fn priced(
+    key: &str,
+    lines: &[CrateLine],
+    stores: &LocationStores,
+    view: &LocationView<'_>,
+    content: &StoreContent,
+    pricing: &Pricing<'_>,
+    unlocked: &dyn Fn(&str) -> bool,
+) -> Vec<(CrateLine, i32)> {
+    let Some(store) = stores.get(key) else {
+        return Vec::new();
+    };
+    { lines.iter() }
+        .filter_map(|l| {
+            let item = content.item(&l.item)?;
+            let locked = { item.prices.default.as_ref() }.is_some_and(|d| d.requires_unlock);
+            let open = can_buy(item, store.price_key(&l.item), view)
+                && (!locked || unlocked(&item.identifier));
+            open.then(|| (l.clone(), pricing.buy_price(store, item, true)))
+        })
+        .collect()
 }
 
 /// Paying (§8): a price of 0 always succeeds; otherwise the balance must

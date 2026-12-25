@@ -21,7 +21,10 @@ notes = "Load menu implemented; new-game setup todo. (spec: docs/specs/campaign-
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/CampaignSetupUI/MultiPlayerCampaignSetupUI.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-ui/src/screens/net_lobby/campaign.rs"
+source = "reference"
+notes = "Messages for saves, backups and a new campaign. (spec: docs/specs/net-campaign.md §11) Abyssal 2026-12-25: messages in crates/abyssal-net/src/campaign/setup.rs with byte tests; the panel. (spec: docs/specs/net-lobby-screen.md §5.1) Without deleting saves on the server."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/CampaignSetupUI/SinglePlayerCampaignSetupUI.cs"
@@ -109,11 +112,17 @@ notes = "Layout, background drift, vignette, title, footers (Abyssal deviations)
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/ModDownloadScreen.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-ui/src/screens/net_mods.rs"
+source = "reference"
+notes = "The question and the progress (net-mods.md §4); comparing, enabling and going back: crates/abyssal-net/src/mods/, crates/abyssal/src/play/online/mods.rs (§3, §5). Not: subscribing through Steam."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/NetLobbyScreen.cs"
-status = "todo"
+status = "studying"
+rust = "crates/abyssal-ui/src/screens/net_lobby/"
+source = "reference"
+notes = "Part by part in ledger/net-lobby.toml. (spec: docs/specs/net-lobby-screen.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/ParticleEditorScreen.cs"
@@ -131,11 +140,17 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/ServerListScreen/PanelAnimator.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-ui/src/screens/server_list/mod.rs"
+source = "reference"
+notes = "Part by part in ledger/net-lobby.toml. (spec: docs/specs/net-lobby-screen.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/ServerListScreen/ServerListScreen.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-ui/src/screens/server_list/"
+source = "reference"
+notes = "Part by part in ledger/net-lobby.toml. (spec: docs/specs/net-lobby-screen.md)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/SlideshowPlayer.cs"

@@ -16,6 +16,7 @@ use super::{
     DT, Flora, FloraEvent, Floras, STEM, ToxinSpawn, event, opposite, origin, rng, with_flora,
 };
 use crate::sim::fire::HullFires;
+use crate::sim::net::deeds::{self, What};
 use crate::sim::power::{PowerNet, Role};
 use crate::sim::water::HullState;
 use crate::sim::{EntityOrder, Physics};
@@ -87,6 +88,10 @@ pub(super) fn damage(
         let anger = f.props.anger() + amount * ANGER_PER_DAMAGE;
         f.props.set_anger(anger);
     }
+    // 4. A client shows the damage; what it does to the plant the server says.
+    if crate::sim::net::is_client(world) {
+        return;
+    }
     // 5.
     if attacker.is_some() && f.toxins_cooldown <= 0.0 {
         f.toxins_timer = TOXINS_WINDOW;
@@ -113,9 +118,12 @@ pub(super) fn damage(
     }
     let h = b.health() - amount;
     b.set_health(h);
+    let gone = b.health() <= 0.0;
+    // 9.
+    deeds::plain(world, attacker, What::Flora(amount));
     // 10.
-    if b.health() <= 0.0 && kind != AttackType::CutFromRoot {
-        let was_root = b.is_root;
+    if gone && kind != AttackType::CutFromRoot {
+        let was_root = f.arena[i].is_root;
         remove_branch(world, f, i);
         if was_root {
             kill(world, f);
@@ -125,6 +133,7 @@ pub(super) fn damage(
 
 /// §13.1: removes a branch (every call, even for a removed one).
 pub(super) fn remove_branch(world: &mut World, f: &mut Flora, i: usize) {
+    let client = crate::sim::net::is_client(world);
     // 1.
     let anger = f.props.anger() + ANGER_PER_REMOVAL;
     f.props.set_anger(anger);
@@ -145,7 +154,7 @@ pub(super) fn remove_branch(world: &mut World, f: &mut Flora, i: usize) {
             nb.blocked &= !opp;
             nb.connected &= !opp;
             super::growth::recompute_type(nb);
-            if !nb.is_root && (nb.tile == STEM || nb.connected == 0) {
+            if !client && !nb.is_root && (nb.tile == STEM || nb.connected == 0) {
                 remove_branch(world, f, n);
             }
         }
@@ -159,6 +168,10 @@ pub(super) fn remove_branch(world: &mut World, f: &mut Flora, i: usize) {
             position,
         },
     );
+    // 6. What else goes with it the server says.
+    if client {
+        return;
+    }
     // 7.
     if f.root_growths() > f.desired_root_growths()
         && let Some(&last) = f.list.iter().rev().find(|&&j| f.arena[j].is_root_growth)

@@ -3,36 +3,36 @@
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/DisembarkPerks/DisembarkPerkPrefab.cs"
-status = "todo"
+status = "implemented"
 source = "reference"
-notes = "Multiplayer only (server settings, sandbox/mission/PvP); not used in single-player campaigns. (spec: docs/specs/campaign-ui/06-disembark-perks.md)"
+notes = "Abyssal: perks.rs (abyssal-content). (spec: docs/specs/campaign-ui/06-disembark-perks.md §2, docs/specs/net-pvp.md §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/DisembarkPerks/PerkBehaviors/GiveTalentPointPerk.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Adds additional talent points to each team character at round start. (spec: docs/specs/talents/07-multiplayer.md §6) Multiplayer only (server settings, sandbox/mission/PvP); not used in single-player campaigns. (spec: docs/specs/campaign-ui/06-disembark-perks.md)"
+notes = "Abyssal: round/perks.rs. (spec: docs/specs/net-pvp.md §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/DisembarkPerks/PerkBehaviors/PerkBase.cs"
-status = "todo"
+status = "implemented"
 source = "reference"
-notes = "Multiplayer only (server settings, sandbox/mission/PvP); not used in single-player campaigns. (spec: docs/specs/campaign-ui/06-disembark-perks.md)"
+notes = "Abyssal: perks.rs (abyssal-content), round/perks.rs. (spec: docs/specs/net-pvp.md §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/DisembarkPerks/PerkBehaviors/SpawnItemPerk.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Abyssal: spawn_in_suitable_containers API exists (sim/supplies/). Multiplayer only (server settings, sandbox/mission/PvP); not used in single-player campaigns. (spec: docs/specs/campaign-ui/06-disembark-perks.md)"
+notes = "Abyssal: round/perks.rs, sim/supplies/suitable.rs. (spec: docs/specs/net-pvp.md §5)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/DisembarkPerks/PerkBehaviors/SubItemSwapPerk.cs"
-status = "todo"
+status = "implemented"
 source = "reference"
-notes = "Multiplayer only (server settings, sandbox/mission/PvP); not used in single-player campaigns. (spec: docs/specs/campaign-ui/06-disembark-perks.md)"
+notes = "Abyssal: world round/exchange.rs (before the submarine is loaded), net client_session/exchanges.rs, server_session/warning.rs. (spec: docs/specs/net-pvp.md §5.1, §5.2)"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/DisembarkPerks/PerkBehaviors/UpgradeSubmarinePerk.cs"
-status = "todo"
+status = "implemented"
 source = "reference"
-notes = "Multiplayer only (server settings, sandbox/mission/PvP); not used in single-player campaigns. (spec: docs/specs/campaign-ui/06-disembark-perks.md)"
+notes = "Abyssal: round/perks.rs: in the submarine's document before it is loaded. (spec: docs/specs/net-pvp.md §5)"

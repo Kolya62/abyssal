@@ -216,9 +216,11 @@ pub fn load(
     }
     let failed = |e: String| OutpostError::Load(e);
     let hidden = next_hidden_position(world, req.prefabs, req.level_height);
+    let first = world.submarines.len();
     let index = world
         .load_submarine(&root, req.prefabs, hidden)
         .map_err(|e| failed(e.to_string()))?;
+    crate::draw_wearables(world, first, req.prefabs, rng);
     let sub = &mut world.submarines[index];
     sub.sub_type = "Outpost".to_owned();
     // What was in it was put there when it was built.
@@ -354,6 +356,7 @@ fn finish(
         max_moves: 2000,
         door_map: HashMap::default(),
         elements,
+        wearables: 0,
     };
     for e in entities {
         let meta = Meta {

@@ -302,7 +302,7 @@ fn path_notice(ui: &mut Ui, element: NodeId, n: &UnlockNotice, t: &dyn MenuTexts
 }
 
 impl TabMenu {
-    /// The balance frame below the holder (§3.7, single player).
+    /// The balance frame below the holder (§3.7).
     pub(super) fn build_balance(
         &mut self,
         inner: NodeId,
@@ -325,6 +325,8 @@ impl TabMenu {
             Anchor::CenterLeft,
         );
         ui.set_focusable(salary, false);
+        self.default_salary(salary, model, t);
+        let ui = &mut self.ui;
         let bank = model.campaign.as_ref().map_or(0, |c| c.bank);
         let s = t
             .game("bankbalanceformat")

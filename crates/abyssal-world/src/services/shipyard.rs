@@ -28,8 +28,10 @@ use abyssal_sim::{EntityId, SimOptions, Simulation, Submarine, World};
 use abyssal_xml::lossless::RawNode;
 use abyssal_xml::{RawDocument, RawElement};
 
+use crate::campaign::asks::{CampaignAsk, SubDeal};
 use crate::campaign::capture::{self, ItemIndex, RegeneratedSub};
 use crate::campaign::reputation;
+use crate::campaign::round_state::CampaignRole;
 use crate::round::{BuiltRound, RoundContent, RoundView};
 
 /// The submarine the crew changes to when the campaign is saved.
@@ -197,9 +199,63 @@ pub fn enough_reputation(view: &RoundView<'_>, content: &RoundContent, sub: &Sub
     value >= sub.min_reputation
 }
 
-/// Buys a submarine from its file; false when nothing was bought.
+/// A client's player wants something done with a submarine: the others vote
+/// about it. False if this is not a client.
+fn ask(view: &mut RoundView<'_>, deal: SubDeal, name: &str, move_items: bool) -> bool {
+    let is_client = view.campaign.role == CampaignRole::Client;
+    if is_client {
+        view.campaign.asks.push(CampaignAsk::Submarine {
+            deal,
+            name: name.to_owned(),
+            move_items,
+        });
+    }
+    is_client
+}
+
+/// Buys a submarine and chooses it for the next journey.
+pub fn buy_and_switch(
+    view: &mut RoundView<'_>,
+    content: &RoundContent,
+    sub: &SubInfo,
+    transfer: bool,
+) -> bool {
+    if ask(view, SubDeal::BuyAndSwitch, &sub.name, transfer) {
+        return false;
+    }
+    buy(view, content, sub) && switch(view, content, &sub.name, transfer)
+}
+
+/// Takes over what the server has done after a vote. The file of a new
+/// submarine comes with the next save.
+pub fn follow(
+    view: &mut RoundView<'_>,
+    content: &RoundContent,
+    deal: SubDeal,
+    name: &str,
+    transfer: bool,
+) {
+    if deal != SubDeal::Switch
+        && !is_owned(view, name)
+        && let Some(s) = view.session.as_deref_mut()
+    {
+        s.archive.session.owned_submarines.push(OwnedSub {
+            name: name.to_owned(),
+            ..OwnedSub::default()
+        });
+    }
+    if deal != SubDeal::Buy {
+        choose(view, content, name, transfer);
+    }
+}
+
+/// Buys a submarine from its file; false when nothing was bought. A client
+/// asks the others.
 pub fn buy(view: &mut RoundView<'_>, content: &RoundContent, sub: &SubInfo) -> bool {
-    if is_owned(view, &sub.name) || !enough_reputation(view, content, sub) {
+    if is_owned(view, &sub.name)
+        || !enough_reputation(view, content, sub)
+        || ask(view, SubDeal::Buy, &sub.name, false)
+    {
         return false;
     }
     let bytes = match std::fs::read(&sub.path) {
@@ -229,13 +285,20 @@ pub fn buy(view: &mut RoundView<'_>, content: &RoundContent, sub: &SubInfo) -> b
     true
 }
 
-/// Chooses the submarine for the next journey.
+/// Chooses the submarine for the next journey. A client asks the others.
 pub fn switch(
     view: &mut RoundView<'_>,
     content: &RoundContent,
     name: &str,
     transfer: bool,
 ) -> bool {
+    if ask(view, SubDeal::Switch, name, transfer) {
+        return false;
+    }
+    choose(view, content, name, transfer)
+}
+
+fn choose(view: &mut RoundView<'_>, content: &RoundContent, name: &str, transfer: bool) -> bool {
     if !is_owned(view, name) {
         return false;
     }

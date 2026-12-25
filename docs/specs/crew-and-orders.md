@@ -16,7 +16,7 @@ implement them together.
 Not covered (boundaries, §15): AI execution of orders (`ai-human.md` §11.9, §12.4,
 `ai-objectives.md`), the order data model and the per-character order list rules
 (`ai-human.md` §12, referenced, not repeated), multiplayer (order chat messages, voice chat,
-traitor vote buttons, moderation menus, team headers in PvP, spectating), campaign UI (HR
+traitor vote buttons, moderation menus, spectating; team headers in PvP: `net-pvp.md` §6), campaign UI (HR
 manager, reserve bench, hiring, renaming), the tab menu (`tab-menu.md`), the death prompt, tutorials and
 hints, NPC conversations (only their hook), the status monitor's own map (`status-monitor.md`).
 
@@ -403,9 +403,9 @@ old list order.
 When the character has a job: `crewlistelementtooltip` with `[name]` = name, `[job]` = job
 name, the whole text coloured with the job's UI colour (rich text). Set at row creation and
 on rename. Right-clicking a row does nothing in single player (multiplayer: moderation
-menu).
+menu, `net-voice.md` §7.4; Abyssal has only its `Mute` / `Unmute` entry there).
 
-### 4.11 Speaking icon (single player)
+### 4.11 Speaking icon (single player; on a server see `net-voice.md` §7.3)
 
 When a chat message from a non-bot character (i.e. C) is added to the single-player chat
 (CB §4), that character's speaking icon gets colour white and level 1. Each update, for C:

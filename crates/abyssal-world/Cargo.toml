@@ -15,13 +15,12 @@ abyssal-core = { version = "0.1.0", path = "../abyssal-core" }
 abyssal-formats = { version = "0.1.0", path = "../abyssal-formats" }
 abyssal-l10n = { version = "0.1.0", path = "../abyssal-l10n" }
 abyssal-physics = { version = "0.1.0", path = "../abyssal-physics" }
+# For loading round content from an install (GameInstall, case-insensitive resolver).
+abyssal-platform = { version = "0.1.0", path = "../abyssal-platform" }
 abyssal-sim = { version = "0.1.0", path = "../abyssal-sim" }
 abyssal-xml = { version = "0.1.0", path = "../abyssal-xml" }
 thiserror = "2.0.21"
 tracing = "0.1.45"
-
-[dev-dependencies]
-abyssal-platform = { version = "0.1.0", path = "../abyssal-platform" }
 
 [lints]
 workspace = true

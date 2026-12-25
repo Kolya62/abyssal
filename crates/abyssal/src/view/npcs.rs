@@ -13,6 +13,7 @@
 use abyssal_sim::sim::npcs::{InteractionType, NpcView};
 use abyssal_sim::{EntityId, Simulation};
 use abyssal_ui::hud::inventory::HudTexts;
+use abyssal_world::campaign::CampaignRole;
 
 /// Logs what an outpost's people do in the player's submarine: they have no
 /// business there, so the log should say why they came.
@@ -151,6 +152,24 @@ pub fn offered_service(
     })
 }
 
+/// How near a merchant or a desk has to be for a client's window to stay open (px).
+const DESK_DISTANCE: f32 = 250.0 * 1.25 * 0.9;
+
+/// Whether somebody who offers this is near enough to the player.
+fn desk_near(sim: &Simulation, kind: InteractionType) -> bool {
+    let me = sim.controlled().and_then(|c| sim.character_brief(c));
+    let Some(me) = me.filter(|b| b.alive && !b.incapacitated) else {
+        return false;
+    };
+    let npcs = sim.npc_views().into_iter();
+    npcs.filter(|n| n.kind == kind)
+        .filter_map(|n| sim.character_brief(n.id))
+        .any(|n| {
+            let [dx, dy] = [0, 1].map(|i| n.position[i] - me.position[i]);
+            dx.hypot(dy) <= DESK_DISTANCE
+        })
+}
+
 /// Opens the window a service NPC asked for and closes the store when the
 /// merchant's wait routine ended (§4.1, §5.3). Called once per frame.
 #[allow(clippy::too_many_arguments)]
@@ -160,7 +179,6 @@ pub fn apply_service(
     services: &mut super::services::Services,
     view: &mut abyssal_world::round::RoundView<'_>,
     prefabs: &abyssal_content::prefabs::MapPrefabs,
-    controlled: Option<EntityId>,
     language: Option<&str>,
 ) {
     if !view.sim.take_npc_waits_ended().is_empty() {
@@ -169,13 +187,21 @@ pub fn apply_service(
         }
         services.close();
     }
+    // Closed before the server would refuse, not by it (`net-campaign.md` §4.2).
+    let bound = view.campaign.role == CampaignRole::Client && !view.campaign.rights.from_afar;
+    if bound && store.is_open() && !desk_near(view.sim, InteractionType::Store) {
+        store.close();
+    }
+    let desk = services.desk().filter(|_| bound);
+    if desk.is_some_and(|kind| !desk_near(view.sim, kind)) {
+        services.close();
+    }
     let Some(request) = request else {
         return;
     };
     match request {
         ServiceWindow::Store { key, faction } => {
-            let session = view.session.as_deref_mut();
-            match store.open_from_merchant(&key, &faction, session, view.sim, prefabs, controlled) {
+            match store.open_from_merchant(&key, &faction, view, prefabs) {
                 Ok(k) => tracing::info!("store \"{k}\" opened by its merchant"),
                 Err(e) => tracing::warn!("merchant store: {e}"),
             }

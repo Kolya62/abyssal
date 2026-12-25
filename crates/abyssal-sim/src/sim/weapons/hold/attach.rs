@@ -13,6 +13,7 @@
 //! multiplayer requests. Blueprints (`home-harbor/11-catalogs.md` §2, §3)
 //! become the item they are for.
 
+use abyssal_content::prefabs::weapons::AttachDef;
 use bevy_ecs::prelude::{Entity, World};
 
 use super::super::{Weapon, WeaponLibrary, gid, to_space};
@@ -22,6 +23,7 @@ use crate::sim::effects::target::{HullRects, character_world_position, sub_origi
 use crate::sim::interaction::{Interactor, ItemInteract};
 use crate::sim::inventory::with_world_inventories;
 use crate::sim::misc_items::furnishing::{Blueprint, Furnishing};
+use crate::sim::net::{NetAction, actions};
 use crate::sim::{EntityOrder, ItemRef, LocalRect, Physics, SubIndex};
 
 /// Max attach distance (px): 0.95 × the default interact distance 120.
@@ -542,24 +544,71 @@ pub(crate) fn use_attachable(world: &mut World, user: Entity, item: Entity) -> b
         }
         return false;
     }
+    if actions::asks(world)
+        && let Some(iid) = gid(world, item)
+    {
+        let space = world.get::<Ragdoll>(user).and_then(|rd| rd.sub);
+        let at = to_space(world, space, p);
+        let asked = NetAction::Attach {
+            item: iid,
+            position: [at.x, at.y],
+        };
+        actions::note(world, asked);
+        return false;
+    }
+    put_up(world, user, item, p)
+}
+
+/// Takes an item out of the hands of `user` and attaches it at `p` (world px), without asking
+/// whether it may be there.
+pub(crate) fn put_up(world: &mut World, user: Entity, item: Entity, p: [f32; 2]) -> bool {
     let (Some(iid), uid) = (gid(world, item), gid(world, user)) else {
         return false;
     };
     with_world_inventories(world, |s, f| s.drop_item(f, iid, uid, false, true));
     if world.get::<Blueprint>(item).is_some() {
         let sub = sub_at(world, item, p);
+        let rules = super::holdable_def(world, item).map(|d| d.attach);
         let Some(new) = crate::sim::misc_items::furnishing::put_up(world, item, p, sub) else {
             return false;
         };
+        note_choices(world, new, rules.as_ref());
         if super::holdable_def(world, new).is_some_and(|d| d.attach.attachable) {
             attach_at(world, new, p);
+            note_attached(world, new, uid);
         } else {
             place_at(world, new, p, sub);
         }
         return true;
     }
     attach_at(world, item, p);
+    note_attached(world, item, uid);
+    let rules = super::holdable_def(world, item).map(|d| d.attach);
+    note_choices(world, item, rules.as_ref());
     true
+}
+
+/// Clients hear what the player has chosen for an item that hangs now: how far back it is and
+/// whether it is mirrored.
+fn note_choices(world: &mut World, item: Entity, rules: Option<&AttachDef>) {
+    let (true, Some(rules), Some(id)) = (actions::tells(world), rules, gid(world, item)) else {
+        return;
+    };
+    if rules.depth_editing {
+        crate::sim::net::properties::note_property(world, id, None, "SpriteDepth");
+    }
+    if rules.flipping {
+        actions::note(world, NetAction::Mirrored { item: id });
+    }
+}
+
+/// Clients hear who put the item up.
+fn note_attached(world: &mut World, item: Entity, by: Option<crate::EntityId>) {
+    if actions::tells(world)
+        && let (Some(item), Some(by)) = (gid(world, item), by)
+    {
+        actions::note(world, NetAction::Attached { item, by });
+    }
 }
 
 /// The submarine whose room is at `p`, else the item's.
@@ -589,6 +638,11 @@ fn place_at(world: &mut World, item: Entity, p: [f32; 2], sub: usize) {
 /// attaches it (§8.3): no body, `attached` set, pose cleared.
 pub(crate) fn attach_at(world: &mut World, item: Entity, p: [f32; 2]) {
     let sub = sub_at(world, item, p);
+    attach_in(world, item, p, sub);
+}
+
+/// As [`attach_at`], in this submarine.
+pub(crate) fn attach_in(world: &mut World, item: Entity, p: [f32; 2], sub: usize) {
     place_at(world, item, p, sub);
     if let Some(mut ii) = world.get_mut::<ItemInteract>(item) {
         ii.attached = true;

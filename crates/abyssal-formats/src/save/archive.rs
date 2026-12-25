@@ -1,15 +1,19 @@
 // Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
-//! A whole single-player save: the session model, the submarine entries and
-//! any other entries, read and written losslessly.
-//! Rules: `docs/specs/save-format.md` §3.3, §7, §12.1, §12.7.
+//! A whole save: the session model, the submarine entries and any other
+//! entries, read and written losslessly.
+//! Rules: `docs/specs/save-format.md` §3.3, §7, §12.1, §12.7; a save a
+//! server sends: `docs/specs/net-campaign.md` §13.4.
 
 use std::path::Path;
 
 use super::session::{Issue, Session, SessionError};
 use super::write::{WriteOptions, write_archive, write_save_file};
-use super::{Entry, SESSION_ENTRY, SaveError, read_entries};
+use super::{Entry, SESSION_ENTRY, SaveError, read_entries, read_entries_up_to};
+
+/// Largest decompressed save accepted from a server.
+const MAX_DOWNLOAD: u64 = 200 * 1024 * 1024;
 
 /// Error while loading a save.
 #[derive(Debug, thiserror::Error)]
@@ -26,6 +30,9 @@ pub enum LoadError {
     /// The current submarine's entry is missing (§12.1: refused).
     #[error("the save has no entry for the current submarine {0:?}")]
     NoCurrentSub(String),
+    /// A save from a server with something in it that is not part of one.
+    #[error("the save has the unexpected entry {0:?}")]
+    Foreign(String),
 }
 
 /// A submarine entry (`<name>.sub`), kept as compressed bytes.
@@ -65,14 +72,31 @@ impl SaveArchive {
     /// Reads a save from the bytes of a `.save` file; returns it with the
     /// issues found (§12.1).
     pub fn read(bytes: &[u8]) -> Result<(Self, Vec<Issue>), LoadError> {
-        let entries = read_entries(bytes)?;
-        let session_entry = find(&entries, SESSION_ENTRY).ok_or(LoadError::NoSession)?;
+        Self::from_entries(&read_entries(bytes)?)
+    }
+
+    /// Reads a save that has come from a server. It is trusted less than a
+    /// file of the player's: only a session document and submarines may be
+    /// in it, and it must not unpack to an absurd size.
+    pub fn read_download(bytes: &[u8]) -> Result<(Self, Vec<Issue>), LoadError> {
+        let entries = read_entries_up_to(bytes, MAX_DOWNLOAD)?;
+        let known = |name: &str| {
+            name == SESSION_ENTRY || (name.ends_with(".sub") && !name.contains(['/', ':']))
+        };
+        match entries.iter().find(|e| !known(&e.name)) {
+            Some(e) => Err(LoadError::Foreign(e.name.clone())),
+            None => Self::from_entries(&entries),
+        }
+    }
+
+    fn from_entries(entries: &[Entry]) -> Result<(Self, Vec<Issue>), LoadError> {
+        let session_entry = find(entries, SESSION_ENTRY).ok_or(LoadError::NoSession)?;
         let (mut session, mut issues) = Session::parse(&session_entry.data)?;
         let mut used = vec![session_entry.name.clone()];
         let mut subs = Vec::new();
         if !session.submarine.is_empty() {
             let name = format!("{}.sub", session.submarine);
-            let e = find(&entries, &name)
+            let e = find(entries, &name)
                 .ok_or_else(|| LoadError::NoCurrentSub(session.submarine.clone()))?;
             used.push(e.name.clone());
             subs.push(SubEntry {
@@ -87,7 +111,7 @@ impl SaveArchive {
                 kept.push(owned);
                 continue;
             }
-            match find(&entries, &format!("{}.sub", owned.name)) {
+            match find(entries, &format!("{}.sub", owned.name)) {
                 Some(e) => {
                     used.push(e.name.clone());
                     subs.push(SubEntry {
@@ -114,7 +138,7 @@ impl SaveArchive {
         session.owned_submarines = kept;
         // Unknown entries in source order; for duplicates only the last.
         let mut other: Vec<Entry> = Vec::new();
-        for e in &entries {
+        for e in entries {
             if used.contains(&e.name) {
                 continue;
             }

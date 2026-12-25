@@ -30,7 +30,7 @@ use super::names::{MapTexts, display_name};
 use super::rules::{ChangeTypeOptions, change_type, random_faction};
 
 /// The game version the writer stamps (`save-format.md` §12.6).
-pub const TARGET_VERSION: GameVersion = GameVersion::new(1, 15, 40, 0);
+pub const TARGET_VERSION: GameVersion = abyssal_core::TARGET_GAME_VERSION;
 
 /// Campaign inputs of loading.
 #[derive(Debug, Clone)]

@@ -268,6 +268,26 @@ impl UiDrawList {
         });
     }
 
+    /// Makes the commands from number `from` on more transparent.
+    pub fn fade_from(&mut self, from: usize, alpha: f32) {
+        for cmd in self.cmds.iter_mut().skip(from) {
+            match cmd {
+                DrawCmd::Text { color, colors, .. } => {
+                    color[3] *= alpha;
+                    if let Some(all) = colors {
+                        let faded = |c: &[f32; 4]| [c[0], c[1], c[2], c[3] * alpha];
+                        *all = all.iter().map(faded).collect();
+                    }
+                }
+                DrawCmd::Quad { color, .. }
+                | DrawCmd::Rotated { color, .. }
+                | DrawCmd::Multiply { color, .. }
+                | DrawCmd::Noise { color, .. } => color[3] *= alpha,
+                DrawCmd::Clip(_) | DrawCmd::Additive(_) => {}
+            }
+        }
+    }
+
     /// Draws the following commands additively (`true`) or normally.
     pub fn additive(&mut self, on: bool) {
         self.cmds.push(DrawCmd::Additive(on));

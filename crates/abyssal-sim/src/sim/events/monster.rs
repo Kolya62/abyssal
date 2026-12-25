@@ -93,6 +93,10 @@ impl MonsterRun {
         if self.reset_time == 0.0 {
             self.reset_time = reset;
         }
+        if crate::sim::pvp::no_monsters(sim.world()) {
+            self.disallowed = true;
+            return;
+        }
         let n = {
             let mut u = sim.world_mut().resource_mut::<Unsynced>();
             range_i32(
@@ -177,11 +181,20 @@ impl MonsterRun {
 
     /// The place on a path: ahead of the submarine, outside its sonar
     /// (§10.3 "Choosing").
-    fn on_a_path(&self, world: &World, places: &[LevelPlace]) -> Option<LevelPlace> {
-        let at = reference(world, true)
-            .filter(|r| r.sub.is_some())
-            .map(|r| r.position)
-            .or_else(|| sub_position(world, super::actions::main_sub(world)?))?;
+    fn on_a_path(
+        &self,
+        world: &World,
+        places: &[LevelPlace],
+        near: Option<usize>,
+    ) -> Option<LevelPlace> {
+        let chosen = near.and_then(|s| sub_position(world, s));
+        let reference = || {
+            reference(world, true)
+                .filter(|r| r.sub.is_some())
+                .map(|r| r.position)
+                .or_else(|| sub_position(world, super::actions::main_sub(world)?))
+        };
+        let at = chosen.or_else(reference)?;
         let subs: Vec<f32> = (0..w::submarine_count(world))
             .filter(|&s| is_type(world, s, "player") || is_type(world, s, "aicontrolled"))
             .map(|s| self.sub_distance(world, s).powi(2))
@@ -225,11 +238,14 @@ impl MonsterRun {
     fn choose_place(&mut self, sim: &mut Simulation, area: Option<AreaFilter>) {
         let world = sim.world();
         let mut places = self.available(world, area);
-        if !self.flags(ENCLOSED)
-            && self.flags(place::ABYSS)
-            && let Some(main) = super::actions::main_sub(world).and_then(|s| sub_position(world, s))
-        {
-            places.retain(|p| squared(p.position, main) >= ABYSS_DISTANCE * ABYSS_DISTANCE);
+        if !self.flags(ENCLOSED) && self.flags(place::ABYSS) {
+            let mains: Vec<[f32; 2]> = crate::sim::pvp::main_subs(world)
+                .filter_map(|s| sub_position(world, s))
+                .collect();
+            places.retain(|p| {
+                let near = |m: &[f32; 2]| squared(p.position, *m) < ABYSS_DISTANCE * ABYSS_DISTANCE;
+                !mains.iter().any(near)
+            });
         }
         if places.is_empty() {
             self.disallowed = true;
@@ -239,7 +255,13 @@ impl MonsterRun {
             let mut u = sim.world_mut().resource_mut::<Unsynced>();
             random_index(&mut u.0, places.len()).map(|i| places[i])
         } else {
-            self.on_a_path(world, &places)
+            // In a duel of two submarines either of them may be the one.
+            let mains: Vec<usize> = crate::sim::pvp::main_subs(world).collect();
+            let near = (mains.len() == 2).then(|| {
+                let mut u = sim.world_mut().resource_mut::<Unsynced>();
+                random_index(&mut u.0, 2).map(|i| mains[i])
+            });
+            self.on_a_path(sim.world(), &places, near.flatten())
         };
         // Quirk: without a valid place the creatures come in at the origin.
         self.at = Some([0.0; 2]);
@@ -332,8 +354,10 @@ impl MonsterRun {
                     }
                 }
             }
-            if let Some(p) = w::controlled(world)
-                .and_then(|c| crate::sim::ai::conduct::position(world, c))
+            let crew = w::players(world);
+            for p in crew
+                .into_iter()
+                .filter_map(|c| crate::sim::ai::conduct::position(world, c))
                 .filter(|p| near(*p))
             {
                 someone = true;

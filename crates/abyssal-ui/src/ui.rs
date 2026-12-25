@@ -12,6 +12,7 @@ mod cursor;
 mod list_box;
 mod progress;
 mod text_box;
+mod tree;
 
 pub use context_menu::MenuOption;
 pub use list_box::{DragMode, SelectMode};
@@ -361,6 +362,9 @@ pub enum UiEvent {
     SecondaryClicked(Option<NodeId>),
     /// An option of a context menu was chosen (menu, option index).
     MenuChosen(NodeId, usize),
+    /// An option of the menu beside an option of a context menu was chosen
+    /// (the first menu, its option, the option beside it).
+    SubMenuChosen(NodeId, usize, usize),
 }
 
 /// UI sound types (`gui-layout.md` §12, `audio.md` §4.3: the
@@ -495,6 +499,8 @@ pub struct Ui {
     focus: Option<NodeId>,
     /// Key presses (and repeats) since the last update.
     keys: Vec<Key>,
+    /// The key presses the last update saw.
+    last_keys: Vec<Key>,
     /// Text typed since the last update.
     typed: Vec<String>,
     /// Modifier keys held.
@@ -507,6 +513,8 @@ pub struct Ui {
     context_menu: Option<context_menu::Menu>,
     /// Components drawn by the owner (machine meters, graphs).
     custom: abyssal_core::collections::HashSet<NodeId>,
+    /// Components that are not fully there, with everything in them.
+    fades: HashMap<NodeId, f32>,
 }
 
 impl std::fmt::Debug for Ui {
@@ -538,12 +546,14 @@ impl Ui {
             sounds: Vec::new(),
             focus: None,
             keys: Vec::new(),
+            last_keys: Vec::new(),
             typed: Vec::new(),
             mods: Modifiers::default(),
             clipboard: Box::new(MemoryClipboard::default()),
             time: 0.0,
             context_menu: None,
             custom: abyssal_core::collections::HashSet::default(),
+            fades: HashMap::default(),
         })
     }
 
@@ -2293,7 +2303,7 @@ impl Ui {
         self.mouse.right_clicked = false;
         self.mouse.wheel = 0.0;
         self.mouse.last_pos = self.mouse.pos;
-        self.keys.clear();
+        self.last_keys = std::mem::take(&mut self.keys);
         self.typed.clear();
         std::mem::take(&mut self.events)
     }
@@ -2367,6 +2377,47 @@ impl Ui {
 
     // ---- drawing ---------------------------------------------------------
 
+    /// How much of a component and of what is in it can be seen: 0 nothing, 1 all of it. It keeps its
+    /// place and takes clicks all the same.
+    pub fn set_fade(&mut self, id: NodeId, alpha: f32) {
+        if alpha >= 1.0 {
+            self.fades.remove(&id);
+        } else {
+            self.fades.insert(id, alpha.max(0.0));
+        }
+    }
+
+    /// [`Ui::set_fade`] of a component with what it is in.
+    #[must_use]
+    pub fn fade(&self, id: NodeId) -> f32 {
+        if self.fades.is_empty() {
+            return 1.0;
+        }
+        let up = |id: &NodeId| self.node(*id).and_then(|n| n.t.parent);
+        std::iter::successors(Some(id), up)
+            .filter_map(|id| self.fades.get(&id))
+            .product()
+    }
+
+    /// Draws a component as far as it is there; `more` draws into it.
+    fn draw_faded(
+        &mut self,
+        id: NodeId,
+        list: &mut UiDrawList,
+        more: &mut dyn FnMut(&mut Ui, NodeId, &mut UiDrawList),
+    ) {
+        let fade = self.fade(id);
+        if fade <= 0.0 {
+            return;
+        }
+        let from = list.cmds.len();
+        self.draw_node(id, list);
+        more(self, id, list);
+        if fade < 1.0 {
+            list.fade_from(from, fade);
+        }
+    }
+
     /// Draws every visible component in update-list order, then the
     /// tooltip of the mouse-on component.
     pub fn draw(&mut self, list: &mut UiDrawList) {
@@ -2378,7 +2429,7 @@ impl Ui {
                 list.clip(clip.map(Rect::to_f32));
                 current = clip;
             }
-            self.draw_node(id, list);
+            self.draw_faded(id, list, &mut |_, _, _| {});
         }
         if current.is_some() {
             list.clip(None);
@@ -2403,11 +2454,12 @@ impl Ui {
                 list.clip(clip.map(Rect::to_f32));
                 current = clip;
             }
-            self.draw_node(id, list);
             if self.custom.contains(&id) {
-                custom(self, id, list);
+                self.draw_faded(id, list, custom);
                 // The callback may clip; restore this place's clip.
                 list.clip(current.map(Rect::to_f32));
+            } else {
+                self.draw_faded(id, list, &mut |_, _, _| {});
             }
         }
         if current.is_some() {

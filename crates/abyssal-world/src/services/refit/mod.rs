@@ -25,11 +25,13 @@ use abyssal_sim::upgrades::{SubContext, category_accepts, item_admits};
 use abyssal_sim::{EntityId, EntityKind, Submarine};
 use abyssal_xml::RawDocument;
 
+use crate::campaign::money;
+use crate::campaign::round_state::CampaignRole;
 use crate::round::{RoundContent, RoundView};
 use crate::session::GameSession;
 use crate::store::CrewStats;
 use abyssal_content::talents::stats::StatType;
-use document::Level;
+use document::{Level, Supplies, Supply};
 
 // Matches original behaviour: `03-upgrades-shipyard.md` §1, §5.1.
 /// Largest discount of a friendly faction on work and parts.
@@ -45,6 +47,12 @@ const SHUTTLE_COST: i32 = 1000;
 pub struct Refit {
     /// The submarine the marks belong to.
     sub: String,
+    /// What the ids of its items begin with in the running round.
+    id_offset: u16,
+    /// Levels a client has bought that the server does not know of yet.
+    pub ordered: Vec<Offer>,
+    /// The server has yet to say what became of them.
+    pub awaits: bool,
     /// Items with something to exchange, by their id in the document.
     pub slots: BTreeMap<i64, swaps::Slot>,
 }
@@ -237,7 +245,7 @@ pub fn is_material(prefabs: &MapPrefabs, cost: &ResourceCost, item: &str) -> boo
 /// What the crew can pay materials with: what the player carries, and what
 /// lies loose in the player's submarines and outpost.
 pub fn materials(view: &RoundView<'_>) -> Vec<TradeItem> {
-    let me = view.sim.controlled();
+    let me = money::acting(view);
     let mut subs = view.sim.player_subs();
     subs.extend(view.sim.player_outposts());
     let (mut own, rest): (Vec<_>, Vec<_>) = view
@@ -304,10 +312,32 @@ pub fn can_buy(
         return false;
     };
     let now = level(view, content, offer);
-    can_refit(view)
+    let awaits = { view.session.as_deref() }.is_some_and(|s| s.services.refit.awaits);
+    !awaits
+        && can_refit(view)
         && now < max_level(view, content, offer)
         && super::balance(view) >= price(view, content, offer)
         && payment(&content.prefabs, m, now + 1, have).is_some()
+}
+
+/// The offer of a module in a category, if both exist and belong together.
+pub fn offer_named(content: &RoundContent, module: &str, category: &str) -> Option<Offer> {
+    let u = &content.prefabs.upgrades;
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let m = { u.modules.iter() }.position(|m| same(&m.identifier, module))?;
+    let c = { u.categories.iter() }.position(|c| same(&c.identifier, category))?;
+    { u.resolved_categories(&u.modules[m]) }
+        .any(|r| same(&r.identifier, category))
+        .then_some(Offer {
+            category: c,
+            module: m,
+        })
+}
+
+/// The identifiers of an offer: module and category.
+pub fn names_of(content: &RoundContent, offer: Offer) -> Option<(String, String)> {
+    let (c, m) = offer.of(&content.prefabs)?;
+    Some((m.identifier.clone(), c.identifier.clone()))
 }
 
 /// Nothing can be fitted to a submarine the crew is about to leave.
@@ -330,7 +360,7 @@ pub fn buy(view: &mut RoundView<'_>, content: &RoundContent, offer: Offer) -> bo
     }
     let cost = price(view, content, offer);
     let next = level(view, content, offer) + 1;
-    if next > max_level(view, content, offer) || view.sim.controlled().is_none() {
+    if next > max_level(view, content, offer) || money::acting(view).is_none() {
         tracing::error!("\"{}\" cannot reach level {next}", m.identifier);
         return false;
     }
@@ -339,12 +369,20 @@ pub fn buy(view: &mut RoundView<'_>, content: &RoundContent, offer: Offer) -> bo
         tracing::error!("the materials for \"{}\" are missing", m.identifier);
         return false;
     };
-    for id in parts {
-        view.sim.remove_item(id);
-    }
     if !super::pay(view, content, cost) {
         tracing::error!("not enough money for \"{}\"", m.identifier);
         return false;
+    }
+    if view.campaign.role == CampaignRole::Client {
+        // The server takes the materials.
+        if let Some(s) = view.session.as_deref_mut() {
+            s.services.refit.ordered.push(offer);
+            s.services.refit.awaits = true;
+        }
+    } else {
+        for id in parts {
+            view.sim.remove_item(id);
+        }
     }
     if let Some(campaign) = view.session.as_deref_mut().and_then(|s| s.campaign_mut()) {
         let list = &mut campaign.upgrades.pending;
@@ -443,16 +481,19 @@ fn fitted_items<'a>(view: &'a RoundView<'_>) -> impl Iterator<Item = (SubContext
 // ---- the start of a round --------------------------------------------------------------------
 
 /// Carries out what was bought before the submarine is loaded
-/// (`upgrades.md` §13.3): in an outpost the new things wait.
+/// (`upgrades.md` §13.3): in an outpost the new things wait. Returns what
+/// has to be put into exchanged items once the round is there
+/// ([`Supplies::Later`]).
 pub fn start_round(
     session: &mut GameSession,
     content: &RoundContent,
     outpost_level: bool,
+    supplies: Supplies,
     issues: &mut Vec<String>,
-) {
+) -> Vec<Supply> {
     let prefabs = &content.prefabs;
     let Some(campaign) = session.archive.session.campaign.as_mut() else {
-        return;
+        return Vec::new();
     };
     if !outpost_level {
         for p in std::mem::take(&mut campaign.upgrades.pending) {
@@ -483,40 +524,41 @@ pub fn start_round(
     }
     let name = session.archive.session.submarine.clone();
     let Some(entry) = session.archive.subs.iter_mut().find(|s| s.name == name) else {
-        return;
+        return Vec::new();
     };
     if !outpost_level {
         session.services.refit = Refit::default();
     }
-    if let Err(e) = refit_entry(entry, &levels, !outpost_level, prefabs, issues) {
+    let leaving = (!outpost_level).then_some(supplies);
+    refit_entry(entry, &levels, leaving, prefabs, issues).unwrap_or_else(|e| {
         issues.push(format!("refitting \"{name}\" failed: {e}"));
-    }
+        Vec::new()
+    })
 }
 
 fn refit_entry(
     entry: &mut SubEntry,
     levels: &[Level],
-    leaving: bool,
+    leaving: Option<Supplies>,
     prefabs: &MapPrefabs,
     issues: &mut Vec<String>,
-) -> Result<(), String> {
+) -> Result<Vec<Supply>, String> {
     let xml = abyssal_formats::save::inflate(&entry.data).map_err(|e| e.to_string())?;
-    let waits = leaving && contains(&xml, b"pendingswap");
-    if levels.is_empty() && !waits {
-        return Ok(());
+    let waits = leaving.filter(|_| contains(&xml, b"pendingswap"));
+    if levels.is_empty() && waits.is_none() {
+        return Ok(Vec::new());
     }
     let mut doc = RawDocument::parse_bytes(&xml).map_err(|e| e.to_string())?;
-    let swapped = if waits {
-        document::swap_items(&mut doc.root, prefabs, issues)
-    } else {
-        0
-    };
+    let swapped = waits
+        .map(|supplies| document::swap_items(&mut doc.root, prefabs, supplies, issues))
+        .unwrap_or_default();
     let changed = document::set_levels(&mut doc.root, levels, prefabs);
-    if swapped + changed > 0 {
-        tracing::info!("refit: {swapped} items exchanged, {changed} entities upgraded");
+    if swapped.count + changed > 0 {
+        let count = swapped.count;
+        tracing::info!("refit: {count} items exchanged, {changed} entities upgraded");
         entry.data = gzip(&doc.to_bytes());
     }
-    Ok(())
+    Ok(swapped.later)
 }
 
 fn contains(text: &[u8], word: &[u8]) -> bool {

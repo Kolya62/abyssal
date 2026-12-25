@@ -373,7 +373,7 @@ mod tests {
     fn ctx<'a>(resolve: &'a dyn Fn(&str) -> Option<PathBuf>) -> XmlContext<'a> {
         XmlContext {
             language: "English",
-            game_version: [1, 15, 40, 0],
+            game_version: [1, 15, 41, 0],
             dismissed: &[],
             resolve,
         }

@@ -80,6 +80,7 @@ impl TabMenu {
         let _hitch = tracing::trace_span!(target: "abyssal::hitch", "layout").entered();
         let talents_of = self.built.talents_of;
         self.ui.clear();
+        self.renaming = None;
         self.built = Built::default();
         let ui = &mut self.ui;
         let g = ui.scale().scale;
@@ -156,6 +157,7 @@ impl TabMenu {
         self.built.holder = Some(holder);
         self.built.holder_build_h = hh;
         match self.selected {
+            Tab::Crew if !model.teams.is_empty() => self.build_teams(holder, model, t),
             Tab::Crew => self.build_crew(holder, model, t),
             Tab::Mission => {
                 if let Some(m) = &model.mission {
@@ -214,8 +216,16 @@ impl TabMenu {
         let hw = ui.rect(header).w.max(1) as f32;
         let s = (hw - 2.0) / hw;
         let job_rel = 0.138 * s;
+        // Matches original behaviour: the share of the wallets' column.
+        let several = model.campaign.as_ref().is_some_and(|c| c.money.is_some());
+        let wallet_rel = if several { 0.206 * s } else { 0.0 };
         let mut cols = Vec::new();
-        for (key, rel) in [("tabmenu.job", job_rel), ("name", (1.0 - job_rel) * s)] {
+        let name_rel = (1.0 - job_rel - wallet_rel) * s;
+        let mut heads = vec![("tabmenu.job", job_rel), ("name", name_rel)];
+        if several {
+            heads.push(("crewwallet.wallet", wallet_rel));
+        }
+        for (key, rel) in heads {
             let b = ui.button(
                 Some(header),
                 Layout::rel(rel, 1.0),
@@ -229,11 +239,12 @@ impl TabMenu {
         }
         ui.recompute();
         self.built.columns = (ui.rect(cols[0]).w, ui.rect(cols[1]).w);
+        self.built.wallet_column = cols.get(2).map_or(0, |c| ui.rect(*c).w);
         self.built.crew_list = Some(list);
         self.fill_rows(model, t);
     }
 
-    fn fill_rows(&mut self, model: &TabMenuModel, _t: &dyn MenuTexts) {
+    fn fill_rows(&mut self, model: &TabMenuModel, t: &dyn MenuTexts) {
         let Some(list) = self.built.crew_list else {
             return;
         };
@@ -274,8 +285,13 @@ impl TabMenu {
                 Alignment::CENTER,
                 "Font",
             );
+            // The name was shortened to the whole width.
+            ui.set_text_padding(n, [0.0; 4]);
             ui.set_text_color(n, color);
             ui.set_focusable(n, false);
+            if self.built.wallet_column > 0 {
+                self.wallet_cell(inner, [self.built.wallet_column, gh], m, t);
+            }
             self.built.rows.push((row, m.id, m.alive));
         }
         self.ui.recompute();
@@ -292,6 +308,7 @@ impl TabMenu {
             self.ui.remove(c);
         }
         self.built.rows.clear();
+        self.built.money.forget_cells();
         self.fill_rows(model, t);
     }
 
@@ -304,6 +321,7 @@ impl TabMenu {
             self.ui.remove(p);
         }
         self.built.manage = None;
+        self.open_wallet(id, model);
         let Some(m) = model.member(id) else { return };
         let panel = self.ui.frame(
             Some(holder),
@@ -316,6 +334,7 @@ impl TabMenu {
         self.ui.recompute();
         self.built.panel = Some(panel);
         self.info_panel(panel, m, model, t);
+        self.wallet_page(panel, m, model, t);
         self.ui.recompute();
     }
 
@@ -346,7 +365,7 @@ impl TabMenu {
             self.add_custom(
                 portrait,
                 Custom::Head {
-                    icon: h,
+                    head: h,
                     centred: false,
                 },
             );
@@ -374,7 +393,8 @@ impl TabMenu {
             }
             id
         };
-        let name = limit(ui, "Font", &m.name, tw);
+        // Shortened as it is written: capitals are wider.
+        let name = limit(ui, "Font", &m.name.to_uppercase(), tw);
         let n = row(ui, &name, "Font", job_color);
         ui.set_text_options(n, Some("Font"), false, Some(true));
         if let Some(j) = &m.job {

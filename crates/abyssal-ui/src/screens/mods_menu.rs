@@ -862,9 +862,9 @@ impl ModsPage {
         };
         let read_only = t.own("mods-folder-readonly", &[]);
         let disabled = |label: String| MenuOption {
-            label,
             enabled: false,
             tooltip: Some(read_only.clone()),
+            ..MenuOption::new(label)
         };
         let mut options = vec![MenuOption::new(t.game(key))];
         let mut acts = vec![MenuAct::Swap];

@@ -7,7 +7,7 @@
 //! geometry, detach checks), §15.7 (effects elsewhere).
 //!
 //! Not implemented: mirroring joints on a facing change, `OnLatched`
-//! effects (vanilla has none) and network events.
+//! effects (vanilla has none). Network events: [`super::told`].
 
 use abyssal_content::characters::LimbType;
 use abyssal_content::characters::ai::AiState;
@@ -127,6 +127,20 @@ pub fn set_character_target(world: &mut World, en: &mut Enemy, t: Entity) {
     en.latch.point = super::perception::world_pos(world, t);
 }
 
+/// Sets a cave wall as the latch target: the rock behind a place (world px)
+/// on it. Nothing if there is none.
+pub fn set_rock_target(world: &mut World, en: &mut Enemy, point: [f32; 2], normal: [f32; 2]) {
+    drop_joints(world, en);
+    reset_target(en);
+    let Some(body) = rock_behind(world, point, normal) else {
+        return;
+    };
+    en.latch.rock = true;
+    en.latch.point = Some(point);
+    en.latch.normal = normal;
+    en.latch.target_body = Some(body);
+}
+
 fn reset_target(en: &mut Enemy) {
     en.latch.wall = None;
     en.latch.sub = None;
@@ -163,7 +177,11 @@ fn nearest_rock(world: &World, at: [f32; 2]) -> Option<([f32; 2], [f32; 2], Body
         best = Some((p, n, d));
     }
     let (p, n, _) = best?;
-    // The body of the rock behind that place.
+    Some((p, n, rock_behind(world, p, n)?))
+}
+
+/// The body of the rock behind a place (world px) on its surface.
+fn rock_behind(world: &World, p: [f32; 2], n: [f32; 2]) -> Option<BodyHandle> {
     let solver = world.get_resource::<Physics>()?.0.solver();
     let m = |k: f32| Vec2::new((p[0] + n[0] * k) * 0.01, (p[1] + n[1] * k) * 0.01);
     let mut body = None;
@@ -179,7 +197,7 @@ fn nearest_rock(world: &World, at: [f32; 2]) -> Option<([f32; 2], [f32; 2], Body
             _ => -1.0,
         },
     );
-    Some((p, n, body?))
+    body
 }
 
 /// Where segment `a`–`b` crosses segment `c`–`d`.
@@ -315,7 +333,7 @@ fn attach_limb(rd: &Ragdoll, en: &Enemy) -> Option<usize> {
 }
 
 /// The published attach position (world px).
-fn attach_world(world: &World, en: &Enemy) -> Option<[f32; 2]> {
+pub(super) fn attach_world(world: &World, en: &Enemy) -> Option<[f32; 2]> {
     let p = en.latch.point?;
     match en.latch.sub {
         Some(s) => {

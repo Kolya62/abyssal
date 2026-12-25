@@ -9,14 +9,16 @@
 //! §10.24, §10.27;
 //! `docs/specs/missions.md` §9.3.
 
-use abyssal_content::events::actions::{ModifyLocationDef, PriceOperation, ReputationTarget};
-use abyssal_formats::save::session::MAX_MONEY;
+use abyssal_content::events::actions::{
+    DataOp, ModifyLocationDef, PriceOperation, ReputationTarget,
+};
 use abyssal_sim::sim::events::{CampaignRequest, MissionRequest};
 use abyssal_sim::sim::npcs::FactionReputation;
 
+use super::map_news::{self, MapNews};
 use super::mission_action;
 use super::reputation;
-use super::round_state::{BoxIcon, Message, NoticeBox, RoundNotice};
+use super::round_state::{Message, RoundNotice};
 use abyssal_content::missions::MissionPrefab;
 
 use abyssal_content::home_harbor::events::{Deed, Move, Question};
@@ -73,7 +75,16 @@ pub(super) fn answer(
         }
         CampaignRequest::Metadata { key, value } => {
             if let Some(c) = round.session.as_deref_mut().and_then(|s| s.campaign_mut()) {
-                c.metadata.set(&key, super::facts::to_save(&value));
+                let value = super::facts::to_save(&value);
+                let text = value.text();
+                c.metadata.set(&key, value);
+                map_news::note(round, |_| {
+                    Some(MapNews::Memory {
+                        operation: DataOp::Set,
+                        key,
+                        value: text,
+                    })
+                });
             }
         }
         CampaignRequest::MissionState { def, mission } => {
@@ -105,12 +116,7 @@ pub(super) fn answer(
             range,
             event,
         } => change_reputation(round, content, target, &faction, increase, range, &event),
-        CampaignRequest::Money { amount } => {
-            if let Some(c) = round.session.as_deref_mut().and_then(|s| s.campaign_mut()) {
-                let balance = c.wallet.balance.saturating_add(amount);
-                c.wallet.balance = balance.clamp(0, MAX_MONEY);
-            }
-        }
+        CampaignRequest::Money { amount, payee } => super::money::give(round, payee, amount),
         CampaignRequest::HomeHarbor { deed, mission } => {
             let ends = harbor_ends(round, parent, mission);
             if let Deed::Ownership { owned, force, at } = *deed {
@@ -242,7 +248,7 @@ fn change_hands(
         }
         super::round_state::hand_over_theft_rules(round);
         // What the crew was told to do was for another owner.
-        for c in round.sim.crew_members() {
+        for c in round.sim.session_crew() {
             round.sim.clear_orders(c);
         }
         counting::recount(round, &content.map);
@@ -364,6 +370,7 @@ fn modify_location(
     if def.clear_missions {
         l.missions.clear();
     }
+    map_news::note(round, |round| map_news::of_place(round, at));
 }
 
 fn unlock_mission(
@@ -395,20 +402,20 @@ fn unlock_mission(
         parent,
     );
     round.sim.return_mission_generator(action, generator);
-    if let Some(u) = unlocked.filter(|_| def.notification) {
+    let Some(u) = unlocked else { return };
+    if def.notification {
         tell_unlocked(round, content, &u.prefab);
     }
+    map_news::note(round, |round| {
+        map_news::of_mission(round, content, u.location, &u.prefab, def.notification)
+    });
 }
 
 /// The message box about a new mission.
 fn tell_unlocked(round: &mut RoundView<'_>, content: &RoundContent, prefab: &MissionPrefab) {
     let t = |tag: &str| content.texts.lookup(tag);
-    let text = t("missionunlocked").unwrap_or_else(|| "missionunlocked".to_owned());
-    round.campaign.notices.push(RoundNotice::Box(NoticeBox {
-        header: String::new(),
-        text: text.replace("[missionname]", &crate::missions::texts::header(&t, prefab)),
-        icon: BoxIcon::Mission(prefab.identifier.clone()),
-    }));
+    let name = crate::missions::texts::header(&t, prefab);
+    map_news::tell_mission(round, content, &prefab.identifier, &name);
 }
 
 fn change_reputation(
@@ -475,18 +482,16 @@ fn unlock_paths(round: &mut RoundView<'_>, content: &RoundContent) {
         .and_then(|c| map.locations.get(c))
         .map(|l| l.connections.clone())
         .unwrap_or_default();
-    for c in connections {
-        let Some(c) = map.connections.get_mut(c).filter(|c| c.locked) else {
+    let mut open = Vec::new();
+    for number in connections {
+        let Some(c) = map.connections.get_mut(number).filter(|c| c.locked) else {
             continue;
         };
         c.locked = false;
-        round.campaign.notices.push(RoundNotice::Box(NoticeBox {
-            header: String::new(),
-            text: content
-                .texts
-                .lookup("pathunlockedgeneric")
-                .unwrap_or_else(|| "pathunlockedgeneric".to_owned()),
-            icon: BoxIcon::Style("UnlockPathIcon"),
-        }));
+        open.push(number);
+    }
+    for number in open {
+        map_news::tell_path(round, content);
+        map_news::note(round, |_| u16::try_from(number).ok().map(MapNews::Path));
     }
 }

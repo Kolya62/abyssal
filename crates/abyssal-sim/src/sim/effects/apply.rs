@@ -27,7 +27,7 @@ use super::{
 use crate::EntityId;
 use crate::sim::characters::Character;
 use crate::sim::characters::health::{
-    AfflictionRegistry, AttackAffliction, Blow, Healths, LimbHit, deal, with_healths,
+    AfflictionRegistry, AttackAffliction, Blow, Healths, LimbHit, deal_with, with_healths,
 };
 use crate::sim::components::{GameId, ItemCondition, ItemRef, StructureRef, Unsynced};
 use crate::sim::fire::{self, FireStart};
@@ -1701,6 +1701,7 @@ fn afflictions_immediate(
     let onsevered = def.action == ActionType::OnSevered;
     let attacker = user.and_then(|u| world.resource::<crate::sim::EntityIndex>().get(u));
     let mut hurt = 0.0;
+    let mut landed = Vec::new();
     // The user's talents can change what each limb gets.
     if crate::sim::talents::change_damage_of(world, user) {
         for (template, limb_specific) in &templates {
@@ -1719,13 +1720,16 @@ fn afflictions_immediate(
                     recalc: allow_stacking,
                     hit: LimbHit::default(),
                 };
-                hurt += deal(world, ch, &blow);
+                deal_with(world, ch, &blow, 0.0, |_, r, _| {
+                    hurt += r.damage;
+                    landed.extend_from_slice(&r.afflictions);
+                });
                 if !limb_specific {
                     break;
                 }
             }
         }
-        report_hurt(world, ch, attacker, hurt);
+        report_hurt(world, ch, attacker, hurt, &landed);
         return;
     }
     // Damage that is left after resistances, per hit, for limbs that can
@@ -1758,6 +1762,7 @@ fn afflictions_immediate(
                     allow_stacking,
                 );
                 hurt += result.damage;
+                landed.extend_from_slice(&result.afflictions);
                 if cuts_limbs && result.damage > 0.0 {
                     let left = hc
                         .health
@@ -1770,7 +1775,7 @@ fn afflictions_immediate(
             }
         }
     });
-    report_hurt(world, ch, attacker, hurt);
+    report_hurt(world, ch, attacker, hurt, &landed);
     // Damage of a tick counts as damage of a second.
     let per = if def.disable_delta_time || dt <= 0.0 {
         1.0
@@ -1792,7 +1797,15 @@ fn afflictions_immediate(
 
 /// Tells the AI that an effect hurt a character: tools do their damage this
 /// way (`ai-human.md` §6.4). What somebody does to themself is no attack.
-fn report_hurt(world: &mut World, victim: Entity, attacker: Option<Entity>, damage: f32) {
+/// `landed` are the afflictions that have come of it.
+fn report_hurt(
+    world: &mut World,
+    victim: Entity,
+    attacker: Option<Entity>,
+    damage: f32,
+    landed: &[(usize, f32)],
+) {
+    crate::sim::net::deeds::hurt(world, victim, attacker, damage, 0.0, landed);
     if damage > 0.0 && attacker != Some(victim) {
         crate::sim::ai::enemy::report_attack(world, victim, attacker, damage);
     }
@@ -1824,6 +1837,7 @@ pub(crate) fn afflictions_duration(
     };
     let mut found = None;
     let mut hurt = 0.0;
+    let mut landed = Vec::new();
     let list: Vec<AttackAffliction> = templates.iter().map(|(t, _)| t.clone()).collect();
     let talents = crate::sim::talents::change_damage_of(world, entry_user);
     with_healths(world, &[ch], |hc, _, _, _, _| {
@@ -1842,6 +1856,7 @@ pub(crate) fn afflictions_duration(
             hc.reg, hc.rng, hc.body, hc.out, k, &list, 0.0, 1.0, entry_user, true,
         );
         hurt = r.damage;
+        landed = r.afflictions;
     });
     if let Some(limb) = found.filter(|_| talents) {
         let blow = Blow {
@@ -1852,10 +1867,13 @@ pub(crate) fn afflictions_duration(
             recalc: true,
             hit: LimbHit::default(),
         };
-        hurt = deal(world, ch, &blow);
+        deal_with(world, ch, &blow, 0.0, |_, r, _| {
+            hurt = r.damage;
+            landed.clone_from(&r.afflictions);
+        });
     }
     let attacker = entry_user.and_then(|u| world.resource::<crate::sim::EntityIndex>().get(u));
-    report_hurt(world, ch, attacker, hurt);
+    report_hurt(world, ch, attacker, hurt, &landed);
 }
 
 /// Reductions on one target (§7.4).
@@ -1933,6 +1951,9 @@ pub(crate) fn reductions(
     // (`character-health.md` §15.4).
     if let Some(u) = healer.filter(|_| eff.def.can_give_medical_skill) {
         crate::sim::info::skills::healing_gain(world, u, ch, healed);
+    }
+    if duration_path || eff.def.can_give_medical_skill {
+        crate::sim::net::deeds::hurt(world, ch, healer, -healed, 0.0, &[]);
     }
 }
 

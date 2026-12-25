@@ -137,6 +137,8 @@ fn member(id: u16, name: &str) -> MemberView {
         }],
         alive: true,
         talents: None,
+        wallet: None,
+        renaming: None,
     }
 }
 

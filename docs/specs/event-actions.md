@@ -4569,12 +4569,12 @@ ignored. The client draws a layer that was hidden at the start as soon as it is 
 are decorations), and item labels in it stay hidden. `UnhideSubmarineEncounterAction` (§10.23):
 `missions::unhide_encounters`.
 
-`SetPriceMultiplierAction` (§10.20) and `CheckVisibilityAction` (§9.20) work since 2026-12-22.
+`SetPriceMultiplierAction` (§10.20) and `CheckVisibilityAction` (§9.20) work since 2026-12-22; `WaitForItemFabricatedAction` (§10.25),
+`WaitForItemUsedAction` (§10.26) and the two checks of traitor events (`net-traitors.md`) since 2026-12-25.
 
 Not implemented (parsed, reported once at run time, finish at once; binary ones decide
-Failure); vanilla uses them in traitor and PvP events only: `AddScoreAction`, `PersistentTagCharacterAction`, `WaitForItemFabricatedAction`, `WaitForItemUsedAction`,
-`CheckLocationAction`, `CheckTraitorEventStateAction`, `CheckTraitorVoteAction`,
-`CheckTalentAction`, and every Home & Harbor action of §12.0's
+Failure): `PersistentTagCharacterAction`, `CheckLocationAction`, `CheckTalentAction`, and every Home & Harbor action
+of §12.0's
 registration list.
 
 Property gaps found by the tutorial install test (resolved 2026-12-21; the report now gives 148

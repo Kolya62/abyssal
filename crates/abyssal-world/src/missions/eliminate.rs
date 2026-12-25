@@ -13,6 +13,7 @@ use abyssal_xml::values;
 
 use super::elements::{int, text};
 use super::place::{Place, put_back, random_seed, synced, unsynced_index};
+use super::told::Brought;
 
 /// Everything is eliminated.
 pub const DONE: i32 = 1;
@@ -24,6 +25,8 @@ pub struct Eliminate {
     pub items: Vec<EntityId>,
     /// Creatures to kill.
     pub enemies: Vec<EntityId>,
+    /// Those of them the mission added.
+    spawned: Vec<EntityId>,
     /// It has targets (a mission that could not start never ends well).
     running: bool,
 }
@@ -64,6 +67,7 @@ impl Eliminate {
                 .filter(|(_, x)| has(&species, x))
                 .map(|(c, _)| c)
                 .collect(),
+            spawned: Vec::new(),
             running: true,
         };
         let missing = int(&prefab.element, "minenemycount", 0) - out.enemies.len() as i32;
@@ -93,11 +97,42 @@ impl Eliminate {
             };
             let seed = random_seed(sim);
             match sim.spawn_creature(&s.content.characters, known[i], points[k], &seed) {
-                Ok(c) => out.enemies.push(c),
+                Ok(c) => {
+                    out.enemies.push(c);
+                    out.spawned.push(c);
+                }
                 Err(e) => tracing::error!("mission \"{mission}\": {}: {e}", known[i]),
             }
         }
         out
+    }
+
+    /// What clients are told: what was there and what was added.
+    pub(super) fn brought(&self) -> Brought {
+        let there = { self.enemies.iter() }.filter(|c| !self.spawned.contains(c));
+        Brought::Eliminate {
+            existing: self.items.iter().chain(there).copied().collect(),
+            spawned: self.spawned.clone(),
+        }
+    }
+
+    /// The server has named the targets.
+    pub(super) fn receive(
+        &mut self,
+        sim: &Simulation,
+        existing: &[EntityId],
+        spawned: Vec<EntityId>,
+    ) {
+        for &id in existing {
+            if sim.mission_item(id).is_some() {
+                self.items.push(id);
+            } else if sim.character_brief(id).is_some() {
+                self.enemies.push(id);
+            }
+        }
+        self.enemies.extend(&spawned);
+        self.spawned = spawned;
+        self.running = true;
     }
 
     /// One update; the new state.

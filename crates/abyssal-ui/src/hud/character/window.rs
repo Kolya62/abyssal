@@ -381,7 +381,7 @@ impl HealthWindow {
         let hw = int(name_row.w as f32 * 0.2);
         let head_r = Rect::new(name_row.x, name_row.y, hw, name_row.h);
         if let Some(head) = &health.head {
-            paint::icon_fit(list, head, head_r.to_f32(), Color::WHITE, 1.0);
+            head.draw(list, head_r.to_f32(), false, 1.0);
         }
         let name_r = Rect::new(
             name_row.x + hw,

@@ -276,13 +276,18 @@ pub fn add_spawn_point_tags(world: &mut World, character: Entity, point: &SpawnP
     let Some(info) = world.get::<Info>(character).map(|i| i.0.clone()) else {
         return;
     };
-    let pvp = world.resource::<Crew>().pvp;
+    let crew = world.resource::<Crew>();
+    let (pvp, everybody) = (crew.pvp, crew.card_tags.clone());
     for card in cards_of(world, character) {
         let own = world
             .get::<IdCard>(card)
             .is_some_and(|c| c.owner_name == info.name);
         if own {
             spawn_point_tags(world, card, point, info.team, pvp);
+            for tag in &everybody {
+                add_tag(world, card, tag);
+            }
+            crate::sim::net::properties::note_tags(world, card);
         }
     }
 }

@@ -36,7 +36,7 @@ use super::characters::sub_contact::{
 };
 use super::characters::{Ragdoll, disable_characters};
 use super::components::{Physics, Unsynced};
-use super::level::{LevelInfo, LevelState, MAX_ENTITY_DEPTH, RoundRules};
+use super::level::{LevelInfo, LevelState, MAX_ENTITY_DEPTH, MovingWall, RoundRules};
 use super::walls::{RangedDamage, WallState, ranged_damage};
 use super::{EntityOrder, STEP};
 use crate::EntityId;
@@ -1266,7 +1266,9 @@ pub(crate) fn blast_level_walls(world: &mut World, position: [f32; 2], range: f3
 
 /// One wall takes `amount` at a point (a shot, a tool).
 pub(crate) fn hit_level_wall(world: &mut World, wall: usize, position: [f32; 2], amount: f32) {
+    let decides = !crate::sim::net::must_wait(world);
     let broken = with_runtime(world, |runtime, scene, bodies, rng| {
+        runtime.set_decides(decides);
         runtime.damage_wall(scene, bodies, wall, position, amount, rng)
     });
     walls_broke(world, broken.flatten().into_iter().collect());
@@ -1294,10 +1296,40 @@ fn damage_level_walls(
     range: f32,
     amount: f32,
 ) -> Vec<[f32; 2]> {
+    let decides = !crate::sim::net::must_wait(world);
     with_runtime(world, |runtime, scene, bodies, rng| {
+        runtime.set_decides(decides);
         runtime.damage_walls_in_range(scene, bodies, position, range, amount, rng)
     })
     .unwrap_or_default()
+}
+
+impl crate::sim::Simulation {
+    /// The server says how damaged an extra wall of the level is.
+    pub fn net_damage_level_wall(&mut self, wall: usize, damage: u8) {
+        let world = self.world_mut();
+        let broken = with_runtime(world, |runtime, scene, bodies, rng| {
+            runtime.tell_wall_damage(scene, bodies, wall, damage, rng)
+        });
+        walls_broke(world, broken.flatten().into_iter().collect());
+    }
+
+    /// Where the level's walls that can move are.
+    #[must_use]
+    pub fn net_moving_walls(&self) -> Vec<MovingWall> {
+        let level = self.world().get_resource::<LevelState>();
+        let Some((level, runtime)) = level.and_then(|l| Some((l, l.runtime.as_ref()?))) else {
+            return Vec::new();
+        };
+        runtime.moving_walls(self.physics(), &level.bodies)
+    }
+
+    /// The server says where they are.
+    pub fn net_place_moving_walls(&mut self, told: &[MovingWall]) {
+        with_runtime(self.world_mut(), |runtime, scene, bodies, _| {
+            runtime.tell_moving_walls(scene, bodies, told);
+        });
+    }
 }
 
 /// Works on the level's walls; `None` without them.
