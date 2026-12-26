@@ -41,6 +41,22 @@ _Last updated: 2026-12-26._
   (`InputQueue::pointer`); in a round it does whenever a menu opens or closes (`viewer.rs`, `menus`). `Ui::mouse_problems` (part of
   `text_problems`, so of every layout test) finds controls that a click cannot reach; a part that opens over its page is marked with
   `set_own_page`. Neighbours that hang directly on the canvas count as windows and are not compared.
+- **"With mods the game lags wildly"** (user report of 2026-12-26, 0.2.2 with Neurotrauma CS, Real Sonar, LuaCs, Barotraumatic, Dynamic Europa and
+  Astraveil on). Found with a copy of their save: a tick took 10 ms with the code of mods and 4 without, for some seconds 19, and a game whose
+  ticks take longer than 16.7 ms makes up to 14 of them for one picture. It was our bridge to C#, not the mods: `Controller.Update` was patched
+  for all 53 chairs and consoles instead of the few in use, after each of 133 calls every item was looked through, and news of items copied
+  their tags. Now on a level the code of these mods costs next to nothing. `RUST_LOG=abyssal::pace=debug` lists the calls (`abyssal-modding/src/pace.rs`).
+- **"The submarine editor lags when the mouse is over an object"** (user report of 2026-12-26). Every change of what is lit up made a new scene, and the
+  renderer read all its textures from the disk again; the same for every step of dragging something. A new scene now keeps what is loaded
+  (`texture_slots.rs` `carried`): Humpback, 1280×720: reading all of them about 340 ms, a frame with the mouse moving over things now 3 ms.
+- **Cut off buttons in the campaign's settings** (user report of 2026-12-26, with a picture): the rows kept the width they had before the scroll bar
+  came (`campaign_settings.rs` `settle`).
+- **"The game does not see the submarine Astraveil"** (user report of 2026-12-26, with 0.2.2). Not a fault of the lists: the mod was downloaded
+  but not enabled, and with it enabled the submarine is there (9000; struck through with the medium balance of 8500, as in the original). What
+  misled: the launcher's Mods tab shows every accepted mod with a green mark and "OK", says nothing of one that is off, and has only a switch
+  for a mod's code; mods are enabled in the game's own Mods menu alone. Open: let the launcher switch mods on and off, or at least say so.
+- **Open, seen 2026-12-26**: Steam's Workshop downloads are not found where the original has never run (no user data folder): `discover` looks
+  for them only when it is given that folder.
 - **Open, seen 2026-12-26**: the regex component (`sim/signals/logic.rs`) matches only literal expressions; submarines whose circuits use real
   ones do not work as in the original. The engine for .NET's dialect is still to be chosen (`signal-components.md` §16, needs an ADR).
 - **The launcher's Audio tab** (user report of 2026-12-26: it still said that the choice of devices comes with the audio engine) has the real

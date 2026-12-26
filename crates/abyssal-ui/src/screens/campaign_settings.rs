@@ -168,6 +168,12 @@ impl SettingsWindow {
     pub fn close(self, ui: &mut Ui) {
         self.mb.close(ui);
     }
+
+    /// Controls that reach over a side of the list (tests).
+    #[cfg(test)]
+    pub(crate) fn sticking_out(&self, ui: &Ui) -> Vec<String> {
+        self.list.sticking_out(ui)
+    }
 }
 
 impl SettingsList {
@@ -470,8 +476,14 @@ impl SettingsList {
             return;
         }
         self.width = width;
+        // The containers keep their size when a row changes its own (§5.2), but not this one: the
+        // buttons would lie under the scroll bar.
+        for r in &self.rows {
+            ui.set_fixed_size(r.container, false);
+        }
         ui.recompute();
         for r in &self.rows {
+            ui.set_fixed_size(r.container, true);
             if self.least > 0 {
                 ui.keep_words(r.description, 0.5);
                 let text = ui.text_height(r.description).ceil() as i32;
@@ -484,6 +496,25 @@ impl SettingsList {
             ui.relayout_group(r.container);
         }
         ui.recompute();
+    }
+
+    /// Parts of the rows that reach over a side of the list or into each other (tests).
+    #[cfg(test)]
+    pub(crate) fn sticking_out(&self, ui: &Ui) -> Vec<String> {
+        let list = ui.rect(self.content);
+        let mut out = Vec::new();
+        for (i, r) in self.rows.iter().enumerate() {
+            let parts = ui.children(r.container);
+            let mut end = ui.rect(r.description).right();
+            for part in parts {
+                let rect = ui.rect(part);
+                if rect.x < end || rect.right() > list.right() {
+                    out.push(format!("row {i}: {rect:?} after {end} in {list:?}"));
+                }
+                end = rect.right();
+            }
+        }
+        out
     }
 
     fn set_middle(&mut self, middle: NodeId) {

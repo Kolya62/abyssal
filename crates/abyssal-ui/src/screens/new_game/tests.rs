@@ -917,3 +917,27 @@ fn crew_page_texts_fit_with_the_install() {
         }
     }
 }
+
+/// §5.2: every control of the settings window lies inside its list, beside the scroll bar.
+#[test]
+#[ignore = "needs ABYSSAL_GAME_DIR"]
+fn the_campaign_settings_fit_with_the_install() {
+    use crate::screens::campaign_settings::SettingsWindow;
+    let Some(root) = install_root() else { return };
+    let mut problems = Vec::new();
+    for language in ["English", "Russian", "German"] {
+        for size in [(1920, 1080), (1280, 720), (2560, 1440)] {
+            let mut ui = install_ui(&root, language, size);
+            let t = LongTexts(language);
+            let mut window =
+                SettingsWindow::open(&mut ui, &t, &Default::default(), Arc::default(), &[]);
+            for _ in 0..4 {
+                let events = ui.update(0.016);
+                window.update(&mut ui, &events, &t, 0.016);
+            }
+            let found = window.sticking_out(&ui);
+            problems.extend(found.iter().map(|p| format!("{language} {size:?}: {p}")));
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
