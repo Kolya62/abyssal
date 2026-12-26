@@ -18,7 +18,7 @@ _Last updated: 2026-12-26._
   as WebAssembly (ADR 0036), C# (ADR 0019, 0037). Mods are found in our folder, the original's own folder and Steam's Workshop folder.
 - **Phase 8 (editors)** is done but for the parts named in the specs' "Status": the submarine editor (ADR 0038), the character editor (ADR 0039), and
   popular mods of the Workshop in the Mods tab (`docs/specs/workshop-menu.md` §16; the list has been seen with the real Steam).
-- **Phase 9 (release)**: 0.1.0, 1.15.41.0-0.2.0, 1.15.41.0-0.2.1 and 1.15.41.0-0.2.2 (2026-12-26; the game's version first, then ours), with packages for Linux, Windows, macOS and FreeBSD. `cargo xtask dist` makes them,
+- **Phase 9 (release)**: 0.1.0, 1.15.41.0-0.2.0, 1.15.41.0-0.2.1, 1.15.41.0-0.2.2 and 1.15.41.0-0.2.3 (2026-12-26; the game's version first, then ours), with packages for Linux, Windows, macOS and FreeBSD. `cargo xtask dist` makes them,
   `.github/workflows/release.yml` builds them for a tag `v*` and drafts the release (ARCHITECTURE §17); it takes about 40 minutes. The
   launcher looks for a newer version when it is asked to. The AppImage has been tried here (launcher, game, menu); the Windows zip only under
   Wine: launcher window, and a server that loads the whole game. The game's window needs a monitor with a refresh rate there, which `Xvfb` has not

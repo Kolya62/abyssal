@@ -9,16 +9,16 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-abyssal-config = { version = "0.2.2", path = "../abyssal-config" }
-abyssal-content = { version = "0.2.2", path = "../abyssal-content" }
-abyssal-core = { version = "0.2.2", path = "../abyssal-core" }
-abyssal-formats = { version = "0.2.2", path = "../abyssal-formats" }
-abyssal-l10n = { version = "0.2.2", path = "../abyssal-l10n" }
-abyssal-physics = { version = "0.2.2", path = "../abyssal-physics" }
+abyssal-config = { version = "0.2.3", path = "../abyssal-config" }
+abyssal-content = { version = "0.2.3", path = "../abyssal-content" }
+abyssal-core = { version = "0.2.3", path = "../abyssal-core" }
+abyssal-formats = { version = "0.2.3", path = "../abyssal-formats" }
+abyssal-l10n = { version = "0.2.3", path = "../abyssal-l10n" }
+abyssal-physics = { version = "0.2.3", path = "../abyssal-physics" }
 # For loading round content from an install (GameInstall, case-insensitive resolver).
-abyssal-platform = { version = "0.2.2", path = "../abyssal-platform" }
-abyssal-sim = { version = "0.2.2", path = "../abyssal-sim" }
-abyssal-xml = { version = "0.2.2", path = "../abyssal-xml" }
+abyssal-platform = { version = "0.2.3", path = "../abyssal-platform" }
+abyssal-sim = { version = "0.2.3", path = "../abyssal-sim" }
+abyssal-xml = { version = "0.2.3", path = "../abyssal-xml" }
 thiserror = "2.0.21"
 tracing = "0.1.45"
 

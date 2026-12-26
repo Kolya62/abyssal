@@ -4,7 +4,7 @@ runs. Keep copies of saves you care about.
 
 The name of a release: first the version of the game it is made for, then Abyssal's own.
 
-## New since 1.15.41.0-0.2.2
+## New in 1.15.41.0-0.2.3
 
 - Mods with C# code, such as Neurotrauma CS, cost far less time: with many mods the game could fall to a few pictures a second.
 - The submarine editor no longer stutters when the mouse goes over the submarine or something is dragged.

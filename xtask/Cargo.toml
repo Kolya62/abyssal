@@ -11,7 +11,7 @@ publish.workspace = true
 [dependencies]
 abyssal-audio = { path = "../crates/abyssal-audio" }
 abyssal-config = { path = "../crates/abyssal-config" }
-abyssal-core = { version = "0.2.2", path = "../crates/abyssal-core" }
+abyssal-core = { version = "0.2.3", path = "../crates/abyssal-core" }
 abyssal-content = { path = "../crates/abyssal-content" }
 abyssal-net = { path = "../crates/abyssal-net" }
 abyssal-platform = { path = "../crates/abyssal-platform" }
