@@ -601,6 +601,25 @@ impl ModsPage {
         (self.core_selected, self.enabled_order(ui))
     }
 
+    /// Whether a package is in the pending enabled list.
+    pub fn is_enabled(&self, ui: &Ui, package: usize) -> bool {
+        self.enabled_order(ui).contains(&package)
+    }
+
+    /// Moves a package to the end of the other list; nothing if it is there.
+    pub fn set_enabled(&mut self, ui: &mut Ui, package: usize, on: bool) {
+        let (from, to) = if on {
+            (self.disabled, self.enabled)
+        } else {
+            (self.enabled, self.disabled)
+        };
+        let entry =
+            { ui.list_items(from).into_iter() }.find(|e| self.entries.get(e) == Some(&package));
+        if let Some(entry) = entry {
+            ui.move_list_item(entry, to);
+        }
+    }
+
     /// Unsaved mod-list changes (§7.1).
     pub fn has_changes(&self, ui: &Ui) -> bool {
         !self.data.mods.is_empty()
@@ -626,7 +645,10 @@ impl ModsPage {
                 [false, true] => m.only_item_assemblies,
                 [false, false] => true,
             };
-            let visible = files && abyssal_content::mod_list::name_matches(&m.name, &text);
+            // Expansions have a tab of their own (`settings-menu.md` §10).
+            let visible = files
+                && m.source != ModSource::Dlc
+                && abyssal_content::mod_list::name_matches(&m.name, &text);
             ui.set_visible(*entry, visible);
         }
     }

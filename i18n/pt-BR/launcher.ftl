@@ -57,6 +57,8 @@ mods-loading = Verificando pacotes de conteúdo…
 # review
 mods-summary = { $packages } pacotes, { $files } arquivos, { $refused } seriam recusados
 # review
+mods-game = O jogo e suas expansões
+# review
 mods-enabled = Ativado
 # review
 mods-accepted = OK

@@ -30,6 +30,7 @@ install-invalid = Not a game install: { $reason }
 install-dlc = DLC: { $names }
 mods-loading = Checking content packages…
 mods-summary = { $packages } packages, { $files } files, { $refused } would be refused
+mods-game = The game and its expansions
 mods-enabled = Enabled
 mods-accepted = OK
 mods-refused = The original would refuse this package

@@ -213,6 +213,7 @@ struct Client {
     attempts: HashMap<PathBuf, EnablingAttempt>,
     /// The Mods tab while the settings menu is open.
     mods_page: Option<ModsPage>,
+    dlcs: Option<super::dlc::Dlcs>,
     /// The Workshop in it, when there is a Steam library.
     workshop: Option<super::workshop::Workshop>,
     /// Output device, volumes, UI sounds and music.
@@ -612,7 +613,29 @@ impl Client {
             0
         };
         let mods = ModsPage::build_below(&mut self.ui, page, &self.texts, data, top);
+        let place = self.settings_menu.as_ref().and_then(|m| m.page(Tab::Dlc));
+        self.dlcs = place.map(|page| {
+            super::dlc::Dlcs::build(
+                (&mut self.ui, &self.texts),
+                page,
+                &self.content.install.root,
+                &self.content.mods.packages,
+                &mods,
+            )
+        });
         self.mods_page = Some(mods);
+    }
+
+    /// The Extra Content tab.
+    fn update_dlcs(&mut self, events: &[abyssal_ui::UiEvent], seat: &super::steam::Seat, dt: f32) {
+        let (Some(dlcs), Some(mods)) = (&mut self.dlcs, &mut self.mods_page) else {
+            return;
+        };
+        let packages = &self.content.mods.packages;
+        let at = (&mut self.ui, events, &self.texts as &dyn MenuTexts);
+        if dlcs.update(at, seat, packages, mods, dt) {
+            self.handle_mods(vec![ModsAction::Refresh]);
+        }
     }
 
     /// Rebuilds the Mods tab's lists from the applied state (refresh).
@@ -1002,6 +1025,7 @@ impl Client {
         self.sound.apply(&self.settings.audio);
         // Pending mod-list changes are dropped (`workshop-menu.md` §7.4).
         self.mods_page = None;
+        self.dlcs = None;
         self.workshop = None;
         self.ui.close_context_menu();
         if let Some(old) = self.settings_menu.take() {
@@ -1206,6 +1230,7 @@ pub fn run(
             online: None,
             attempts: HashMap::default(),
             mods_page: None,
+            dlcs: None,
             workshop: None,
             capture: None,
             proxy: proxy.clone(),
@@ -1367,6 +1392,7 @@ pub fn run(
             };
             client.handle_mods(mods_actions);
             client.update_workshop(&events, &mut steam, dt);
+            client.update_dlcs(&events, &steam, dt);
             if let (Some(menu), Some(page)) = (client.settings_menu.as_mut(), &client.mods_page) {
                 menu.set_mods_changed(page.has_changes(&client.ui));
             }

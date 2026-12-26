@@ -27,6 +27,7 @@ const USAGE: &str = "usage: cargo xtask steam-check <install folder> [switches]
   --workshop      with --start: look for popular mods and for one word (nothing is subscribed to)
   --achievements  with --start: compare the achievements and numbers of the game at Steam with those
                   Abyssal knows (nothing is written, and what the player has is not told)
+  --expansions    with --start: ask whether the player has the expansion (nothing is changed)
   --lobby         with --start: open a lobby for ten seconds that friends can see
   --public-lobby  with --start: open a lobby for ten seconds that everybody can see
   --server        instead of the player: register a dedicated server for a minute that everybody can
@@ -38,6 +39,7 @@ struct Wanted {
     friends: bool,
     workshop: bool,
     achievements: bool,
+    expansions: bool,
     lobby: bool,
     public_lobby: bool,
     server: bool,
@@ -53,6 +55,7 @@ pub fn run(args: &[&str]) -> anyhow::Result<()> {
             "--friends" => wanted.friends = true,
             "--workshop" => wanted.workshop = true,
             "--achievements" => wanted.achievements = true,
+            "--expansions" => wanted.expansions = true,
             "--lobby" => wanted.lobby = true,
             "--public-lobby" => wanted.public_lobby = true,
             "--server" => wanted.server = true,
@@ -61,7 +64,7 @@ pub fn run(args: &[&str]) -> anyhow::Result<()> {
         }
     }
     let install = install.context(USAGE)?;
-    let quiet = wanted.friends || wanted.workshop || wanted.achievements;
+    let quiet = wanted.friends || wanted.workshop || wanted.achievements || wanted.expansions;
     let steps = quiet || wanted.lobby || wanted.public_lobby;
     if (steps && !wanted.start) || (wanted.server && wanted.start) {
         bail!("{USAGE}");
@@ -213,6 +216,16 @@ fn play(library: SteamLibrary, wanted: &Wanted) -> anyhow::Result<()> {
     }
     if wanted.achievements {
         achievements(&steam);
+    }
+    if wanted.expansions {
+        // The second number is no app: what the library says to that has to be no.
+        let answer = steam.owns(vec![abyssal_content::home_harbor::APP, 1]);
+        match wait(10, || answer.poll()) {
+            Some(Ok(owned)) => say(&format!(
+                "expansion, and one that does not exist: {owned:?}"
+            )),
+            _ => say("expansions: no answer"),
+        }
     }
 
     let request = steam.ticket(TicketFor::Address(([127, 0, 0, 1], 27015).into()));

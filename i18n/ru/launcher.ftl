@@ -30,6 +30,7 @@ install-invalid = Это не папка игры: { $reason }
 install-dlc = Дополнения: { $names }
 mods-loading = Проверка пакетов контента…
 mods-summary = Пакетов: { $packages }, файлов: { $files }, оригинал отклонил бы: { $refused }
+mods-game = Игра и дополнения
 mods-enabled = Включён
 mods-accepted = OK
 mods-refused = Оригинал отклонил бы этот пакет

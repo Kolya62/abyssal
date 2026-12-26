@@ -57,6 +57,8 @@ mods-loading = İçerik paketleri denetleniyor…
 # review
 mods-summary = { $packages } paket, { $files } dosya, { $refused } paket reddedilirdi
 # review
+mods-game = Oyun ve genişletmeleri
+# review
 mods-enabled = Etkin
 # review
 mods-accepted = Tamam

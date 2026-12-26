@@ -9,13 +9,13 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-abyssal-config = { version = "0.2.0", path = "../abyssal-config" }
-abyssal-content = { version = "0.2.0", path = "../abyssal-content" }
-abyssal-core = { version = "0.2.0", path = "../abyssal-core" }
-abyssal-l10n = { version = "0.2.0", path = "../abyssal-l10n" }
-abyssal-platform = { version = "0.2.0", path = "../abyssal-platform" }
-abyssal-render = { version = "0.2.0", path = "../abyssal-render" }
-abyssal-web = { version = "0.2.0", path = "../abyssal-web" }
+abyssal-config = { version = "0.2.1", path = "../abyssal-config" }
+abyssal-content = { version = "0.2.1", path = "../abyssal-content" }
+abyssal-core = { version = "0.2.1", path = "../abyssal-core" }
+abyssal-l10n = { version = "0.2.1", path = "../abyssal-l10n" }
+abyssal-platform = { version = "0.2.1", path = "../abyssal-platform" }
+abyssal-render = { version = "0.2.1", path = "../abyssal-render" }
+abyssal-web = { version = "0.2.1", path = "../abyssal-web" }
 dirs = "7.0.0"
 egui = "0.38"
 egui-phosphor = "0.15"

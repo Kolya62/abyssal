@@ -57,6 +57,8 @@ mods-loading = 콘텐츠 패키지를 확인하는 중…
 # review
 mods-summary = 패키지 { $packages }개, 파일 { $files }개, 거부될 패키지 { $refused }개
 # review
+mods-game = 게임과 확장 콘텐츠
+# review
 mods-enabled = 사용
 # review
 mods-accepted = OK

@@ -11,7 +11,10 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Settings/DLC/DlcInfo.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal/src/play/dlc.rs"
+source = "reference"
+notes = "The list, the covers and whether Steam says the player has it; installing opens Steam. The tab is crates/abyssal-ui/src/screens/dlc_page.rs (spec: docs/specs/settings-menu.md §10)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Settings/DebugConsoleMapping.cs"

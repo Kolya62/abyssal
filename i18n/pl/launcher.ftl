@@ -57,6 +57,8 @@ mods-loading = Sprawdzanie pakietów zawartości…
 # review
 mods-summary = Pakiety: { $packages }, pliki: { $files }, odrzucone przez oryginał: { $refused }
 # review
+mods-game = Gra i dodatki
+# review
 mods-enabled = Włączony
 # review
 mods-accepted = OK

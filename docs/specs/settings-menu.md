@@ -563,32 +563,44 @@ Exact frame (filled the same way with no settings registered):
   bottom-right, tooltip `settingstab.modsettings.newsettingsavailable`; shown when new
   mod settings appear after Apply.
 
-## 10. Extra Content tab (summary)
+## 10. Extra Content tab
 
-Only in the main-menu placement. Lists the game's DLCs that have a content package,
-from Steam: cover art (greyed when not owned or not enabled; flips to a description on
-hover), a store button (style `StoreAddToCrateButton`, tooltip `dlcbuylinktooltip` with
-`[dlcname]`) and install button `dlcinstall` for unowned DLCs, a download progress bar
-(texts `dlcnotowned`, `dlcinstallwaiting`, `PublishPopupDownload` with `[percentage]`,
-help badge `TalentPointNotification` with tooltip `dlcstuckwaiting` after 5 s without
-progress), or an enable/disable button (`dlcenable` green / `dlcdisable` red) that
-changes the pending mod list. A refresh button (style `GUIReloadButton`, tooltip
-`RefreshModLists`) sits top-right. Without Steam: a red `dlcnodlcs` heading
-(`SubHeadingFont`) and `dlcnodlcsdescription`. Text key `dlcinstalldownloaded` is used
-but missing from the English texts (shown only briefly; fallback per `texts.md` §3.1).
-Full spec deferred (Steam-dependent; DLC ownership must never be bypassed, `AGENTS.md`
-§2.3).
+Only in the main-menu placement. Sources: `C/Settings/SettingsMenu.cs` (the tab), `C/Settings/DLC/DlcInfo.cs`,
+`C/Steam/WorkshopMenu/Mutable/MutableWorkshopMenu.cs` (switching a package), the install's `Data/dlc_catalog.xml`.
 
-Exact layout without Steam (what Abyssal shows):
+**What is listed.** The entries of `Data/dlc_catalog.xml` (`name`, `descriptiontag` or else `description`, `iconpath`, `appid`,
+`hascontentpackage`) with `hascontentpackage="true"`. An entry belongs to the content package from the `DLC` folder with the same
+`steamappid`.
 
-- The page holds a layout group filling it (vertical, child anchor centre).
-- Refresh button: square of 0.066 × the page height (scale basis both-height), anchored
-  top-right of the page (outside the group), style `GUIReloadButton`, tooltip
-  `RefreshModLists`; clicking it rebuilds the tab (without Steam: the same content).
-- In the group: a vertical group (0.5, 0.8), child anchor centre, holding a vertical
-  group (1.0, 0.4) with two text blocks, each (1.0, 0.4) of it, centred:
-  `dlcnodlcs` (`SubHeadingFont`, colour `Red`) and `dlcnodlcsdescription` (wrapped,
-  default font).
+**The page.** A refresh button (square, 0.066 × the page height, top-right, style `GUIReloadButton`, tooltip `RefreshModLists`) builds
+the tab anew. The entries stand side by side in an area of 1.0 × 0.8 in the middle (0.5 × 0.8 if there is only one; with more than two
+the original scrolls sideways). Each: the cover, below it one button as wide as 0.85 of the entry.
+
+**The cover** is drawn in grey (weights 0.299, 0.587, 0.114) while the expansion is off or not owned. Under the mouse it turns like a card
+in a fifth of a second; its back is the mirrored cover, darkened to 0.15, with the description on it once it has turned.
+
+**The button**, by how the expansion stands:
+
+| State | Button |
+|---|---|
+| owned and here | `dlcdisable` (red) or `dlcenable` (green): moves the package to the end of the other list of the **pending** mod list; Apply makes it count |
+| owned, not here | `dlcinstall` with a progress bar (`dlcinstallwaiting`, `PublishPopupDownload`, after 5 s without progress a badge with `dlcstuckwaiting`) |
+| not owned | `dlcinstall`, and on the cover a store button (style `StoreAddToCrateButton`, tooltip `dlcbuylinktooltip` with `[dlcname]`) |
+
+**Without Steam** the original shows only a red `dlcnodlcs` (`SubHeadingFont`) and `dlcnodlcsdescription`, and lists expansions among the mods.
+
+**Abyssal** (user report 2026-12-26: Home & Harbor stood among the mods, and the tab said that there is no Steam):
+
+- Expansions are never among the mods, with Steam or without. The tab lists what is in the `DLC` folder also without Steam, and it can be
+  switched on and off there, as in the original's mod list. The two texts are shown only if there is nothing to list.
+- Steam is asked whether the player has an expansion as soon as it runs. If it says no, the entry is that of the third row, although the
+  files lie on the disk: the game's own depot brings them to everybody. The install button is off then, with the tooltip `dlcnotowned`,
+  so that nobody can switch on what they do not have.
+- **Deviation, user decision 2026-12-26**: the original drops an expansion that is enabled but not owned when it starts with Steam. Abyssal
+  leaves it as it is, and the button is `dlcdisable` then.
+- Installing opens Steam (`steam://install/<app>`), the store its web page. There is no progress bar; the refresh button looks again.
+- More than two entries are not scrolled; there is one today.
+- Home & Harbor's plugin is part of Abyssal, so nothing says that its C# code does not run.
 
 ## 11. Pending changes, Apply, Close
 
@@ -754,12 +766,12 @@ usage, not the files.
 - Abyssal adds one row to the Gameplay tab for the remote-content opt-in
   (`docs/adr/0006-remote-content-opt-in.md`), in the place of the hidden analytics
   row, with an own i18n label and tooltip.
-- Below it Abyssal adds "Use Steam in multiplayer" (`online.use_steam`, on by default;
-  `net-steam.md` §11). It takes effect when the player next goes online.
+- Below it Abyssal adds "Use Steam" (`online.use_steam`) and "Steam achievements" (`online.achievements`), both on by default
+  (`net-steam.md` §11, `achievements.md` §7).
 - Reproduce the quirks marked "derived" only after they are confirmed in the original;
   until then implement the straightforward reading given here.
 - Current Abyssal gaps (2026-12-20): the Mod Settings tab shows only its empty frame (no plugins yet);
-  the Extra Content tab shows only the no-Steam text. Rebinding (lowest key code,
+  the Extra Content tab is there since 2026-12-26 (§10). Rebinding (lowest key code,
   no binding over buttons outside the list), the confirmation boxes and the green
   apply flash, audio device lists, "RefreshAudioDevices" and the level meter with the
   noise-gate slider are done.

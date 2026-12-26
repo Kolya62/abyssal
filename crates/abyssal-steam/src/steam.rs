@@ -333,6 +333,12 @@ impl Steam {
         self.ask(Request::DownloadItem(item));
     }
 
+    /// Whether the player has these apps, as far as the library can say. Changes nothing.
+    #[must_use]
+    pub fn owns(&self, apps: Vec<u32>) -> Answer<Vec<Option<bool>>> {
+        self.question(|to| Request::Owns(apps, to))
+    }
+
     /// Gives the player an achievement, unless they have it.
     pub fn achieve(&self, name: String) {
         self.ask(Request::Achieve(name));

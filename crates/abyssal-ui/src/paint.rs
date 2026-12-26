@@ -182,6 +182,34 @@ pub fn aspect(list: &mut UiDrawList, sprite: &Resolved, rect: Rect, scale: f32, 
     quad(list, &sprite.texture, dst, src, color);
 }
 
+/// [`aspect`], turned about the upright middle: `turn` 1 is the front, −1 the mirrored back.
+pub fn turned(
+    list: &mut UiDrawList,
+    sprite: &Resolved,
+    rect: Rect,
+    scale: f32,
+    turn: f32,
+    color: Color,
+) {
+    if turn >= 1.0 {
+        return aspect(list, sprite, rect, scale, color);
+    }
+    let mut src = sprite.source;
+    let size = [src.w as f32 * scale * turn.abs(), src.h as f32 * scale];
+    let center = rect.center();
+    let dst = [
+        center[0] as f32 - size[0] * sprite.size[0] / 2.0,
+        center[1] as f32 - size[1] * sprite.size[1] / 2.0,
+        size[0],
+        size[1],
+    ];
+    if turn < 0.0 {
+        src.x += src.w;
+        src.w = -src.w;
+    }
+    quad(list, &sprite.texture, dst, src, color);
+}
+
 /// Repeats the source at native size from the top-left corner; the last
 /// row and column are cut.
 fn tiled(list: &mut UiDrawList, sprite: &Resolved, rect: Rect, color: Color) {

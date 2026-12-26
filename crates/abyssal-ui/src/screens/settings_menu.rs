@@ -331,8 +331,6 @@ pub struct SettingsMenu {
     shows_cancel: bool,
     /// The Mods page has unsaved mod-list changes (`workshop-menu.md` §7.1).
     mods_changed: bool,
-    /// Extra Content tab's refresh button.
-    dlc_refresh: Option<NodeId>,
     /// Keys held down (names), for "lowest key code" binding (§6.3).
     held: Vec<String>,
     /// The "RefreshAudioDevices" buttons.
@@ -424,7 +422,6 @@ impl SettingsMenu {
             close_texts,
             shows_cancel: false,
             mods_changed: false,
-            dlc_refresh: None,
             held: Vec::new(),
             refresh_audio: Vec::new(),
             noise_gate: None,
@@ -470,9 +467,8 @@ impl SettingsMenu {
                 // Built by the client (`workshop-menu.md`).
                 Tab::Mods => {}
                 Tab::ModSettings => Self::mod_settings_page(ui, page, button, texts),
-                Tab::Dlc => {
-                    menu.dlc_refresh = Some(Self::dlc_page(ui, page, texts));
-                }
+                // Built by the client too (`dlc_page.rs`).
+                Tab::Dlc => {}
             }
             menu.tabs.push((tab, button, page));
         }
@@ -537,43 +533,6 @@ impl SettingsMenu {
             Some(texts.game("settingstab.modsettings.newsettingsavailable")),
         );
         ui.set_visible(badge, false);
-    }
-
-    /// The Extra Content tab without Steam (`settings-menu.md` §10).
-    /// Returns the refresh button.
-    fn dlc_page(ui: &mut Ui, page: NodeId, texts: &dyn MenuTexts) -> NodeId {
-        let layout = ui.group(Some(page), Layout::rel(1.0, 1.0), false, Anchor::Center);
-        let refresh = ui.button(
-            Some(page),
-            Layout::rel(0.066, 0.066)
-                .basis(ScaleBasis::BothHeight)
-                .anchor(Anchor::TopRight),
-            "",
-            Alignment::CENTER,
-            StyleRef::Named("GUIReloadButton"),
-        );
-        ui.set_tooltip(refresh, Some(texts.game("RefreshModLists")));
-        let main = ui.group(Some(layout), Layout::rel(0.5, 0.8), false, Anchor::Center);
-        let error = ui.group(Some(main), Layout::rel(1.0, 0.4), false, Anchor::TopLeft);
-        let heading = ui.text(
-            Some(error),
-            Layout::rel(1.0, 0.4),
-            &texts.game("dlcnodlcs"),
-            Alignment::CENTER,
-            StyleRef::Default,
-        );
-        ui.set_text_options(heading, Some("SubHeadingFont"), false, None);
-        let red = ui.resources().styles.color("Red").unwrap_or(Color::WHITE);
-        ui.set_text_color(heading, red);
-        let body = ui.text(
-            Some(error),
-            Layout::rel(1.0, 0.4),
-            &texts.game("dlcnodlcsdescription"),
-            Alignment::CENTER,
-            StyleRef::Default,
-        );
-        ui.set_text_options(body, None, true, None);
-        refresh
     }
 
     /// Rebuilds the Audio page from the pending settings with new device

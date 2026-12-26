@@ -9,6 +9,7 @@
 
 pub(crate) mod client;
 pub(crate) mod console;
+mod dlc;
 pub(crate) mod ending;
 pub(crate) mod flow;
 pub(crate) mod frames;

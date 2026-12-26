@@ -11,6 +11,7 @@
 
 #![allow(unsafe_code)]
 
+mod apps;
 mod friends;
 mod game_server;
 mod layout;
@@ -26,6 +27,7 @@ use std::collections::HashMap;
 use std::ffi::{c_char, c_void};
 use std::net::SocketAddrV4;
 
+use apps::Apps;
 use friends::Friends;
 use game_server::GameServer;
 use layout::{Callback, PACK, callback};
@@ -114,6 +116,7 @@ pub struct Library {
     game_server: Part<GameServer>,
     workshop: Part<Workshop>,
     stats: Part<Stats>,
+    apps: Part<Apps>,
     /// Calls whose results are awaited.
     calls: HashMap<u64, i32>,
 }
@@ -161,6 +164,7 @@ pub fn missing_functions(library: &SteamLibrary) -> SteamResult<Vec<String>> {
         game_server::missing(loaded),
         workshop::missing(loaded),
         stats::missing(loaded),
+        apps::missing(loaded),
     ];
     Ok(found.into_iter().flatten().map(|e| e.to_string()).collect())
 }
@@ -202,6 +206,7 @@ impl Library {
             game_server: Err(SteamError::Unsupported("this is no server".to_owned())),
             workshop: Workshop::open(loaded),
             stats: Stats::open(loaded),
+            apps: Apps::open(loaded),
             calls: HashMap::new(),
         };
         library.say_what_is_off();
@@ -255,6 +260,7 @@ impl Library {
             game_server: GameServer::open(loaded),
             workshop: Err(off()),
             stats: Err(off()),
+            apps: Err(off()),
             calls: HashMap::new(),
         })
     }
@@ -268,6 +274,7 @@ impl Library {
             ("connections", self.sockets.as_ref().err()),
             ("Workshop", self.workshop.as_ref().err()),
             ("achievements", self.stats.as_ref().err()),
+            ("expansions", self.apps.as_ref().err()),
         ];
         for (name, why) in parts {
             if let Some(why) = why {
@@ -489,6 +496,10 @@ impl Backend for Library {
 
     fn download_item(&mut self, item: u64) -> bool {
         self.workshop.as_ref().is_ok_and(|w| w.download(item))
+    }
+
+    fn owns(&mut self, app: u32) -> Option<bool> {
+        self.apps.as_ref().ok().map(|a| a.owns(app))
     }
 
     fn achieve(&mut self, name: &str) -> SteamResult<bool> {

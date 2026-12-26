@@ -561,63 +561,19 @@ fn mods(ui: &mut egui::Ui, state: &mut LauncherState) {
         .color(DIM),
     );
     ui.add_space(6.0);
-    for package in &scan.packages {
-        let (status_icon, status_color) = if !package.refused.is_empty() {
-            (icon::X_CIRCLE, ERROR)
-        } else if !package.warnings.is_empty() {
-            (icon::WARNING, WARN)
-        } else {
-            (icon::CHECK_CIRCLE, OK)
-        };
-        ui.scope(|ui| {
-            let id = ui.make_persistent_id(&package.name);
-            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
-                .show_header(ui, |ui| {
-                    ui.label(RichText::new(status_icon).color(status_color).size(18.0));
-                    let position = package.position.map(|p| p.to_string());
-                    let position = RichText::new(position.unwrap_or_default()).monospace();
-                    ui.add_sized(vec2(24.0, 20.0), egui::Label::new(position));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(RichText::new(&package.hash).monospace().color(DIM));
-                        if package.enabled {
-                            ui.label(RichText::new(state.l10n.tr("mods-enabled")).small());
-                        }
-                        if package.code.any() {
-                            let on = state.settings.game.mod_code.contains(&package.code_key);
-                            let color = if on && package.code.lua { OK } else { WARN };
-                            let badge = RichText::new(state.l10n.tr("mods-code")).small();
-                            ui.label(badge.color(color));
-                        }
-                        let origin = origin_text(state, package.origin);
-                        ui.label(RichText::new(origin).small().color(DIM));
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            ui.add(egui::Label::new(bold(&package.name, 15.0)).truncate());
-                        });
-                    });
-                })
-                .body(|ui| {
-                    code_switch(ui, state, package);
-                    if package.refused.is_empty() {
-                        ui.colored_label(OK, state.l10n.tr("mods-accepted"));
-                    } else {
-                        ui.colored_label(ERROR, state.l10n.tr("mods-refused"));
-                        for reason in &package.refused {
-                            ui.label(format!("• {reason}"));
-                        }
-                    }
-                    if !package.warnings.is_empty() {
-                        ui.label(
-                            RichText::new(state.l10n.tr("mods-warnings"))
-                                .strong()
-                                .color(WARN),
-                        );
-                        for warning in &package.warnings {
-                            ui.label(RichText::new(format!("• {warning}")).color(DIM));
-                        }
-                    }
-                });
+    // Expansions belong to the game; only what others have made is a mod.
+    let games = |p: &&PackageRow| matches!(p.origin, PackageOrigin::Vanilla | PackageOrigin::Dlc);
+    let (own, mods): (Vec<&PackageRow>, Vec<&PackageRow>) = scan.packages.iter().partition(games);
+    for (title, packages) in [("mods-game", own), ("tab-mods", mods)] {
+        if packages.is_empty() {
+            continue;
+        }
+        let title = state.l10n.tr(title);
+        section(ui, &title, |ui| {
+            for package in packages {
+                package_row(ui, state, package);
+            }
         });
-        rule(ui, Stroke::new(1.0, LINE));
     }
     for note in &scan.notes {
         ui.colored_label(WARN, format!("{} {note}", icon::WARNING));
@@ -654,6 +610,66 @@ fn mods(ui: &mut egui::Ui, state: &mut LauncherState) {
         state.settings.game.extra_mod_dirs.push(dir);
         state.rescan();
     }
+}
+
+/// A package of the list, with what there is to say of it.
+fn package_row(ui: &mut egui::Ui, state: &mut LauncherState, package: &PackageRow) {
+    let (status_icon, status_color) = if !package.refused.is_empty() {
+        (icon::X_CIRCLE, ERROR)
+    } else if !package.warnings.is_empty() {
+        (icon::WARNING, WARN)
+    } else {
+        (icon::CHECK_CIRCLE, OK)
+    };
+    ui.scope(|ui| {
+        let id = ui.make_persistent_id(&package.name);
+        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
+            .show_header(ui, |ui| {
+                ui.label(RichText::new(status_icon).color(status_color).size(18.0));
+                let position = package.position.map(|p| p.to_string());
+                let position = RichText::new(position.unwrap_or_default()).monospace();
+                ui.add_sized(vec2(24.0, 20.0), egui::Label::new(position));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(&package.hash).monospace().color(DIM));
+                    if package.enabled {
+                        ui.label(RichText::new(state.l10n.tr("mods-enabled")).small());
+                    }
+                    if package.code.any() {
+                        let on = state.settings.game.mod_code.contains(&package.code_key);
+                        let color = if on && package.code.lua { OK } else { WARN };
+                        let badge = RichText::new(state.l10n.tr("mods-code")).small();
+                        ui.label(badge.color(color));
+                    }
+                    let origin = origin_text(state, package.origin);
+                    ui.label(RichText::new(origin).small().color(DIM));
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new(bold(&package.name, 15.0)).truncate());
+                    });
+                });
+            })
+            .body(|ui| {
+                code_switch(ui, state, package);
+                if package.refused.is_empty() {
+                    ui.colored_label(OK, state.l10n.tr("mods-accepted"));
+                } else {
+                    ui.colored_label(ERROR, state.l10n.tr("mods-refused"));
+                    for reason in &package.refused {
+                        ui.label(format!("• {reason}"));
+                    }
+                }
+                if !package.warnings.is_empty() {
+                    ui.label(
+                        RichText::new(state.l10n.tr("mods-warnings"))
+                            .strong()
+                            .color(WARN),
+                    );
+                    for warning in &package.warnings {
+                        ui.label(RichText::new(format!("• {warning}")).color(DIM));
+                    }
+                }
+            });
+    });
+    rule(ui, Stroke::new(1.0, LINE));
 }
 
 /// Lets the player switch the code of a mod on (`docs/ARCHITECTURE.md` §7.5).

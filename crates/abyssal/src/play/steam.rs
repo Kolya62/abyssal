@@ -26,8 +26,15 @@ const OWN_FOLDER: &str = "steam";
 /// folder. The Windows version of the game has none for Linux, for example.
 #[must_use]
 pub fn library(install: &Path) -> Option<SteamLibrary> {
-    let own: Option<PathBuf> = super::console::data_dir().map(|d| d.join(OWN_FOLDER));
-    locate_steam_library(install).or_else(|| locate_steam_library(&own?))
+    locate_steam_library(install).or_else(|| locate_steam_library(&own_folder()?))
+}
+
+/// Tests never see the player's own library: they must not reach the real Steam.
+fn own_folder() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    super::console::data_dir().map(|d| d.join(OWN_FOLDER))
 }
 
 /// Why there is no Steam.

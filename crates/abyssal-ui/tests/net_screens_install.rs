@@ -23,6 +23,7 @@ use abyssal_formats::save::{Backup, SaveRecord};
 use abyssal_formats::sub_info::SubInfo;
 use abyssal_l10n::fluent::Localizer;
 use abyssal_l10n::{TextFile, TextStore};
+use abyssal_ui::screens::dlc_page::{Cover, DlcAction, DlcInfo, DlcPage, DlcState};
 use abyssal_ui::screens::host_server::PlayStyle;
 use abyssal_ui::screens::load_game::PackageInfo;
 use abyssal_ui::screens::main_menu::MenuTexts;
@@ -1014,6 +1015,121 @@ fn the_steam_switch_fits_in_every_language() {
                 assert!(inside, "{name}: {at:?} is outside {r:?}");
             }
             paint(&mut ui, &mut painter, &name);
+        }
+    }
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
+/// The expansions (`docs/specs/settings-menu.md` §10): what each state shows, and that it fits.
+#[test]
+#[ignore = "needs ABYSSAL_GAME_DIR"]
+fn the_expansions_fit_and_can_be_switched() {
+    let install = Install::load();
+    let mut painter = cpu_paint::Painter::from_env();
+    let root = PathBuf::from(std::env::var_os("ABYSSAL_GAME_DIR").expect("the game"));
+    let cover = root.join("Data/DLCCoverArt/3714450.png");
+    let cover: Option<Cover> = Some((Arc::from(cover), [374, 448]));
+    let mut problems = Vec::new();
+    for language in LANGUAGES {
+        for screen in SCREENS {
+            let states = [
+                ("on", Some(DlcState::Here(4)), true),
+                ("off", Some(DlcState::Here(4)), false),
+                ("not-owned", Some(DlcState::NotOwned(Some(4))), false),
+                ("not-owned-on", Some(DlcState::NotOwned(Some(4))), true),
+                ("missing", Some(DlcState::Missing), false),
+                ("none", None, false),
+            ];
+            for (what, state, on) in states {
+                let (mut ui, texts) = install.ui(language, screen);
+                let texts = WithOwn(texts, Localizer::new(Some(language)));
+                let root = ui.canvas();
+                let size = if screen.0 > 1500 {
+                    [1150, 860]
+                } else {
+                    [860, 620]
+                };
+                let layout = Layout::abs(size[0], size[1]).anchor(Anchor::Center);
+                let frame = ui.frame(Some(root), layout, StyleRef::None);
+                let menu = SettingsMenu::build(
+                    &mut ui,
+                    frame,
+                    &texts,
+                    &abyssal_config::Settings::default(),
+                    SettingsContext::default(),
+                    true,
+                    Tab::Dlc,
+                );
+                let dlc = state.map(|state| DlcInfo {
+                    app: 3_714_450,
+                    name: "Home & Harbor".to_owned(),
+                    description: texts.game("dlcdescription.homeandharbor"),
+                    covers: [cover.clone(), cover.clone()],
+                    state,
+                });
+                let page = menu.page(Tab::Dlc).expect("the tab");
+                let list = Vec::from_iter(dlc);
+                let mut tab =
+                    DlcPage::build(&mut ui, page, &texts, list.clone(), &|p| on && p == 4);
+                assert!(tab.shows(&list, &|_| on));
+                let mut look = |ui: &mut Ui, side: &str| {
+                    let name = format!("dlc-{what}{side}-{language}-{}", screen.0);
+                    for p in ui.text_problems() {
+                        problems.push(format!("{name}: {p}"));
+                    }
+                    paint(ui, &mut painter, &name);
+                };
+                for _ in 0..3 {
+                    ui.update(0.016);
+                }
+                look(&mut ui, "");
+                let (Some(cover), Some(button)) = (
+                    tab.covers().first().copied(),
+                    tab.buttons().first().copied(),
+                ) else {
+                    assert_eq!(what, "none");
+                    continue;
+                };
+                assert_eq!(tab.is_bright(0), what == "on");
+                // Within the page, one under the other.
+                let [all, top, low] = [page, cover, button].map(|n| ui.rect(n));
+                assert!(
+                    top.y >= all.y && low.bottom() <= all.bottom(),
+                    "{what}: {top:?} {low:?}"
+                );
+                assert!(
+                    low.y >= top.bottom() - 1 && low.h > 10,
+                    "{what}: {top:?} {low:?}"
+                );
+
+                let point = |r: abyssal_ui::Rect| [r.center()[0] as f32, r.center()[1] as f32];
+                ui.input(&InputEvent::PointerMoved(point(low)));
+                let mut wants = Vec::new();
+                for pressed in [None, Some(true), Some(false), None] {
+                    if let Some(pressed) = pressed {
+                        let button = MouseButton::Left;
+                        ui.input(&InputEvent::Button { button, pressed });
+                    }
+                    let events = ui.update(0.016);
+                    wants.extend(tab.update(&mut ui, &events, 0.016));
+                }
+                let wanted = match what {
+                    "on" | "not-owned-on" => vec![DlcAction::Switch(4, false)],
+                    "off" => vec![DlcAction::Switch(4, true)],
+                    "missing" => vec![DlcAction::Install(3_714_450)],
+                    // Nobody gets what they do not have.
+                    _ => Vec::new(),
+                };
+                assert_eq!(wants, wanted, "{what}");
+
+                // Under the mouse the cover turns and tells what it is.
+                ui.input(&InputEvent::PointerMoved(point(top)));
+                for _ in 0..30 {
+                    let events = ui.update(0.016);
+                    tab.update(&mut ui, &events, 0.016);
+                }
+                look(&mut ui, "-back");
+            }
         }
     }
     assert!(problems.is_empty(), "{problems:#?}");

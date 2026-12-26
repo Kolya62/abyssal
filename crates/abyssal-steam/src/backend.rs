@@ -248,6 +248,13 @@ pub trait Backend: Debug {
         false
     }
 
+    // ---- expansions ----
+
+    /// Whether the player has an app, if the library can say. Asks only, and changes nothing.
+    fn owns(&mut self, _app: u32) -> Option<bool> {
+        None
+    }
+
     // ---- achievements and numbers ----
 
     /// Gives the player an achievement; false if they have it already. It is Steam's only after

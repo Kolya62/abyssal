@@ -993,7 +993,7 @@ This is the exact behaviour Abyssal must reproduce.
 | Subscription sync, update checks | Do nothing. |
 | Dependency info box | Unresolved Workshop dependencies stay `unknown` (no title fetch, no download button). |
 | Code-mod warning box | Subscriber count stays empty; `steamworkshopbutton` stays disabled. |
-| DLC packages | Listed and can be enabled/disabled like other regular packages (the Extra Content tab instead shows `dlcnodlcs` / `dlcnodlcsdescription`, `settings-menu.md` §10). Ownership rules: `content-packages.md`, never bypassed. |
+| DLC packages | Listed and can be enabled/disabled like other regular packages (the Extra Content tab instead shows `dlcnodlcs` / `dlcnodlcsdescription`). Abyssal never lists them here; its Extra Content tab works without Steam too (`settings-menu.md` §10). Ownership rules: `content-packages.md`, never bypassed. |
 | Everything else | Unchanged: lists, core dropdown, drag and drop, search, auto order, presets, local-mod operations, Apply. |
 
 ## 11. Persistence (what the original writes)

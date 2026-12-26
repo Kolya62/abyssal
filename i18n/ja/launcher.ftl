@@ -57,6 +57,8 @@ mods-loading = コンテンツパッケージを確認しています…
 # review
 mods-summary = パッケージ { $packages } 個、ファイル { $files } 個、拒否されるもの { $refused } 個
 # review
+mods-game = ゲーム本体と拡張
+# review
 mods-enabled = 有効
 # review
 mods-accepted = OK

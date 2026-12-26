@@ -18,7 +18,7 @@ _Last updated: 2026-12-26._
   as WebAssembly (ADR 0036), C# (ADR 0019, 0037). Mods are found in our folder, the original's own folder and Steam's Workshop folder.
 - **Phase 8 (editors)** is done but for the parts named in the specs' "Status": the submarine editor (ADR 0038), the character editor (ADR 0039), and
   popular mods of the Workshop in the Mods tab (`docs/specs/workshop-menu.md` §16; the list has been seen with the real Steam).
-- **Phase 9 (release)**: 0.1.0 and 1.15.41.0-0.2.0 (2026-12-26; the game's version first, then ours), with packages for Linux, Windows, macOS and FreeBSD. `cargo xtask dist` makes them,
+- **Phase 9 (release)**: 0.1.0, 1.15.41.0-0.2.0 and 1.15.41.0-0.2.1 (2026-12-26; the game's version first, then ours), with packages for Linux, Windows, macOS and FreeBSD. `cargo xtask dist` makes them,
   `.github/workflows/release.yml` builds them for a tag `v*` and drafts the release (ARCHITECTURE §17); it takes about 40 minutes. The
   launcher looks for a newer version when it is asked to. The AppImage has been tried here (launcher, game, menu); the Windows zip only under
   Wine: launcher window, and a server that loads the whole game. The game's window needs a monitor with a refresh rate there, which `Xvfb` has not
@@ -32,6 +32,10 @@ _Last updated: 2026-12-26._
   new campaigns, the campaign's end and the settings page. The other network, world, simulation and interface tests with the game were not
   run through again (the user wants only the needed ones), also not before 0.2.0.
 - Cheats in the console of a campaign need `enablecheats` now, as in the original; they mark the save and end achievements for the run.
+- **Expansions** (user reports of 2026-12-26 on 0.2.0): Home & Harbor stands in the tab "Extra Content" with cover and switch, never among the
+  mods, and the launcher has the game and its expansions apart (`settings-menu.md` §10, `play/dlc.rs`, `screens/dlc_page.rs`). Steam is asked
+  whether the player has it; it may say no although the files are there, for they come with the game. An expansion that is enabled but not owned stays
+  enabled: the user's decision ("Не выключай"), unlike the original. Tests never see the library in `~/.local/share/abyssal/steam` (`play/steam.rs`, `own_folder`).
 - The launcher's Play tab starts and stops the dedicated server (`crates/abyssal-launcher/src/server.rs`); the server ends with the launcher.
 - Much has been accepted by tests and test pictures only: see "To see in the game window".
 
@@ -280,7 +284,8 @@ Collected on 2026-12-25 from the old handoff. `[code: …]`: confirmed in the co
 **World, campaign, saves**
 - **tutorials cannot be started**: mode with loader, end and death flow missing [code: `screens/main_menu.rs` 689]
 - clinic's exception for who started a fight [unchecked] (Wave 2)
-- DLC ownership (`checksteamappownership`) is read, not checked [code: only `content/package.rs`] (0-t)
+- DLC ownership (`checksteamappownership`) is asked for the tab "Extra Content" only; a server does not check it, and an expansion that is
+  enabled is loaded before Steam has answered (0-t)
 - `showsonarmarker` of location types [code: `sonar-level-content.md` status; vanilla uses it only in `EndLocation`] (0-h)
 - one window for all campaign tabs, the store is a screen of its own [code: `npc-interactions.md` 990]; right-click close [unchecked] (P6)
 - skills and personality rolled only at round start in New Game [unchecked] (P6)
@@ -314,7 +319,7 @@ Collected on 2026-12-25 from the old handoff. `[code: …]`: confirmed in the co
 - crew list shaking, not reproduced. 1953: crew list slides open on a loaded round, unchecked (P6)
 - store UNVERIFIED: 129 items against 131, row pitch 80 against about 76 px, 10 category buttons against 11 (P6)
 - store category name "БОЕПРИПАСЫ ДЛЯ" cut without "…"; category count [unchecked] (Small leftovers 954 / P6)
-- Mod Settings tab is an empty frame, Extra Content tab only the no-Steam text; so 0-o E6 (1080, greyed DLC covers) has nothing to grey
+- Mod Settings tab is an empty frame
 - Mods tab: local-file operations disabled [code: `mods_menu.rs` 895]
 - read-only Mods variant in the pause menu [code: `workshop-menu.md` 1153]; layout conversion of default letter keys [no hit] (4.)
 - XML layouts skip remote images [unchecked]

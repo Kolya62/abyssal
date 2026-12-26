@@ -9,9 +9,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-abyssal-core = { version = "0.2.0", path = "../abyssal-core" }
-abyssal-render = { version = "0.2.0", path = "../abyssal-render" }
-abyssal-xml = { version = "0.2.0", path = "../abyssal-xml" }
+abyssal-core = { version = "0.2.1", path = "../abyssal-core" }
+abyssal-render = { version = "0.2.1", path = "../abyssal-render" }
+abyssal-xml = { version = "0.2.1", path = "../abyssal-xml" }
 freetype-rs = { version = "0.38.0", features = ["bundled"] }
 thiserror = "2.0.21"
 tracing = "0.1.45"

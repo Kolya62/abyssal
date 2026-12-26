@@ -10,6 +10,7 @@ pub mod character_editor;
 pub mod credits;
 pub mod crew_hiring;
 pub mod dlc_ending;
+pub mod dlc_page;
 pub mod harbor;
 pub mod host_server;
 pub mod intro;

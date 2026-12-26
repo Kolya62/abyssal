@@ -322,6 +322,8 @@ struct Node {
     /// Non-sliced style sprites are drawn mirrored horizontally.
     flip_h: bool,
     flip_v: bool,
+    /// How far a given image is turned about its upright middle: 1 the front, −1 the back.
+    turn: f32,
     /// Sound of a button click.
     click_sound: Option<UiSound>,
     /// Children are clipped to this component's rectangle (and only hit
@@ -851,6 +853,7 @@ impl Ui {
             flash_color: Color::TRANSPARENT,
             flip_h: false,
             flip_v: false,
+            turn: 1.0,
             click_sound: Some(UiSound::Select),
             clip_children: false,
         }));
@@ -2572,7 +2575,8 @@ impl Ui {
                             let area = outer.map_or(rect, |o| o.intersect(rect));
                             list.clip(Some(area.to_f32()));
                         }
-                        paint::aspect(list, &r, rect, scale, color);
+                        let turn = self.node(id).map_or(1.0, |n| n.turn);
+                        paint::turned(list, &r, rect, scale, turn, color);
                         if clip {
                             list.clip(outer.map(Rect::to_f32));
                         }
@@ -2709,6 +2713,14 @@ impl Ui {
     pub fn set_flip_horizontal(&mut self, id: NodeId, flip: bool) {
         if let Some(n) = self.node_mut(id) {
             n.flip_h = flip;
+        }
+    }
+
+    /// Turns a given image about its upright middle like a card: 1 is the front, 0 its edge,
+    /// −1 the back, where it is mirrored.
+    pub fn set_image_turn(&mut self, id: NodeId, turn: f32) {
+        if let Some(n) = self.node_mut(id) {
+            n.turn = turn.clamp(-1.0, 1.0);
         }
     }
 

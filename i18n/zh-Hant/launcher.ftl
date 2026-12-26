@@ -57,6 +57,8 @@ mods-loading = 正在檢查內容包…
 # review
 mods-summary = { $packages } 個內容包，{ $files } 個檔案，{ $refused } 個會被拒絕
 # review
+mods-game = 遊戲及其擴充
+# review
 mods-enabled = 已啟用
 # review
 mods-accepted = OK

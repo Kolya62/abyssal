@@ -118,6 +118,7 @@ pub(crate) enum Request {
     ItemStates(Vec<u64>, Sender<Vec<ItemState>>),
     Subscribe(u64, bool),
     DownloadItem(u64),
+    Owns(Vec<u32>, Sender<Vec<Option<bool>>>),
     Achieve(String),
     AddToNumber(String, f32),
     StoreNumbers,
@@ -401,6 +402,10 @@ impl Worker {
                 if let Err(e) = self.backend.subscribe(item, on) {
                     tracing::warn!("Steam does not change the subscription: {e}");
                 }
+            }
+            Request::Owns(apps, answer) => {
+                let owned = apps.iter().map(|a| self.backend.owns(*a));
+                let _ = answer.send(owned.collect());
             }
             Request::Achieve(name) => self.achieve(name),
             Request::AddToNumber(name, amount) => match self.backend.add_to_number(&name, amount) {

@@ -25,6 +25,16 @@ pub use items::ItemCatalog;
 pub use modules::{Module, Opening, Side};
 pub use research::{Research, ResearchState, Technology, TechnologyTree};
 
+/// The expansion's number at Steam.
+pub const APP: u32 = 3_714_450;
+
+/// Whether a package is the expansion itself. What its plugin does is part of Abyssal, so the
+/// plugin is never missed.
+#[must_use]
+pub fn is_package(package: &crate::ContentPackage) -> bool {
+    package.origin == crate::PackageOrigin::Dlc && package.steam_app_id == Some(APP)
+}
+
 /// A name or an identifier for a text: shown as written when no text has it.
 pub type TextOrKey = String;
 

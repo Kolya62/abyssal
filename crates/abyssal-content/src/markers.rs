@@ -206,7 +206,7 @@ impl ModCode {
     pub fn of(package: &ContentPackage) -> Self {
         let mut code = Self {
             lua: false,
-            csharp: package.has_plugin(),
+            csharp: package.has_plugin() && !crate::home_harbor::is_package(package),
             rust: package.dir.join(RUST_MANIFEST).is_file(),
             libraries: crate::libraries::has_libraries(package),
         };

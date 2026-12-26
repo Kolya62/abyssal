@@ -393,6 +393,11 @@ impl Backend for FakeSteam {
         items.iter().map(state).collect()
     }
 
+    fn owns(&mut self, app: u32) -> Option<bool> {
+        let net = self.net.net();
+        Some(net.accounts.get(&self.id)?.apps.contains(&app))
+    }
+
     fn achieve(&mut self, name: &str) -> SteamResult<bool> {
         if !self.net.net().achievements.iter().any(|a| a == name) {
             return Err(SteamError::Refused(name.to_owned()));
