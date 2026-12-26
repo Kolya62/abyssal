@@ -27,6 +27,10 @@ pub struct PackageRow {
     pub hash: String,
     /// Number of file entries.
     pub files: usize,
+    /// The code in it.
+    pub code: abyssal_content::ModCode,
+    /// What the settings call it when its code may run.
+    pub code_key: String,
     /// Reasons the original would refuse it.
     pub refused: Vec<String>,
     /// Warnings.
@@ -159,6 +163,8 @@ pub(crate) fn scan(
                 position: enabled.iter().position(|&i| i == report.package),
                 hash: report.hash.short(),
                 files: report.files.len(),
+                code: abyssal_content::ModCode::of(pkg),
+                code_key: abyssal_content::code_key(pkg),
                 refused: verdict.refused,
                 warnings: verdict.warnings,
             }

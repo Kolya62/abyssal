@@ -18,7 +18,7 @@ use abyssal_ui::screens::pause_menu::{
     Entry, EscapeStep, MenuContext, MenuScreen, PauseMenu, SessionMode,
 };
 use abyssal_ui::screens::settings_menu::{Confirm, SettingsAction, SettingsContext};
-use abyssal_ui::{InputEvent, UiDrawList, UiResources};
+use abyssal_ui::{InputEvent, NodeId, Ui, UiDrawList, UiEvent, UiResources};
 use winit::event_loop::EventLoopProxy;
 
 use crate::play::UserEvent;
@@ -56,7 +56,7 @@ const RESET_HINTS: u32 = 0;
 const CLEAR_FILTERS: u32 = 1;
 
 /// What a frame of the pause menu tells the view.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct PauseFrame {
     /// "Main Menu" was confirmed: leave the view for the main menu
     /// (`round-flow.md` §14.3).
@@ -72,6 +72,8 @@ pub struct PauseFrame {
     pub server_lobby: bool,
     /// "End round" was confirmed (multiplayer).
     pub end_round: bool,
+    /// What happened to the menu's controls, for those of mods.
+    pub events: Vec<UiEvent>,
 }
 
 /// The pause menu of the submarine view.
@@ -149,6 +151,31 @@ impl PauseView {
         self.menu.blocks_input()
     }
 
+    /// The menu itself is open.
+    pub fn menu_open(&self) -> bool {
+        self.menu.is_open()
+    }
+
+    /// The open menu and its column of buttons ([`PauseMenu::parts`]).
+    pub fn menu_parts(&self) -> Option<(NodeId, NodeId)> {
+        self.menu.parts()
+    }
+
+    /// The menu's GUI tree.
+    pub fn ui(&self) -> &Ui {
+        self.menu.ui()
+    }
+
+    /// The menu's GUI tree, for controls of mods.
+    pub fn ui_mut(&mut self) -> &mut Ui {
+        self.menu.ui_mut()
+    }
+
+    /// Mods have added buttons to the menu.
+    pub fn grow_menu(&mut self) {
+        self.menu.grow();
+    }
+
     /// The settings overlay is open.
     pub fn settings_open(&self) -> bool {
         self.menu.settings_open()
@@ -211,7 +238,8 @@ impl PauseView {
         proxy: &EventLoopProxy<UserEvent>,
     ) -> PauseFrame {
         let mut frame = PauseFrame::default();
-        let out = self.menu.update(dt, &self.texts);
+        let mut out = self.menu.update(dt, &self.texts);
+        frame.events = std::mem::take(&mut out.events);
         for s in &out.sounds {
             sound.play_ui(*s);
         }

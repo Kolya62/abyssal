@@ -1,0 +1,13 @@
+[package]
+name = "abyssal-mod-api"
+version = "0.1.0"
+edition = "2024"
+license-file = "../../LICENSE-EXCEPTIONS.md"
+description = "What a Rust mod for Abyssal is written with. The Abyssal mods exception of LICENSE-EXCEPTIONS.md applies: a mod may build it into itself and have any licence."
+publish = false
+
+[dependencies]
+wit-bindgen = "0.61.1"
+
+# Mods are built for themselves, not with the engine.
+[workspace]

@@ -334,6 +334,12 @@ pub(crate) fn finish(world: &mut World, ticks: &[CprTick]) {
                 }
             }
         });
+        if t.pump
+            && let Some(d) = draw
+        {
+            let worked = d <= revive_chance(&settings, skill, boost);
+            crate::sim::scripting::tell_cpr(world, t.holder, worked);
+        }
         if revived_from_critical {
             let last = world
                 .get::<Ragdoll>(t.holder)

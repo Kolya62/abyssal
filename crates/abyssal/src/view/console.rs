@@ -622,6 +622,14 @@ impl ViewConsole {
         match inv.command {
             // The server has it.
             abyssal_ui::console::SERVER_LINE => {}
+            abyssal_ui::console::MOD_COMMAND => {
+                if let Some((name, words)) = args.split_first() {
+                    let world = cx.sim.world_mut();
+                    if !abyssal_modding::lua::command(world, name, words) {
+                        abyssal_modding::csharp::command(world, name, words);
+                    }
+                }
+            }
             c if self.overlay.command(core, c) => {}
             "savebinds" => {
                 let answer = args.first().map_or("", String::as_str);

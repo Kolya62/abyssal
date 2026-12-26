@@ -1,0 +1,9 @@
+<!-- Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+     SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Mods for each system refer to a name of its own; the sources are the same, in ../Xna. -->
+  <ItemGroup>
+    <Compile Include="../Xna/**/*.cs" />
+    <ProjectReference Include="../XNATypes/XNATypes.csproj" />
+  </ItemGroup>
+</Project>

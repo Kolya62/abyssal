@@ -149,3 +149,13 @@ gfx-abyssal-extras = abyssal-Extras
 # review
 settings-need-install = Dies sind die Einstellungen des Spiels selbst und nutzen dessen Texte. Wähle zuerst die Spielinstallation aus.
 play-intro-videos = Intro-Videos beim Start abspielen
+# review
+mods-code = Code
+# review
+mods-code-run = Lua-Skripte dieser Mod ausführen
+# review
+mods-code-note = Skripte ändern, wie das Spiel funktioniert. Sie können nur die Dateien der Mod lesen und eigene Dateien anlegen. Gilt ab der nächsten Runde.
+# review
+mods-code-csharp = Diese Mod enthält C#-Code. Abyssal führt ihn noch nicht aus.
+# review
+mods-code-rights = Diese Mod ist in C# geschrieben. Ihr Code hat auf diesem Computer dieselben Rechte wie du: Schalte ihn nur ein, wenn du den Autoren vertraust.

@@ -101,6 +101,7 @@ pub fn run(
         trust_everybody: true,
         steam,
         saves: super::campaign_saves(&content),
+        scripts: crate::view::scripts::of_server(&content, &settings),
     };
     let stop = Arc::new(AtomicBool::new(false));
     let told = Arc::clone(&stop);

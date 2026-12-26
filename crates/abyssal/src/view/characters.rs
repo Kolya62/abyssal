@@ -25,11 +25,11 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use abyssal_content::characters::CharacterPrefabs;
 use abyssal_content::characters::appearance::{
     AttachmentKind, ConditionalSprite, HeadChoice, HeadLooks, LimbSprite, RagdollAppearance,
     WearableSprite,
 };
+use abyssal_content::characters::{CharacterPrefab, CharacterPrefabs};
 use abyssal_content::characters::{LimbType, RagdollParams};
 use abyssal_content::prefabs::item::ItemPrefab;
 use abyssal_content::status_effects::{Comparison, LogicOp};
@@ -338,8 +338,11 @@ impl Art {
         for e in &looks.errors {
             tracing::warn!("character {species}: {e}");
         }
+        // A husk has the head of the one it was (`character-params.md` §4.4 step 7).
+        let person = { prefab.non_husked.as_deref() }.and_then(|s| prefabs.get(s));
+        let heads = |p: &CharacterPrefab| HeadLooks::read(&p.element);
         let head = (prefab.params.humanoid && prefab.has_character_info)
-            .then(|| HeadLooks::read(&prefab.element))
+            .then(|| heads(prefab).or_else(|| person.and_then(heads)))
             .flatten();
         let extents = ragdoll
             .limbs
@@ -920,6 +923,9 @@ impl CharacterViews {
         // The head comes from the character info (`character-info.md` §5);
         // characters without one have none.
         let head = c.info.as_ref().and_then(|i| i.head);
+        if head.is_none() && art.head.is_some() {
+            tracing::warn!("{} {} has no head of its own", c.species, c.id.0);
+        }
         let mut visual = self.create_with(art, c.id, others, head);
         visual.species.clone_from(&c.species);
         visual.grown.clone_from(&c.appendages);

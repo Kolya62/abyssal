@@ -55,7 +55,12 @@ fn with_mod(old: &ModsState, manifest: &Path) -> ModsState {
     mods.packages
         .push(ContentPackage::read(manifest, PackageOrigin::Local).expect("the mod"));
     mods.fatal.push(Vec::new());
-    mods.has_code.push(true);
+    mods.code.push(ModCode {
+        lua: true,
+        csharp: false,
+        rust: false,
+        libraries: false,
+    });
     mods
 }
 
@@ -100,6 +105,7 @@ fn the_game_gets_a_mod_and_builds_its_content_anew() {
         trust_everybody: true,
         steam: None,
         saves: SaveShelf::default(),
+        scripts: None,
     })
     .expect("a server");
     let told = server.net_packages.clone();

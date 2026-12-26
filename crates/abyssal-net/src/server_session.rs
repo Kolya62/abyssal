@@ -89,6 +89,7 @@ use mods::ModDesk;
 use ready_check::ReadyCheck;
 use rights::Office;
 use rulebook::Rulebook;
+use scripts::ScriptDesk;
 use teams::Teams;
 
 mod campaign;
@@ -109,6 +110,7 @@ mod perks;
 mod ready_check;
 mod rights;
 mod rulebook;
+mod scripts;
 mod teams;
 mod traitors;
 mod warning;
@@ -203,6 +205,8 @@ struct Client {
     saves_shown: bool,
     /// Against floods of chat.
     filter: ChatFilter,
+    /// Its mods run scripts: it has said so.
+    runs_scripts: bool,
 }
 
 impl Client {
@@ -312,6 +316,8 @@ pub struct ServerSession<S: Datagram> {
     results: Option<TraitorResults>,
     ready_check: Option<ReadyCheck>,
     map_news: NewsDesk,
+    /// The messages of scripts, if the server's mods run any.
+    scripts: Option<ScriptDesk>,
 }
 
 impl<S: Datagram> ServerSession<S> {
@@ -337,6 +343,7 @@ impl<S: Datagram> ServerSession<S> {
             results: None,
             ready_check: None,
             map_news: NewsDesk::default(),
+            scripts: None,
             peer: ServerPeer::new(socket, cfg),
             sub: SubRef::default(),
             shuttle: SubRef::default(),
@@ -745,6 +752,7 @@ impl<S: Datagram> ServerSession<S> {
             copy: ClientCopy::default(),
             saves_shown: false,
             filter: ChatFilter::default(),
+            runs_scripts: false,
         };
         let who = client.log_name();
         self.log(&format!("{} has joined the server.", client.log_name()));
@@ -1141,6 +1149,9 @@ impl<S: Datagram> ServerSession<S> {
 
     fn read(&mut self, k: usize, payload: &[u8], sim: Option<&mut Simulation>) -> NetResult<()> {
         use ClientPacketHeader as H;
+        if payload.first() == Some(&crate::script_messages::CLIENT_HEADER) {
+            return self.read_script(k, payload);
+        }
         let header = payload
             .first()
             .ok_or_else(|| NetError::Malformed("an empty message".to_owned()))

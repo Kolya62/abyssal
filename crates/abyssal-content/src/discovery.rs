@@ -4,6 +4,7 @@
 //! Finding every content package available to the user.
 //! Rules: `docs/specs/content-packages.md` §3.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use abyssal_platform::{GameInstall, OriginalUserData};
@@ -46,6 +47,7 @@ impl Discovery {
 }
 
 /// Discovers vanilla, DLC, local and Workshop packages, plus packages in
+/// the folder Steam downloads subscribed items to and in
 /// `extra_mod_dirs` (folders laid out like the Workshop folder: one package
 /// per subfolder, e.g. a steamcmd download). Manifests are parsed in parallel;
 /// the result order does not depend on thread timing. Nothing is created or
@@ -66,6 +68,18 @@ pub fn discover(
             &user.workshop_mods_dir(),
             PackageOrigin::Workshop,
         ));
+        // The original copies these into its own folder when it starts; what it
+        // has copied already is not listed twice.
+        let known: Vec<OsString> = { candidates.iter() }
+            .filter(|(origin, _)| *origin == PackageOrigin::Workshop)
+            .filter_map(|(_, manifest)| item_folder(manifest))
+            .collect();
+        let steam = { install.steam_workshop_dirs().into_iter() }
+            .flat_map(|dir| manifests_in(&dir, PackageOrigin::Workshop));
+        let new = |(_, manifest): &(PackageOrigin, PathBuf)| {
+            item_folder(manifest).is_none_or(|item| !known.contains(&item))
+        };
+        candidates.extend(steam.filter(new));
     }
     for dir in extra_mod_dirs {
         candidates.extend(manifests_in(dir, PackageOrigin::Workshop));
@@ -90,6 +104,11 @@ pub fn discover(
         }
     }
     discovery
+}
+
+/// The name of the folder a manifest lies in: for Workshop items their number.
+fn item_folder(manifest: &Path) -> Option<OsString> {
+    Some(manifest.parent()?.file_name()?.to_owned())
 }
 
 /// Manifests of the package folders directly inside `dir`, sorted by folder
@@ -125,4 +144,41 @@ fn manifests_in(dir: &Path, origin: PackageOrigin) -> Vec<(PackageOrigin, PathBu
             Some((origin, named(FILELIST)?.clone()))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steams_downloads_are_found_once() {
+        let base = std::env::temp_dir().join(format!("abyssal-steam-items-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let user = OriginalUserData {
+            root: base.join("user"),
+        };
+        let install = GameInstall {
+            root: base.join("steamapps/common/Barotrauma"),
+            source: abyssal_platform::InstallSource::Explicit,
+        };
+        let steam = base.join("steamapps/workshop/content/602960");
+        let item = |dir: &Path, id: &str, name: &str| {
+            std::fs::create_dir_all(dir.join(id)).unwrap();
+            let xml = format!(r#"<contentpackage name="{name}" steamworkshopid="{id}"/>"#);
+            std::fs::write(dir.join(id).join("filelist.xml"), xml).unwrap();
+        };
+        item(&steam, "11", "Both, from Steam");
+        item(&steam, "22", "Only from Steam");
+        item(&user.workshop_mods_dir(), "11", "Both, copied");
+        let names = |user: Option<&OriginalUserData>| -> Vec<String> {
+            let found = discover(&install, user, &[]).packages;
+            found.into_iter().map(|p| p.name).collect()
+        };
+        assert_eq!(names(Some(&user)), ["Both, copied", "Only from Steam"]);
+        assert!(
+            names(None).is_empty(),
+            "without the player's folders only the install"
+        );
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 }

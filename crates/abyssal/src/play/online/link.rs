@@ -26,6 +26,7 @@ use abyssal_net::host::Host;
 use abyssal_net::respawn::RespawnNote;
 use abyssal_net::round_build::build_client_round;
 use abyssal_net::round_messages::{EndGame, StartGame, SubRef};
+use abyssal_net::round_scripts::ScriptWishes;
 use abyssal_net::server_log::LogKind;
 use abyssal_net::structs::PeerDisconnect;
 use abyssal_net::sub_list::{ListedSub, SubList};
@@ -138,6 +139,8 @@ pub struct Link {
     pub log: Arc<Vec<LogLine>>,
     /// The number of its next line.
     next_log_line: u64,
+    /// Mods of this machine run scripts in its rounds.
+    pub scripts: bool,
 }
 
 impl std::fmt::Debug for Link {
@@ -248,6 +251,7 @@ impl Link {
             start_stopped: false,
             log: Arc::default(),
             next_log_line: 1,
+            scripts: false,
         })
     }
 
@@ -539,6 +543,15 @@ impl Link {
         log.drain(..surplus);
     }
 
+    /// Does what the scripts of this machine want of the server.
+    pub fn script_wishes(&mut self, wishes: &ScriptWishes) {
+        self.session.script_wishes(wishes);
+        for line in &wishes.commands {
+            let request = super::admin::request_of(line, [0.0; 2], self.session.lobby());
+            self.session.command(&request);
+        }
+    }
+
     /// Sends a line of the console to the server and shows what it has answered.
     pub fn console(&mut self, core: &mut ConsoleCore, lines: &[Invocation], cursor: [f32; 2]) {
         for inv in lines.iter().filter(|i| i.command == SERVER_LINE) {
@@ -661,6 +674,9 @@ impl Link {
     fn build(&mut self, start: Box<StartGame>) {
         // Of a round that is built again nothing is left.
         self.round = None;
+        if self.scripts {
+            self.session.use_scripts();
+        }
         let (content, subs) = (Arc::clone(&self.content), self.session.subs().clone());
         let seed = fastrand::u32(..);
         let lent = self.session.lend_campaign(&start);
@@ -754,7 +770,7 @@ pub fn resolve(host: &str, port: u16) -> Option<SocketAddr> {
     v4.or(all.first()).copied()
 }
 
-fn chat_kind(kind: ChatMessageType) -> ChatKind {
+pub fn chat_kind(kind: ChatMessageType) -> ChatKind {
     match kind {
         ChatMessageType::Default => ChatKind::Default,
         ChatMessageType::Error => ChatKind::Error,

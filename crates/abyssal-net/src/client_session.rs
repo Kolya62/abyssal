@@ -59,6 +59,7 @@ mod campaign_people;
 mod campaign_trade;
 mod exchanges;
 mod mods;
+mod scripts;
 
 pub use campaign::ClientCampaign;
 pub use campaign_people::ReadyCheckView;
@@ -344,6 +345,8 @@ pub struct ClientSession<S: Datagram> {
     /// What the player has said after their character died: to wait for the next round, or not.
     waits: Option<bool>,
     exchanging: exchanges::Exchanging,
+    /// The messages of scripts, if this machine runs any.
+    scripts: Option<scripts::ScriptDesk>,
 }
 
 impl<S: Datagram> ClientSession<S> {
@@ -412,6 +415,7 @@ impl<S: Datagram> ClientSession<S> {
             ready_check: None,
             waits: None,
             exchanging: exchanges::Exchanging::default(),
+            scripts: None,
         }
     }
 
@@ -777,6 +781,11 @@ impl<S: Datagram> ClientSession<S> {
     }
 
     fn receive(&mut self, payload: Vec<u8>, sim: Option<&mut Simulation>, now: f64) {
+        if payload.first() == Some(&crate::script_messages::SERVER_HEADER) {
+            // Whatever the round is at: numbers of names count at once, messages wait.
+            self.read_script(payload);
+            return;
+        }
         let Some(header) = payload
             .first()
             .and_then(|&b| ServerPacketHeader::from_u8(b).ok())

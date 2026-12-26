@@ -203,6 +203,7 @@ fn apply_impacts(cx: &mut Cx<'_>, ch: &mut Character, rd: &mut Ragdoll) {
                 amount,
                 point: cx.world_px(rd, imp.point),
                 limb,
+                velocity: [imp.velocity.x, imp.velocity.y],
             });
             ch.strongest_impact = ch.strongest_impact.max(excess);
             ch.impact_damage_timer = IMPACT_LOCKOUT;

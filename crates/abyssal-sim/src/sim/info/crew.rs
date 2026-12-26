@@ -181,6 +181,71 @@ pub(crate) fn apply_vitality_modifier(world: &mut World, character: EntityId, m:
     }
 }
 
+/// Creates a new character info on the unsynced stream (§5).
+pub(crate) fn new_info(
+    world: &mut World,
+    characters: &CharacterPrefabs,
+    species: &str,
+    job: Option<(Arc<JobPrefab>, i32)>,
+    name: &str,
+) -> CharacterInfo {
+    let content = world.resource::<Crew>().content.clone();
+    let pvp = world.resource::<Crew>().pvp;
+    let prefab = characters.get(species);
+    let specifier = prefab.is_some_and(|p| has_specifier_tags(&p.element));
+    let looks = prefab
+        .filter(|p| p.has_character_info)
+        .and_then(|p| HeadLooks::read(&p.element));
+    let species_id = prefab.map_or(species.to_owned(), |p| p.identifier.clone());
+    let new = NewInfo {
+        species: &species_id,
+        has_specifier_tags: specifier,
+        looks: looks.as_ref(),
+        head: None,
+        names: content.names(&species_id),
+        traits: &content.traits,
+        name,
+        original_name: "",
+        job: match job {
+            Some((p, v)) => JobChoice::Prefab(p, v),
+            None => JobChoice::Random(&content.jobs),
+        },
+        pvp,
+    };
+    let mut ids = world.resource::<Crew>().ids;
+    let info = {
+        let mut rng = world.resource_mut::<Unsynced>();
+        CharacterInfo::create(new, &mut ids, &mut rng.0)
+    };
+    world.resource_mut::<Crew>().ids = ids;
+    info
+}
+
+/// The info of a creature that has one and was given none (`character-params.md` §4.4 step 7): a husk that has
+/// not been anybody looks like one of those it could have been. It is on nobody's side.
+pub(crate) fn own_info(
+    world: &mut World,
+    characters: &CharacterPrefabs,
+    id: EntityId,
+    species: &str,
+) {
+    let Some(prefab) = characters.get(species).filter(|p| p.has_character_info) else {
+        return;
+    };
+    let Some(e) = entity_of(world, id) else {
+        return;
+    };
+    if !world.contains_resource::<Crew>() || world.get::<Info>(e).is_some() {
+        return;
+    }
+    let of = prefab.non_husked.as_deref().unwrap_or(&prefab.identifier);
+    let mut info = new_info(world, characters, of, None, "");
+    info.team = Team::None;
+    let modifier = info.job.as_ref().map(|j| j.prefab.vitality_modifier);
+    world.entity_mut(e).insert(Info(info));
+    apply_vitality_modifier(world, id, modifier);
+}
+
 impl Simulation {
     /// Every waypoint (global list order).
     pub fn waypoints(&self) -> &[SpawnPoint] {
@@ -203,37 +268,7 @@ impl Simulation {
         job: Option<(Arc<JobPrefab>, i32)>,
         name: &str,
     ) -> CharacterInfo {
-        let content = self.crew_content();
-        let pvp = self.world().resource::<Crew>().pvp;
-        let prefab = characters.get(species);
-        let specifier = prefab.is_some_and(|p| has_specifier_tags(&p.element));
-        let looks = prefab
-            .filter(|p| p.has_character_info)
-            .and_then(|p| HeadLooks::read(&p.element));
-        let species_id = prefab.map_or(species.to_owned(), |p| p.identifier.clone());
-        let new = NewInfo {
-            species: &species_id,
-            has_specifier_tags: specifier,
-            looks: looks.as_ref(),
-            head: None,
-            names: content.names(&species_id),
-            traits: &content.traits,
-            name,
-            original_name: "",
-            job: match job {
-                Some((p, v)) => JobChoice::Prefab(p, v),
-                None => JobChoice::Random(&content.jobs),
-            },
-            pvp,
-        };
-        let world = self.world_mut();
-        let mut ids = world.resource::<Crew>().ids;
-        let info = {
-            let mut rng = world.resource_mut::<Unsynced>();
-            CharacterInfo::create(new, &mut ids, &mut rng.0)
-        };
-        world.resource_mut::<Crew>().ids = ids;
-        info
+        new_info(self.world_mut(), characters, species, job, name)
     }
 
     /// Spawns a character from an info at a world position (§6): the

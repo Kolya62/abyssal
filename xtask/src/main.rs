@@ -8,11 +8,15 @@
 //! - `ledger sync`: refreshes `ledger/*.toml` from the reference source
 //!   (`ABYSSAL_REFERENCE_SRC`), keeping existing statuses and notes.
 //! - `license-check`: every source file carries the GPL-3.0-or-later header.
+//! - `mod-build <folder>`: builds a Rust mod (`mods/`) into a content package.
+//! - `compat-build <folder>`: builds the C# side for mods (`compat/`) into a folder.
 //! - `pgo`: profile-guided `dist` build of the game (needs `ABYSSAL_GAME_DIR`).
 
+mod compat_build;
 mod i18n;
 mod ledger;
 mod license;
+mod mod_build;
 mod net_client;
 mod net_decode;
 mod net_decode_campaign;
@@ -40,6 +44,8 @@ fn main() -> Result<()> {
         ["i18n-check"] => i18n::check(&root),
         ["ledger", "sync"] => ledger::sync(&root),
         ["license-check"] => license::check(&root),
+        ["mod-build", folder] => mod_build::run(&root, folder),
+        ["compat-build", folder] => compat_build::run(&root, folder),
         ["pgo"] => pgo::run(&root),
         ["net-relay", rest @ ..] => net_relay::run(rest),
         ["net-client", rest @ ..] => net_client::run(rest),
@@ -48,7 +54,7 @@ fn main() -> Result<()> {
         ["net-round", rest @ ..] => net_round::run(rest),
         ["steam-check", rest @ ..] => steam_check::run(rest),
         _ => bail!(
-            "usage: cargo xtask <i18n-check | ledger sync | license-check | pgo | net-relay | net-client | net-play | net-decode | net-round | steam-check>"
+            "usage: cargo xtask <i18n-check | ledger sync | license-check | mod-build | compat-build | pgo | net-relay | net-client | net-play | net-decode | net-round | steam-check>"
         ),
     }
 }

@@ -851,6 +851,20 @@ const WHITE_SMOKE: [u8; 4] = [245, 245, 245, 255];
 /// Default skin colour (§13.3).
 pub const DEFAULT_SKIN: [u8; 4] = [255, 215, 200, 255];
 
+/// The tags of a head attachment, also in the old format (§13.1).
+fn attachment_tags(wearable: &Element) -> Vec<String> {
+    let mut tags = wearable.attr("tags").map(tag_list).unwrap_or_default();
+    let gender = wearable.attr("gender").map(str::trim).unwrap_or_default();
+    if !gender.is_empty() {
+        tags.push(gender.to_ascii_lowercase());
+    }
+    let head = { wearable.attr("headspriteid") }.and_then(|v| values::parse_i32(v).ok());
+    if let Some(head) = head.filter(|h| *h > 0) {
+        tags.push(format!("head{head}"));
+    }
+    tags
+}
+
 impl HeadLooks {
     /// Reads the head data of a character element; `None` without presets.
     pub fn read(character: &Element) -> Option<Self> {
@@ -888,14 +902,19 @@ impl HeadLooks {
                     })
                     .collect()
             })
-            .unwrap_or_default();
+            // Matches original behaviour: characters in the old format do not
+            // name the variable.
+            .unwrap_or_else(|| {
+                let tags = ["female", "male"].map(str::to_owned).to_vec();
+                vec![("GENDER".to_owned(), tags)]
+            });
         let attachments = character
             .child("headattachments")
             .map(|a| {
                 a.children_named("wearable")
                     .map(|w| HeadAttachment {
                         kind: AttachmentKind::parse(w.attr("type").unwrap_or("")),
-                        tags: w.attr("tags").map(tag_list).unwrap_or_default(),
+                        tags: attachment_tags(w),
                         commonness: f32_attr(w, "commonness", 1.0),
                         replace_when_wearing_hat: w
                             .attr("replacewhenwearinghat")
@@ -948,12 +967,16 @@ impl HeadLooks {
     pub fn replace_vars(&self, path: &str, head: &HeadPreset) -> String {
         let mut out = path.to_owned();
         for (var, tags) in &self.vars {
-            let Some(tag) = head.tags.iter().find(|t| tags.contains(t)) else {
-                continue;
-            };
+            let tag = { head.tags.iter() }.find(|t| tags.contains(t));
+            let tag = tag.map_or("", String::as_str);
             let key = format!("[{var}]");
-            while let Some(pos) = out.to_ascii_uppercase().find(&key) {
+            let mut from = 0;
+            // Goes on behind what it has put in, which may look like the variable.
+            while let Some(at) = { out.get(from..) }.and_then(|o| o.to_ascii_uppercase().find(&key))
+            {
+                let pos = from + at;
                 out.replace_range(pos..pos + key.len(), tag);
+                from = pos + tag.len();
             }
         }
         out
@@ -1136,6 +1159,30 @@ mod tests {
         assert_eq!(head.params().unwrap().texture, "head.png");
         assert!(app.errors.iter().any(|e| e.contains("bezier")));
         assert!(app.errors.iter().any(|e| e.contains("below 2")));
+    }
+
+    #[test]
+    fn heads_of_the_old_format() {
+        const OLD: &str = r#"<Character>
+          <Heads>
+            <Head id="1" sheetindex="0,0" gender="male"/>
+            <Head id="1" sheetindex="0,0" gender="Female"/>
+            <Head id="2" sheetindex="1,0"/>
+          </Heads>
+          <HeadAttachments>
+            <Wearable type="Hair" gender="female"/>
+            <Wearable type="Hair" headspriteid="2"/>
+          </HeadAttachments>
+        </Character>"#;
+        let looks = HeadLooks::read(&Document::parse(OLD).unwrap().root).unwrap();
+        let path = |i: usize| looks.replace_vars("Human_[GENDER].png", &looks.presets[i]);
+        assert_eq!(path(0), "Human_male.png");
+        assert_eq!(path(1), "Human_female.png");
+        assert_eq!(path(2), "Human_.png", "it has none");
+        let hair = |i: usize| looks.attachment_list(&AttachmentKind::Hair, &looks.presets[i]);
+        assert_eq!(hair(0).len(), 1);
+        assert_eq!(hair(1)[1].0, Some(0));
+        assert_eq!(hair(2)[1].0, Some(1));
     }
 
     #[test]

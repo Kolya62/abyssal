@@ -427,6 +427,25 @@ impl ServerRound {
         self.events.create(key, self.now, self.duration(), true);
     }
 
+    /// Takes a client's character away; it stays in the round and nobody plays it.
+    pub fn take_character(&mut self, sim: &mut Simulation, client: u8) {
+        let Some(peer) = self.peers.get_mut(&client) else {
+            return;
+        };
+        let Some(character) = peer.character.take() else {
+            return;
+        };
+        peer.inputs.clear();
+        sim.set_character_input(character, None);
+        self.watch.set_owner(sim, character, None);
+        self.name_players(sim);
+        if self.watch.since(character.0).is_some() {
+            let mut key = Key::Control(character.0, None, 0);
+            self.watch.bind(&mut key);
+            self.events.create(key, self.now, self.duration(), true);
+        }
+    }
+
     /// The player of this character has used the chance to give it another name.
     pub fn renamed(&mut self, character: EntityId) {
         self.watch.set_renamable(character, false);

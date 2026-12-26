@@ -6,6 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
+use abyssal_xml::Element;
+
 use crate::package::{ContentPackage, Dependency, PackageOrigin, parse_workshop_id};
 
 /// A path as written in a manifest or content file.
@@ -58,10 +60,10 @@ impl ContentPath {
         let cleaned = clean(&self.raw);
         let trusted = owner.origin != PackageOrigin::Downloaded;
         if !cleaned.to_ascii_lowercase().starts_with(MOD_DIR) {
-            if !trusted && !stays_below(&cleaned) {
+            let path = PathBuf::from(&cleaned);
+            if !trusted && !stays_below(&cleaned) && !in_a_package(&path, owner, installed) {
                 return Err(PathError::Outside);
             }
-            let path = PathBuf::from(&cleaned);
             return Ok(if path.has_root() {
                 path
             } else {
@@ -122,6 +124,39 @@ fn stays_below(path: &str) -> bool {
         })
 }
 
+/// Whether a whole path leads into the folder of a package, as those do that
+/// [`expand_folders`] has written.
+fn in_a_package(path: &Path, owner: &ContentPackage, installed: &[ContentPackage]) -> bool {
+    let straight = path
+        .components()
+        .all(|c| !matches!(c, std::path::Component::ParentDir));
+    let inside = |p: &ContentPackage| p.dir.is_absolute() && path.starts_with(&p.dir);
+    straight && std::iter::once(owner).chain(installed).any(inside)
+}
+
+/// Writes whole paths in place of those that begin with `%ModDir%` or
+/// `%ModDir:<x>%`, in every attribute below `el`: later readers do not know any
+/// more which package an element comes from. What cannot be resolved stays as it
+/// is.
+pub fn expand_folders(
+    el: &mut Element,
+    owner: &ContentPackage,
+    install_root: &Path,
+    installed: &[ContentPackage],
+) {
+    for (_, value) in &mut el.attributes {
+        let start = value.trim_start().get(..MOD_DIR.len());
+        if start.is_some_and(|s| s.eq_ignore_ascii_case(MOD_DIR))
+            && let Ok(path) = ContentPath::new(value.trim()).resolve(owner, install_root, installed)
+        {
+            *value = path.to_string_lossy().into_owned();
+        }
+    }
+    for child in &mut el.children {
+        expand_folders(child, owner, install_root, installed);
+    }
+}
+
 fn find_package_dir<'a>(
     key: &str,
     owner: &'a ContentPackage,
@@ -164,6 +199,40 @@ pub fn satisfies(dep: &Dependency, pkg: &ContentPackage) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folders_are_written_out() {
+        let xml = r#"<contentpackage name="A" steamworkshopid="7"/>"#;
+        let (mut own, other) = (
+            pkg(xml, "/w/7"),
+            pkg(r#"<contentpackage name="Lib"/>"#, "/w/9"),
+        );
+        let installed = [own.clone(), other];
+        let text = r#"<X a="%ModDir%/Items/a.png" b="Content/b.png" c="see %ModDir%">
+            <Y d=" %moddir:Lib%\d.png" e="%ModDir:Nobody%/e.png" f="%ModDir%/../f.png"/></X>"#;
+        let expand = |own: &ContentPackage| {
+            let mut root = Document::parse(text).unwrap().root;
+            expand_folders(&mut root, own, Path::new("/game"), &installed);
+            let inner = root.children[0].clone();
+            let at = |e: &Element, name: &str| e.attr(name).unwrap().to_owned();
+            (
+                ["a", "b", "c"].map(|n| at(&root, n)),
+                ["d", "e", "f"].map(|n| at(&inner, n)),
+            )
+        };
+        let (outer, inner) = expand(&own);
+        assert_eq!(outer, ["/w/7/Items/a.png", "Content/b.png", "see %ModDir%"]);
+        assert_eq!(inner[..2], ["/w/9/d.png", "%ModDir:Nobody%/e.png"]);
+        // A downloaded package does not get out of its folder, and its whole paths
+        // are still its own.
+        own.origin = PackageOrigin::Downloaded;
+        let (outer, inner) = expand(&own);
+        assert_eq!(inner[2], "%ModDir%/../f.png");
+        let again = |raw: &str| ContentPath::new(raw).resolve(&own, Path::new("/game"), &installed);
+        assert_eq!(again(&outer[0]), Ok(PathBuf::from("/w/7/Items/a.png")));
+        assert_eq!(again("/w/7/../8/a.png"), Err(PathError::Outside));
+        assert_eq!(again("/etc/passwd"), Err(PathError::Outside));
+    }
     use crate::PackageOrigin;
     use abyssal_xml::Document;
 

@@ -1208,6 +1208,36 @@ pub(crate) fn handle_impact(
     imp: &Impact,
     hitscan: bool,
 ) -> bool {
+    use crate::sim::scripting::{Arg, PROJECTILE_COLLISION, after, before};
+    let this = |_: &World| {
+        let target = match imp.target {
+            Contacted::Limb(c, l) => Arg::Thing(Target::Limb(c, l as u16)),
+            Contacted::Item(i) => Arg::Thing(Target::Item(i)),
+            _ => Arg::Nil,
+        };
+        let args = vec![
+            ("target", target),
+            // Contacts do not keep it.
+            ("collisionNormal", Arg::Nil),
+            ("velocity", Arg::Vector([imp.velocity.x, imp.velocity.y])),
+        ];
+        let component = Target::Component(e, def.component as u16);
+        (Arg::Thing(component), args)
+    };
+    if let Some(Err(instead)) = before(world, PROJECTILE_COLLISION, this) {
+        return instead == Arg::Bool(true);
+    }
+    let own = own_impact(world, e, def, imp, hitscan);
+    after(world, PROJECTILE_COLLISION, Arg::Bool(own), this) == Arg::Bool(true)
+}
+
+fn own_impact(
+    world: &mut World,
+    e: Entity,
+    def: &ProjectileDef,
+    imp: &Impact,
+    hitscan: bool,
+) -> bool {
     let Some(s) = state(world, e).cloned() else {
         return false;
     };

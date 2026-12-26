@@ -336,6 +336,9 @@ pub struct PauseOutput {
     /// A button of a box opened with [`PauseMenu::show_box`] was clicked:
     /// the box's tag and the button index. The box is closed.
     pub box_answer: Option<(u32, usize)>,
+    /// Everything that happened to the menu's controls, for those that mods
+    /// have added.
+    pub events: Vec<crate::ui::UiEvent>,
 }
 
 /// The open part of the menu.
@@ -343,6 +346,9 @@ enum Shown {
     Closed,
     Menu {
         root: NodeId,
+        /// The frame around the buttons, and their column.
+        inner: NodeId,
+        column: NodeId,
         buttons: Vec<(NodeId, EntrySpec)>,
     },
     Settings {
@@ -406,6 +412,33 @@ impl PauseMenu {
     /// The GUI tree (tests, measurements).
     pub fn ui(&self) -> &Ui {
         &self.ui
+    }
+
+    /// The GUI tree, for the controls mods add to the open menu.
+    pub fn ui_mut(&mut self) -> &mut Ui {
+        &mut self.ui
+    }
+
+    /// The open menu and its column of buttons, for the controls of mods.
+    pub fn parts(&self) -> Option<(NodeId, NodeId)> {
+        match &self.shown {
+            Shown::Menu { root, column, .. } => Some((*root, *column)),
+            _ => None,
+        }
+    }
+
+    /// Makes the frame as high as the column needs it: mods have added buttons.
+    pub fn grow(&mut self) {
+        let Shown::Menu { inner, column, .. } = &self.shown else {
+            return;
+        };
+        let (inner, ui) = (*inner, &mut self.ui);
+        let spacing = (SPACING * ui.scale().scale) as i32;
+        let children = ui.children(*column).to_vec();
+        let sum: i32 = children.iter().map(|b| ui.rect(*b).h + spacing).sum();
+        let least = ((sum as f32 / 0.8) as i32).max(ui.rect(inner).h);
+        ui.set_limits(inner, [MIN_SIZE[0], least], [i32::MAX, i32::MAX]);
+        ui.recompute();
     }
 
     /// Changes where the menu is opened next.
@@ -660,6 +693,7 @@ impl PauseMenu {
             out.settings = actions;
         }
         out.sounds = self.ui.take_sounds();
+        out.events = events;
         out
     }
 
@@ -749,7 +783,12 @@ impl PauseMenu {
         let min_h = ((sum as f32 / 0.8) as i32).max(MIN_SIZE[0]);
         ui.set_limits(inner, [MIN_SIZE[0], min_h], [i32::MAX, i32::MAX]);
         ui.recompute();
-        self.shown = Shown::Menu { root, buttons };
+        self.shown = Shown::Menu {
+            root,
+            inner,
+            column,
+            buttons,
+        };
     }
 
     /// Builds the settings overlay (SM §1.2).

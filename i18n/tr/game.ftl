@@ -40,7 +40,11 @@ support-warning = Yalnızca USDT gönderin ve yalnızca adresin yanında göster
 # review
 mods-folder-readonly = Abyssal oyun klasörünü değiştirmez. Bunu orijinal oyunda veya dosya yöneticinizde yapın.
 # review
-mods-code-not-supported = Bu mod kod içeriyor (C# veya Lua). Abyssal henüz mod kodu çalıştırmıyor: yalnızca içerik dosyaları yüklenir.
+mods-code-not-supported = Bu mod C# kodu içeriyor. Abyssal bunu henüz çalıştırmıyor: yalnızca içerik dosyaları yüklenir.
+# review
+mods-code-off = Bu mod çalışmayan Lua betikleri içeriyor. Başlatıcıda Modlar bölümünden açılabilirler.
+# review
+mods-code-on = Bu modun Lua betikleri çalışıyor.
 
 # review
 view-biome-unknown = Bilinmeyen biyom "{ $biome }". Geçerli seviye oluşturma tanımlayıcıları: { $valid }

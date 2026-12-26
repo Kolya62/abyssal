@@ -150,3 +150,13 @@ gfx-abyssal-extras = Abyssal の追加設定
 settings-need-install = これはゲーム本体の設定で、表示にはゲームのテキストを使います。先にゲームのインストール先を選択してください。
 # review
 play-intro-videos = 起動時にイントロ動画を再生する
+# review
+mods-code = コード
+# review
+mods-code-run = この MOD の Lua スクリプトを実行する
+# review
+mods-code-note = スクリプトはゲームの動作を変更します。読み込めるのは MOD 自身のファイルだけで、保存できるのは自分のファイルだけです。次のラウンドから有効になります。
+# review
+mods-code-csharp = この MOD には C# コードが含まれています。Abyssal はまだ実行しません。
+# review
+mods-code-rights = このMODはC#で書かれています。コードはこのコンピューター上であなたと同じ権限を持ちます。作者を信頼できる場合のみ有効にしてください。

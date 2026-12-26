@@ -14,6 +14,8 @@ tracy = ["abyssal-core/tracy"]
 
 [dependencies]
 abyssal-config = { version = "0.1.0", path = "../abyssal-config" }
+abyssal-dotnet = { version = "0.1.0", path = "../abyssal-dotnet" }
+abyssal-modding = { version = "0.1.0", path = "../abyssal-modding" }
 abyssal-content = { version = "0.1.0", path = "../abyssal-content" }
 abyssal-core = { version = "0.1.0", path = "../abyssal-core" }
 abyssal-font = { version = "0.1.0", path = "../abyssal-font" }
@@ -37,6 +39,7 @@ dirs = "7.0.0"
 mimalloc = { version = "0.1.52", default-features = false, features = ["no_thp"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 open = "5.4.5"
+bevy_ecs = { version = "0.20.1", default-features = false, features = ["std"] }
 rayon = "1.12"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

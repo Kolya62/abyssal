@@ -1,0 +1,154 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+//! Mods of several languages at once: the simulation calls one host, which calls them all in a
+//! fixed order (ADR 0036).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use abyssal_sim::sim::scripting::{Arg, Args, Method, ModHost, Mods};
+use bevy_ecs::prelude::{Resource, World};
+
+/// The languages in the order in which their mods are called.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Language {
+    /// LuaCs scripts.
+    Lua,
+    /// WebAssembly modules.
+    Rust,
+    /// Assemblies in .NET.
+    CSharp,
+}
+
+#[derive(Resource, Default, Clone)]
+struct Hosts(BTreeMap<Language, Arc<dyn ModHost>>);
+
+/// Lets the simulation call the mods of a language from now on, or with `None` not any more.
+pub fn set(world: &mut World, language: Language, host: Option<Arc<dyn ModHost>>) {
+    let mut hosts = world.get_resource_or_init::<Hosts>();
+    match host {
+        Some(host) => hosts.0.insert(language, host),
+        None => hosts.0.remove(&language),
+    };
+    let all: Vec<_> = hosts.0.values().cloned().collect();
+    match <[_; 1]>::try_from(all) {
+        Ok([one]) => world.insert_resource(Mods(one)),
+        Err(none) if none.is_empty() => {
+            world.remove_resource::<Mods>();
+        }
+        Err(all) => world.insert_resource(Mods(Arc::new(All(all)))),
+    }
+}
+
+struct All(Vec<Arc<dyn ModHost>>);
+
+impl ModHost for All {
+    fn hears(&self, world: &World, event: &str) -> bool {
+        self.0.iter().any(|h| h.hears(world, event))
+    }
+
+    fn event(&self, world: &mut World, event: &str, args: Vec<Arg>) -> Arg {
+        let mut answer = Arg::Nil;
+        for host in &self.0 {
+            if host.hears(world, event) {
+                let given = host.event(world, event, args.clone());
+                if given != Arg::Nil {
+                    answer = given;
+                }
+            }
+        }
+        answer
+    }
+
+    fn patched(&self, world: &World, of: &str, method: &str) -> bool {
+        self.0.iter().any(|h| h.patched(world, of, method))
+    }
+
+    fn before(&self, world: &mut World, method: Method, this: Arg, args: &mut Args) -> Option<Arg> {
+        for host in &self.0 {
+            if host.patched(world, method.of, method.name) {
+                let value = host.before(world, method, this.clone(), args);
+                if value.is_some() {
+                    return value;
+                }
+            }
+        }
+        None
+    }
+
+    fn after(
+        &self,
+        world: &mut World,
+        method: Method,
+        this: Arg,
+        args: &Args,
+        value: Arg,
+    ) -> Option<Arg> {
+        let mut now = None;
+        for host in &self.0 {
+            if host.patched(world, method.of, method.name) {
+                let given = now.clone().unwrap_or_else(|| value.clone());
+                now = host.after(world, method, this.clone(), args, given).or(now);
+            }
+        }
+        now
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Answers with a number; adds it to what a method gives.
+    struct Says(f64);
+
+    impl ModHost for Says {
+        fn hears(&self, _: &World, event: &str) -> bool {
+            event == "a"
+        }
+        fn event(&self, _: &mut World, _: &str, _: Vec<Arg>) -> Arg {
+            if self.0 == 0.0 {
+                Arg::Nil
+            } else {
+                Arg::Number(self.0)
+            }
+        }
+        fn patched(&self, _: &World, _: &str, _: &str) -> bool {
+            true
+        }
+        fn before(&self, _: &mut World, _: Method, _: Arg, _: &mut Args) -> Option<Arg> {
+            (self.0 == 2.0).then_some(Arg::Bool(true))
+        }
+        fn after(&self, _: &mut World, _: Method, _: Arg, _: &Args, value: Arg) -> Option<Arg> {
+            match value {
+                Arg::Number(v) if self.0 > 0.0 => Some(Arg::Number(v + self.0)),
+                _ => None,
+            }
+        }
+    }
+
+    #[test]
+    fn all_are_asked_in_order() {
+        let mut world = World::new();
+        set(&mut world, Language::Rust, Some(Arc::new(Says(0.0))));
+        set(&mut world, Language::Lua, Some(Arc::new(Says(1.0))));
+        let host = Arc::clone(&world.resource::<Mods>().0);
+        assert!(host.hears(&world, "a") && !host.hears(&world, "b"));
+        // Who says nothing does not take back what the one before has said.
+        assert_eq!(host.event(&mut world, "a", Vec::new()), Arg::Number(1.0));
+        let use_item = abyssal_sim::sim::scripting::ITEM_USE;
+        let after = |world: &mut World, host: &dyn ModHost| {
+            host.after(world, use_item, Arg::Nil, &Vec::new(), Arg::Number(1.0))
+        };
+        assert_eq!(after(&mut world, &*host), Some(Arg::Number(2.0)));
+        set(&mut world, Language::Rust, Some(Arc::new(Says(2.0))));
+        let host = Arc::clone(&world.resource::<Mods>().0);
+        assert_eq!(after(&mut world, &*host), Some(Arg::Number(4.0)));
+        let before = host.before(&mut world, use_item, Arg::Nil, &mut Vec::new());
+        assert_eq!(before, Some(Arg::Bool(true)));
+        set(&mut world, Language::Lua, None);
+        set(&mut world, Language::Rust, None);
+        assert!(!world.contains_resource::<Mods>());
+    }
+}

@@ -679,10 +679,12 @@ fn plain_species(world: &World, e: Entity) -> Option<SonarSpecies> {
 
 /// The sonar traits that count now: the hiding ones show once they are out
 /// cold.
-fn species(world: &World, e: Entity) -> SonarSpecies {
+pub(crate) fn species(world: &World, e: Entity) -> SonarSpecies {
     let s = plain_species(world, e).unwrap_or_default();
+    let own = world.get::<super::scripting::Concealment>(e);
+    let hidden = own.and_then(|c| c.in_sonar).unwrap_or(s.hidden);
     SonarSpecies {
-        hidden: s.hidden && conscious(world, e),
+        hidden: hidden && conscious(world, e),
         ..s
     }
 }

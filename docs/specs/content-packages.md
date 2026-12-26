@@ -443,6 +443,13 @@ into the install). Workshop folders that are being installed right now are skipp
 at startup the original deletes half-copied workshop folders (marked by a `.copying`
 file), which Abyssal must not do either.
 
+Abyssal also looks into the folder Steam itself downloads subscribed items to: `steamapps/workshop/content/602960/`, a
+folder for each item, in the library the install lies in, or in all libraries of the machine when it lies in none
+(`GameInstall::steam_workshop_dirs`). This is the same on Windows, Linux, macOS and the BSDs (user, 2026-12-26); where Steam itself is on each
+system: `abyssal-platform/src/steam.rs`. On macOS the install is `Barotrauma.app/Contents/MacOS` (UNVERIFIED on a real Mac; BSD the same). The original copies them from there into
+its own Workshop folder when it starts; Abyssal only reads them. That matters under Proton, where the original's folder is
+inside the prefix. An item that is already in the Workshop folder is not listed twice.
+
 ### 3.2 Duplicates and conflicts
 
 - Packages are kept per source in unordered sets; there is no deduplication by name or
@@ -503,6 +510,10 @@ A content path keeps the raw string and the owning package; it is resolved lazil
    just downloaded from a server. No match → "missing content package" exception,
    which makes that file entry fail.
 4. The result is cleaned up (§4.2).
+
+Abyssal does step 1 to 3 once, when it reads a file (`path::expand_folders`): every attribute that begins with such a
+token gets the whole path, because later readers do not know the package any more. Tokens that name no installed
+package stay as they are, and so does everything in text files.
 
 Paths without `%ModDir%` are relative to the **working directory** (the game folder),
 not to the package folder. Vanilla relies on this (`Content/Items/...`). Rooted

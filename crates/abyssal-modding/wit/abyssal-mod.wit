@@ -1,0 +1,212 @@
+// Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+//
+// What a Rust mod and Abyssal know of each other (ADR 0007, ADR 0036). The Abyssal mods exception of
+// LICENSE-EXCEPTIONS.md applies: a mod may build this file and what is generated from it into itself and
+// have any licence.
+
+package abyssal:modding@0.1.0;
+
+/// What mods and the game speak of.
+interface types {
+    /// The kinds of things in the world.
+    enum thing-kind {
+        item,
+        /// A component of an item; `part` is its place among them.
+        component,
+        character,
+        /// A limb of a character; `part` is its number.
+        limb,
+        hull,
+        structure,
+    }
+
+    /// Something in the world. A thing that has gone has no properties any more; its number is not given to
+    /// another one.
+    record thing {
+        kind: thing-kind,
+        id: u64,
+        part: u16,
+    }
+
+    /// A place or a direction, in the units of the game (100 are a metre), y upwards.
+    record point {
+        x: f32,
+        y: f32,
+    }
+
+    /// An affliction by its identifier, and how strong it is.
+    record strength {
+        affliction: string,
+        amount: f32,
+    }
+
+    variant value {
+        nothing,
+        flag(bool),
+        number(f64),
+        /// Also identifiers and the names of enumerations.
+        text(string),
+        at(point),
+        thing(thing),
+        things(list<thing>),
+        afflictions(list<strength>),
+    }
+
+    /// An argument of a method by its name.
+    record argument {
+        name: string,
+        value: value,
+    }
+
+    /// When a patch of a method is called.
+    enum moment {
+        before,
+        after,
+    }
+
+    /// Where a new item is put.
+    variant destination {
+        /// Into the inventory of a character or an item.
+        inventory(thing),
+        /// Loose at a point of the world.
+        place(point),
+    }
+
+    /// Who plays.
+    record player {
+        id: u8,
+        name: string,
+        character: option<thing>,
+        /// They run the server.
+        owner: bool,
+    }
+
+    enum level {
+        info,
+        warning,
+        error,
+    }
+}
+
+/// What a mod can ask of the game and do to it.
+///
+/// During a call the world stands still. What a mod changes is done as soon as the call is over, in the
+/// order in which it was asked for: a mod does not see its own changes before the next call.
+interface game {
+    use types.{destination, level, moment, player, point, strength, thing, thing-kind, value};
+
+    /// Writes a line into the console and the log.
+    log: func(level: level, text: string);
+
+    // --- listening; only in `start` ---
+
+    /// `events.event` is called when this happens. The names are those Lua mods use with `Hook.Add`.
+    listen: func(event: string);
+    /// `events.before` or `events.after` is called with a method: `Barotrauma.Item`, `Use`. `false`: the game
+    /// has no such place for mods.
+    patch: func(%type: string, method: string, when: moment) -> bool;
+    /// `events.message` is called when a mod on the other side sends something with this name.
+    listen-message: func(name: string);
+
+    // --- looking ---
+
+    /// All things of a kind, in the order in which they came into the world. Only items, characters and hulls.
+    all: func(kind: thing-kind) -> list<thing>;
+    /// The character the player of this machine plays.
+    controlled: func() -> option<thing>;
+    /// Whether it is still there.
+    exists: func(thing: thing) -> bool;
+    /// A property by its name in the content files: `condition` of an item, `voltage` of a component.
+    get: func(thing: thing, property: string) -> value;
+    /// The identifier: of the prefab of an item, of the species of a character, the name of a component.
+    identifier: func(thing: thing) -> string;
+    /// The name players read.
+    name: func(thing: thing) -> string;
+    position: func(thing: thing) -> option<point>;
+    /// The room it is in.
+    hull: func(thing: thing) -> option<thing>;
+    has-tag: func(item: thing, tag: string) -> bool;
+    components: func(item: thing) -> list<thing>;
+    /// What is in the inventory of a character or an item.
+    contents: func(owner: thing) -> list<thing>;
+    afflictions: func(character: thing) -> list<strength>;
+    skill: func(character: thing, skill: string) -> f32;
+
+    // --- changing ---
+
+    set: func(thing: thing, property: string, value: value);
+    add-tag: func(item: thing, tag: string);
+    /// Adds to an affliction of a character, on a limb or everywhere.
+    afflict: func(character: thing, affliction: string, amount: f32, limb: option<u16>);
+    /// Takes from it.
+    relieve: func(character: thing, affliction: string, amount: f32, limb: option<u16>);
+    spawn-item: func(prefab: string, to: destination, condition: option<f32>);
+    /// Removes an item from the world.
+    remove: func(item: thing);
+    /// Puts an item into the inventory of a character or an item, into a slot if one is named.
+    put: func(item: thing, owner: thing, slot: option<u32>);
+    drop: func(item: thing);
+    signal: func(item: thing, connection: string, value: string);
+    say: func(character: thing, text: string);
+    kill: func(character: thing);
+
+    // --- several cores ---
+
+    /// Shares these things among the cores: `work.chunk` is called with some of them at a time, in copies of
+    /// the mod that remember nothing. Their changes are done in the order of the things, so that it is the
+    /// same on every machine.
+    spread: func(job: string, things: list<thing>);
+
+    // --- files of the mod's own ---
+
+    /// Reads a file of the mod's own folder, or of its package when the name begins with `package/`.
+    read-file: func(name: string) -> option<list<u8>>;
+    /// Writes a file into the mod's own folder.
+    write-file: func(name: string, content: list<u8>) -> bool;
+
+    // --- several players ---
+
+    is-server: func() -> bool;
+    is-multiplayer: func() -> bool;
+    /// Everybody on the server.
+    players: func() -> list<player>;
+    /// Sends something to the mods on the other side: from a server to one player or to all, from a client to the
+    /// server. Lua mods hear it with `Networking.Receive`.
+    send: func(name: string, content: list<u8>, to: option<u8>);
+}
+
+/// What the game asks of a mod.
+interface events {
+    use types.{argument, thing, value};
+
+    /// The answer of a patch that is called before a method.
+    variant verdict {
+        /// The method goes on.
+        proceed,
+        /// It goes on with other arguments: only those that change have to be named.
+        change(list<argument>),
+        /// It is left out, and this is its value.
+        replace(value),
+    }
+
+    /// The round begins.
+    start: func();
+    /// A tick of the game is over: 60 in a second.
+    update: func(seconds: f32);
+    /// Something the mod listens to happens. An answer that is not `nothing` counts as that of a Lua mod.
+    event: func(name: string, arguments: list<value>) -> value;
+    before: func(%type: string, method: string, this: value, arguments: list<argument>) -> verdict;
+    /// `none`: the value of the method stays.
+    after: func(%type: string, method: string, this: value, arguments: list<argument>, outcome: value) -> option<value>;
+    message: func(name: string, content: list<u8>, sender: option<u8>);
+    /// A part of what `game.spread` has shared out.
+    chunk: func(job: string, things: list<thing>);
+    /// The round is over.
+    end: func();
+}
+
+world module {
+    import game;
+    export events;
+}

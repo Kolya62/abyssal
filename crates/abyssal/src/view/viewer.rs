@@ -24,6 +24,7 @@ use winit::event_loop::EventLoopProxy;
 use super::camera::GameCamera;
 use super::camera_link::{CameraLink, CameraUi};
 use super::characters::{CharacterViews, FrameInputs, ViewRect};
+use super::mod_windows::{ModWindows, Plugins, Scripts};
 use super::particles::draw::{SpriteTable, sprite_table};
 use super::particles::gaps::GapEmitter;
 use super::particles::{Env, ParticleSystem};
@@ -882,6 +883,9 @@ pub fn run(
         let step = abyssal_sim::sim::STEP as f32;
         let mut wheel = 0.0;
         let mut pan = [0.0_f32; 2];
+        let mut script_windows = ModWindows::<Scripts>::default();
+        let mut plugin_windows = ModWindows::<Plugins>::default();
+        super::scripts::start(&mut sim, &content, &setup.settings, link.is_some());
         let mut last = Instant::now();
         let mut next = Instant::now();
         let started = Instant::now();
@@ -1585,6 +1589,8 @@ pub fn run(
                 });
             }
             let pause_frame = pause.update(pause_dt, &mut sound, &proxy);
+            script_windows.frame(&mut sim, &mut pause, &pause_frame.events);
+            plugin_windows.frame(&mut sim, &mut pause, &pause_frame.events);
             if pause_frame.quit_game {
                 let _ = proxy.send_event(UserEvent::Exit(None));
                 return Ok(());
@@ -1693,6 +1699,7 @@ pub fn run(
                 feed.keep(&console.window.core, &console.overlay);
                 feed.kept.borrow_mut().view = console.switches();
                 leaving = Some((pause.settings().clone(), size, action));
+                super::scripts::end(&mut sim);
                 sim_back = Some(sim);
                 sound.leave_world();
                 sound_slot = Some(sound);
@@ -2278,7 +2285,10 @@ pub fn run(
             if paused {
                 // Nothing reaches the world while paused.
                 hits.clear();
+                super::scripts::update(&mut sim, frame_dt, true);
             }
+            super::scripts::exchange(&mut sim, link.as_deref_mut());
+            super::scripts::show(&mut sim, &mut console);
             camera.resize(size);
             last = now;
             // Over a reactor or steering area the movement keys drive the
@@ -2490,6 +2500,7 @@ pub fn run(
                         link.before_tick(&mut sim);
                     }
                     sim.tick();
+                    super::scripts::update(&mut sim, step, false);
                     pace.tick(started.elapsed());
                 }
                 if sim.ticks() == SETTLED {

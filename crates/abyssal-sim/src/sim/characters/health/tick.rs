@@ -352,9 +352,12 @@ impl CharacterHealth {
         dt: f32,
         out: &mut HealthOut,
     ) {
-        let Some(prefab) = self.entry(slot).map(|e| e.aff.prefab) else {
+        let Some((prefab, id)) = self.entry(slot).map(|e| (e.aff.prefab, e.aff.id)) else {
             return;
         };
+        if self.resting.contains(&id) {
+            return;
+        }
         let p = &reg.prefabs[prefab];
         let limb_type = target.and_then(|t| body.limbs.get(t)).map(|l| l.limb_type);
         // 1. Periodic effects.

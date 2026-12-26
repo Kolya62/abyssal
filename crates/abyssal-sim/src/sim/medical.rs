@@ -174,6 +174,32 @@ pub fn drop_limb(
         .or(rd.main_limb()))
 }
 
+/// Whether a mod does the treatment itself, or wants none (`lua-mods.md` §4).
+fn treatment_stopped(
+    world: &mut World,
+    healer: Option<Entity>,
+    patient: Entity,
+    item: Entity,
+    limb: Option<usize>,
+) -> bool {
+    use crate::sim::scripting::{self, Arg};
+    let healer = Arg::from(healer.map(Target::Character));
+    let part = { limb.and_then(|l| u16::try_from(l).ok()) }.map(|l| Target::Limb(patient, l));
+    let (item, patient) = (
+        Arg::Thing(Target::Item(item)),
+        Arg::Thing(Target::Character(patient)),
+    );
+    let names = ["user", "character", "targetLimb"];
+    let args = [healer.clone(), patient.clone(), Arg::from(part)];
+    let patched = scripting::before(world, scripting::APPLY_TREATMENT, |_| {
+        (item.clone(), names.into_iter().zip(args).collect())
+    });
+    matches!(patched, Some(Err(_)))
+        || scripting::stopped(world, "item.applyTreatment", |_| {
+            vec![item, healer, patient, Arg::from(part)]
+        })
+}
+
 /// `ApplyTreatment(healer, patient, limb)` (§2.1, steps 1, 2, 4–6; the
 /// client cooldown and the network event are the caller's). `limb` is a
 /// ragdoll limb index of the patient.
@@ -212,6 +238,9 @@ pub fn apply_treatment(
             let asked = NetAction::Treatment { item, target, limb };
             crate::sim::net::actions::note(world, asked);
         }
+        return Ok(());
+    }
+    if treatment_stopped(world, healer, patient, item, limb) {
         return Ok(());
     }
     // 2. The analytics sample (no gameplay effect). The prefab does not

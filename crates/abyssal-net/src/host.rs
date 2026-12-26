@@ -25,6 +25,7 @@ use crate::karma::{self, KarmaPresets};
 use crate::mods::Offer;
 use crate::rights::{self, Presets, RightsBook};
 use crate::round_build::BuiltServerRound;
+use crate::round_scripts::RoundScripts;
 use crate::server_campaign::prepare::ReadyCampaign;
 use crate::server_campaign::saves::SaveShelf;
 use crate::server_log::{self, LogFiles};
@@ -72,6 +73,8 @@ pub struct HostSetup {
     pub steam: Option<HostSteam>,
     /// Where the campaigns are saved.
     pub saves: SaveShelf,
+    /// Runs the scripts of mods in its rounds.
+    pub scripts: Option<Arc<dyn RoundScripts>>,
 }
 
 /// What a server does with Steam.
@@ -275,6 +278,7 @@ pub fn run(
         trust_everybody,
         steam,
         saves,
+        scripts,
     } = setup;
     let steam = steam.filter(|s| {
         let there = comes_up(&s.steam, s.kind);
@@ -319,6 +323,9 @@ pub fn run(
     let species = content.characters.species.iter();
     session.set_species(species.map(|s| s.identifier.clone()).collect());
     session.set_karma(karma_sets(settings_path.as_deref(), game_data.as_deref()));
+    if scripts.is_some() {
+        session.use_scripts();
+    }
     let karma_path = beside(karma::FILE_NAME);
     let mut log_files = beside(server_log::FOLDER).map(LogFiles::new);
     match session.local_addr() {
@@ -349,6 +356,17 @@ pub fn run(
                 session.before_tick(&mut built.round.sim, t);
                 built.round.sim.tick();
                 session.after_tick(&mut built.round, TICK as f32);
+                if let Some(scripts) = &scripts {
+                    scripts.tick(&mut built.round.sim, TICK as f32);
+                }
+            }
+            if let Some(scripts) = &scripts {
+                let sim = &mut built.round.sim;
+                let wishes = scripts.exchange(sim, session.script_news());
+                session.script_wishes(wishes, Some(sim));
+                for line in scripts.lines(sim) {
+                    log(&line);
+                }
             }
             if next_tick < t {
                 next_tick = t;
@@ -404,8 +422,17 @@ pub fn run(
                         Err(e) => session.campaign_saved(Err(e.to_string())),
                     }
                 }
-                HostEvent::RoundStarted => {}
-                HostEvent::RoundEnded => round = None,
+                HostEvent::RoundStarted => {
+                    if let (Some(scripts), Some(built)) = (&scripts, &mut round) {
+                        scripts.start(&mut built.round.sim);
+                    }
+                }
+                HostEvent::RoundEnded => {
+                    if let (Some(scripts), Some(built)) = (&scripts, &mut round) {
+                        scripts.end(&mut built.round.sim);
+                    }
+                    round = None;
+                }
                 HostEvent::BansChanged => {
                     if let Some(path) = &bans_path
                         && let Err(e) = session.bans().save(path, bans::today())

@@ -1237,7 +1237,11 @@ fn update_sonar(world: &mut EcsWorld, e: Entity) {
         // sonar.md §4.2: the item is used without a character; every
         // component's use succeeds, so their OnUse effects run (the item
         // sounds of type OnUse play from the event on the client).
-        let count = crate::sim::effects::component_count(world, e);
+        let count = if crate::sim::scripting::use_stopped(world, e, None) {
+            0
+        } else {
+            crate::sim::effects::component_count(world, e)
+        };
         let args = crate::sim::effects::ApplyArgs::new(1.0);
         for k in 0..count {
             crate::sim::effects::apply_component_effects(

@@ -38,6 +38,18 @@ The original game ships both next to its executable: a self-contained .NET runti
 - Running the original's executables (`Barotrauma.exe`, `DedicatedServer.exe`,
   `createdump.exe`) stays forbidden.
 
+## Addendum (2026-12-26): which runtime is used
+
+Tried in this order, for C# mods only; without one nothing starts .NET:
+
+1. the runtime in the install, when it is one for this system: always so on Windows, and on Linux and macOS with the
+   game's own version for them;
+2. a folder the player or the packager names (`DOTNET_ROOT`), or one beside Abyssal's program;
+3. the system's .NET 8.
+
+A Windows install on Linux (Proton) or a BSD therefore needs 2 or 3. The runtime is under the MIT licence, so the Linux package may
+bring one along; that is decided with the packages (phase 9). LuaCs itself is never needed: Abyssal's own layer takes its place.
+
 ## Consequences
 
 - One `abyssal` executable per platform; no redistribution of Valve or Microsoft binaries

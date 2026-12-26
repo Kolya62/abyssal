@@ -972,7 +972,14 @@ impl CharacterFs for InstallFs<'_> {
     fn load(&self, path: &Path) -> Result<Document, String> {
         let bytes =
             std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        Document::parse_bytes(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+        let mut doc =
+            Document::parse_bytes(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut packages = self.selected.iter().chain(self.installed);
+        let owner = packages.find(|p| p.dir.is_absolute() && path.starts_with(&p.dir));
+        if let Some(owner) = owner.filter(|p| p.origin != crate::PackageOrigin::Vanilla) {
+            crate::path::expand_folders(&mut doc.root, owner, self.install_root, self.installed);
+        }
+        Ok(doc)
     }
 }
 

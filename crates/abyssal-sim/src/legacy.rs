@@ -14,10 +14,11 @@
 use abyssal_content::prefabs::{ItemPrefab, MapPrefabs, StructurePrefab};
 use abyssal_xml::Element;
 use abyssal_xml::format::float_s;
+use abyssal_xml::lossless::{RawElement, RawNode};
 use abyssal_xml::values::parse_f32;
 
 use crate::Rect;
-use crate::submarine::{Version, parse_version};
+use crate::submarine::{Version, instance_values, parse_version};
 
 /// A new value for an attribute of a saved entity.
 #[derive(Debug, Clone, PartialEq)]
@@ -298,6 +299,80 @@ pub(crate) fn changed(el: &Element, changes: Vec<Change>) -> Option<Element> {
         }
     }
     Some(out)
+}
+
+/// The same for one item or structure of a document of that version.
+pub fn update_old(el: &mut RawElement, prefabs: &MapPrefabs, version: Version) {
+    if el.is("Item") {
+        update_old_item(el, prefabs, version);
+    } else if el.is("Structure") {
+        let prefab = prefabs.structure(el.attr("identifier").unwrap_or("").trim());
+        let Some(p) = prefab.and_then(|i| prefabs.structures.get(i)) else {
+            return;
+        };
+        let read = el.to_element();
+        for c in structure_changes(&read, p, version) {
+            put_change(el, c);
+        }
+        if let Some([x, y]) = crate::submarine::old_texture_offset(&read, p, version) {
+            el.set_attr("TextureOffset", format!("{},{}", float_s(x), float_s(y)));
+        }
+    }
+}
+
+/// Values of a saved item that a later game version than that of its
+/// document overrules.
+pub fn update_old_item(el: &mut RawElement, prefabs: &MapPrefabs, age: impl Into<Age>) {
+    let prefab = prefabs.item(el.attr("identifier").unwrap_or("").trim());
+    let Some(p) = prefab.and_then(|i| prefabs.items.get(i)) else {
+        return;
+    };
+    for c in item_changes(&el.to_element(), p, age) {
+        put_change(el, c);
+    }
+    adopt(el, p.from_override);
+}
+
+/// Whether the prefab of an item comes from an `<Override>` decides whether
+/// the values saved with it count (`submarine-format.md` §3.3 step 9). The
+/// round went by those of the prefab when that has changed: the others go.
+fn adopt(el: &mut RawElement, is_override: bool) {
+    let was = el.attr("isoverride");
+    let was = was.is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
+    if was == is_override {
+        return;
+    }
+    if is_override {
+        el.set_attr("isoverride", "true");
+    } else {
+        el.remove_attr("isoverride");
+    }
+    el.remove_attr("scale");
+    for child in el.children_mut() {
+        let RawNode::Element(c) = &mut child.node else {
+            continue;
+        };
+        let other = ["upgrade", "itemstats", "previousswapstate", "inventory"];
+        if c.is_hole() || other.iter().any(|n| c.is(n)) {
+            continue;
+        }
+        let keep = instance_values(c.name());
+        c.retain_attrs(|a| keep.iter().any(|k| a.name.eq_ignore_ascii_case(k)));
+    }
+}
+
+fn put_change(el: &mut RawElement, change: Change) {
+    let at = match change.child {
+        None => {
+            el.set_attr(&change.name, change.value);
+            return;
+        }
+        Some(k) => el.elements().nth(k).map(|(i, _)| i),
+    };
+    let child = at.and_then(|i| el.children_mut().get_mut(i));
+    if let Some(RawNode::Element(e)) = child.map(|c| &mut c.node) {
+        e.set_attr(&change.name, change.value);
+    }
 }
 
 #[cfg(test)]

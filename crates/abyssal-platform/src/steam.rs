@@ -28,6 +28,25 @@ pub fn library_folders() -> Vec<PathBuf> {
 /// The game's Steam app id.
 pub const APP_ID: u32 = 602960;
 
+/// Where Steam is below the user's home folder; `os` as in
+/// [`std::env::consts::OS`]. The BSDs run the Linux Steam, in the same places.
+fn places_below_home(os: &str) -> &'static [&'static str] {
+    match os {
+        // Found through the registry and on the drives.
+        "windows" => &[],
+        "macos" => &["Library/Application Support/Steam"],
+        _ => &[
+            ".local/share/Steam",
+            ".steam/steam",
+            ".steam/root",
+            ".steam/debian-installation",
+            // Flatpak and Snap packages of Steam.
+            ".var/app/com.valvesoftware.Steam/.local/share/Steam",
+            "snap/steam/common/.local/share/Steam",
+        ],
+    }
+}
+
 /// Candidate Steam installation folders and library folders for this OS,
 /// most likely first (`libraryfolders.vdf` adds the rest).
 fn steam_roots() -> Vec<PathBuf> {
@@ -69,21 +88,9 @@ fn steam_roots() -> Vec<PathBuf> {
             }
         }
     }
-    #[cfg(not(windows))]
-    {
-        if let Some(home) = dirs::home_dir() {
-            for rel in [
-                ".local/share/Steam",
-                ".steam/steam",
-                ".steam/root",
-                ".steam/debian-installation",
-                // Flatpak and Snap packages of Steam.
-                ".var/app/com.valvesoftware.Steam/.local/share/Steam",
-                "snap/steam/common/.local/share/Steam",
-            ] {
-                roots.push(home.join(rel));
-            }
-        }
+    if let Some(home) = dirs::home_dir() {
+        let places = places_below_home(std::env::consts::OS);
+        roots.extend(places.iter().map(|rel| home.join(rel)));
     }
     roots.retain(|p| Path::is_dir(p));
     roots
@@ -123,6 +130,28 @@ pub fn game_dir_in(library: &Path) -> PathBuf {
         .ok()
         .and_then(|text| parse_install_dir(&text))
         .map_or_else(|| common.join("Barotrauma"), |dir| common.join(dir))
+}
+
+/// The folder a library keeps its Workshop items of the game in, one folder for
+/// each item its user has subscribed to.
+pub fn workshop_dir_in(library: &Path) -> PathBuf {
+    let content = library.join("steamapps").join("workshop").join("content");
+    content.join(APP_ID.to_string())
+}
+
+/// The library a folder lies in: that with `steamapps/common` above it.
+pub fn library_of(dir: &Path) -> Option<PathBuf> {
+    let named = |dir: &Path, name: &str| {
+        { dir.file_name().and_then(|n| n.to_str()) }.is_some_and(|n| n.eq_ignore_ascii_case(name))
+    };
+    dir.ancestors().skip(1).find_map(|common| {
+        let apps = common.parent().filter(|_| named(common, "common"))?;
+        Some(
+            apps.parent()
+                .filter(|_| named(apps, "steamapps"))?
+                .to_owned(),
+        )
+    })
 }
 
 /// The `installdir` value of an app manifest.
@@ -175,6 +204,37 @@ fn quoted_tokens(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steam_is_looked_for_on_every_system() {
+        assert!(places_below_home("windows").is_empty());
+        assert_eq!(
+            places_below_home("macos"),
+            ["Library/Application Support/Steam"]
+        );
+        for os in ["linux", "freebsd", "openbsd", "netbsd", "dragonfly"] {
+            assert!(
+                places_below_home(os).contains(&".local/share/Steam"),
+                "{os}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_library_is_known_by_its_folders() {
+        let of = |dir: &str| library_of(Path::new(dir));
+        let library = Some(PathBuf::from("/games/lib"));
+        assert_eq!(of("/games/lib/steamapps/common/Barotrauma"), library);
+        assert_eq!(of("/games/lib/SteamApps/common/Barotrauma"), library);
+        let bundle = "/games/lib/steamapps/common/Barotrauma/Barotrauma.app/Contents/MacOS";
+        assert_eq!(of(bundle), library);
+        assert_eq!(of("/games/common/Barotrauma"), None);
+        assert_eq!(of("/games/lib/steamapps/common"), None);
+        assert_eq!(
+            workshop_dir_in(Path::new("/lib")),
+            Path::new("/lib/steamapps/workshop/content/602960")
+        );
+    }
 
     #[test]
     fn reads_the_install_dir_of_a_manifest() {

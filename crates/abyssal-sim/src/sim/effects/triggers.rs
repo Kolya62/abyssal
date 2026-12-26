@@ -592,6 +592,22 @@ fn containable_effect(
 /// A character applies its effects of `action` (§4.4) and the cascade to
 /// its afflictions (every type except OnActive, delta time 1).
 pub(crate) fn character_action(world: &mut World, e: Entity, action: ActionType, dt: f32) {
+    use crate::sim::scripting::{Arg, STATUS_EFFECTS, around};
+    let this = |_: &World| {
+        let args = vec![
+            ("actionType", Arg::Number(f64::from(action as u8))),
+            ("deltaTime", Arg::Number(f64::from(dt))),
+            ("targetLimb", Arg::Nil),
+            ("useTarget", Arg::Nil),
+        ];
+        (Arg::Thing(Target::Character(e)), args)
+    };
+    around(world, STATUS_EFFECTS, this, |world, _| {
+        own_action(world, e, action, dt);
+    });
+}
+
+fn own_action(world: &mut World, e: Entity, action: ActionType, dt: f32) {
     let Some(species) = world.get::<Character>(e).map(|c| c.species.to_lowercase()) else {
         return;
     };

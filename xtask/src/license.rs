@@ -12,11 +12,13 @@ pub const SPDX: &str =
     "SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception";
 
 /// Folders that hold our sources.
-const ROOTS: &[&str] = &["crates", "xtask", "i18n", "compat", "shaders", "tools"];
+const ROOTS: &[&str] = &[
+    "crates", "xtask", "i18n", "compat", "shaders", "tools", "mods",
+];
 
 /// File extensions that must carry the header.
 const EXTENSIONS: &[&str] = &[
-    "rs", "ftl", "cs", "glsl", "slang", "vert", "frag", "comp", "py", "sh",
+    "rs", "ftl", "cs", "glsl", "slang", "vert", "frag", "comp", "py", "sh", "wit",
 ];
 
 /// How many leading lines may come before the SPDX line.
@@ -72,6 +74,6 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 #[allow(clippy::print_stderr)] // xtask reports to the terminal.
-fn log(message: &str) {
+pub fn log(message: &str) {
     eprintln!("{message}");
 }

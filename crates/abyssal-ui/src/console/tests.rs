@@ -367,3 +367,14 @@ fn on_a_server_lines_go_there() {
     assert_eq!(known.count(), OWN_COMMANDS.len());
     assert!(!c.is_open(), "nothing went wrong");
 }
+
+#[test]
+fn a_command_of_a_mod_goes_to_the_screen() {
+    let mut c = core(true);
+    c.mod_commands = vec!["greet".to_owned()];
+    let run = c.execute("Greet you there");
+    assert_eq!(run.len(), 1);
+    assert_eq!(run[0].command, MOD_COMMAND);
+    assert_eq!(run[0].args, ["Greet", "you", "there"]);
+    assert!(c.execute("greets").is_empty());
+}

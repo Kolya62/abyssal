@@ -1,0 +1,13 @@
+# Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+# SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+name = "Example mod"
+version = "0.1.0"
+# The version of Abyssal's interface for mods.
+api = "0.1"
+# The built module, beside this file.
+module = "example_mod.wasm"
+# "both", "server" (also alone) or "client" (also alone).
+side = "both"
+# It changes what all players see: then all of them need it.
+synced = false

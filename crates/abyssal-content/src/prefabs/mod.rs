@@ -326,6 +326,7 @@ impl MapPrefabs {
             });
             let element = extended.as_ref().unwrap_or(element);
             let mut prefab = item::parse_item(element, c.identifier.clone(), ctx);
+            prefab.package = file.package.to_owned();
             prefab.from_override = c.is_override;
             for e in prefab
                 .recipe_errors

@@ -141,6 +141,9 @@ pub(crate) fn use_item(world: &mut World, e: Entity, item: Entity) {
     {
         return;
     }
+    if crate::sim::scripting::use_stopped(world, item, Some(e)) {
+        return;
+    }
     // A held wire places its next node (`wiring.md` §7.5).
     crate::sim::wiring::use_wire(world, e, item);
     for (k, c) in ii.components.iter().enumerate() {

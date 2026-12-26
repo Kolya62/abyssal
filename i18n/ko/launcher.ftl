@@ -150,3 +150,13 @@ gfx-abyssal-extras = Abyssal 추가 설정
 settings-need-install = 게임 자체의 설정이며 게임의 텍스트를 사용합니다. 먼저 게임 설치 폴더를 선택하세요.
 # review
 play-intro-videos = 시작 시 인트로 영상 재생
+# review
+mods-code = 코드
+# review
+mods-code-run = 이 모드의 Lua 스크립트 실행
+# review
+mods-code-note = 스크립트는 게임의 동작을 바꿉니다. 모드 자체의 파일만 읽고 자신의 파일만 저장할 수 있습니다. 다음 라운드부터 적용됩니다.
+# review
+mods-code-csharp = 이 모드에는 C# 코드가 포함되어 있습니다. Abyssal은 아직 이를 실행하지 않습니다.
+# review
+mods-code-rights = 이 모드는 C#으로 작성되었습니다. 모드의 코드는 이 컴퓨터에서 사용자와 같은 권한을 가집니다. 제작자를 신뢰하는 경우에만 켜세요.

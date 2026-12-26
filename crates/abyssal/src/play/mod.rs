@@ -144,8 +144,8 @@ pub struct ModsState {
     /// Fatal errors per package: manifest errors, plus load errors for
     /// the enabled packages.
     pub fatal: Vec<Vec<String>>,
-    /// The package contains code mods (`workshop-menu.md` §12).
-    pub has_code: Vec<bool>,
+    /// The code in each package (`workshop-menu.md` §12).
+    pub code: Vec<abyssal_content::ModCode>,
 }
 
 /// The stored enabled list from the settings, if Abyssal has one.
@@ -258,12 +258,12 @@ pub fn scan_mods(install: &GameInstall, settings: &Settings) -> anyhow::Result<M
         tracing::warn!("enabled packages: {note}");
     }
     let fatal = packages.iter().map(|p| p.fatal_errors.clone()).collect();
-    let has_code = packages.iter().map(abyssal_content::has_code).collect();
+    let code = packages.iter().map(abyssal_content::ModCode::of).collect();
     Ok(ModsState {
         packages,
         enabled,
         fatal,
-        has_code,
+        code,
     })
 }
 

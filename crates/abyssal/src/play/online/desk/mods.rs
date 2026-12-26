@@ -49,7 +49,10 @@ impl Desk {
         let news = self.mods.update(link, &screens.content);
         match news {
             None => {}
-            Some(ModNews::Same) => link.session.mods_settled(self.subs.clone()),
+            Some(ModNews::Same) => {
+                link.scripts = crate::view::scripts::any(&screens.content, &screens.settings);
+                link.session.mods_settled(self.subs.clone());
+            }
             Some(ModNews::Ready(content, subs)) => {
                 let round = replace_content(screens, *content, new_content);
                 self.texts = Arc::new(screens.content.texts.store(&self.language));
@@ -59,6 +62,7 @@ impl Desk {
                 let words = self.lookup();
                 if let Some(link) = &mut self.link {
                     link.mods_settled(round, self.subs.clone(), words);
+                    link.scripts = crate::view::scripts::any(&screens.content, &screens.settings);
                 }
                 *stage = Stage::new(self, screens)?;
             }

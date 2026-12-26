@@ -5,6 +5,9 @@
 //! hand-written fixtures (`docs/specs/cpr-and-dragging.md` §11,
 //! `docs/specs/medical-treatment.md` §11).
 
+#[path = "dragging/mods.rs"]
+mod mods;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 

@@ -1,0 +1,16 @@
+[package]
+name = "abyssal-dotnet"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+libloading = "0.8.9"
+thiserror = "2.0.21"
+
+[lints]
+workspace = true

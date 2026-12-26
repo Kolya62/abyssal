@@ -1,0 +1,16 @@
+<!-- Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+     SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The stand-in for LuaCs: the same sources for client and server, in ../LuaCs. -->
+  <PropertyGroup>
+    <RootNamespace>Barotrauma.LuaCs</RootNamespace>
+    <DefineConstants>$(DefineConstants);SERVER</DefineConstants>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../LuaCs/**/*.cs" />
+    <ProjectReference Include="../DedicatedServer/DedicatedServer.csproj" />
+    <PackageReference Include="HarmonyX" Version="2.16.0" />
+    <PackageReference Include="MoonSharp" Version="2.0.0" />
+  </ItemGroup>
+</Project>

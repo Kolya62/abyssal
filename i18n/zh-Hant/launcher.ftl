@@ -150,3 +150,13 @@ gfx-abyssal-extras = Abyssal 額外設定
 settings-need-install = 這些是遊戲本身的設定，使用遊戲內建的文字。請先選擇遊戲安裝資料夾。
 # review
 play-intro-videos = 啟動時播放片頭影片
+# review
+mods-code = 程式碼
+# review
+mods-code-run = 執行此模組的 Lua 指令碼
+# review
+mods-code-note = 指令碼會改變遊戲的運作方式。它們只能讀取模組自己的檔案並儲存自己的檔案。從下一回合開始生效。
+# review
+mods-code-csharp = 此模組包含 C# 程式碼。Abyssal 目前不執行它。
+# review
+mods-code-rights = 此模組使用 C# 編寫。其程式碼在這台電腦上擁有與您相同的權限：僅在信任作者時才啟用。

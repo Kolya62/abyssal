@@ -148,6 +148,9 @@ pub struct GameSettings {
     pub install_dir: Option<PathBuf>,
     /// Extra folders with one mod per subfolder.
     pub extra_mod_dirs: Vec<PathBuf>,
+    /// The mods whose code may run: their numbers in the Workshop, else their
+    /// names (`docs/ARCHITECTURE.md` §7.5). None unless the player says so.
+    pub mod_code: Vec<String>,
 }
 
 /// Window mode, as the original's `WindowMode` (same names and order).

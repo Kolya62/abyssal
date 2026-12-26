@@ -14,10 +14,10 @@ use abyssal_content::prefabs::MapPrefabs;
 use abyssal_formats::save::archive::SubEntry;
 use abyssal_formats::save::session as saved;
 use abyssal_formats::save::write::gzip;
-use abyssal_sim::legacy;
+pub use abyssal_sim::legacy::{update_old, update_old_item};
 use abyssal_sim::sim::campaign::{HealthSave, ItemSave};
 use abyssal_sim::sim::item_view::ItemPlace;
-use abyssal_sim::submarine::{Version, instance_values, parse_version};
+use abyssal_sim::submarine::parse_version;
 use abyssal_sim::{EntityId, EntityKind, IdRemap, Simulation, Submarine};
 use abyssal_xml::RawElement;
 use abyssal_xml::format::{float_s, parse_float_any};
@@ -625,76 +625,6 @@ fn bring_up_to_date(root: &mut RawElement, prefabs: &MapPrefabs) {
             continue;
         }
         update_old(el, prefabs, version);
-    }
-}
-
-/// The same for one item or structure of a document of that version.
-pub fn update_old(el: &mut RawElement, prefabs: &MapPrefabs, version: Version) {
-    if el.is("Item") {
-        update_old_item(el, prefabs, version);
-    } else if el.is("Structure") {
-        let prefab = prefabs.structure(el.attr("identifier").unwrap_or("").trim());
-        let Some(p) = prefab.and_then(|i| prefabs.structures.get(i)) else {
-            return;
-        };
-        for c in legacy::structure_changes(&el.to_element(), p, version) {
-            put_change(el, c);
-        }
-    }
-}
-
-/// Values of a saved item that a later game version than that of its
-/// document overrules.
-pub fn update_old_item(el: &mut RawElement, prefabs: &MapPrefabs, age: impl Into<legacy::Age>) {
-    let prefab = prefabs.item(el.attr("identifier").unwrap_or("").trim());
-    let Some(p) = prefab.and_then(|i| prefabs.items.get(i)) else {
-        return;
-    };
-    for c in legacy::item_changes(&el.to_element(), p, age) {
-        put_change(el, c);
-    }
-    adopt(el, p.from_override);
-}
-
-/// Whether the prefab of an item comes from an `<Override>` decides whether
-/// the values saved with it count (`submarine-format.md` §3.3 step 9). The
-/// round went by those of the prefab when that has changed: the others go.
-fn adopt(el: &mut RawElement, is_override: bool) {
-    let was = el.attr("isoverride");
-    let was = was.is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
-    if was == is_override {
-        return;
-    }
-    if is_override {
-        el.set_attr("isoverride", "true");
-    } else {
-        el.remove_attr("isoverride");
-    }
-    el.remove_attr("scale");
-    for child in el.children_mut() {
-        let RawNode::Element(c) = &mut child.node else {
-            continue;
-        };
-        let other = ["upgrade", "itemstats", "previousswapstate", "inventory"];
-        if c.is_hole() || other.iter().any(|n| c.is(n)) {
-            continue;
-        }
-        let keep = instance_values(c.name());
-        c.retain_attrs(|a| keep.iter().any(|k| a.name.eq_ignore_ascii_case(k)));
-    }
-}
-
-fn put_change(el: &mut RawElement, change: legacy::Change) {
-    let at = match change.child {
-        None => {
-            el.set_attr(&change.name, change.value);
-            return;
-        }
-        Some(k) => el.elements().nth(k).map(|(i, _)| i),
-    };
-    let child = at.and_then(|i| el.children_mut().get_mut(i));
-    if let Some(RawNode::Element(e)) = child.map(|c| &mut c.node) {
-        e.set_attr(&change.name, change.value);
     }
 }
 

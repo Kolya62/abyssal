@@ -22,7 +22,9 @@ support-copy = Click to copy the address
 support-warning = Send only USDT, and only on the network shown next to the address. Other coins or networks will be lost.
 
 mods-folder-readonly = Abyssal does not change the game folder. Do this in the original game or in your file manager.
-mods-code-not-supported = This mod contains code (C# or Lua). Abyssal does not run mod code yet: only its content files are loaded.
+mods-code-not-supported = This mod contains C# code. Abyssal does not run it yet: only its content files are loaded.
+mods-code-off = This mod contains Lua scripts that do not run. They can be switched on in the launcher, under Mods.
+mods-code-on = This mod's Lua scripts run.
 
 view-biome-unknown = Unknown biome "{ $biome }". Valid level generation identifiers: { $valid }
 

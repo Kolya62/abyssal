@@ -1,0 +1,19 @@
+[package]
+name = "example-mod"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+abyssal-mod-api = { path = "../api" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = "debuginfo"
+
+# Mods are built for themselves, not with the engine.
+[workspace]

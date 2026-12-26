@@ -40,7 +40,11 @@ support-warning = 請只傳送 USDT，並且只使用地址旁標示的網路。
 # review
 mods-folder-readonly = Abyssal 不會修改遊戲資料夾。請在原版遊戲或檔案管理員中進行此操作。
 # review
-mods-code-not-supported = 此模組包含程式碼（C# 或 Lua）。Abyssal 目前不執行模組程式碼：只載入其內容檔案。
+mods-code-not-supported = 此模組包含 C# 程式碼。Abyssal 目前不執行它：只載入其內容檔案。
+# review
+mods-code-off = 此模組包含未執行的 Lua 指令碼。可以在啟動器的模組頁面中啟用。
+# review
+mods-code-on = 此模組的 Lua 指令碼會執行。
 
 # review
 view-biome-unknown = 未知的生物群系「{ $biome }」。有效的關卡生成識別碼：{ $valid }

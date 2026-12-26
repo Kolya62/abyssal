@@ -6,6 +6,8 @@
 //! classification, children, afflictions, spawns, overrides, load errors),
 //! §19 (D1–D3).
 
+use std::sync::Arc;
+
 use abyssal_xml::{Element, values};
 
 use super::action::{ActionType, TargetFlags};
@@ -519,6 +521,9 @@ pub struct StatusEffectDef {
     pub trigger_animations: Vec<TriggerAnimation>,
     /// Forced speech.
     pub force_say: Vec<ForceSay>,
+    /// `<LuaHook>` and `<Hook>` children: events for mods (`lua-mods.md`
+    /// §4.1).
+    pub mod_hooks: Vec<Arc<Element>>,
     /// **[client]** `<Sound>` children.
     pub sounds: Vec<Element>,
     /// **[client]** `<ParticleEmitter>` children.
@@ -1122,6 +1127,7 @@ pub fn parse_status_effect(
         trigger_animations: Vec::new(),
         force_say: Vec::new(),
         sounds: Vec::new(),
+        mod_hooks: Vec::new(),
         particle_emitters: Vec::new(),
         steam_timeline_events: 0,
     };
@@ -1267,6 +1273,7 @@ pub fn parse_status_effect(
                 in_radio: c.bool("sayinradio", false),
                 even_if_cant_speak: c.bool("evenifcantspeak", false),
             }),
+            "luahook" | "hook" => def.mod_hooks.push(Arc::new(child.clone())),
             "sound" => def.sounds.push(child.clone()),
             "particleemitter" => def.particle_emitters.push(child.clone()),
             "steamtimelineevent" => {

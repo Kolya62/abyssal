@@ -13,6 +13,7 @@ use egui::{
 use egui_phosphor::regular as icon;
 
 use crate::app::{LauncherState, Tab, logs_dir};
+use crate::scan::PackageRow;
 use crate::theme::{self, BOLD, DIM, ENGRAVED, ERROR, INK, KEY, KEY_EDGE, LINE, OK, PLATE, WARN};
 
 /// Width of the column with the tabs and the start key.
@@ -547,6 +548,12 @@ fn mods(ui: &mut egui::Ui, state: &mut LauncherState) {
                         if package.enabled {
                             ui.label(RichText::new(state.l10n.tr("mods-enabled")).small());
                         }
+                        if package.code.any() {
+                            let on = state.settings.game.mod_code.contains(&package.code_key);
+                            let color = if on && package.code.lua { OK } else { WARN };
+                            let badge = RichText::new(state.l10n.tr("mods-code")).small();
+                            ui.label(badge.color(color));
+                        }
                         let origin = origin_text(state, package.origin);
                         ui.label(RichText::new(origin).small().color(DIM));
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -555,6 +562,7 @@ fn mods(ui: &mut egui::Ui, state: &mut LauncherState) {
                     });
                 })
                 .body(|ui| {
+                    code_switch(ui, state, package);
                     if package.refused.is_empty() {
                         ui.colored_label(OK, state.l10n.tr("mods-accepted"));
                     } else {
@@ -611,6 +619,30 @@ fn mods(ui: &mut egui::Ui, state: &mut LauncherState) {
     if add && let Some(dir) = rfd::FileDialog::new().pick_folder() {
         state.settings.game.extra_mod_dirs.push(dir);
         state.rescan();
+    }
+}
+
+/// Lets the player switch the code of a mod on (`docs/ARCHITECTURE.md` §7.5).
+fn code_switch(ui: &mut egui::Ui, state: &mut LauncherState, package: &PackageRow) {
+    if package.code.runs() {
+        let allowed = &mut state.settings.game.mod_code;
+        let mut on = allowed.contains(&package.code_key);
+        if ui
+            .checkbox(&mut on, state.l10n.tr("mods-code-run"))
+            .changed()
+        {
+            allowed.retain(|key| *key != package.code_key);
+            if on {
+                allowed.push(package.code_key.clone());
+            }
+        }
+        ui.label(RichText::new(state.l10n.tr("mods-code-note")).color(DIM));
+        if package.code.libraries {
+            ui.colored_label(WARN, state.l10n.tr("mods-code-rights"));
+        }
+    }
+    if package.code.csharp {
+        ui.colored_label(WARN, state.l10n.tr("mods-code-csharp"));
     }
 }
 
@@ -1289,7 +1321,7 @@ fn about(ui: &mut egui::Ui, state: &mut LauncherState) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scan::{PackageRow, ScanResult};
+    use crate::scan::ScanResult;
 
     fn package(name: &str, origin: PackageOrigin, refused: &[&str]) -> PackageRow {
         PackageRow {
@@ -1299,6 +1331,13 @@ mod tests {
             position: Some(12),
             hash: "0123ABCD".to_owned(),
             files: 40,
+            code: abyssal_content::ModCode {
+                lua: true,
+                csharp: true,
+                rust: false,
+                libraries: true,
+            },
+            code_key: name.to_owned(),
             refused: refused.iter().map(|r| (*r).to_owned()).collect(),
             warnings: Vec::new(),
         }

@@ -40,7 +40,11 @@ support-warning = Wysyłaj tylko USDT i tylko w sieci podanej obok adresu. Inne 
 # review
 mods-folder-readonly = Abyssal nie zmienia folderu gry. Zrób to w oryginalnej grze lub w menedżerze plików.
 # review
-mods-code-not-supported = Ten mod zawiera kod (C# lub Lua). Abyssal nie uruchamia jeszcze kodu modów: wczytywane są tylko jego pliki zawartości.
+mods-code-not-supported = Ten mod zawiera kod C#. Abyssal jeszcze go nie uruchamia: wczytywane są tylko jego pliki zawartości.
+# review
+mods-code-off = Ten mod zawiera skrypty Lua, które nie działają. Można je włączyć w launcherze, w sekcji Mody.
+# review
+mods-code-on = Skrypty Lua tego moda działają.
 
 # review
 view-biome-unknown = Nieznany biom „{ $biome }”. Prawidłowe identyfikatory generowania poziomu: { $valid }

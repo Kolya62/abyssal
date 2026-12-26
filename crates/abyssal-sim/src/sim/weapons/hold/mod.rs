@@ -902,9 +902,10 @@ fn place_one(world: &mut World, ch: Entity, item: Entity, req: &HoldRequest) {
     if let Some(mut rd) = world.get_mut::<Ragdoll>(ch) {
         rd.anim.melee_aiming = req.melee_aim;
     }
-    let Some(input) = place_input(world, ch, item, &def) else {
+    let Some(mut input) = place_input(world, ch, item, &def) else {
         return;
     };
+    input.wobble = crate::sim::scripting::aim_wobble(world, ch, item, input.wobble);
     let Some(p) = place::place(&input, req) else {
         return;
     };

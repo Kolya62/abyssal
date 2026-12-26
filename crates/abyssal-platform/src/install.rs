@@ -10,6 +10,19 @@ use crate::{GAME_DIR_ENV, steam};
 /// Path of the core content package, relative to the install root.
 pub const VANILLA_PACKAGE: &str = "Content/ContentPackages/Vanilla.xml";
 
+/// The game's bundle on macOS, and where the game is inside it.
+const BUNDLE: &str = "Barotrauma.app";
+const IN_BUNDLE: &str = "Contents/MacOS";
+
+/// The bundle an install root lies in (`….app/Contents/MacOS`).
+fn bundle_of(root: &Path) -> Option<&Path> {
+    let bundle = root.parent()?.parent()?;
+    let app = bundle
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("app"));
+    (app && root.ends_with(IN_BUNDLE)).then_some(bundle)
+}
+
 /// A validated game install. Abyssal only ever reads from it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GameInstall {
@@ -78,8 +91,13 @@ impl GameInstall {
         })
     }
 
-    /// Validates `path` as an install root.
+    /// Validates `path` as an install root. On macOS the game is inside a
+    /// bundle; the bundle and the folder around it are accepted for it.
     pub fn open(path: &Path, source: InstallSource) -> Result<Self, DiscoveryError> {
+        let inside = [IN_BUNDLE.to_owned(), format!("{BUNDLE}/{IN_BUNDLE}")];
+        let real = { inside.iter().map(|i| path.join(i)) }
+            .find(|p| !path.join(VANILLA_PACKAGE).is_file() && p.join(VANILLA_PACKAGE).is_file());
+        let path = real.as_deref().unwrap_or(path);
         let invalid = |reason: &str| DiscoveryError::Invalid {
             path: path.to_path_buf(),
             reason: reason.to_owned(),
@@ -112,15 +130,62 @@ impl GameInstall {
         self.root.join("LocalMods")
     }
 
-    /// Folder that holds DLC packages (inside the install).
+    /// Where Steam puts the Workshop items its user has subscribed to: in the
+    /// library the install lies in, else in any of this machine.
+    pub fn steam_workshop_dirs(&self) -> Vec<PathBuf> {
+        let libraries = match steam::library_of(&self.root) {
+            Some(own) => vec![own],
+            None => steam::library_folders(),
+        };
+        let dirs = libraries.iter().map(|l| steam::workshop_dir_in(l));
+        dirs.filter(|d| d.is_dir()).collect()
+    }
+
+    /// Folder that holds DLC packages: inside the install, on macOS beside the
+    /// game's bundle.
     pub fn dlc_dir(&self) -> PathBuf {
-        self.root.join("DLC")
+        let beside = bundle_of(&self.root).and_then(Path::parent);
+        beside.unwrap_or(&self.root).join("DLC")
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_game_in_a_bundle_of_macos() {
+        let base = std::env::temp_dir().join(format!("abyssal-bundle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let folder = base.join("steamapps/common/Barotrauma");
+        let inside = folder.join("Barotrauma.app/Contents/MacOS");
+        std::fs::create_dir_all(inside.join("Content/ContentPackages")).unwrap();
+        std::fs::write(inside.join(VANILLA_PACKAGE), "").unwrap();
+        std::fs::write(inside.join("Barotrauma.dll"), "").unwrap();
+        for path in [&folder, &folder.join("Barotrauma.app"), &inside] {
+            let install = GameInstall::open(path, InstallSource::Explicit).unwrap();
+            assert_eq!(install.root, inside);
+            assert_eq!(install.dlc_dir(), folder.join("DLC"));
+            assert!(
+                install.steam_workshop_dirs().is_empty(),
+                "nothing was downloaded"
+            );
+        }
+        let items = base.join("steamapps/workshop/content/602960");
+        std::fs::create_dir_all(&items).unwrap();
+        let install = GameInstall::open(&folder, InstallSource::Steam).unwrap();
+        assert_eq!(install.steam_workshop_dirs(), [items]);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn dlc_is_inside_an_install_without_a_bundle() {
+        let install = GameInstall {
+            root: PathBuf::from("/games/Barotrauma"),
+            source: InstallSource::Explicit,
+        };
+        assert_eq!(install.dlc_dir(), Path::new("/games/Barotrauma/DLC"));
+    }
 
     fn fake_install(dir: &Path) {
         std::fs::create_dir_all(dir.join("Content/ContentPackages")).unwrap();

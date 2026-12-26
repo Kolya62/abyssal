@@ -59,6 +59,7 @@ fn typed(folder: &std::path::Path, lines: &[&str]) -> Vec<String> {
         trust_everybody: true,
         steam: None,
         saves: SaveShelf::default(),
+        scripts: None,
     };
     let socket = UdpTransport::bind((Ipv4Addr::LOCALHOST, 0).into()).expect("a socket");
     let stop = AtomicBool::new(false);

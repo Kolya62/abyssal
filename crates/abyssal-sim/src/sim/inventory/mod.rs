@@ -51,6 +51,30 @@ pub fn ecs_snapshot(world: &bevy_ecs::world::World) -> std::sync::Arc<InventoryS
     ecs::snapshot(world)
 }
 
+/// Tells mods what has happened to an item (`lua-mods.md` §4). The original asks
+/// them before it equips something; here it has happened already, so their
+/// answer changes nothing.
+fn tell_mods(world: &mut bevy_ecs::world::World, event: &InventoryEvent) {
+    use crate::sim::effects::Target;
+    use crate::sim::scripting::{self, Arg};
+    let (name, item, character) = match *event {
+        InventoryEvent::Equipped {
+            item, character, ..
+        } => ("item.equip", item, Some(character)),
+        InventoryEvent::Unequipped { item, character } => ("item.unequip", item, Some(character)),
+        InventoryEvent::Dropped { item, dropper, .. } => ("item.drop", item, dropper),
+        _ => return,
+    };
+    scripting::event(world, name, |world| {
+        let index = world.resource::<crate::sim::EntityIndex>();
+        let character = character.and_then(|c| index.get(c)).map(Target::Character);
+        vec![
+            Arg::from(index.get(item).map(Target::Item)),
+            Arg::from(character),
+        ]
+    });
+}
+
 /// Registers the inventory systems: the items' own contained-state hooks
 /// in the item stage and the snapshot cache at the end of the tick.
 pub fn add_systems(schedule: &mut bevy_ecs::schedule::Schedule) {

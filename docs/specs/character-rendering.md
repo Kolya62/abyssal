@@ -771,7 +771,10 @@ inputs and deformation updates (§6.10).
   `id` → `head<id>`, `gender`, `race`.
 - `<Vars><Var var="GENDER" tags="female,male"/>`: in a humanoid's texture paths each `[KEY]`
   (case-insensitive) is replaced by the head preset tag that belongs to that variable's list
-  (the first such tag; presets have one).
+  (the first such tag; presets have one), or by nothing when the preset has none. A character
+  without `<Vars>` (mods in the old format) has the one variable `GENDER` with `female,male`.
+- Head attachments in the old format: `gender` becomes a tag, `headspriteid` above 0 the tag
+  `head<id>`, beside those of `tags`.
 - Sprite tags: the head limb's `<sprite texture>` (after replacement) names a file; every
   file in that folder ending in `.png` (case-insensitive; hidden files skipped) whose name
   without extension, cut at the first `[`, equals that name (case-sensitive) is a

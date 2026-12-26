@@ -77,3 +77,8 @@ gfx-frame-limit = Frame rate limit when vertical sync is off (0 = unlimited)
 gfx-abyssal-extras = Abyssal extras
 settings-need-install = These are the game's own settings and use its texts. Select the game install first.
 play-intro-videos = Play intro videos at startup
+mods-code = code
+mods-code-run = Run this mod's Lua scripts
+mods-code-note = Scripts change how the game works. They can read the mod's own files and keep files of their own, nothing else. Applies from the next round.
+mods-code-csharp = This mod contains C# code. Abyssal does not run it yet.
+mods-code-rights = This mod is written in C#. Its code has the same rights on this computer as you do: switch it on only if you trust its authors.

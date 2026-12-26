@@ -5,6 +5,7 @@
 //! "package has code" check.
 //! Rules: `docs/specs/workshop-menu.md` §5.2, §12 (code mods).
 
+use crate::PackageOrigin;
 use crate::path::satisfies;
 use crate::{ContentPackage, DependencyOrder, EnablingAttempt};
 
@@ -36,9 +37,20 @@ pub enum MarkerLine {
     },
     /// A line shown as is (a fatal error message).
     Literal(String),
-    /// Abyssal's own line: code mods are not supported yet (an Abyssal
-    /// Fluent string, not a game text).
-    CodeNotSupported,
+    /// Abyssal's own line about the code in the package (an Abyssal Fluent
+    /// string, not a game text).
+    Code(CodeNote),
+}
+
+/// What happens to the code in a package (`docs/ARCHITECTURE.md` §7.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeNote {
+    /// It could run, but the player has not switched it on.
+    Off,
+    /// The player has switched it on.
+    On,
+    /// Abyssal cannot run it.
+    NotSupported,
 }
 
 /// An entry's markers: colour and tooltip lines (joined with newlines).
@@ -66,14 +78,14 @@ impl Marker {
 /// - `fatal_errors`: the package's fatal load error messages;
 /// - `attempt`: its last enabling attempt, if it was ever enabled or
 ///   checked;
-/// - `has_code`: [`has_code`] for the package (Abyssal's extra line).
+/// - `code`: what happens to its code, if it has any (Abyssal's extra line).
 pub fn markers(
     package: usize,
     packages: &[ContentPackage],
     applied_regular: &[usize],
     fatal_errors: &[String],
     attempt: Option<&EnablingAttempt>,
-    has_code: bool,
+    code: Option<CodeNote>,
 ) -> Marker {
     let mut marker = Marker::default();
     let Some(pkg) = packages.get(package) else {
@@ -163,41 +175,99 @@ pub fn markers(
         }
     }
 
-    if has_code {
-        marker.lines.push(MarkerLine::CodeNotSupported);
-        marker.raise(MarkerColor::Yellow);
+    if let Some(note) = code {
+        marker.lines.push(MarkerLine::Code(note));
+        if note != CodeNote::On {
+            marker.raise(MarkerColor::Yellow);
+        }
     }
     marker
 }
 
-/// Folder names that mark a LuaCs-style code mod (compared ignoring case).
-const CODE_FOLDERS: &[&str] = &["Lua", "CSharp"];
+/// The file that tells of a Rust mod in a package, beside its `filelist.xml` (ADR 0036).
+pub const RUST_MANIFEST: &str = "abyssal-mod.toml";
 
-/// Whether a package contains code (§12 decision): a `PluginInfo` file
-/// entry, or a `Lua` or `CSharp` subfolder in the package folder (names
-/// compared ignoring case, from a directory listing). Unreadable folders
-/// count as no code folder.
-pub fn has_code(package: &ContentPackage) -> bool {
-    if package.has_plugin() {
-        return true;
+/// The languages of the code in a package.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ModCode {
+    /// Lua scripts: a folder `Lua`.
+    pub lua: bool,
+    /// C# that Abyssal does not run: a `PluginInfo` file or sources in a folder `CSharp`.
+    pub csharp: bool,
+    /// Built C# libraries for LuaCs (ADR 0037).
+    pub libraries: bool,
+    /// Rust: a file [`RUST_MANIFEST`]. Only Abyssal runs it.
+    pub rust: bool,
+}
+
+impl ModCode {
+    /// The code of a package. Names are compared ignoring case; a folder that
+    /// cannot be read has none.
+    pub fn of(package: &ContentPackage) -> Self {
+        let mut code = Self {
+            lua: false,
+            csharp: package.has_plugin(),
+            rust: package.dir.join(RUST_MANIFEST).is_file(),
+            libraries: crate::libraries::has_libraries(package),
+        };
+        let entries = std::fs::read_dir(&package.dir);
+        for entry in entries.into_iter().flatten().flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_dir())
+                && let Some(name) = entry.file_name().to_str()
+            {
+                code.lua |= name.eq_ignore_ascii_case("Lua");
+                code.csharp |= name.eq_ignore_ascii_case("CSharp");
+            }
+        }
+        // The sources of the libraries are often there too.
+        code.csharp &= !code.libraries;
+        code
     }
-    let Ok(entries) = std::fs::read_dir(&package.dir) else {
-        return false;
-    };
-    entries.filter_map(Result::ok).any(|entry| {
-        entry.file_type().is_ok_and(|t| t.is_dir())
-            && entry.file_name().to_str().is_some_and(|name| {
-                CODE_FOLDERS
-                    .iter()
-                    .any(|folder| folder.eq_ignore_ascii_case(name))
-            })
-    })
+
+    /// Whether there is any.
+    pub fn any(self) -> bool {
+        self.runs() || self.csharp
+    }
+
+    /// Whether there is some that Abyssal can run.
+    pub fn runs(self) -> bool {
+        self.lua || self.rust || self.libraries
+    }
+
+    /// What happens to it, if there is any; `allowed`: the player has switched
+    /// it on.
+    pub fn note(self, allowed: bool) -> Option<CodeNote> {
+        self.any().then_some(match (self.runs(), allowed) {
+            (false, _) => CodeNote::NotSupported,
+            (true, true) => CodeNote::On,
+            (true, false) => CodeNote::Off,
+        })
+    }
+}
+
+/// Whether a package contains code (§12 decision).
+pub fn has_code(package: &ContentPackage) -> bool {
+    ModCode::of(package).any()
+}
+
+/// What the player's settings call a package whose code may run: its number in
+/// the Workshop, else its name.
+pub fn code_key(package: &ContentPackage) -> String {
+    match package.workshop_id {
+        Some(id) => id.to_string(),
+        None => package.name.clone(),
+    }
+}
+
+/// Whether the code of a package may run: the player has switched it on, and
+/// it did not come from a server.
+pub fn code_allowed(package: &ContentPackage, allowed: &[String]) -> bool {
+    package.origin != PackageOrigin::Downloaded && allowed.contains(&code_key(package))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::PackageOrigin;
     use abyssal_xml::Document;
     use std::path::Path;
 
@@ -244,28 +314,28 @@ mod tests {
         let p = packages();
         let (a, b) = (present_all(&p[0]), present_all(&p[1]));
         // B above A: both constraints are broken.
-        let m = markers(0, &p, &[1, 0], &[], Some(&a), false);
+        let m = markers(0, &p, &[1, 0], &[], Some(&a), None);
         assert_eq!(m.color, MarkerColor::Yellow);
         assert_eq!(
             m.lines,
             [text("workshop.orderabove.tip", &[("[PackageName]", "B")])]
         );
-        let m = markers(1, &p, &[1, 0], &[], Some(&b), false);
+        let m = markers(1, &p, &[1, 0], &[], Some(&b), None);
         assert_eq!(
             m.lines,
             [text("workshop.orderbelow.tip", &[("[PackageName]", "A")])]
         );
         // Satisfied order: nothing.
         assert_eq!(
-            markers(0, &p, &[0, 1], &[], Some(&a), false),
+            markers(0, &p, &[0, 1], &[], Some(&a), None),
             Marker::default()
         );
         // Never enabled: no attempt, no order lines.
-        assert_eq!(markers(0, &p, &[1, 0], &[], None, false), Marker::default());
+        assert_eq!(markers(0, &p, &[1, 0], &[], None, None), Marker::default());
         // A dependency that was not present at the last attempt is ignored.
         let none_present = EnablingAttempt::default();
         assert_eq!(
-            markers(0, &p, &[1, 0], &[], Some(&none_present), false),
+            markers(0, &p, &[1, 0], &[], Some(&none_present), None),
             Marker::default()
         );
     }
@@ -275,7 +345,7 @@ mod tests {
         let p = packages();
         let b = present_all(&p[1]);
         // B is disabled (position 0, above everything) and wants to be below A.
-        let m = markers(1, &p, &[2, 0], &[], Some(&b), false);
+        let m = markers(1, &p, &[2, 0], &[], Some(&b), None);
         assert_eq!(
             m.lines,
             [text("workshop.orderbelow.tip", &[("[PackageName]", "A")])]
@@ -287,7 +357,7 @@ mod tests {
         let p = packages();
         let a = present_all(&p[0]);
         let errors: Vec<String> = (1..=7).map(|i| format!("error {i}")).collect();
-        let m = markers(0, &p, &[1, 0], &errors, Some(&a), false);
+        let m = markers(0, &p, &[1, 0], &errors, Some(&a), None);
         assert_eq!(m.color, MarkerColor::Red);
         let mut expected = vec![text(
             "ContentPackageHasFatalErrors",
@@ -301,7 +371,7 @@ mod tests {
         assert_eq!(m.lines, expected);
 
         let five: Vec<String> = (1..=5).map(|i| format!("e{i}")).collect();
-        let m = markers(2, &p, &[], &five, None, false);
+        let m = markers(2, &p, &[], &five, None, None);
         assert_eq!(m.lines.len(), 6, "exactly five: no truncation line");
     }
 
@@ -313,7 +383,14 @@ mod tests {
             missing_dependencies: vec!["Lib".into(), "3714450".into()],
             load_failed: true,
         };
-        let m = markers(2, &p, &[], &["broken".to_owned()], Some(&attempt), true);
+        let m = markers(
+            2,
+            &p,
+            &[],
+            &["broken".to_owned()],
+            Some(&attempt),
+            Some(CodeNote::NotSupported),
+        );
         assert_eq!(
             m.color,
             MarkerColor::Red,
@@ -333,12 +410,14 @@ mod tests {
                     &[("[name]", "Plain"), ("[required]", "Lib, 3714450")]
                 ),
                 text("workshop.dependencyinfo.moreinfo", &[]),
-                MarkerLine::CodeNotSupported,
+                MarkerLine::Code(CodeNote::NotSupported),
             ]
         );
-        let m = markers(2, &p, &[], &[], None, true);
+        let m = markers(2, &p, &[], &[], None, Some(CodeNote::Off));
         assert_eq!(m.color, MarkerColor::Yellow);
-        assert_eq!(m.lines, [MarkerLine::CodeNotSupported]);
+        assert_eq!(m.lines, [MarkerLine::Code(CodeNote::Off)]);
+        let m = markers(2, &p, &[], &[], None, Some(CodeNote::On));
+        assert_eq!(m.color, MarkerColor::None);
     }
 
     #[test]
@@ -361,6 +440,18 @@ mod tests {
         assert!(!has_code(&at("file", "")), "a file named like the folder");
         assert!(has_code(&at("plain", r#"<pluginInfo file="p.xml"/>"#)));
         assert!(!has_code(&at("missing", "")));
+        let lua = ModCode::of(&at("lua", ""));
+        assert_eq!(
+            (lua.note(false), lua.note(true)),
+            (Some(CodeNote::Off), Some(CodeNote::On))
+        );
+        let cs = ModCode::of(&at("cs", ""));
+        assert_eq!(cs.note(true), Some(CodeNote::NotSupported));
+        std::fs::write(dir.join("plain").join(RUST_MANIFEST), "").unwrap();
+        let rust = ModCode::of(&at("plain", ""));
+        assert!(rust.rust && !rust.lua);
+        assert_eq!(rust.note(true), Some(CodeNote::On));
+        assert_eq!(ModCode::default().note(true), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

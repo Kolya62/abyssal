@@ -267,6 +267,20 @@ fn set_relation(world: &mut World, holder: Entity, new: Option<Entity>) {
     if old == new {
         return;
     }
+    use crate::sim::scripting::{Arg, SELECT_CHARACTER, Target, around};
+    let this = |_: &World| {
+        let value = Arg::from(new.map(Target::Character));
+        (
+            Arg::Thing(Target::Character(holder)),
+            vec![("value", value)],
+        )
+    };
+    around(world, SELECT_CHARACTER, this, |world, _| {
+        relate(world, holder, old, new);
+    });
+}
+
+fn relate(world: &mut World, holder: Entity, old: Option<Entity>, new: Option<Entity>) {
     if let Some(mut st) = world.get_mut::<Interactor>(holder) {
         st.selected_character = new;
     }

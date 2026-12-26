@@ -11,7 +11,7 @@ use std::sync::atomic::AtomicBool;
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use abyssal_content::{EnabledSet, has_code};
+use abyssal_content::{EnabledSet, ModCode, has_code};
 use abyssal_net::mods::ModError;
 use abyssal_net::mods::compare::{Comparison, Missing, Remark};
 use abyssal_net::mods::fetch::{Fetch, Row};
@@ -270,8 +270,8 @@ fn load(comparison: Comparison, set: EnabledSet, content: &Content) -> Step {
         fatal: (0..packages.len())
             .map(|i| old.fatal.get(i).cloned().unwrap_or_default())
             .collect(),
-        has_code: { packages.iter().enumerate() }
-            .map(|(i, p)| old.has_code.get(i).copied().unwrap_or_else(|| has_code(p)))
+        code: { packages.iter().enumerate() }
+            .map(|(i, p)| old.code.get(i).copied().unwrap_or_else(|| ModCode::of(p)))
             .collect(),
         packages,
         enabled: set,

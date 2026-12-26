@@ -301,6 +301,25 @@ fn legacy_texture_offset(
     out
 }
 
+/// The texture offset a structure of an old file has now; `None`: it needs no change.
+pub(crate) fn old_texture_offset(
+    el: &Element,
+    prefab: &StructurePrefab,
+    version: Version,
+) -> Option<[f32; 2]> {
+    let sprite = prefab.sprite.as_ref().filter(|_| version <= [1, 2, 7, 0])?;
+    let offset = attr_vec2(el, "textureoffset", [0.0; 2]);
+    let base = upgraded(&prefab.upgrades, version, "scale", prefab.scale);
+    let scale = attr_f32(el, "scale", base).clamp(0.01, 10.0);
+    let texture = attr_vec2(el, "texturescale", [1.0, 1.0]).map(|t| t.clamp(0.01, 10.0));
+    let mut rect = el.attr("rect").and_then(Rect::parse).unwrap_or_default();
+    rect = Loader::scaled_rect(rect, prefab.resize, scale, prefab.scale);
+    let flipped = ["flippedx", "flippedy"].map(|f| attr_bool(el, f, false));
+    let k = texture.map(|t| scale * t);
+    let new = legacy_texture_offset(offset, rect, sprite.source_size(), k, flipped);
+    (new != offset).then_some(new)
+}
+
 struct Loader<'a> {
     prefabs: &'a MapPrefabs,
     version: Version,

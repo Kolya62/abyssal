@@ -40,7 +40,11 @@ support-warning = USDT만, 주소 옆에 표시된 네트워크로만 보내세�
 # review
 mods-folder-readonly = Abyssal은 게임 폴더를 변경하지 않습니다. 원본 게임이나 파일 관리자에서 하세요.
 # review
-mods-code-not-supported = 이 모드에는 코드(C# 또는 Lua)가 포함되어 있습니다. Abyssal은 아직 모드 코드를 실행하지 않으며, 콘텐츠 파일만 불러옵니다.
+mods-code-not-supported = 이 모드에는 C# 코드가 포함되어 있습니다. Abyssal은 아직 이를 실행하지 않으며, 콘텐츠 파일만 불러옵니다.
+# review
+mods-code-off = 이 모드에는 실행되지 않는 Lua 스크립트가 포함되어 있습니다. 런처의 모드 화면에서 켤 수 있습니다.
+# review
+mods-code-on = 이 모드의 Lua 스크립트가 실행됩니다.
 
 # review
 view-biome-unknown = 알 수 없는 생물 군계 "{ $biome }". 유효한 레벨 생성 식별자: { $valid }

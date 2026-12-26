@@ -355,6 +355,21 @@ pub(crate) fn item_update(world: &mut World, item: Entity, logic: usize) {
     else {
         return;
     };
+    use crate::sim::scripting::{Arg, CONTROLLER_UPDATE, Target, around};
+    let this = |_: &World| {
+        let time = Arg::Number(crate::sim::STEP);
+        let component = Target::Component(item, k as u16);
+        (
+            Arg::Thing(component),
+            vec![("deltaTime", time), ("cam", Arg::Nil)],
+        )
+    };
+    around(world, CONTROLLER_UPDATE, this, |world, _| {
+        update(world, item, logic, k)
+    });
+}
+
+fn update(world: &mut World, item: Entity, logic: usize, k: usize) {
     let active = world
         .get::<LogicParts>(item)
         .and_then(|p| p.0.get(logic))

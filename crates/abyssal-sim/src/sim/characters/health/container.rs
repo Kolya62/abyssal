@@ -240,12 +240,15 @@ impl AttackAffliction {
 /// A limb hit whose afflictions are rolled but not admitted yet: the
 /// attacker's talents may still change them (`character-health.md` §5.5
 /// step 3).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct RolledHit {
     /// The afflictions, and whether the armour's chance lets them through.
     pub afflictions: Vec<(AttackAffliction, bool)>,
     /// The damage modifiers that took part.
     pub modifiers: Vec<std::sync::Arc<DamageModifier>>,
+    /// What was rolled, and its multiplier; only when mods ask.
+    pub templates: Vec<AttackAffliction>,
+    pub multiplier: f32,
 }
 
 /// What a limb hit did (`character-health.md` §5.5 step 4).
@@ -258,6 +261,21 @@ pub struct AttackResult {
     /// The damage modifiers collected for the afflictions (applied or
     /// not; sounds, particles, deflection).
     pub applied_modifiers: Vec<std::sync::Arc<DamageModifier>>,
+}
+
+/// A rolled hit that waits until mods have had their say (`lua-mods.md` §4).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct HeldHit {
+    /// The limb.
+    pub limb: usize,
+    /// What it does.
+    pub rolled: RolledHit,
+    /// Who dealt it.
+    pub attacker: Option<EntityId>,
+    /// Recalculate the vitality at once.
+    pub recalc: bool,
+    /// Penetration, hit point and source.
+    pub hit: LimbHit,
 }
 
 /// How a hit on a limb looks (`character-health.md` §5.5 step 4).
@@ -416,6 +434,11 @@ pub struct CharacterHealth {
     /// blood decals, `decals.md` §7): limb, bleeding damage, hit point
     /// (`None` = the limb's position). At most [`RECENT_ATTACKS`].
     pub(crate) pending_blood: Vec<(usize, f32, Option<[f32; 2]>)>,
+    /// Mods want a say in hits, which wait here for it.
+    pub(crate) watched: bool,
+    pub(crate) held: Vec<HeldHit>,
+    /// Afflictions a mod takes care of in this tick.
+    pub(crate) resting: Vec<u64>,
     /// Hits of this tick for the client's particles.
     pending_hits: Vec<HitLook>,
     /// The last damage taken (§5.5 step 6).
@@ -516,6 +539,9 @@ impl CharacterHealth {
             recent_attacks: Vec::new(),
             pending_blood: Vec::new(),
             pending_hits: Vec::new(),
+            watched: false,
+            held: Vec::new(),
+            resting: Vec::new(),
             last_damage: None,
             next_id: 0,
         };
@@ -1379,8 +1405,36 @@ impl CharacterHealth {
         recalc: bool,
         hit: &LimbHit,
     ) -> AttackResult {
-        let (result, kept) = self.attack_result(reg, rng, rolled, attacker);
-        self.apply_damage(reg, rng, body, out, limb, &kept, recalc);
+        let held = HeldHit {
+            limb,
+            rolled,
+            attacker,
+            recalc,
+            hit: *hit,
+        };
+        if self.watched {
+            let (result, _) = self.attack_result(reg, rng, held.rolled.clone(), attacker);
+            self.held.push(held);
+            return result;
+        }
+        self.harm(reg, rng, body, out, held, true)
+    }
+
+    /// The end of [`Self::land_hit`]; without `counts` mods have kept the health from harm.
+    pub(crate) fn harm(
+        &mut self,
+        reg: &AfflictionPrefabs,
+        rng: &mut MtRandom,
+        body: &BodyView,
+        out: &mut HealthOut,
+        held: HeldHit,
+        counts: bool,
+    ) -> AttackResult {
+        let (limb, attacker, hit) = (held.limb, held.attacker, held.hit);
+        let (result, kept) = self.attack_result(reg, rng, held.rolled, attacker);
+        if counts {
+            self.apply_damage(reg, rng, body, out, limb, &kept, held.recalc);
+        }
         if self.recent_attacks.len() >= RECENT_ATTACKS {
             self.recent_attacks.remove(0);
         }
@@ -1433,6 +1487,10 @@ impl CharacterHealth {
             (l.dir, l.angle, w)
         });
         let mut out = RolledHit::default();
+        if self.watched {
+            out.templates = templates.to_vec();
+            out.multiplier = damage_multiplier;
+        }
         for t in templates {
             let u = value(rng);
             let p = &reg.prefabs[t.prefab];

@@ -75,6 +75,7 @@ pub mod ropes;
 pub mod saved_items;
 pub mod scanner;
 pub mod schedule;
+pub mod scripting;
 pub mod ship_command;
 pub mod signals;
 pub mod sonar_view;

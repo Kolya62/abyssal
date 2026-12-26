@@ -23,7 +23,7 @@
 
 mod actions;
 mod apply;
-pub(crate) use apply::add_item_tag;
+pub(crate) use apply::{add_item_tag, set_item_tags};
 mod env;
 pub(crate) mod limbs;
 mod lists;

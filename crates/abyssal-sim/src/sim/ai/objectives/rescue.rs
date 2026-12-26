@@ -106,6 +106,15 @@ impl Eyes {
 
 /// Somebody the bot should treat (§8.1).
 pub fn valid(cx: &mut Cx<'_>, t: Entity) -> bool {
+    use crate::sim::scripting::{instead_of_rescue, rescue_target};
+    if let Some(instead) = instead_of_rescue(cx.world, t) {
+        return instead;
+    }
+    let own = wants_treatment(cx, t);
+    rescue_target(cx.world, t, own)
+}
+
+fn wants_treatment(cx: &mut Cx<'_>, t: Entity) -> bool {
     let hull = cx.world.get::<Character>(t).and_then(|c| c.hull);
     let eyes = Eyes::of(cx, hull, t);
     match judge(cx.world, cx.others, eyes, t) {

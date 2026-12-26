@@ -33,6 +33,7 @@ use crate::sim::components::{GameId, ItemCondition, ItemRef, StructureRef, Unsyn
 use crate::sim::fire::{self, FireStart};
 use crate::sim::inventory::{Inventories, InventoryDefs, Placements};
 use crate::sim::machines::ItemLinks;
+use crate::sim::scripting;
 
 /// Arguments of one application by an owner.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1044,6 +1045,24 @@ pub(crate) fn core_apply(
     }
     let hull = entity.and_then(|e| target::entity_hull(world, e));
     let mut pos = position(world, &def, entity, &targets, given);
+    // Mods can end it here (`lua-mods.md` §4.1).
+    for element in &def.mod_hooks {
+        let name = element.attr("name").unwrap_or_default().to_owned();
+        let stopped = scripting::stopped(world, &name, |_| {
+            use scripting::Arg;
+            vec![
+                Arg::Text(format!("{:?}", def.action)),
+                Arg::Number(f64::from(dt)),
+                entity.map_or(Arg::Nil, Arg::Entity),
+                Arg::Things(targets.clone()),
+                Arg::Vector(pos),
+                Arg::Element(Arc::clone(element)),
+            ]
+        });
+        if stopped {
+            return;
+        }
+    }
     // 6. Use.
     if let Some(u) = &def.use_item {
         let items: Vec<Target> = targets
@@ -1407,6 +1426,16 @@ fn placement_with_tags(
 fn add_to(p: &mut crate::sim::inventory::Placement, tag: &str) {
     if !p.tags.iter().any(|x| x.eq_ignore_ascii_case(tag)) {
         p.tags.push(tag.to_owned());
+    }
+}
+
+/// An item has these tags from now on, separated by commas.
+pub(crate) fn set_item_tags(world: &mut World, e: Entity, tags: &str) {
+    if let Some(p) = placement_with_tags(world, e) {
+        p.tags.clear();
+        for tag in tags.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+            add_to(p, tag);
+        }
     }
 }
 

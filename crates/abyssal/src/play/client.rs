@@ -580,6 +580,7 @@ impl Client {
         let data = mods::mods_data(
             &self.content.mods,
             &self.attempts,
+            &self.settings.game.mod_code,
             &self.ui.resources().styles.clone(),
             &self.texts,
         );
@@ -591,6 +592,7 @@ impl Client {
         let data = mods::mods_data(
             &self.content.mods,
             &self.attempts,
+            &self.settings.game.mod_code,
             &self.ui.resources().styles.clone(),
             &self.texts,
         );

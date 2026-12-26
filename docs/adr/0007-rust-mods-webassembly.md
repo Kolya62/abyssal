@@ -26,7 +26,7 @@ Options considered:
   run by **wasmtime** (Apache-2.0 WITH LLVM-exception, compatible with
   GPL-3.0-or-later), embedded in `abyssal-modding`.
 - **Sandbox**: a module sees only the API Abyssal gives it (a versioned WIT
-  interface, `abyssal:mod`): hooks, read access to prefabs and the ECS through
+  interface, `abyssal:modding`): hooks, read access to prefabs and the ECS through
   handles, commands to change the world, logging and a private data folder of its
   own. No file system or network access beyond that. A crash or trap in a module
   disables that mod and is reported; it never takes the game down. Execution is

@@ -558,6 +558,80 @@ fn heard_by(
     )
 }
 
+/// Queues a line for a character to speak: [`Simulation::speak`].
+pub(crate) fn say(
+    world: &mut World,
+    speaker: Entity,
+    text: &str,
+    kind: Option<ChatKind>,
+    delay: f32,
+    identifier: Option<&str>,
+    min_interval: f32,
+) -> bool {
+    let id = world.get::<GameId>(speaker).map(|g| g.0);
+    // On a client only the server lets anybody speak.
+    if text.is_empty()
+        || crate::sim::net::is_client(world)
+        || id.is_none_or(|id| impediment_of(world, id) >= 100.0)
+    {
+        return false;
+    }
+    let now = world.resource::<TickCount>().0 as f64 * STEP;
+    let Some((text, delay)) = told_by_mods(world, speaker, text, delay, identifier) else {
+        return false;
+    };
+    if world.get::<chat::Speech>(speaker).is_none() {
+        world.entity_mut(speaker).insert(chat::Speech::default());
+    }
+    let Some(mut speech) = world.get_mut::<chat::Speech>(speaker) else {
+        return false;
+    };
+    speech.push(
+        chat::QueuedLine {
+            text,
+            kind,
+            delay,
+            identifier: identifier.map(str::to_owned),
+        },
+        f64::from(min_interval),
+        now,
+    )
+}
+
+/// What somebody says and after how long, once mods have had their say
+/// (`lua-mods.md` §5). `None`: they say nothing.
+fn told_by_mods(
+    world: &mut World,
+    speaker: Entity,
+    text: &str,
+    delay: f32,
+    identifier: Option<&str>,
+) -> Option<(String, f32)> {
+    use crate::sim::scripting::{self, Arg};
+    let patched = scripting::before(world, scripting::SPEAK, |_| {
+        let this = Arg::Thing(crate::sim::effects::Target::Character(speaker));
+        let args = vec![
+            ("message", Arg::Text(text.to_owned())),
+            ("messageType", Arg::Nil),
+            ("delay", Arg::Number(f64::from(delay))),
+            (
+                "identifier",
+                Arg::Text(identifier.unwrap_or_default().to_owned()),
+            ),
+        ];
+        (this, args)
+    });
+    let (mut text, mut delay) = (text.to_owned(), delay);
+    for (name, value) in patched.map_or(Some(Vec::new()), Result::ok)? {
+        match (name, value) {
+            ("message", Arg::Text(new)) => text = new,
+            ("delay", Arg::Number(new)) => delay = new as f32,
+            _ => {}
+        }
+    }
+    Some((text, delay))
+}
+
 impl Simulation {
     /// What `listener` hears when a player lets `speaker` say `text`, over the radio or not
     /// (`chat.md` §3.3); `None` if it is too far away or has no radio.
@@ -917,35 +991,11 @@ impl Simulation {
         identifier: Option<&str>,
         min_interval: f32,
     ) -> bool {
-        // On a client only the server lets anybody speak.
-        if text.is_empty()
-            || crate::sim::net::is_client(self.world())
-            || impediment_of(self.world(), speaker) >= 100.0
-        {
-            return false;
-        }
-        let now = self.world().resource::<TickCount>().0 as f64 * STEP;
         let Some(e) = entity_of(self.world(), speaker) else {
             return false;
         };
-        if self.world().get::<chat::Speech>(e).is_none() {
-            self.world_mut()
-                .entity_mut(e)
-                .insert(chat::Speech::default());
-        }
-        let Some(mut speech) = self.world_mut().get_mut::<chat::Speech>(e) else {
-            return false;
-        };
-        speech.push(
-            chat::QueuedLine {
-                text: text.to_owned(),
-                kind,
-                delay,
-                identifier: identifier.map(str::to_owned),
-            },
-            f64::from(min_interval),
-            now,
-        )
+        let world = self.world_mut();
+        say(world, e, text, kind, delay, identifier, min_interval)
     }
 
     /// Makes a living character say a line whatever it is doing

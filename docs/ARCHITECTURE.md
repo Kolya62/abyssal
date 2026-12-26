@@ -203,13 +203,13 @@ abyssal/
 │   ├── abyssal-net/           # protocol, replication, server/client sessions
 │   ├── abyssal-launcher/      # launcher window and settings
 │   ├── abyssal-steam/         # Steamworks: auth tickets, P2P, Workshop, DLC ownership
+│   ├── abyssal-lua/           # interpreter for the scripts of mods (ADR 0035)
 │   ├── abyssal-modding/       # mod hook registry, scripting stage, mod API (Rust side)
-│   ├── abyssal-dotnet/        # hosts the .NET runtime (CoreCLR) for C# and Lua mods
+│   ├── abyssal-dotnet/        # hosts the .NET runtime (CoreCLR) for C# mods; on its own, the only `unsafe` for it
 │   └── abyssal-parity/        # parity comparisons against original dumps
-├── compat/                    # C# projects (GPL-3.0-or-later, built by xtask)
+├── compat/                    # C# side for mods (GPL-3.0-or-later, `cargo xtask compat-build`): one project for
+│                              #   each assembly mods name (ADR 0037, §7.4), tools/ApiUsage
 ├── mods/                      # Rust/WebAssembly mods: examples, template (phase 7)
-│   ├── Barotrauma.Compat/     # API-compatible facade assembly for mods (§7.4)
-│   └── Abyssal.Lua/           # LuaCs-compatible Lua API on MoonSharp (§7.4)
 ├── shaders/                   # GLSL sources → SPIR-V at build time
 ├── i18n/                      # Fluent files for OUR strings, one folder per language
 ├── ledger/                    # port ledger (TOML)
@@ -237,8 +237,9 @@ abyssal (bin)
 ```
 
 Also: `abyssal-net` → `abyssal-steam`, `abyssal-world`; `abyssal-modding` →
-`abyssal-sim`, `abyssal-world`; `abyssal-dotnet` → `abyssal-modding` (the
-binary wires .NET in only when a code mod needs it). `abyssal-video` → `abyssal-platform`;
+`abyssal-sim`, `abyssal-lua`, and `abyssal-net` for the messages of scripts (the network
+itself only knows the trait `RoundScripts`, which the binary implements); `abyssal-dotnet` depends on no other crate of ours: the binary connects
+it with `abyssal-modding` (trait `csharp::Dotnet`) when a C# mod is switched on. `abyssal-video` → `abyssal-platform`;
 it depends on neither `abyssal-audio` nor `abyssal-render` nor `abyssal-ui`: the binary
 connects its audio blocks to the mixer, hands its pictures to `abyssal-render`'s
 `video-yuv` pass as plane slices, and implements `abyssal-ui`'s `ScreenVideo` trait for the
@@ -267,7 +268,7 @@ links them without a GPU. Presentation data (sprites, sounds) is referenced by
 | Fonts / text | `swash` + `rustybuzz`, GPU glyph atlas | CJK, line breaking rules for JA/KO/ZH |
 | Video | pure Rust: `matroska-demuxer`, `rusty_vp9` (chosen by the benchmark gate), `vp8-decoder`, `opus-pure`; YUV→RGB in a WGSL pass | intro videos, Home & Harbor ending, obsolete tutorial panel; `docs/adr/0022-video-playback.md`, `docs/specs/video-playback.md` |
 | Networking | own Rust implementation of the Lidgren 2012 wire protocol (UDP) + Steam P2P | must interoperate with original clients/servers; see §12 |
-| Code mods | .NET 8 hosted via `netcorehost`; HarmonyX (MIT); MoonSharp (BSD-3) for Lua | loaded only when a code mod is enabled; see §7.4 |
+| Code mods | Lua: `abyssal-lua`, our own; C#: .NET 8, started by `abyssal-dotnet` through CoreCLR's own interface; HarmonyX (MIT), MoonSharp (BSD-3) | loaded only when a code mod is enabled; see §7.4 |
 | Localization | game: original `Content/Texts`; ours: `fluent-bundle` | |
 | Launcher UI | `egui` 0.38 with `egui-winit` + `egui-wgpu` on our surface code | the launcher is our own UI, not the original's |
 | Steam | the flat C interface through `libloading` in `abyssal-steam` (ADR 0019; no crate, no SDK); allowed by the Steamworks exception (`LICENSE-EXCEPTIONS.md`) | auth tickets and P2P are required for multiplayer with original clients; Workshop; DLC ownership |
@@ -409,7 +410,7 @@ Abyssal therefore provides one compatibility surface for both.
  mod.dll / mod .cs / mod .lua
           │  compiled against "Barotrauma" API
           ▼
- compat/Barotrauma.Compat  (our assembly, loaded under the name the mods
+ compat/  (our assemblies, under the names the mods
           │                 reference; same namespaces, types, signatures)
           │  thin proxies: objects hold entity ids, members call into Rust
           ▼
@@ -419,7 +420,7 @@ Abyssal therefore provides one compatibility surface for both.
  abyssal-modding (hook registry, scripting stage) ─► ECS World
 ```
 
-- **Facade**: `Barotrauma.Compat` is our own C# code (GPL-3.0-or-later). It reproduces the
+- **Facade**: `compat/src/Game` is our own C# code (GPL-3.0-or-later). It reproduces the
   public API shape that mods use (type and member names and signatures are
   interface facts needed for binary compatibility). Its member bodies forward to
   Rust. Coverage grows by demand: `cargo xtask mod-api-usage <mods dir>` scans
@@ -431,9 +432,8 @@ Abyssal therefore provides one compatibility surface for both.
   into .NET at that point (prefix may skip the original, postfix sees the
   result). Only methods we mark as hookable can be patched; patching any other
   method is reported to the user as an unsupported patch, with the mod name.
-- **Lua**: `Abyssal.Lua` runs MoonSharp in the same .NET runtime and reproduces
-  the LuaCs API (`Hook.Add`, `Hook.Patch`, `Game`, networking helpers, …) on top
-  of the facade, so Lua and C# mods see the same objects.
+- **Lua** (ADR 0035): runs in Rust, without .NET: the interpreter `abyssal-lua` and the LuaCs API in `abyssal-modding`
+  (`docs/specs/lua-mods.md`). The diagram above is for C#; both languages use the same hook registry.
 - **Threading**: mod code is single-threaded, like the original. Hooks run in
   an exclusive **scripting stage** of the tick (§8.2). A system whose behaviour
   has an active hook runs in serial mode for that tick; systems without hooks
@@ -464,9 +464,10 @@ Abyssal therefore provides one compatibility surface for both.
 
 ### 7.5 Rust mods (Abyssal only, `abyssal-modding`)
 
-Decided in `docs/adr/0007-rust-mods-webassembly.md`: mods written in Rust are
+Decided in `docs/adr/0007-rust-mods-webassembly.md`; how they run is in
+`docs/adr/0036-how-rust-mods-run.md`, how one is written in `mods/README.md`. Mods written in Rust are
 WebAssembly components run by wasmtime in a sandbox, through a versioned WIT
-API (`abyssal:mod`) with the same hook points as C# and Lua, in the scripting
+API (`abyssal:modding`) with the same hook points as C# and Lua, in the scripting
 stage. Modules live in the package folder outside `filelist.xml`, so the
 original still loads the package's other content. Modules that change synced
 state need Abyssal on every machine; the protocol never changes. Built together
@@ -475,8 +476,8 @@ with the simulation's hook registry, in phase 7 (§18 roadmap; the user asked on
 (`LICENSE-EXCEPTIONS.md`, ADR 0025): mods may use any licence, and the mod SDK and
 bindings built into them do not make them GPL.
 
-Rust mods can use several cores like the engine (user decision 2026-12-21, ADR 0007
-addendum): besides single-threaded hooks, a module declares **mod systems** with their
+Rust mods can use several cores (user decision 2026-12-21, ADR 0007 addendum). **Built**: `game.spread` shares
+things among copies of the module (ADR 0036). **Not built yet**: besides single-threaded hooks, a module declares **mod systems** with their
 stage and read/write access; the scheduler runs them in parallel with non-conflicting
 engine and mod systems, parallel queries run the module's chunk function on a pool of
 instances (one per worker), and world changes go through per-chunk command buffers
@@ -888,7 +889,7 @@ behaviour updates its entries.
 | 5a. Optimization pass | the simulation tick stays inside 16.7 ms in the heaviest rounds; graphics card timed per pass; memory and loading; same results and pixels as before (user decision 2026-12-22: before the DLC) |
 | 5b. Home & Harbor | the DLC's plugin mechanics natively in single player (§8.4): outposts of the player, resources, technologies, dwellers, its items and event actions; its story can be played to the end (user decision 2026-12-22: before multiplayer) |
 | 6. Multiplayer | bit stream + Lidgren transport, Steam auth and P2P, all serializers with byte parity; Abyssal client joins an original server, original client joins an Abyssal server; voice; server listing |
-| 7. Code mods | .NET hosting, `Barotrauma.Compat` facade, hook points for Harmony patches, LuaCs-compatible Lua; top Workshop mods from the `mod-api-usage` ranking work; Abyssal-only Rust mods (WebAssembly components on wasmtime, versioned WIT API `abyssal:mod`, same hook points; ADR 0007, §7.5) with a template crate and an example mod |
+| 7. Code mods | .NET hosting, `Barotrauma.Compat` facade, hook points for Harmony patches, LuaCs-compatible Lua; top Workshop mods from the `mod-api-usage` ranking work; Abyssal-only Rust mods (WebAssembly components on wasmtime, versioned WIT API `abyssal:modding`, same hook points; ADR 0007, §7.5) with a template crate and an example mod |
 | 8. Editors and extras | sub editor, character editor, Workshop browser/publishing |
 | 9. Release | AppImage and Windows packages, performance passes, update channel; ARM64 builds for every platform, macOS and BSD builds (user, 2026-12-22) |
 

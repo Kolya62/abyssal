@@ -14,7 +14,8 @@ _Last updated: 2026-12-26._
   AI, the single-player campaign from its first screen to its end, tutorials' interface, saves in both directions.
 - **The Home & Harbor DLC is done in code**; nobody has played it yet.
 - **Optimization passes are done** (numbers: `docs/MEASUREMENTS.md`, ADR 0026, 0027, 0029 to 0031); PGO is left for phase 9.
-- **Phase 6 (multiplayer) is done in code**, see below. Phase 7 (code mods) is next; 8 (editors) and 9 (release) have not begun.
+- **Phase 6 (multiplayer) is done in code**, see below. Phase 7 (code mods) is done as far as the test mods
+  need it ("Next steps", 1); 8 (editors) and 9 (release) have not begun.
 - Much has been accepted by tests and test pictures only: see "To see in the game window".
 
 ### How to run
@@ -205,15 +206,29 @@ a failure; only `multiplayer_saves_install` (needs `ABYSSAL_MP_SAVE_DIR`) was no
 
 ## Next steps
 
-1. **Phase 7 (code mods)**, asked for by the user at once after phase 6: `docs/ARCHITECTURE.md` §7.4, §7.5 and the order in §18; `0-p` in
-   the archive. A few popular Workshop mods may be downloaded and tested for it (user, 2026-12-25): into `~/src/abyssal-test-mods`,
-   without subscribing. The user wants **Real Sonar**, **Neurotrauma** and **Barotraumatic** among them. There since 2026-12-26: these (Neurotrauma
-   in its old Lua form and the new C# one), LuaCsForBarotrauma, Soundproof Walls 2.0, Enhanced Immersion, Immersive Repairs, Improved Husks,
-   DynamicEuropa; `check-install` accepts all ten, with the hashes they name. Nobody has played a round with them yet. Code from `PackageOrigin::Downloaded` (sent by a
-   server) must never run.
-   Steam achievements were asked for too: they come after the commit of phase 6; granting any on the user's account needs their word.
-   Begun, not in this commit: an interpreter for Lua mods, the hooks and a switch in the launcher.
-2. The user plays: phase 5 and the DLC in the window (list below).
+1. **Phase 7 (code mods)**: done in code. All tests of the workspace passed on 2026-12-26 (3 729, without those that need the game), clippy too; with
+   the game the suites of the mods ran. What is left is in the "Known limits" of `lua-mods.md` and `csharp-mods.md`.
+   - **Lua: done as far as the test mods need it** (ADR 0035, `docs/specs/lua-mods.md`, its "Status" says what is missing). Crates `abyssal-lua`,
+     `abyssal-modding`; `abyssal-sim/src/sim/scripting.rs`; in the game `view/scripts.rs`, `view/mod_windows.rs`. Seen in the game window (own invisible
+     display): the settings windows of Real Sonar and the old Neurotrauma in the pause menu, alone and as a client of our own server, both sides
+     running the scripts. Messages between scripts have LuaCs' format (`abyssal-net/src/script_messages.rs`), never tried against a real LuaCs.
+     Patches that do nothing yet are reported once by the console.
+   - **Rust mods** (ADR 0007, ADR 0036, `mods/README.md`): `abyssal-modding/src/wasm`, interface `wit/abyssal-mod.wit`, `mods/api`, `mods/example`,
+     `cargo xtask mod-build`. Mod systems beside the engine's own systems are not built (ARCHITECTURE §7.5).
+   - **C# mods** (ADR 0019 with its addendum, ADR 0037, `docs/specs/csharp-mods.md`): crate `abyssal-dotnet` (starts .NET; the only new `unsafe`, in `host.rs`),
+     `abyssal-modding/src/csharp`, our assemblies in `compat/`, in the game `view/dotnet.rs`. Neurotrauma CS runs in a round and wounds as it
+     should. `cargo xtask compat-build <folder>` (needs a .NET 8 SDK, here in `~/src/dotnet/sdk`; variable `DOTNET`) builds them; the game looks for `compat`
+     beside the program or in `ABYSSAL_COMPAT_DIR`, and for the runtime in the install, in `DOTNET_ROOT` and in the system's places.
+     `compat/tools/ApiUsage <mod.dll> --against <folder>` says what a mod would miss. Soundproof Walls 2.0 needs the user's decision: it works inside the original's
+     sound engine. The spec lists the known limits.
+   - **Mods are found** in our folder, the original's own folder and Steam's `workshop/content/602960`, on Windows, Linux, macOS and BSD
+     (`abyssal-platform/src/steam.rs`, `install.rs`); on real macOS and BSD nobody has tried it.
+   - Test mods are in `~/src/abyssal-test-mods` (user, 2026-12-25: a few popular ones, without subscribing; wanted by name: Real Sonar,
+     Neurotrauma, Barotraumatic). Every creature and item of the six with content comes into a round without an error
+     (`abyssal-modding/tests/mods_install.rs`). Code from `PackageOrigin::Downloaded` (sent by a server) must never run.
+2. **Phase 8 (editors) right after phase 7**, without asking again (user, 2026-12-26: "Как закончишь 7 этап сразу к 8 переходи").
+   Steam achievements were asked for too and are still open; granting any on the user's account needs their word.
+3. The user plays: phase 5 and the DLC in the window (list below).
 
 ### Open points
 

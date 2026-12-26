@@ -52,12 +52,12 @@ use crate::sim::schedule::TickSet;
 use crate::sim::water::HullState;
 use crate::sim::{STEP, Simulation};
 
-pub(crate) use container::RolledHit;
 pub use container::{
     AfflictionEffectRequest, AttackAffliction, AttackResult, BodyView, CauseOfDeath,
     CauseOfDeathType, CharacterHealth, HealthEffect, HealthOut, HitLook, LastDamage, LimbHit,
     LimbModifiers, LimbSound, LimbView, MissingAffliction, RECENT_ATTACKS, RecentAttack,
 };
+pub(crate) use container::{HeldHit, RolledHit};
 pub use instance::{Affliction, HuskStage};
 pub use tick::{DEPTH_WITHOUT_LEVEL, HullAir};
 
@@ -490,6 +490,12 @@ pub(crate) struct Pass {
     blood: Vec<crate::sim::decals::BloodSplat>,
     /// The loaded level (real-world depth, maximum entity depth).
     level: Option<crate::sim::level::LevelInfo>,
+    /// Mods want a say in hits, and the hits that wait for it.
+    watched: bool,
+    held: Vec<(EntityId, HeldHit)>,
+    /// Bleeding wounds mods were asked about, and those they take care of.
+    wounds: Vec<crate::sim::scripting::Wound>,
+    resting: Vec<(EntityId, u64)>,
 }
 
 /// Reports the hits a container noted (§5.5 step 4).
@@ -544,6 +550,7 @@ fn push_blood(world: &mut World, blood: Vec<crate::sim::decals::BloodSplat>) {
 impl Pass {
     /// Takes the containers and the hulls' air out of the world.
     pub(crate) fn begin(world: &mut World) -> Self {
+        let (wounds, resting) = crate::sim::scripting::wounds(world);
         let mut healths = world
             .get_resource_mut::<Healths>()
             .map(|mut h| std::mem::take(&mut h.0))
@@ -586,6 +593,10 @@ impl Pass {
             level: world
                 .get_resource::<crate::sim::level::LevelState>()
                 .map(|l| l.info),
+            watched: crate::sim::scripting::watches_damage(world),
+            held: Vec::new(),
+            wounds,
+            resting,
         }
     }
 
@@ -660,7 +671,12 @@ impl Pass {
                 h.update_oxygen_available(air, &body, dt, self.time);
             }
             h.apply_stacked_health_multiplier();
+            h.watched = self.watched;
+            let own = self.resting.iter().filter(|(id, _)| *id == ch.id);
+            h.resting.clear();
+            h.resting.extend(own.map(|(_, a)| *a));
             h.update(&reg, rng, &body, dt, &mut out);
+            self.held.extend(h.held.drain(..).map(|hit| (ch.id, hit)));
             rd.anim.speed_multiplier = h.speed_multiplier(rd.anim.speed_stack);
             rd.anim.penalties = super::slowdown::Penalties::of(h, &reg, &body, ch.humanoid);
             rd.anim.inverted = h
@@ -685,6 +701,8 @@ impl Pass {
         }
         push_blood(world, self.blood);
         push_events(world, self.events);
+        settle(world, self.held);
+        crate::sim::scripting::wounds_updated(world, &self.wounds);
     }
 }
 
@@ -723,6 +741,8 @@ pub(crate) fn with_healths(
     };
     let mut events = Vec::new();
     let mut blood = Vec::new();
+    let watched = crate::sim::scripting::watches_damage(world);
+    let mut held = Vec::new();
     let time = game_time(world);
     super::for_characters(world, entities, |cx, ch, rd| {
         let Some(h) = healths.get_mut(&ch.id) else {
@@ -732,6 +752,7 @@ pub(crate) fn with_healths(
         body.time = time;
         let mut out = HealthOut::default();
         h.set_stun_strength(&reg, ch.stun);
+        h.watched = watched;
         {
             let mut hc = HealthCx {
                 health: h,
@@ -744,6 +765,7 @@ pub(crate) fn with_healths(
         }
         blood_splats(h, cx.solver, cx.env, ch, rd, &mut blood);
         report_hits(h, ch.id, &mut events);
+        held.extend(h.held.drain(..).map(|hit| (ch.id, hit)));
         apply_out(cx.solver, cx.dt, &reg, h, ch, rd, out, &mut events);
     });
     push_blood(world, blood);
@@ -751,6 +773,63 @@ pub(crate) fn with_healths(
         h.0.extend(healths);
     }
     push_events(world, events);
+    settle(world, held);
+}
+
+/// Brings a character back to life (`character-health.md` §11.4): health and alive flag; severed limbs are not
+/// restored yet. Whether it was done.
+pub(crate) fn revive(world: &mut World, e: Entity, remove_injuries: bool) -> bool {
+    use crate::sim::scripting::{Arg, REVIVE, Target, around};
+    let this = |_: &World| {
+        let args = vec![
+            ("removeAllInjuries", Arg::Bool(remove_injuries)),
+            ("createNetworkEvent", Arg::Bool(false)),
+        ];
+        (Arg::Thing(Target::Character(e)), args)
+    };
+    let done = around(world, REVIVE, this, |world, args| {
+        let wanted = match args.first() {
+            Some((_, Arg::Bool(all))) => *all,
+            _ => remove_injuries,
+        };
+        let mut had = false;
+        with_healths(world, &[e], |hc, _, _, _, _| {
+            hc.health.revive(hc.reg, wanted, hc.body, hc.out);
+            had = true;
+        });
+        if had && let Some(mut character) = world.get_mut::<Character>(e) {
+            character.alive = true;
+            character.incapacitated = false;
+        }
+        had
+    });
+    done == Some(true)
+}
+
+/// Asks mods about the hits that wait for them, and lets land what they leave.
+fn settle(world: &mut World, held: Vec<(EntityId, HeldHit)>) {
+    for (id, hit) in held {
+        let Some(e) = world.get_resource::<EntityIndex>().and_then(|i| i.get(id)) else {
+            continue;
+        };
+        if let Some((hit, counts)) = crate::sim::scripting::ask_hit(world, e, hit) {
+            let told = hit.clone();
+            with_healths(world, &[e], |hc, _, _, _, _| {
+                let hit = hit.clone();
+                { &mut *hc.health }.harm(hc.reg, hc.rng, hc.body, hc.out, hit, counts);
+            });
+            crate::sim::scripting::hit_landed(world, e, &told, counts);
+        }
+    }
+}
+
+/// Rolls a hit anew: mods have changed what it is to do.
+pub(crate) fn roll_again(world: &mut World, target: Entity, held: &mut HeldHit) {
+    with_healths(world, &[target], |hc, _, _, _, _| {
+        let (h, body) = (&hc.health, hc.body);
+        let (templates, k) = (held.rolled.templates.clone(), held.rolled.multiplier);
+        held.rolled = h.roll_hit(hc.reg, hc.rng, body, held.limb, &templates, k, &held.hit);
+    });
 }
 
 /// Reports health events; talents answer a death at once
@@ -831,7 +910,9 @@ pub(crate) fn deal_with(
     mut then: impl FnMut(&mut HealthCx<'_>, &AttackResult, bool),
 ) {
     let mut rolled = None;
-    if crate::sim::talents::change_damage_of(world, blow.attacker) {
+    let asks = crate::sim::scripting::watches_damage(world);
+    let changes = crate::sim::talents::change_damage_of(world, blow.attacker);
+    if asks || changes {
         with_healths(world, &[target], |hc, _, _, _, _| {
             hc.health.set_stun(hc.reg, stun, false, hc.body, hc.out);
             let (h, b) = (&hc.health, blow);
@@ -845,9 +926,34 @@ pub(crate) fn deal_with(
                 &b.hit,
             ));
         });
-        if let Some(r) = &mut rolled {
+        if let Some(r) = &mut rolled
+            && changes
+        {
             crate::sim::talents::change_damage(world, blow.attacker, target, r);
         }
+    }
+    if asks && let Some(rolled) = rolled {
+        let held = HeldHit {
+            limb: blow.limb,
+            rolled,
+            attacker: blow.attacker,
+            recalc: blow.recalc,
+            hit: blow.hit,
+        };
+        let left = crate::sim::scripting::ask_hit(world, target, held);
+        with_healths(world, &[target], |hc, _, _, _, _| {
+            let was_dead = hc.health.dead;
+            let result = left
+                .clone()
+                .map_or_else(AttackResult::default, |(hit, counts)| {
+                    { &mut *hc.health }.harm(hc.reg, hc.rng, hc.body, hc.out, hit, counts)
+                });
+            then(hc, &result, was_dead);
+        });
+        if let Some((hit, counts)) = left {
+            crate::sim::scripting::hit_landed(world, target, &hit, counts);
+        }
+        return;
     }
     with_healths(world, &[target], |hc, _, _, _, _| {
         let was_dead = hc.health.dead;
@@ -881,7 +987,7 @@ fn apply_impacts(world: &mut World) {
     let Some(events) = world.get_resource::<CharacterEvents>() else {
         return;
     };
-    let hits: Vec<(EntityId, f32, [f32; 2])> = events
+    let hits: Vec<(EntityId, f32, [f32; 2], [f32; 2])> = events
         .0
         .iter()
         .skip(start)
@@ -890,23 +996,29 @@ fn apply_impacts(world: &mut World) {
                 character,
                 amount,
                 point,
+                velocity,
                 ..
-            } => Some((*character, *amount, *point)),
+            } => Some((*character, *amount, *point, *velocity)),
             _ => None,
         })
         .collect();
     if hits.is_empty() {
         return;
     }
-    let targets: Vec<(Entity, f32, [f32; 2])> = match world.get_resource::<EntityIndex>() {
+    let targets: Vec<(Entity, f32, [f32; 2], [f32; 2])> = match world.get_resource::<EntityIndex>()
+    {
         Some(index) => hits
             .iter()
-            .filter_map(|(id, a, p)| index.get(*id).map(|e| (e, *a, *p)))
+            .filter_map(|(id, a, p, v)| index.get(*id).map(|e| (e, *a, *p, *v)))
             .collect(),
         None => return,
     };
-    for (e, amount, point) in targets {
+    for (e, amount, point, velocity) in targets {
+        let amount = crate::sim::scripting::fall_damage(world, e, amount, point, velocity);
         with_healths(world, &[e], |hc, _, _, _, _| {
+            if amount <= 0.0 {
+                return;
+            }
             let Some(blunt) = hc.health.known.blunttrauma else {
                 return;
             };
@@ -1299,16 +1411,10 @@ impl Simulation {
     /// `Character.Revive` (`character-health.md` §11.4), health and
     /// alive flag; severed limbs are not restored yet.
     pub fn revive_character(&mut self, id: EntityId, remove_injuries: bool) -> bool {
-        self.health_call(id, |hc, _, _| {
-            hc.health.revive(hc.reg, remove_injuries, hc.body, hc.out);
-        })
-        .is_some_and(|()| {
-            self.with_character(id, |_, ch, _| {
-                ch.alive = true;
-                ch.incapacitated = false;
-            })
-            .is_some()
-        })
+        let Some(e) = self.world.resource::<EntityIndex>().get(id) else {
+            return false;
+        };
+        revive(&mut self.world, e, remove_injuries)
     }
 
     /// Drains the attack results a character received since the last

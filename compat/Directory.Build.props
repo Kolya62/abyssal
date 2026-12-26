@@ -1,0 +1,20 @@
+<!-- Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+     SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception -->
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Deterministic>true</Deterministic>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- Mods ask for the version of the game they were built against, and take any that is not older. -->
+    <AssemblyVersion>99.0.0.0</AssemblyVersion>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- Everything that is built lies in one folder that git ignores. -->
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)target/obj/$(MSBuildProjectName)/</BaseIntermediateOutputPath>
+    <BaseOutputPath>$(MSBuildThisFileDirectory)target/bin/$(MSBuildProjectName)/</BaseOutputPath>
+  </PropertyGroup>
+</Project>

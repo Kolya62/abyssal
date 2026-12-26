@@ -150,3 +150,13 @@ gfx-abyssal-extras = Abyssal ekstraları
 settings-need-install = Bunlar oyunun kendi ayarlarıdır ve oyunun metinlerini kullanır. Önce oyun kurulumunu seçin.
 # review
 play-intro-videos = Başlangıçta giriş videolarını oynat
+# review
+mods-code = kod
+# review
+mods-code-run = Bu modun Lua betiklerini çalıştır
+# review
+mods-code-note = Betikler oyunun işleyişini değiştirir. Yalnızca modun kendi dosyalarını okuyabilir ve kendi dosyalarını saklayabilirler. Bir sonraki turdan itibaren geçerlidir.
+# review
+mods-code-csharp = Bu mod C# kodu içeriyor. Abyssal bunu henüz çalıştırmıyor.
+# review
+mods-code-rights = Bu mod C# ile yazılmıştır. Kodu bu bilgisayarda sizinle aynı haklara sahiptir: yalnızca yazarlarına güveniyorsanız açın.

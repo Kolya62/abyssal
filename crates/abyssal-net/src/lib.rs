@@ -66,6 +66,8 @@ pub mod respawn;
 pub mod rights;
 pub mod round_build;
 pub mod round_messages;
+pub mod round_scripts;
+pub mod script_messages;
 pub mod segment_table;
 pub mod server_campaign;
 pub mod server_commands;

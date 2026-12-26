@@ -486,6 +486,7 @@ pub fn flush_events(world: &mut World) {
         return;
     }
     for event in &events {
+        super::tell_mods(world, event);
         match *event {
             InventoryEvent::Placed { item, .. } => {
                 if let Some(e) = world.resource::<EntityIndex>().get(item) {

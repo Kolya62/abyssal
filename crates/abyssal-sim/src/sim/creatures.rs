@@ -416,6 +416,7 @@ pub(crate) fn spawn(
     seed: &str,
 ) -> Result<EntityId, SpawnError> {
     let id = spawn_bare(world, characters, species, position, seed)?;
+    super::info::crew::own_info(world, characters, id, species);
     let items = characters
         .get(species)
         .and_then(|p| p.inventory_layout(seed))

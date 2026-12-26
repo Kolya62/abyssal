@@ -34,6 +34,8 @@ pub const MAX_MESSAGES: usize = 300;
 
 /// The command of an [`Invocation`] whose argument is a line for the server.
 pub const SERVER_LINE: &str = "server line";
+/// The command of a script of a mod: its name and its arguments.
+pub const MOD_COMMAND: &str = "mod command";
 
 /// What the console and the screen do by themselves on a server too.
 pub const OWN_COMMANDS: [&str; 9] = [
@@ -150,6 +152,9 @@ pub struct ConsoleCore {
     paused: bool,
     /// Lines go to a server.
     remote: bool,
+    /// Commands that scripts of mods have added, in small letters
+    /// (`docs/specs/lua-mods.md` §4).
+    pub mod_commands: Vec<String>,
 }
 
 impl std::fmt::Debug for ConsoleCore {
@@ -187,6 +192,7 @@ impl ConsoleCore {
             action_keys: Vec::new(),
             version_text: config.version_text,
             remote: false,
+            mod_commands: Vec::new(),
             paused: false,
         }
     }
@@ -487,6 +493,13 @@ impl ConsoleCore {
                 out.push(Invocation {
                     command: SERVER_LINE,
                     args: vec![line.to_owned()],
+                });
+                continue;
+            }
+            if found.is_none() && self.mod_commands.contains(&name.to_lowercase()) {
+                out.push(Invocation {
+                    command: MOD_COMMAND,
+                    args: tokens,
                 });
                 continue;
             }

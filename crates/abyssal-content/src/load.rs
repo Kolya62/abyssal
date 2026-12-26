@@ -11,6 +11,7 @@ use abyssal_xml::Document;
 use rayon::prelude::*;
 
 use crate::hash::{self, FileHashRule, Md5Hash};
+use crate::path::expand_folders;
 use crate::{ContentFileEntry, ContentPackage};
 
 /// A successfully loaded content file.
@@ -169,7 +170,17 @@ fn load_entry(
         .map_err(|e| format!("cannot read {}: {e}", found.path.display()))?;
     let digest = hash::file_digest(rule, &bytes);
     let parsed = match extension.as_deref() {
-        Some("xml") => Some(Document::parse_bytes(&bytes).map_err(|e| e.to_string())),
+        Some("xml") => Some(
+            Document::parse_bytes(&bytes)
+                .map(|mut doc| {
+                    // Texts name no files.
+                    if !entry.kind.eq_ignore_ascii_case("text") {
+                        expand_folders(&mut doc.root, pkg, install_root, installed);
+                    }
+                    doc
+                })
+                .map_err(|e| e.to_string()),
+        ),
         Some("sub") => Some(abyssal_formats::parse_sub(&bytes).map_err(|e| e.to_string())),
         _ => None,
     };

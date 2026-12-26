@@ -198,6 +198,17 @@ pub(crate) fn refuse_dragging(cx: &mut Cx<'_>) {
 
 /// §5.5: what a bot says about its own state.
 pub(crate) fn own_issues(cx: &mut Cx<'_>) {
+    use crate::sim::scripting::{Arg, SPEAK_ABOUT_ISSUES, Target, after, before};
+    let me = Arg::Thing(Target::Character(cx.me()));
+    let this = |_: &World| (me, Vec::new());
+    if let Some(Err(_)) = before(cx.world, SPEAK_ABOUT_ISSUES, this.clone()) {
+        return;
+    }
+    say_own_issues(cx);
+    after(cx.world, SPEAK_ABOUT_ISSUES, Arg::Nil, this);
+}
+
+fn say_own_issues(cx: &mut Cx<'_>) {
     if !cx.speaks() {
         return;
     }

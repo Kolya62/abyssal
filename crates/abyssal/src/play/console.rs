@@ -20,7 +20,7 @@ use abyssal_l10n::TextStore;
 use abyssal_l10n::fluent::Localizer;
 use abyssal_ui::console::window::{ConsoleWindow, WindowTexts};
 use abyssal_ui::console::{
-    ConsoleConfig, ConsoleCore, Invocation, Memory, SERVER_LINE, Stamp, colors,
+    ConsoleConfig, ConsoleCore, Invocation, MOD_COMMAND, Memory, SERVER_LINE, Stamp, colors,
 };
 use abyssal_ui::{UiDrawList, UiResources};
 
@@ -405,7 +405,7 @@ pub fn run_menu(
             }
         }
         // Already in the main menu; and the server's lines are on their way.
-        "mainmenu" | SERVER_LINE => {}
+        "mainmenu" | SERVER_LINE | MOD_COMMAND => {}
         "listtasks" | "listcoroutines" => {
             core.say("console-no-tasks", &[], colors::CYAN);
         }

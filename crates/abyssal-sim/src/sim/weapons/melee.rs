@@ -342,6 +342,17 @@ fn handle_impact(world: &mut World, e: Entity, imp: &MeleeImpact) {
         end_hit(world, e);
         return;
     };
+    let struck = match imp.target {
+        Contacted::Limb(ch, limb) => u16::try_from(limb).ok().map(|l| Target::Limb(ch, l)),
+        Contacted::Collider(ch) => Some(Target::Character(ch)),
+        Contacted::Structure(s) => Some(Target::Structure(s)),
+        Contacted::Item(i) => Some(Target::Item(i)),
+        _ => None,
+    };
+    if crate::sim::scripting::blow_stopped(world, e, component, struck) {
+        end_hit(world, e);
+        return;
+    }
     let space = world
         .get::<Weapon>(e)
         .and_then(|w| w.body.and_then(|b| b.space));

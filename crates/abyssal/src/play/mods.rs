@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 use abyssal_content::mod_list::{FileTypeFilter, core_order, disabled_order};
 use abyssal_content::presets::{self, Preset};
 use abyssal_content::{
-    DependencyOrder, EnablingAttempt, MarkerColor, MarkerLine, PackageOrigin, markers, satisfies,
+    CodeNote, DependencyOrder, EnablingAttempt, MarkerColor, MarkerLine, PackageOrigin,
+    code_allowed, markers, satisfies,
 };
 use abyssal_ui::Color;
 use abyssal_ui::StyleRegistry;
@@ -27,6 +28,7 @@ const MEDIUM_PURPLE: Color = Color::rgba(147, 112, 219, 255);
 pub fn mods_data(
     state: &ModsState,
     attempts: &HashMap<PathBuf, EnablingAttempt>,
+    allowed_code: &[String],
     styles: &StyleRegistry,
     t: &dyn MenuTexts,
 ) -> ModsData {
@@ -61,7 +63,7 @@ pub fn mods_data(
                 &state.enabled.regular,
                 &state.fatal[i],
                 attempts.get(&p.manifest),
-                state.has_code.get(i).copied().unwrap_or(false),
+                { state.code.get(i) }.and_then(|c| c.note(code_allowed(p, allowed_code))),
             );
             let color = match marker.color {
                 MarkerColor::None => accent,
@@ -78,7 +80,14 @@ pub fn mods_data(
                         })
                     }
                     MarkerLine::Literal(text) => text.clone(),
-                    MarkerLine::CodeNotSupported => t.own("mods-code-not-supported", &[]),
+                    MarkerLine::Code(note) => {
+                        let key = match note {
+                            CodeNote::Off => "mods-code-off",
+                            CodeNote::On => "mods-code-on",
+                            CodeNote::NotSupported => "mods-code-not-supported",
+                        };
+                        t.own(key, &[])
+                    }
                 })
                 .collect::<Vec<_>>()
                 .join("\n");

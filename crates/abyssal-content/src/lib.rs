@@ -29,6 +29,7 @@ pub mod jobs;
 pub mod level_objects;
 pub mod level_subs;
 pub mod levels;
+mod libraries;
 mod load;
 mod markers;
 pub mod missions;
@@ -55,11 +56,15 @@ pub use assess::{Assessment, KNOWN_CONTENT_TYPES, assess, fatal_load_errors, is_
 pub use discovery::{Discovery, DiscoveryProblem, discover};
 pub use enabled::{EnabledSet, PLAYER_CONFIG, PackageRef, StoredList};
 pub use hash::Md5Hash;
+pub use libraries::libraries;
 pub use load::{
     FileLoadResult, LoadedFile, PackageLoadReport, load_package_files,
     load_package_files_with_progress, package_hash_of,
 };
-pub use markers::{Marker, MarkerColor, MarkerLine, has_code, markers};
+pub use markers::{
+    CodeNote, Marker, MarkerColor, MarkerLine, ModCode, RUST_MANIFEST, code_allowed, code_key,
+    has_code, markers,
+};
 pub use order::{OrderCycle, auto_order};
 pub use package::{
     ContentFileEntry, ContentPackage, DEFAULT_MOD_VERSION, Dependency, DependencyOrder, FileGroup,

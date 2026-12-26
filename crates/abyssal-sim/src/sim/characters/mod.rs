@@ -264,6 +264,8 @@ pub enum CharacterEvent {
         point: [f32; 2],
         /// The limb hit, `None` for the collider.
         limb: Option<usize>,
+        /// How fast it hit (m/s).
+        velocity: [f32; 2],
     },
     /// A joint was severed (§9.5 step 5 hooks: decals, gibs, sounds,
     /// network event, OnSevered effects).
@@ -511,7 +513,7 @@ pub(crate) fn release_env(world: &mut World, before: Option<KeptSurroundings>) {
 }
 
 /// Runs `f` for each character in `entities` with a full context.
-pub(super) fn for_characters(
+pub(crate) fn for_characters(
     world: &mut World,
     entities: &[Entity],
     mut f: impl FnMut(&mut Cx<'_>, &mut Character, &mut Ragdoll),
@@ -1080,6 +1082,7 @@ pub fn spawn(
     crate::sim::ai::enemy::on_spawn_target(world, prefab, e);
     // Blood decals of hits and severing (`decals.md` §7).
     crate::sim::decals::on_character_spawned(world, e, &prefab.params.blood_decal);
+    crate::sim::scripting::created(world, e);
     crate::sim::ai::enemy::on_spawn(world, prefabs, prefab, e);
     Ok(id)
 }

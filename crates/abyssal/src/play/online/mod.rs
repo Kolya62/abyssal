@@ -246,6 +246,7 @@ fn start_host(
             licences: screens.content.licences.clone(),
         }),
         saves: campaign_saves(&screens.content),
+        scripts: crate::view::scripts::of_server(&screens.content, &screens.settings),
     };
     Host::start(setup).map_err(|e| e.to_string())
 }

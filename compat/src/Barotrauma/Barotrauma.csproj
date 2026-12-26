@@ -1,0 +1,21 @@
+<!-- Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+     SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The stand-in for the game as a client: the same sources for both, in ../Game. -->
+  <PropertyGroup>
+    <AssemblyName>Barotrauma</AssemblyName>
+    <RootNamespace>Barotrauma</RootNamespace>
+    <DefineConstants>$(DefineConstants);CLIENT</DefineConstants>
+    <!-- Names and shapes are the interface: fields mods read are public and not all of them are written here. -->
+    <NoWarn>$(NoWarn);CS0649;CS0169;CS0414;CS0067;CS0660;CS0661</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="LuaCsForBarotraumaPluginClient" />
+    <Compile Include="../Game/**/*.cs" />
+    <ProjectReference Include="../Abyssal.Bridge/Abyssal.Bridge.csproj" />
+    <ProjectReference Include="../BarotraumaCore/BarotraumaCore.csproj" />
+    <ProjectReference Include="../Farseer.NetStandard/Farseer.NetStandard.csproj" />
+    <ProjectReference Include="../XNATypes/XNATypes.csproj" />
+    <ProjectReference Include="../MonoGame.Framework.Linux.NetStandard/MonoGame.Framework.Linux.NetStandard.csproj" />
+  </ItemGroup>
+</Project>
