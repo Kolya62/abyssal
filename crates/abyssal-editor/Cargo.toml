@@ -9,15 +9,15 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-abyssal-content = { version = "0.1.0", path = "../abyssal-content" }
-abyssal-formats = { version = "0.1.0", path = "../abyssal-formats" }
-abyssal-sim = { version = "0.1.0", path = "../abyssal-sim" }
-abyssal-xml = { version = "0.1.0", path = "../abyssal-xml" }
+abyssal-content = { version = "0.2.0", path = "../abyssal-content" }
+abyssal-formats = { version = "0.2.0", path = "../abyssal-formats" }
+abyssal-sim = { version = "0.2.0", path = "../abyssal-sim" }
+abyssal-xml = { version = "0.2.0", path = "../abyssal-xml" }
 thiserror = "2.0.21"
 tracing = "0.1.45"
 
 [dev-dependencies]
-abyssal-platform = { version = "0.1.0", path = "../abyssal-platform" }
+abyssal-platform = { version = "0.2.0", path = "../abyssal-platform" }
 
 [lints]
 workspace = true

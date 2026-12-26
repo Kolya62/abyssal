@@ -9,7 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-abyssal-xml = { version = "0.1.0", path = "../abyssal-xml" }
+abyssal-xml = { version = "0.2.0", path = "../abyssal-xml" }
 dirs = "7.0.0"
 serde = { version = "1.0.230", features = ["derive"] }
 thiserror = "2.0.21"

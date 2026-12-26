@@ -18,11 +18,20 @@ _Last updated: 2026-12-26._
   as WebAssembly (ADR 0036), C# (ADR 0019, 0037). Mods are found in our folder, the original's own folder and Steam's Workshop folder.
 - **Phase 8 (editors)** is done but for the parts named in the specs' "Status": the submarine editor (ADR 0038), the character editor (ADR 0039), and
   popular mods of the Workshop in the Mods tab (`docs/specs/workshop-menu.md` §16; the list has been seen with the real Steam).
-- **Phase 9 (release)**: 0.1.0 is published (2026-12-26), with packages for Linux, Windows, macOS and FreeBSD. `cargo xtask dist` makes them,
+- **Phase 9 (release)**: 0.1.0 and 1.15.41.0-0.2.0 (2026-12-26; the game's version first, then ours), with packages for Linux, Windows, macOS and FreeBSD. `cargo xtask dist` makes them,
   `.github/workflows/release.yml` builds them for a tag `v*` and drafts the release (ARCHITECTURE §17); it takes about 40 minutes. The
   launcher looks for a newer version when it is asked to. The AppImage has been tried here (launcher, game, menu); the Windows zip only under
   Wine: launcher window, and a server that loads the whole game. The game's window needs a monitor with a refresh rate there, which `Xvfb` has not
   (`winit` stops with an assertion), so the Windows game itself is unseen.
+- **Steam achievements** are done in code (`docs/specs/achievements.md`), since 0.2.0: alone and on servers, with the
+  numbers (kills, kilometres, hours in the editor, launches). `abyssal-sim` `sim/feats.rs` collects, `abyssal-world` `campaign/feats.rs` has the
+  start and the end of a round, `abyssal-net` `server_session/honours.rs` tells the clients, `play/honours.rs` tells Steam. Read-only with the
+  real Steam: the 76 names and the kinds of the numbers fit. **None has been given on a real account.** Steam now starts with the game
+  unless "Steam achievements" is off in the settings; **a game started for a check needs `[online] use_steam = false`**, or the launch counts.
+  Checked: clippy, all ordinary tests, a campaign round in the game with Steam off, and of the tests that need the game those of traitors,
+  new campaigns, the campaign's end and the settings page. The other network, world, simulation and interface tests with the game were not
+  run through again (the user wants only the needed ones), also not before 0.2.0.
+- Cheats in the console of a campaign need `enablecheats` now, as in the original; they mark the save and end achievements for the run.
 - The launcher's Play tab starts and stops the dedicated server (`crates/abyssal-launcher/src/server.rs`); the server ends with the launcher.
 - Much has been accepted by tests and test pictures only: see "To see in the game window".
 
@@ -67,7 +76,7 @@ later start once a day old).
 campaign characters by account, lobbies, both lists of servers, the switch "use Steam". Tested with a stand-in; with the user's real
 Steam (`xtask steam-check`) starting, a ticket, the search and the end were seen on 2026-12-26. Not seen: joining over the relay, tickets
 checked by a server, our own entries (public: ask first). Not built: friends window, presence, invitations, `+connect_lobby`,
-extra filters, achievements. Two decisions are with the user: a server that wants accounts lets everybody in while Steam does not
+extra filters. Two decisions are with the user: a server that wants accounts lets everybody in while Steam does not
 run (the original nobody), and a hosting player's UDP port stays open beside the relay (the original has only the relay); both stay
 like this unless the user says otherwise.
 
@@ -92,7 +101,8 @@ fight; nobody has listened to the voice.
 with players of the same version. The user has the licensed game, Windows version 1.15.41.0 under Proton in
 `~/.local/share/Steam/steamapps/common/Barotrauma`. Steam checks with their account are allowed, publications are not (server entry,
 lobby, invitations, achievements: ask each time). On Linux Abyssal needs `libsteam_api64.so`, which the Windows version does not have;
-a copy of the Linux version with it is in `~/.cache/abyssal-parity/linuxgame`. All recordings of the original are of 1.15.40.0.
+a copy of the Linux version with it is in `~/.cache/abyssal-parity/linuxgame`; put into `~/.local/share/abyssal/steam` (nobody has
+done it) it would serve the Windows version too. All recordings of the original are of 1.15.40.0.
 
 **Checked on 1.15.41.0** (2026-12-26): clippy, the unit tests, the 15 suites of multiplayer rounds and the tests that need the game, without
 a failure; only `multiplayer_saves_install` (needs `ABYSSAL_MP_SAVE_DIR`) was not run again on this version, it passed on 1.15.40.0.
@@ -138,7 +148,7 @@ a failure; only `multiplayer_saves_install` (needs `ABYSSAL_MP_SAVE_DIR`) was no
 | CPU target | **x86-64-v2** for every x86-64 build (user decision 2026-12-21, replaces "baseline x86-64"; no v3 because FMA would change float results), `.cargo/config.toml`, ADR 0024 |
 | Performance pass (phase 9, user decision 2026-12-20) | deferred to phase 9 "Release": PGO, mimalloc, fat LTO for release builds, FPS/frame-time counter + Tracy first; free CPU texture copies after upload, atlases/one vertex buffer, load only needed textures, incremental light/shadow updates (later on GPU), deterministic parallel sim (islands, subs, particles, pathfinding), no per-frame allocations; BC7 texture compression allowed by the user (2026-12-20): on by default with a setting to turn it off; textures encoded once and cached in Abyssal's own cache folder (never in the install), encoder crate must be GPL-compatible (e.g. MIT). Nothing that changes the image. Target CPU: x86-64-v2 since 2026-12-21 (see the CPU target row). |
 | More platforms (phase 9, user 2026-12-22) | ARM64 builds for all platforms, macOS and BSD builds. To settle then: macOS renders through Metal (check every shader and wgpu feature we use); on ARM64 the simulation's float results must equal x86-64's (parity tests, multiplayer); C# mods and Steam load libraries from the install, which exist only for x86-64 Linux and Windows (macOS: check), so they may be missing elsewhere; BSD: sound, windowing and .NET. Without real devices such builds are only compiled, not tried in the game. An ADR when the work starts |
-| Debug console (`debug-console.md` §18) | viewer debug keys only behind `--dev` and mapped to console commands; own commands prefixed `abyssal.`; own English help, verbatim short status/error lines, no cosmetic original bugs; ERROR opens the console and pauses SP, WARN yellow, DEBUG/TRACE only with `verboselogging`; debug-build commands only behind `--dev`; Steam cloud/analytics/translation tools/achievements not implemented; console log file per the original's settings (2026-12-20) |
+| Debug console (`debug-console.md` §18) | viewer debug keys only behind `--dev` and mapped to console commands; own commands prefixed `abyssal.`; own English help, verbatim short status/error lines, no cosmetic original bugs; ERROR opens the console and pauses SP, WARN yellow, DEBUG/TRACE only with `verboselogging`; debug-build commands only behind `--dev`; Steam cloud/analytics/translation tools and the achievement commands not implemented; console log file per the original's settings (2026-12-20) |
 | Decompilation | allowed for interoperability when the info is not in the public source (user is in Sweden; EU Directive 2009/24/EC art. 6). See `AGENTS.md` §2.1 |
 | Copying original code / line-by-line translation | forbidden (`AGENTS.md` §2.2) |
 | Renderer | Vulkan via `wgpu` 30, Vulkan backend only (vulkano rejected: its draw calls are `unsafe`) |
@@ -221,7 +231,7 @@ a failure; only `multiplayer_saves_install` (needs `ABYSSAL_MP_SAVE_DIR`) was no
    for a new character, handles for animations, saving a ragdoll or an animation under another name in the character editor.
 4. **Code mods**: the limits are in "Known limits" of `lua-mods.md` and `csharp-mods.md`; Enhanced Immersion wants hooks on the camera; Soundproof
    Walls 2.0 needs a decision of the user (below).
-5. **Steam**: achievements (asked for by the user; granting any on their account needs their word), friends, invitations, publishing.
+5. **Steam**: one achievement on the real account, with the user's word (below); then friends, invitations, publishing, the timeline.
 6. **Packages** for macOS, FreeBSD and ARM64 are built by GitHub and tried by nobody; the Windows one needs a try on a real Windows.
 
 What phases 7 to 9 were and how they came about: [`phases-7-9.md`](docs/handoff-archive/phases-7-9.md).
@@ -387,7 +397,7 @@ Done, but never confirmed by the user in the running game.
 ### Waiting for the user
 
 - Soundproof Walls 2.0 works inside the original's sound engine: a stand-in for that engine, or a feature of our own with the same effect?
-- achievements: may one be granted on the account to try it?
+- achievements: may the library be put into `~/.local/share/abyssal/steam`, and may a game with Steam on the account be played until one is given?
 - spire-avoiding autopilot on or off by default (0-l)
 - one try in the original: does its autopilot bump outposts; seeds 5 and 7 for comparison (0-h)
 - 2 or 3 fresh campaigns of the original with other seeds, one after a finished round (asked "later", after the phase 5 commit) (0-u)

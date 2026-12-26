@@ -203,7 +203,7 @@ abyssal/
 │   ├── abyssal-video/         # WebM demuxing, VP8/VP9 + Opus decoding, playback clock (ADR 0022)
 │   ├── abyssal-net/           # protocol, replication, server/client sessions
 │   ├── abyssal-launcher/      # launcher window and settings
-│   ├── abyssal-steam/         # Steamworks: auth tickets, P2P, Workshop, DLC ownership
+│   ├── abyssal-steam/         # Steamworks: auth tickets, P2P, Workshop, achievements
 │   ├── abyssal-lua/           # interpreter for the scripts of mods (ADR 0035)
 │   ├── abyssal-modding/       # mod hook registry, scripting stage, mod API (Rust side)
 │   ├── abyssal-dotnet/        # hosts the .NET runtime (CoreCLR) for C# mods; on its own, the only `unsafe` for it
@@ -881,6 +881,9 @@ file of the game or of Steam in it.
   library is linked into the program. For ARM64 the C parts are compiled with Clang, which can read libpng's assembly.
 - **macOS** (ARM64, x86-64) and **FreeBSD** (x86-64): an archive with the program. They are built so that they keep building; nobody has
   run them. macOS has no Vulkan: there `wgpu` uses Metal. The programs are not signed.
+- **Names** (user decision 2026-12-26): the version of the game, a dash, Abyssal's own version: `1.15.41.0-0.2.0`; the tag has a `v` before
+  it. Both are in `Cargo.toml` (`game-version`, `version`). The launcher takes the release with the higher own version for the newer
+  one, and between equal ones that for the newer game.
 - `.github/workflows/release.yml` builds all of them. A tag `v*` makes a draft of a release with the packages and `SHA256SUMS`; it
   is published by hand, after the packages have been tried.
 - No package contains an original file, and none bundles the Steamworks library: it is loaded from the game install at runtime.

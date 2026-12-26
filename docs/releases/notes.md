@@ -2,6 +2,19 @@ Abyssal is a from-scratch reimplementation of the Barotrauma engine. **It is not
 copy of Barotrauma, version 1.15.41.0 or 1.15.40.0. This is an early version, and much of it has only been checked by tests and short
 runs. Keep copies of saves you care about.
 
+The name of a release: first the version of the game it is made for, then Abyssal's own.
+
+## New in 1.15.41.0-0.2.0
+
+- Steam achievements, with the numbers Steam keeps (kills, kilometres, hours in the submarine editor), alone and on servers. Nobody
+  has earned one with a real account yet: tell us how it goes.
+- Because of them **Steam now starts together with the game**, and your friends see that you are playing. To avoid that, switch off
+  "Steam achievements" in the game settings (tab Gameplay); "Use Steam" above it switches Steam off altogether.
+- In a campaign the console's cheats need `enablecheats` first, as in the original. They end achievements until the game is restarted, and
+  the save remembers them.
+- On Linux with the Windows version of the game, Steam can be used too: put `libsteam_api64.so` from the Linux version of the game into
+  `~/.local/share/abyssal/steam`.
+
 ## What is in it
 
 - The single-player campaign, missions, outposts, crew and enemies; saves work in both directions.
@@ -31,7 +44,7 @@ runs. Keep copies of saves you care about.
 ## Known gaps
 
 - Soundproof Walls 2.0 does not run, Enhanced Immersion only in part.
-- No publishing to the Workshop, no achievements.
+- No publishing to the Workshop.
 - The original has not opened files of the two editors yet. Tell us if it refuses one.
 
 Bugs: please open an issue with the steps to repeat it and the log (launcher, Diagnostics, logs folder).

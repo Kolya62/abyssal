@@ -310,7 +310,7 @@ fn status_bar(ui: &mut egui::Ui, state: &LauncherState) {
         .show(ui, |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
-                    RichText::new(format!("Abyssal {}", abyssal_core::ENGINE_VERSION))
+                    RichText::new(format!("Abyssal {}", abyssal_core::release_name()))
                         .small()
                         .color(DIM),
                 );
@@ -1340,7 +1340,7 @@ fn about(ui: &mut egui::Ui, state: &mut LauncherState) {
     section(ui, "", |ui| {
         ui.label(t.tr_args(
             "about-version",
-            &[("version", abyssal_core::ENGINE_VERSION)],
+            &[("version", &abyssal_core::release_name())],
         ));
         ui.horizontal_wrapped(|ui| {
             let (words, asks) = match &*updates {

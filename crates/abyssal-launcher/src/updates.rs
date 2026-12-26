@@ -29,20 +29,29 @@ pub enum Updates {
     Failed,
 }
 
-/// The numbers of a version: `v0.2.1-beta` has 0, 2 and 1.
-fn numbers(version: &str) -> Vec<u32> {
+/// The numbers of a version: `v0.2.1-beta` has 0, 2 and 1. Those of a release's name are Abyssal's
+/// own first and then the game's: `1.15.41.0-0.2.0` is 0.2.0 for 1.15.41.0.
+fn numbers(version: &str) -> [Vec<u32>; 2] {
     let version = version.trim().trim_start_matches(['v', 'V']);
-    let version = version.split(['-', '+']).next().unwrap_or_default();
-    version.split('.').map_while(|n| n.parse().ok()).collect()
+    let mut parts = version.split(['-', '+']).map(|part| -> Vec<u32> {
+        let mut numbers: Vec<u32> = { part.split('.') }.map_while(|n| n.parse().ok()).collect();
+        // `1.0` and `1.0.0` are the same.
+        while numbers.last() == Some(&0) && numbers.len() > 1 {
+            numbers.pop();
+        }
+        numbers
+    });
+    let first = parts.next().unwrap_or_default();
+    match parts.next().filter(|own| !own.is_empty()) {
+        Some(own) => [own, first],
+        None => [first, Vec::new()],
+    }
 }
 
-/// Whether a version is newer than another.
+/// Whether a version is newer than another: Abyssal's own number decides, and between equal ones
+/// that of the game.
 fn is_newer(new: &str, old: &str) -> bool {
-    let (mut new, mut old) = (numbers(new), numbers(old));
-    let most = new.len().max(old.len());
-    new.resize(most, 0);
-    old.resize(most, 0);
-    new > old
+    numbers(new) > numbers(old)
 }
 
 /// The version of the newest release in an answer.
@@ -51,7 +60,7 @@ fn version(answer: &[u8]) -> Option<String> {
     let tag = answer.get("tag_name")?.as_str()?;
     // It is shown to the player, so it has to look like a version.
     let version = tag.trim_start_matches('v');
-    let good = version.len() <= 32 && !numbers(version).is_empty();
+    let good = version.len() <= 32 && !numbers(version)[0].is_empty();
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+');
     (good && version.chars().all(plain)).then(|| version.to_owned())
 }
@@ -80,7 +89,7 @@ impl Updates {
             return false;
         };
         *self = match answer.try_recv() {
-            Ok(Some(new)) if is_newer(&new, abyssal_core::ENGINE_VERSION) => Self::Newer(new),
+            Ok(Some(new)) if is_newer(&new, &abyssal_core::release_name()) => Self::Newer(new),
             Ok(Some(_)) => Self::None,
             Ok(None) | Err(TryRecvError::Disconnected) => Self::Failed,
             Err(TryRecvError::Empty) => return true,
@@ -107,12 +116,19 @@ mod tests {
             ("v0.10.0", "0.9.0"),
             ("1", "0.9.9"),
             ("0.1.0.1", "0.1.0"),
+            // The first release was named without the game.
+            ("v1.15.41.0-0.2.0", "0.1.0"),
+            ("1.15.41.0-0.3.0", "1.15.41.0-0.2.9"),
+            ("1.15.41.0-0.3.0", "1.16.0.0-0.2.0"),
+            ("1.16.0.0-0.2.0", "1.15.41.0-0.2.0"),
         ] {
             assert!(is_newer(new, old), "{new} {old}");
             assert!(!is_newer(old, new), "{old} {new}");
         }
         assert!(!is_newer("0.1.0", "0.1") && !is_newer("v0.1.0-beta", "0.1.0"));
         assert!(!is_newer("nonsense", "0.1.0"));
+        let own = abyssal_core::release_name();
+        assert!(!is_newer(&own, &own) && is_newer(&own, "v0.1.0"));
     }
 
     #[test]
@@ -121,6 +137,8 @@ mod tests {
             version(br#"{"tag_name":"v0.2.0","x":1}"#).as_deref(),
             Some("0.2.0")
         );
+        let named = version(br#"{"tag_name":"v1.15.41.0-0.2.0"}"#);
+        assert_eq!(named.as_deref(), Some("1.15.41.0-0.2.0"));
         for wrong in [
             &b"{}"[..],
             b"no",

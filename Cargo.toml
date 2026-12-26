@@ -4,8 +4,13 @@ members = ["crates/*", "xtask"]
 # Rust mods are crates of their own (mods/README.md).
 exclude = ["mods"]
 
+# The version of the game releases are for. A release is called after it and then after Abyssal's own version:
+# 1.15.41.0-0.2.0 (docs/ARCHITECTURE.md §17).
+[workspace.metadata.abyssal]
+game-version = "1.15.41.0"
+
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.100.1"
 license = "GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception"

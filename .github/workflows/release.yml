@@ -59,7 +59,10 @@ jobs:
           path: out/compat
       - name: Version
         shell: bash
-        run: echo "VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" >> "$GITHUB_ENV"
+        # The game's version, then ours: 1.15.41.0-0.2.0.
+        run: |
+          of() { sed -n "s/^$1 = \"\(.*\)\"/\1/p" Cargo.toml | head -1; }
+          echo "VERSION=$(of game-version)-$(of version)" >> "$GITHUB_ENV"
 
       - name: Build and package (Linux)
         if: runner.os == 'Linux'
@@ -128,7 +131,8 @@ jobs:
             curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
             . "$HOME/.cargo/env"
             export CARGO_PROFILE_DIST_LTO=thin
-            version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+            of() { sed -n "s/^$1 = \"\(.*\)\"/\1/p" Cargo.toml | head -1; }
+            version="$(of game-version)-$(of version)"
             name="Abyssal-$version-freebsd-x86_64"
             cargo xtask dist "out/$name" --compat out/compat
             mkdir -p packages && tar -C out -czf "packages/$name.tar.gz" "$name"
