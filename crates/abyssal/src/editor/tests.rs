@@ -538,3 +538,62 @@ fn the_submarine_is_drawn_behind_the_interface() {
         }
     }
 }
+
+/// The mouse goes over many things, and the picture is drawn each time.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR) and Vulkan"]
+fn lighting_up_what_is_under_the_mouse_is_quick() {
+    use abyssal_render::wgpu;
+    let content = content();
+    let size = (1280, 720);
+    let document = submarine(&content, "Humpback.sub");
+    let mut e = Editor::new(&content, &Settings::default(), size, Some(document)).expect("editor");
+    let mut hand = Hand(&mut e);
+    hand.frames(3);
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let gpu = abyssal_render::GpuContext::headless().expect("Vulkan");
+    let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("the editor"),
+        size: wgpu::Extent3d {
+            width: size.0,
+            height: size.1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut world = abyssal_render::world::WorldRenderer::new(&gpu, format);
+    let mut draw = |e: &Editor| {
+        let started = Instant::now();
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        world.render(&gpu, &mut encoder, &e.world(false), &view, size);
+        gpu.queue.submit([encoder.finish()]);
+        started.elapsed().as_secs_f32() * 1e3
+    };
+    let first = draw(hand.0);
+    let mut lit = std::collections::HashSet::new();
+    let (mut updates, mut draws) = (Vec::new(), Vec::new());
+    for i in 0..60 {
+        let at = [100.0 + 18.0 * i as f32, 200.0 + 25.0 * (i % 7) as f32];
+        let started = Instant::now();
+        hand.go(at);
+        updates.push(started.elapsed().as_secs_f32() * 1e3);
+        draws.push(draw(hand.0));
+        lit.extend(hand.0.tool.hovered());
+    }
+    let mean = |all: &[f32]| all.iter().sum::<f32>() / all.len() as f32;
+    println!(
+        "first {first:.1} ms; {} things, an update {:.2} ms, a picture {:.2} ms",
+        lit.len(),
+        mean(&updates),
+        mean(&draws)
+    );
+    assert!(lit.len() > 5, "the mouse was over {} things", lit.len());
+    // The first picture reads the textures from the disk. The others have to do without that.
+    assert!(mean(&draws) < first / 4.0);
+}

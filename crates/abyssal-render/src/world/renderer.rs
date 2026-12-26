@@ -1431,8 +1431,15 @@ impl WorldRenderer {
     /// volumes.
     fn upload(&mut self, gpu: &GpuContext, scene: &Arc<WorldScene>) {
         let texture_start = std::time::Instant::now();
-        self.textures = std::iter::repeat_with(|| Slot::Unloaded)
-            .take(scene.textures.len())
+        // What the last scene had loaded stays loaded: the editors make a new scene for every change,
+        // even when only another thing is lit up under the mouse.
+        let before = std::mem::take(&mut self.textures);
+        let paths = self.uploaded.as_ref().map(|u| u.scene.textures.as_slice());
+        let loaded = paths.unwrap_or_default().iter().cloned().zip(before);
+        let loaded = loaded.filter(|(_, slot)| matches!(slot, Slot::Loaded(..)));
+        self.textures = super::texture_slots::carried(loaded, &scene.textures)
+            .into_iter()
+            .map(|slot| slot.unwrap_or(Slot::Unloaded))
             .collect();
         self.prefetch = super::texture_slots::Prefetch::default();
         self.characters.new_round();

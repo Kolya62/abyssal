@@ -7,6 +7,8 @@
 //! order. A texture a frame draws is always loaded before the frame is
 //! recorded, so when a texture arrives never changes the image.
 
+use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, mpsc};
 
 use super::WHITE_TEXTURE as WHITE;
@@ -71,6 +73,16 @@ pub(super) fn unloaded(slots: &[Slot], mut wanted: Vec<u32>) -> Vec<u32> {
     wanted.sort_unstable();
     wanted.dedup();
     wanted
+}
+
+/// What was made of files for one scene, sorted for the files of the next; `None`: the next has to
+/// load it. What the next does not use is dropped.
+pub(super) fn carried<T>(
+    before: impl Iterator<Item = (Arc<Path>, T)>,
+    files: &[Arc<Path>],
+) -> Vec<Option<T>> {
+    let mut before: HashMap<Arc<Path>, T> = before.collect();
+    files.iter().map(|path| before.remove(path)).collect()
 }
 
 /// Submits the uploads recorded so far and lets wgpu free the staging
@@ -163,6 +175,15 @@ mod tests {
             texture,
             sprite: <WorldSprite as bytemuck::Zeroable>::zeroed(),
         }
+    }
+
+    #[test]
+    fn a_new_scene_keeps_what_the_last_one_has_loaded() {
+        let path = |name: &str| Arc::<Path>::from(Path::new(name));
+        let before = [("a", 1), ("b", 2), ("c", 3)].map(|(p, v)| (path(p), v));
+        // Another order, one that is new, and one that nobody wants any more.
+        let now = carried(before.into_iter(), &["c", "new", "a"].map(path));
+        assert_eq!(now, [Some(3), None, Some(1)]);
     }
 
     #[test]
