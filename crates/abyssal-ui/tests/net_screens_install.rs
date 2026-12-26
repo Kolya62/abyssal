@@ -1004,13 +1004,15 @@ fn the_steam_switch_fits_in_every_language() {
             for p in ui.text_problems() {
                 problems.push(format!("{name}: {p}"));
             }
-            // The row is there and within the frame.
-            let words = texts.own("settings-use-steam", &[]);
-            let at = place(&ui, &words);
-            let r = ui.rect(frame);
-            let inside = (r.x..r.right()).contains(&(at[0] as i32))
-                && (r.y..r.bottom()).contains(&(at[1] as i32));
-            assert!(inside, "{name}: {at:?} is outside {r:?}");
+            // The rows are there and within the frame.
+            for key in ["settings-use-steam", "settings-achievements"] {
+                let words = texts.own(key, &[]);
+                let at = place(&ui, &words);
+                let r = ui.rect(frame);
+                let inside = (r.x..r.right()).contains(&(at[0] as i32))
+                    && (r.y..r.bottom()).contains(&(at[1] as i32));
+                assert!(inside, "{name}: {at:?} is outside {r:?}");
+            }
             paint(&mut ui, &mut painter, &name);
         }
     }

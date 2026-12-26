@@ -22,6 +22,7 @@ use abyssal_net::client_session::{
 };
 use abyssal_net::duel::{self, StartWarning};
 use abyssal_net::files::{FileKind, FileNews};
+use abyssal_net::honours::{Growth, Number};
 use abyssal_net::host::Host;
 use abyssal_net::respawn::RespawnNote;
 use abyssal_net::round_build::build_client_round;
@@ -50,6 +51,7 @@ use abyssal_world::session::GameSession;
 
 use super::voice::VoiceChat;
 use crate::play::sound::SoundSystem;
+use crate::play::steam::Seat;
 
 /// The most lines of the server's log that are kept.
 const MAX_LOG: usize = 800;
@@ -141,6 +143,8 @@ pub struct Link {
     next_log_line: u64,
     /// Mods of this machine run scripts in its rounds.
     pub scripts: bool,
+    /// What the server has said of achievements and cheats, until Steam hears it.
+    honours: Vec<SessionEvent>,
 }
 
 impl std::fmt::Debug for Link {
@@ -240,6 +244,7 @@ impl Link {
             accused: None,
             over: None,
             ended: None,
+            honours: Vec::new(),
             campaign_over: false,
             mission_types,
             texts: setup.texts,
@@ -343,6 +348,31 @@ impl Link {
             .map(|c| (EntityId(c.character_id), c.session_id))
             .collect();
         self.session.after_tick(round, dt);
+    }
+
+    /// Tells Steam what the server has said of the player's achievements.
+    pub fn tell_steam(&mut self, seat: &mut Seat) {
+        for news in self.honours.drain(..) {
+            match news {
+                SessionEvent::Honoured(name) => seat.honour(&name),
+                SessionEvent::Grown(growth) => seat.grow(growth),
+                SessionEvent::CheatsOn => {
+                    seat.cheated();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The server has ended the round: what the player has travelled in it counts.
+    pub fn arrived(&self, round: &RoundView<'_>, seat: &Seat) {
+        let way = { round.sim.controlled() }
+            .and_then(|me| abyssal_world::campaign::feats::travelled(round, me));
+        if let Some(amount) = way {
+            let number = Number::Kilometres;
+            seat.grow(Growth { number, amount });
+        }
+        seat.store();
     }
 
     /// The summary of the round the server has just ended, once.
@@ -493,6 +523,14 @@ impl Link {
                 }
             }
             SessionEvent::File(news) => self.take_file(news),
+            SessionEvent::CheatsOn => {
+                if let Some(sim) = sim {
+                    let text = self.text("CheatsEnabledDescription");
+                    sim.net_say(None, "", &text, ChatKind::Server);
+                }
+                self.honours.push(SessionEvent::CheatsOn);
+            }
+            SessionEvent::Honoured(_) | SessionEvent::Grown(_) => self.honours.push(event),
             SessionEvent::Voice(voice) => self.voice.hear(voice),
             SessionEvent::StartWarned(warning) => {
                 let until = self.now() + f64::from(warning.seconds);

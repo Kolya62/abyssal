@@ -55,13 +55,14 @@ Abyssal est **en développement** et les paquets pour Linux et Windows se trouve
 
 - La campagne solo du début à la fin : niveaux, missions, avant-postes, IA de l'équipage et des ennemis, talents et sauvegardes dans les deux sens.
 - Le DLC Home & Harbor, si votre installation le contient. Personne ne l'a encore terminé.
-- Le multijoueur avec des clients et serveurs originaux de la même version du jeu : bac à sable, missions et campagne. Vous pouvez héberger depuis le jeu ou lancer un serveur sans fenêtre.
+- Le multijoueur avec des clients et serveurs originaux de la même version du jeu : bac à sable, missions et campagne. Vous pouvez héberger depuis le jeu, démarrer un serveur dans le lanceur ou le lancer sans fenêtre.
 - Les mods : paquets de contenu, mods Lua et C# faits pour LuaCs, et mods Rust propres à Abyssal. Real Sonar et Neurotrauma font partie de ceux essayés.
 - L'éditeur de sous-marins et un éditeur de personnages plus simple que celui de l'original, ainsi que les mods populaires du Workshop si votre copie du jeu a une bibliothèque Steam pour votre système.
+- Les succès Steam, en solo et sur les serveurs, s'il existe une bibliothèque Steam pour votre système. Personne n'en a encore obtenu avec un vrai compte. On peut les désactiver dans les paramètres.
 
 **Ce qui manque**
 
-- Dans l'éditeur de personnages : créer un personnage à partir de rien et régler les animations à la souris. Publier sur le Workshop, les succès.
+- Dans l'éditeur de personnages : créer un personnage à partir de rien et régler les animations à la souris. Publier sur le Workshop.
 - Certains mods : Soundproof Walls 2.0 ne fonctionne pas, Enhanced Immersion seulement en partie.
 - Les paquets pour macOS, FreeBSD et ARM64 sont compilés, mais personne ne les a essayés.
 
@@ -97,6 +98,8 @@ cargo build --release
 ```
 
 Utilisez `--game-dir <DIR>` ou la variable d'environnement `ABYSSAL_GAME_DIR` pour indiquer à Abyssal le dossier du jeu.
+
+La version Windows du jeu ne contient pas de bibliothèque Steam pour Linux. Pour utiliser Steam sous Linux avec elle, placez `libsteam_api64.so` de la version Linux du jeu dans `~/.local/share/abyssal/steam`.
 
 Les mods C# ont aussi besoin de l'environnement d'exécution .NET 8 et des assemblies d'Abyssal. Cette commande les compile et demande le SDK .NET 8 :
 

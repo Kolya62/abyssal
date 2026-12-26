@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use abyssal_net::listing::Listing;
+use abyssal_sim::sim::feats::{KNOWN, known};
 use abyssal_steam::{
     Found, Library, ServerFields, ServerStart, State, Steam, SteamLibrary, TicketFor,
     announce_game, locate_steam_library, missing_functions,
@@ -24,6 +25,8 @@ const USAGE: &str = "usage: cargo xtask steam-check <install folder> [switches]
                   Then: is there an account, can a ticket be made, which servers are listed
   --friends       with --start: count friends and how many of them play (nothing is changed)
   --workshop      with --start: look for popular mods and for one word (nothing is subscribed to)
+  --achievements  with --start: compare the achievements and numbers of the game at Steam with those
+                  Abyssal knows (nothing is written, and what the player has is not told)
   --lobby         with --start: open a lobby for ten seconds that friends can see
   --public-lobby  with --start: open a lobby for ten seconds that everybody can see
   --server        instead of the player: register a dedicated server for a minute that everybody can
@@ -34,6 +37,7 @@ struct Wanted {
     start: bool,
     friends: bool,
     workshop: bool,
+    achievements: bool,
     lobby: bool,
     public_lobby: bool,
     server: bool,
@@ -48,6 +52,7 @@ pub fn run(args: &[&str]) -> anyhow::Result<()> {
             "--start" => wanted.start = true,
             "--friends" => wanted.friends = true,
             "--workshop" => wanted.workshop = true,
+            "--achievements" => wanted.achievements = true,
             "--lobby" => wanted.lobby = true,
             "--public-lobby" => wanted.public_lobby = true,
             "--server" => wanted.server = true,
@@ -56,7 +61,8 @@ pub fn run(args: &[&str]) -> anyhow::Result<()> {
         }
     }
     let install = install.context(USAGE)?;
-    let steps = wanted.friends || wanted.workshop || wanted.lobby || wanted.public_lobby;
+    let quiet = wanted.friends || wanted.workshop || wanted.achievements;
+    let steps = quiet || wanted.lobby || wanted.public_lobby;
     if (steps && !wanted.start) || (wanted.server && wanted.start) {
         bail!("{USAGE}");
     }
@@ -118,6 +124,45 @@ fn start(open: impl FnOnce() -> Steam) -> anyhow::Result<Steam> {
     }
 }
 
+/// Compares what Steam has for the game with what Abyssal knows. Only reads.
+fn achievements(steam: &Steam) {
+    let answer = steam.achievements();
+    match wait(10, || answer.poll()) {
+        Some(Ok(Some(all))) => {
+            let names: Vec<String> = all.held.into_iter().chain(all.open).collect();
+            let unknown: Vec<&String> = names.iter().filter(|n| known(n).is_none()).collect();
+            let missing: Vec<&str> = { KNOWN.into_iter() }
+                .filter(|k| !names.iter().any(|n| n == k))
+                .collect();
+            say(&format!(
+                "achievements: {} at Steam, {} known to Abyssal; only at Steam {unknown:?}, only here {missing:?}",
+                names.len(),
+                KNOWN.len()
+            ));
+        }
+        _ => say("achievements: no answer"),
+    }
+    let names = [
+        "gamelaunchcount",
+        "monsterskilled",
+        "humanskilled",
+        "kmstraveled",
+        "hoursineditor",
+        "meterstraveled",
+        "minutesineditor",
+    ];
+    let answer = steam.number_kinds(names.map(str::to_owned).to_vec());
+    match wait(10, || answer.poll()) {
+        Some(Ok(kinds)) => {
+            for (name, kind) in names.iter().zip(kinds) {
+                let kind = kind.map_or("unknown".to_owned(), |k| format!("{k:?}"));
+                say(&format!("  the number {name}: {kind}"));
+            }
+        }
+        _ => say("numbers: no answer"),
+    }
+}
+
 /// Looks for items; nothing is changed.
 fn workshop(steam: &Steam) {
     for words in ["", "sonar"] {
@@ -165,6 +210,9 @@ fn play(library: SteamLibrary, wanted: &Wanted) -> anyhow::Result<()> {
 
     if wanted.workshop {
         workshop(&steam);
+    }
+    if wanted.achievements {
+        achievements(&steam);
     }
 
     let request = steam.ticket(TicketFor::Address(([127, 0, 0, 1], 27015).into()));

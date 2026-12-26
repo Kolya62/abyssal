@@ -312,6 +312,11 @@ pub fn run(
     // The character editor is to be shown, with a species or with people.
     let mut character: Option<Option<String>> = None;
     loop {
+        // The settings may have changed since the last screen. Nobody plays in a run for a picture.
+        if !screens.view.unattended {
+            let install = screens.content.install_root.clone();
+            screens.steam.begin(&screens.settings.online, &install);
+        }
         if let Some(start) = online.take() {
             let mut new_content = |content| {
                 flow.set_builder(Arc::new(RoundBuilderImpl::new(content)));
@@ -333,7 +338,12 @@ pub fn run(
         }
         if editing.is_some() || character.is_some() {
             let exit = match (editing.take(), character.take()) {
-                (Some(kept), _) => crate::editor::run(&mut screens, kept, &closing),
+                (Some(kept), _) => {
+                    let since = std::time::Instant::now();
+                    let exit = crate::editor::run(&mut screens, kept, &closing);
+                    screens.steam.edited(since.elapsed());
+                    exit
+                }
                 (None, species) => {
                     let species = species.flatten();
                     crate::editor::character::run(&mut screens, species.as_deref(), &closing)
@@ -380,6 +390,8 @@ pub fn run(
                     }
                     None => exit_error = Some(text),
                 },
+                FlowEvent::Feats(feats) => screens.steam.feats(&feats),
+                FlowEvent::ShowSummary => screens.steam.store(),
                 other => tracing::debug!("flow: {other:?}"),
             }
         }

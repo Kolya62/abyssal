@@ -178,7 +178,11 @@ fn completion_step(
         for d in &mission.prefab.data_rewards {
             let current = c.metadata.get(&d.identifier).map(facts::to_sim);
             match combine_data(d.operation, current.as_ref(), &d.value) {
-                Some(v) => c.metadata.set(&d.identifier, facts::to_save(&v)),
+                Some(v) => {
+                    let value = facts::to_save(&v);
+                    crate::campaign::feats::remembered(round.sim, &d.identifier, &value);
+                    c.metadata.set(&d.identifier, value);
+                }
                 None => tracing::error!(
                     "mission {}: the data reward \"{}\" is not a number",
                     mission.prefab.identifier,

@@ -564,10 +564,11 @@ spec names its own console messages; this spec only defines the channel.
   red lines, `console-cheats-enabled` and `console-achievements-off` (§11.1).
 - A campaign save stores `cheatsenabled="true"` on its campaign element once cheated;
   loading such a save turns cheats on (and achievements off, with a message box /
-  server message) [phase 5 hook, `campaign-setup.md`, saves must round-trip it].
+  server message). `crates/abyssal/src/view/cheating.rs`.
 - Online, the server sends the flag to clients (together with a plant-growth debug
   multiplier); a client seeing it turn on shows a message box with text keys
-  `CheatsEnabledTitle` / `CheatsEnabledDescription` [phase 6 hook].
+  `CheatsEnabledTitle` / `CheatsEnabledDescription` (Abyssal: a line in the chat). What achievements
+  have to do with it: `achievements.md` §1.
 - **Reset on leaving** (release builds): when the game screen is left during a sub editor
   test-mode game, and when the sub editor is left, these debug states are reset: debug
   draw off, lighting on, interaction debug draw off, water and fire editing off, enemy

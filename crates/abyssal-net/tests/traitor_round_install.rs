@@ -11,9 +11,12 @@ mod table;
 
 use abyssal_content::events::actions::EventState;
 use abyssal_net::client_session::Phase;
+use abyssal_net::honours::{Growth, Number};
 use abyssal_net::server_settings::{ServerSettings, Setting, Value};
 use abyssal_net::vote::ClientVote;
 use abyssal_sim::EntityId;
+use abyssal_sim::sim::characters::health::{CauseOfDeath, CauseOfDeathType};
+use abyssal_sim::sim::feats::Share;
 use table::Table;
 
 const ANN: usize = 0;
@@ -161,5 +164,49 @@ fn every_traitor_event_begins_and_goes_on() {
     for g in &t.guests {
         let stats = g.session.round().expect("a round").stats().clone();
         assert_eq!((stats.bad_events, stats.homeless), (0, 0));
+    }
+}
+
+/// `docs/specs/achievements.md` §1, §3.2, §5: who hears of what.
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn the_server_tells_who_has_earned_what() {
+    let mut t = table("mission");
+    let heard = |t: &Table, k: usize| {
+        let mut all = t.guests[k].honours.clone();
+        all.sort();
+        all
+    };
+    // Two make it known, and it is told once however often it happens.
+    for _ in 0..2 {
+        t.server().tell_feat("beaconmission", Share::WithCharacter);
+        t.pass(0.5);
+    }
+    let own = t.own(EVE);
+    t.server().tell_feat("healcrit", Share::These(vec![own]));
+    t.pass(0.5);
+    assert_eq!(heard(&t, ANN), ["beaconmission"]);
+    assert_eq!(heard(&t, EVE), ["beaconmission", "healcrit"]);
+
+    // The guard kills the traitor.
+    let traitor = plot(&mut t, None);
+    let killer = (0..3).find(|k| *k != traitor).expect("somebody");
+    let [victim, by] = [t.own(traitor), t.own(killer)];
+    let cause = CauseOfDeath {
+        kind: CauseOfDeathType::Unknown,
+        affliction: None,
+        killer: Some(by),
+    };
+    assert!(t.server().net_kill(victim, cause));
+    t.pass(1.0);
+    assert!(heard(&t, killer).contains(&"killtraitor".to_owned()));
+    let growth = Growth {
+        number: Number::Humans,
+        amount: 1.0,
+    };
+    assert_eq!(t.guests[killer].numbers, [growth]);
+    for k in (0..3).filter(|k| *k != killer) {
+        assert!(!heard(&t, k).contains(&"killtraitor".to_owned()));
+        assert!(t.guests[k].numbers.is_empty());
     }
 }

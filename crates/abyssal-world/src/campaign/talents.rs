@@ -117,7 +117,11 @@ pub(super) fn answer(round: &mut RoundView<'_>, content: &RoundContent, request:
                 round.campaign.notices.push(RoundNotice::Reputation(ch));
             }
         }
-        TalentRequest::Metadata { key, value } => c.metadata.set(&key, MetaValue::Int(value)),
+        TalentRequest::Metadata { key, value } => {
+            let value = MetaValue::Int(value);
+            super::feats::remembered(round.sim, &key, &value);
+            c.metadata.set(&key, value);
+        }
         TalentRequest::Recipe { item } => learn_recipe(c, item),
         TalentRequest::Upgrade {
             prefab,

@@ -16,6 +16,7 @@ pub mod campaign;
 pub mod campaign_map;
 pub mod casters;
 pub mod characters;
+pub mod cheating;
 pub mod cinematics;
 pub mod console;
 mod corner;

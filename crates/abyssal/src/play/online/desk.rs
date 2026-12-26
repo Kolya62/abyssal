@@ -403,6 +403,7 @@ impl Desk {
             return Ok(());
         };
         link.frame(None);
+        link.tell_steam(&mut screens.steam);
         let heard = std::mem::take(&mut link.chat);
         self.model.hear(link, &heard, self.joined);
         let heard: Vec<&ServerChatMessage> = heard.iter().map(|h| &h.message).collect();

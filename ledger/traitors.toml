@@ -12,7 +12,7 @@ rust = "crates/abyssal-net/src/client_session.rs"
 original = "Barotrauma/BarotraumaServer/ServerSource/Traitors/TraitorManager.cs"
 status = "implemented"
 source = "reference"
-notes = "net-traitors.md §2, §3, §6, §7: traitors.rs chooses, server_session/traitors.rs begins, tells and ends. No achievements."
+notes = "net-traitors.md §2, §3, §6, §7: traitors.rs chooses, server_session/traitors.rs begins, tells and ends. Achievements: achievements.md §5.2."
 rust = "crates/abyssal-net/src/traitors.rs"
 
 [[entry]]

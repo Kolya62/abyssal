@@ -603,7 +603,7 @@ impl Client {
         );
         // Without a library for this system the tab is that of a game without Steam (§10.2).
         let steam = self.settings.online.use_steam
-            && abyssal_steam::locate_steam_library(&self.content.install.root).is_some();
+            && super::steam::library(&self.content.install.root).is_some();
         self.workshop =
             steam.then(|| super::workshop::Workshop::new(&mut self.ui, page, &self.texts));
         let top = if steam {

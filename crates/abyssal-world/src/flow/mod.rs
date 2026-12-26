@@ -26,6 +26,7 @@ use std::sync::Arc;
 pub use build::{BuildError, BuildStage, CancelToken, JobContext, JobMode, StageHook};
 pub use save_writer::{SavePayload, SaveRequest, SaveWriter, WriteOutcome};
 
+use abyssal_sim::sim::feats::Feat;
 use build::{Job, JobMsg, JobWork};
 
 /// Builds sessions and rounds for the flow. Every method runs on the build
@@ -103,6 +104,8 @@ pub struct RoundEndOutcome<S> {
     /// The campaign ended: the next round waits for the end screen
     /// (round-flow §15).
     pub ending: bool,
+    /// What the end has earned the player (`achievements.md` §4).
+    pub feats: Vec<Feat>,
 }
 
 /// The kind of round.
@@ -237,6 +240,8 @@ pub enum FlowEvent {
     TestFailed(String),
     /// The main menu is selected again.
     ToMainMenu,
+    /// The end of a round has earned the player something.
+    Feats(Vec<Feat>),
     /// The saving indicator (round-flow §18.2).
     Saving(bool),
     /// A round ended: show its summary ([`RoundFlow::summary`]); the summary
@@ -380,6 +385,12 @@ impl<B: RoundBuilder> RoundFlow<B> {
         self.state == FlowState::PreparingSession
     }
 
+    fn tell_feats(&mut self, feats: Vec<Feat>) {
+        if !feats.is_empty() {
+            self.events.push(FlowEvent::Feats(feats));
+        }
+    }
+
     fn refuse(&self, command: &'static str, reason: &'static str) -> Result<(), Refused> {
         Err(Refused {
             command,
@@ -502,6 +513,7 @@ impl<B: RoundBuilder> RoundFlow<B> {
                     return self.refuse(name, "no transition available");
                 };
                 self.summary = Some(out.summary);
+                self.tell_feats(out.feats);
                 if let Some(request) = out.save {
                     self.events.push(FlowEvent::Saving(true));
                     self.writer.submit(request);
@@ -548,6 +560,7 @@ impl<B: RoundBuilder> RoundFlow<B> {
                     .end_round(&mut round, B::EndKind::default(), true)
                 {
                     self.summary = Some(out.summary);
+                    self.tell_feats(out.feats);
                 }
                 self.ended_paths = paths;
                 self.drop_round(round);

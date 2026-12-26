@@ -674,6 +674,7 @@ fn complete(world: &mut World, e: Entity, k: usize, character: Entity) {
             Trigger::OnRepairComplete,
             &mut AbilityObject::item(e),
         );
+        crate::sim::feats::repaired(world, character);
     }
     if let (Some(item), Some(ch)) = (game_id(world, e), game_id(world, character)) {
         push_event(

@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 
 use crate::backend::Backend;
 use crate::types::{
-    CloseReason, Friend, ItemPage, ItemState, ListedServer, LobbyId, Me, Proof, Refusal,
-    ServerFields, SteamId, Ticket, TicketFor,
+    Achievements, CloseReason, Friend, ItemPage, ItemState, ListedServer, LobbyId, Me, NumberKind,
+    Proof, Refusal, ServerFields, SteamId, Ticket, TicketFor,
 };
 use crate::worker::{Request, Worker};
 use crate::{SteamError, SteamResult};
@@ -331,6 +331,34 @@ impl Steam {
     /// Has an item downloaded, or a newer version of it.
     pub fn download_item(&self, item: u64) {
         self.ask(Request::DownloadItem(item));
+    }
+
+    /// Gives the player an achievement, unless they have it.
+    pub fn achieve(&self, name: String) {
+        self.ask(Request::Achieve(name));
+    }
+
+    /// Adds to a number Steam keeps of the player. It is sent with [`Steam::store_numbers`], with
+    /// the next achievement, or when Steam ends.
+    pub fn add_to_number(&self, name: String, amount: f32) {
+        self.ask(Request::AddToNumber(name, amount));
+    }
+
+    /// Sends the numbers that have changed.
+    pub fn store_numbers(&self) {
+        self.ask(Request::StoreNumbers);
+    }
+
+    /// The achievements there are, if Steam tells. Changes nothing.
+    #[must_use]
+    pub fn achievements(&self) -> Answer<Option<Achievements>> {
+        self.question(Request::Achievements)
+    }
+
+    /// How Steam keeps these numbers. Changes nothing.
+    #[must_use]
+    pub fn number_kinds(&self, names: Vec<String>) -> Answer<Vec<Option<NumberKind>>> {
+        self.question(|to| Request::NumberKinds(names, to))
     }
 
     /// Tells the list of servers about this dedicated one.

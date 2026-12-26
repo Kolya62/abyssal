@@ -14,9 +14,13 @@ settings-remote-content = Carregar notícias do site do jogo
 # review
 settings-remote-content-tooltip = Mostra a coluna de notícias no menu principal e usa a lista de servidores de spam do site do jogo. Desativado por padrão: o Abyssal não acessa nenhum servidor sem sua permissão.
 # review
-settings-use-steam = Usar a Steam no multijogador
+settings-use-steam = Usar a Steam
 # review
-settings-use-steam-tooltip = Necessário para os servidores públicos, os amigos e os servidores de outros jogadores. A Steam é iniciada quando você abre as telas de multijogador. A partir daí ela mostra que você está jogando e conta o tempo até você sair do jogo. Desativado, o Abyssal não carrega a Steam e você entra nos servidores pelo endereço.
+settings-use-steam-tooltip = Necessário para as conquistas, os servidores públicos, os amigos e os servidores de outros jogadores. Enquanto a Steam está aberta, ela mostra que você está jogando e conta o tempo. Desativado, o Abyssal não carrega a Steam e você entra nos servidores pelo endereço.
+# review
+settings-achievements = Conquistas da Steam
+# review
+settings-achievements-tooltip = O Abyssal informa à Steam suas conquistas e números como os quilômetros percorridos. Para isso, a Steam é iniciada junto com o jogo. Desativado, a Steam não fica sabendo de nada e só é iniciada quando você abre as telas de multijogador. Depois de usar trapaças, não há conquistas até você reiniciar o jogo.
 # review
 steam-off-by-setting = A Steam está desativada nas configurações: sem servidores públicos nem amigos. Você pode entrar pelo endereço.
 # review

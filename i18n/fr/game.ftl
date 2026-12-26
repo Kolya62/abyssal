@@ -14,9 +14,13 @@ settings-remote-content = Charger les actualités du site du jeu
 # review
 settings-remote-content-tooltip = Affiche la colonne d'actualités du menu principal et utilise la liste de serveurs indésirables du site du jeu. Désactivé par défaut : Abyssal ne contacte aucun serveur sans votre accord.
 # review
-settings-use-steam = Utiliser Steam en multijoueur
+settings-use-steam = Utiliser Steam
 # review
-settings-use-steam-tooltip = Nécessaire pour les serveurs publics, les amis et les serveurs d'autres joueurs. Steam démarre quand vous ouvrez les écrans multijoueur. Il indique alors que vous jouez et compte le temps jusqu'à ce que vous quittiez le jeu. Désactivé, Abyssal ne charge pas Steam du tout et vous rejoignez les serveurs par leur adresse.
+settings-use-steam-tooltip = Nécessaire pour les succès, les serveurs publics, les amis et les serveurs d'autres joueurs. Tant que Steam est lancé, il indique que vous jouez et compte le temps. Désactivé, Abyssal ne charge pas Steam du tout et vous rejoignez les serveurs par leur adresse.
+# review
+settings-achievements = Succès Steam
+# review
+settings-achievements-tooltip = Abyssal transmet à Steam vos succès et des chiffres comme les kilomètres parcourus. Pour cela, Steam démarre avec le jeu. Désactivé, Steam n'en sait rien et ne démarre que lorsque vous ouvrez les écrans multijoueur. Après l'utilisation de codes de triche, il n'y a plus de succès jusqu'au redémarrage du jeu.
 # review
 steam-off-by-setting = Steam est désactivé dans les paramètres : pas de serveurs publics ni d'amis. Vous pouvez rejoindre par adresse.
 # review

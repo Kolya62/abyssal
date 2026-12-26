@@ -124,7 +124,7 @@ impl Simulation {
         anyway: bool,
     ) -> bool {
         let sender = entity_of(self.world(), user);
-        self.send_from(item, component, |k| match k {
+        let sent = self.send_from(item, component, |k| match k {
             Logic::ButtonTerminal(t) if anyway || t.activated() => {
                 let signal = t.signals.get(button)?.clone();
                 Some(vec![logic::Out {
@@ -133,7 +133,11 @@ impl Simulation {
                 }])
             }
             _ => None,
-        })
+        });
+        if let Some(e) = entity(self.world(), item).filter(|_| sent) {
+            crate::sim::feats::terminal_pressed(self.world_mut(), e, sender);
+        }
+        sent
     }
 
     /// Changes one element of a custom interface as a player would.

@@ -55,13 +55,14 @@ Abyssal jest **w trakcie tworzenia** a pakiety dla Linuksa i Windows są na [str
 
 - Kampania dla jednego gracza od początku do końca: poziomy, misje, placówki, SI załogi i wrogów, talenty oraz zapisy w obie strony.
 - DLC Home & Harbor, jeśli masz je w swojej instalacji. Nikt jeszcze nie przeszedł go w całości.
-- Gra wieloosobowa z oryginalnymi klientami i serwerami tej samej wersji gry: piaskownica, misje i kampania. Serwer można założyć z gry albo uruchomić bez okna.
+- Gra wieloosobowa z oryginalnymi klientami i serwerami tej samej wersji gry: piaskownica, misje i kampania. Serwer można założyć z gry, uruchomić w launcherze albo włączyć bez okna.
 - Mody: pakiety treści, mody Lua i C# dla LuaCs oraz własne mody Abyssal w Rust. Wśród wypróbowanych są Real Sonar i Neurotrauma.
 - Edytor okrętów i prostszy niż w oryginale edytor postaci oraz popularne mody z Warsztatu, jeśli twoja kopia gry ma bibliotekę Steam dla twojego systemu.
+- Osiągnięcia Steam, w grze jednoosobowej i na serwerach, jeśli jest biblioteka Steam dla twojego systemu. Nikt jeszcze nie zdobył żadnego na prawdziwym koncie. Można je wyłączyć w ustawieniach.
 
 **Czego brakuje**
 
-- W edytorze postaci: tworzenia od zera i ustawiania animacji myszą. Publikowania w Warsztacie, osiągnięć.
+- W edytorze postaci: tworzenia od zera i ustawiania animacji myszą. Publikowania w Warsztacie.
 - Części modów: Soundproof Walls 2.0 nie działa, a Enhanced Immersion działa tylko częściowo.
 - Pakiety dla macOS, FreeBSD i ARM64 są budowane, ale nikt ich jeszcze nie wypróbował.
 
@@ -97,6 +98,8 @@ cargo build --release
 ```
 
 Użyj `--game-dir <DIR>` lub zmiennej środowiskowej `ABYSSAL_GAME_DIR`, aby wskazać folder gry.
+
+Wersja gry dla Windows nie zawiera biblioteki Steam dla Linuksa. Aby używać z nią Steam na Linuksie, umieść `libsteam_api64.so` z linuksowej wersji gry w `~/.local/share/abyssal/steam`.
 
 Mody w C# potrzebują też środowiska .NET 8 i zestawów Abyssal dla nich. To polecenie je buduje i wymaga .NET 8 SDK:
 

@@ -17,6 +17,7 @@ mod layout;
 mod lobbies;
 mod servers;
 mod sockets;
+mod stats;
 mod symbols;
 mod user;
 mod workshop;
@@ -31,6 +32,7 @@ use layout::{Callback, PACK, callback};
 use lobbies::Lobbies;
 use servers::Servers;
 use sockets::Sockets;
+use stats::Stats;
 use symbols::{Loaded, functions};
 use user::User;
 use workshop::Workshop;
@@ -38,8 +40,8 @@ use workshop::Workshop;
 use crate::backend::{Backend, Event};
 use crate::discovery::SteamLibrary;
 use crate::types::{
-    APP_ID, Friend, ItemState, Licence, LinkId, LobbyId, Me, ServerFields, ServerStart, SteamId,
-    Ticket, TicketFor,
+    APP_ID, Achievements, Friend, ItemState, Licence, LinkId, LobbyId, Me, NumberKind,
+    ServerFields, ServerStart, SteamId, Ticket, TicketFor,
 };
 use crate::{SteamError, SteamResult};
 
@@ -111,6 +113,7 @@ pub struct Library {
     sockets: Part<Sockets>,
     game_server: Part<GameServer>,
     workshop: Part<Workshop>,
+    stats: Part<Stats>,
     /// Calls whose results are awaited.
     calls: HashMap<u64, i32>,
 }
@@ -157,6 +160,7 @@ pub fn missing_functions(library: &SteamLibrary) -> SteamResult<Vec<String>> {
         sockets::missing(loaded),
         game_server::missing(loaded),
         workshop::missing(loaded),
+        stats::missing(loaded),
     ];
     Ok(found.into_iter().flatten().map(|e| e.to_string()).collect())
 }
@@ -197,6 +201,7 @@ impl Library {
             sockets: Sockets::open(loaded),
             game_server: Err(SteamError::Unsupported("this is no server".to_owned())),
             workshop: Workshop::open(loaded),
+            stats: Stats::open(loaded),
             calls: HashMap::new(),
         };
         library.say_what_is_off();
@@ -249,6 +254,7 @@ impl Library {
             sockets: Err(off()),
             game_server: GameServer::open(loaded),
             workshop: Err(off()),
+            stats: Err(off()),
             calls: HashMap::new(),
         })
     }
@@ -261,6 +267,7 @@ impl Library {
             ("list of servers", self.servers.as_ref().err()),
             ("connections", self.sockets.as_ref().err()),
             ("Workshop", self.workshop.as_ref().err()),
+            ("achievements", self.stats.as_ref().err()),
         ];
         for (name, why) in parts {
             if let Some(why) = why {
@@ -482,6 +489,26 @@ impl Backend for Library {
 
     fn download_item(&mut self, item: u64) -> bool {
         self.workshop.as_ref().is_ok_and(|w| w.download(item))
+    }
+
+    fn achieve(&mut self, name: &str) -> SteamResult<bool> {
+        part(&mut self.stats)?.achieve(name)
+    }
+
+    fn add_to_number(&mut self, name: &str, amount: f32) -> SteamResult<()> {
+        part(&mut self.stats)?.add(name, amount)
+    }
+
+    fn store_numbers(&mut self) -> bool {
+        self.stats.as_ref().is_ok_and(Stats::store)
+    }
+
+    fn achievements(&mut self) -> Option<Achievements> {
+        self.stats.as_ref().ok().map(Stats::achievements)
+    }
+
+    fn number_kind(&mut self, name: &str) -> Option<NumberKind> {
+        self.stats.as_ref().ok()?.kind(name)
     }
 
     fn create_lobby(&mut self, members: i32) -> SteamResult<()> {

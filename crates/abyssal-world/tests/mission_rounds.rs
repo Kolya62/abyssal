@@ -19,6 +19,8 @@ use abyssal_content::prefabs::{MapPrefabs, PrefabFile, PrefabKind};
 use abyssal_formats::save::session::MetaValue;
 use abyssal_l10n::{TextFile, TextStore};
 use abyssal_sim::EntityId;
+use abyssal_sim::sim::feats::{Feat, Judge};
+use abyssal_world::campaign::feats;
 use abyssal_world::campaign::round_state::{RoundNotice, refresh_transition, update};
 use abyssal_world::campaign::transition::TransitionKind;
 use abyssal_world::campaign::{RoundSummary, reputation};
@@ -1367,4 +1369,72 @@ fn talents_change_what_a_mission_brings() {
     let next = Game::play(Arc::clone(&g.content), loaded);
     let who = next.round.info.crew[0];
     assert_eq!(next.round.sim.active_talents(who), ["trader"]);
+}
+
+/// `docs/specs/achievements.md` §3.1, §4, §5.1: a round from its start to its end.
+#[test]
+fn a_round_earns_its_achievements() {
+    let missions = CRATES.replace(
+        "<CargoMission ",
+        r#"<CargoMission achievementidentifier="CargoMission" "#,
+    );
+    let hired = "coalitionspecialhire1_hired";
+    let scripts = format!(
+        r#"<ScriptedEvent identifier="start"><SetDataAction identifier="{hired}" value="true"/>
+        <SetDataAction identifier="pathofthebikehorn" value="6"/></ScriptedEvent>
+      <ScriptedEvent identifier="horn"><SetDataAction identifier="pathofthebikehorn" value="1" operation="Add"/></ScriptedEvent>"#
+    );
+    let mut g = Game::new("feats", &missions, &scripts, &["crates"]);
+    let names = |g: &mut Game| -> Vec<&'static str> {
+        { g.round.sim.take_feats().into_iter() }
+            .filter_map(|f| match f {
+                Feat::Achievement { name, .. } => Some(name),
+                _ => None,
+            })
+            .collect()
+    };
+    // Nobody has asked yet.
+    assert!(!g.round.sim.watches_feats());
+    // The biome of the fixture is none that Steam knows; the first real one is.
+    g.round.level.biome = Some("Cold Caverns".to_owned());
+    feats::begin(&mut g.round.view(), Judge::Alone { campaign: true });
+    assert_eq!(names(&mut g), ["discovercoldcaverns"]);
+
+    g.round.sim.start_event("start").unwrap();
+    g.run(10);
+    let hired = "campaignmetadata_coalitionspecialhire1_hired_true";
+    assert_eq!(names(&mut g), [hired]);
+    g.round.sim.start_event("horn").unwrap();
+    g.run(5);
+    assert_eq!(names(&mut g), ["campaignmetadata_pathofthebikehorn_7"]);
+
+    let width = g.round.level.level.as_ref().unwrap().width;
+    // The builder takes them away with the round; here they are asked for before.
+    let main = g.round.info.main_sub;
+    let end = g.round.level.level.clone().unwrap().end_exit;
+    let at = { g.round.sim.physics().submarine_world_position(main) }.unwrap();
+    let way = [end.x as f32 - at[0], end.y as f32 - at[1]];
+    g.round.sim.move_submarine(main, way);
+    for m in &mut g.round.campaign.missions.list {
+        m.mission.completed = true;
+    }
+    feats::end(&mut g.round.view());
+    let told = g.round.sim.take_feats();
+    let has = |name: &str| {
+        { told.iter() }.any(|f| matches!(f, Feat::Achievement { name: n, .. } if *n == name))
+    };
+    assert!(told.contains(&Feat::Travelled(width)), "{told:?}");
+    assert!(has("cargomission") && has("nodamagerun"), "{told:?}");
+    // Two of the crew have made it, and nobody has died.
+    assert!(!has("lonesailor") && !has("lastmanstanding"), "{told:?}");
+    assert!(!has("survivereactormeltdown"), "{told:?}");
+    // The own character's job.
+    let me = g.round.sim.controlled().unwrap();
+    let job = { g.round.sim.character_info(me) }.and_then(|i| i.job.as_ref());
+    let job = format!("{}round", job.unwrap().identifier());
+    if let Some(known) = abyssal_sim::sim::feats::known(&job) {
+        assert!(has(known), "{known}: {told:?}");
+    }
+    feats::end(&mut g.round.view());
+    assert_eq!(g.round.sim.take_feats(), [], "a round ends once");
 }

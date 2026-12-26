@@ -14,9 +14,13 @@ settings-remote-content = ゲームのウェブサイトからニュースを読
 # review
 settings-remote-content-tooltip = メインメニューにニュース欄を表示し、ゲームのウェブサイトのスパムサーバーリストを使用します。既定ではオフです。許可なしに Abyssal がサーバーへ接続することはありません。
 # review
-settings-use-steam = マルチプレイで Steam を使う
+settings-use-steam = Steam を使う
 # review
-settings-use-steam-tooltip = 公開サーバー、フレンド、他のプレイヤーのサーバーに必要です。Steam はマルチプレイ画面を開いたときに起動します。それ以降、ゲームを終了するまでプレイ中と表示され、時間が記録されます。オフにすると Abyssal は Steam を一切読み込まず、サーバーにはアドレスで参加します。
+settings-use-steam-tooltip = 実績、公開サーバー、フレンド、他のプレイヤーのサーバーに必要です。Steam の動作中はプレイ中と表示され、時間が記録されます。オフにすると Abyssal は Steam を一切読み込まず、サーバーにはアドレスで参加します。
+# review
+settings-achievements = Steam 実績
+# review
+settings-achievements-tooltip = Abyssal は実績と、移動した距離などの数値を Steam に伝えます。そのため Steam はゲームと同時に起動します。オフにすると Steam には何も伝えず、マルチプレイ画面を開いたときにだけ起動します。チートを使った後は、ゲームを再起動するまで実績を獲得できません。
 # review
 steam-off-by-setting = 設定で Steam がオフになっています。公開サーバーとフレンドは表示されません。アドレスで参加できます。
 # review

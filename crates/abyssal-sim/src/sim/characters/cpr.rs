@@ -334,6 +334,9 @@ pub(crate) fn finish(world: &mut World, ticks: &[CprTick]) {
                 }
             }
         });
+        if t.pump {
+            crate::sim::feats::harmed(world, t.target, None);
+        }
         if t.pump
             && let Some(d) = draw
         {
@@ -355,7 +358,8 @@ pub(crate) fn finish(world: &mut World, ticks: &[CprTick]) {
                 if let Some(mut rd) = world.get_mut::<Ragdoll>(t.holder) {
                     rd.anim.last_revive_time = time;
                 }
-                // Achievement, karma and "forgive the attacker" hooks.
+                crate::sim::feats::revived(world, t.holder);
+                // Karma and "forgive the attacker" hooks.
             }
         }
     }

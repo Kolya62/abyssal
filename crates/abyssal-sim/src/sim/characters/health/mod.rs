@@ -135,6 +135,14 @@ pub enum HealthEvent {
         /// The flat karma change.
         change: f32,
     },
+    /// An affliction that Steam has an achievement for has come or gone; never
+    /// in the outbox (`achievements.md` §3.1).
+    Achievement {
+        /// Who has or had it.
+        character: EntityId,
+        /// The achievement.
+        name: &'static str,
+    },
     /// A hit that wounds or bleeds, for the client's particles
     /// (`character-health.md` §5.5 step 4); also bites into a dead body,
     /// which change no health (`animation.md` §16.8).
@@ -444,6 +452,10 @@ fn apply_out(
             HealthEffect::Damaged(damage) => events.push(HealthEvent::Damaged {
                 character: ch.id,
                 damage,
+            }),
+            HealthEffect::Achievement(name) => events.push(HealthEvent::Achievement {
+                character: ch.id,
+                name,
             }),
             HealthEffect::Weighs { source, change } => events.push(HealthEvent::Weighs {
                 character: ch.id,
@@ -834,11 +846,18 @@ pub(crate) fn roll_again(world: &mut World, target: Entity, held: &mut HeldHit) 
 
 /// Reports health events; talents answer a death at once
 /// (`talents/03-abilities.md` §5).
-fn push_events(world: &mut World, events: Vec<HealthEvent>) {
+fn push_events(world: &mut World, mut events: Vec<HealthEvent>) {
+    events.retain(|e| match e {
+        HealthEvent::Achievement { character, name } => {
+            crate::sim::feats::afflicted_or_cured(world, *character, name);
+            false
+        }
+        _ => true,
+    });
     if events.is_empty() {
         return;
     }
-    let deaths: Vec<(EntityId, Option<EntityId>, bool)> = events
+    let deaths: Vec<(EntityId, Option<EntityId>, CauseOfDeathType)> = events
         .iter()
         .filter_map(|e| match e {
             HealthEvent::Died {
@@ -846,11 +865,7 @@ fn push_events(world: &mut World, events: Vec<HealthEvent>) {
                 cause,
                 killer,
                 ..
-            } => Some((
-                *character,
-                *killer,
-                *cause == CauseOfDeathType::Disconnected,
-            )),
+            } => Some((*character, *killer, *cause)),
             _ => None,
         })
         .collect();
@@ -873,11 +888,13 @@ fn push_events(world: &mut World, events: Vec<HealthEvent>) {
             crate::sim::net::deeds::grown(world, e, source, change);
         }
     }
-    for (victim, killer, disconnected) in deaths {
+    for (victim, killer, cause) in deaths {
         let index = world.resource::<EntityIndex>();
         let (victim, killer) = (index.get(victim), killer.and_then(|k| index.get(k)));
         if let Some(victim) = victim {
-            crate::sim::talents::character_died(world, victim, killer, disconnected);
+            let left = cause == CauseOfDeathType::Disconnected;
+            crate::sim::talents::character_died(world, victim, killer, left);
+            crate::sim::feats::died(world, victim, killer, cause);
         }
     }
 }
@@ -1015,6 +1032,7 @@ fn apply_impacts(world: &mut World) {
     };
     for (e, amount, point, velocity) in targets {
         let amount = crate::sim::scripting::fall_damage(world, e, amount, point, velocity);
+        crate::sim::feats::harmed(world, e, None);
         with_healths(world, &[e], |hc, _, _, _, _| {
             if amount <= 0.0 {
                 return;

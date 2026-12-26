@@ -430,6 +430,9 @@ pub fn run(args: &[&str]) -> Result<()> {
         session.update(round.as_mut().map(|r| &mut r.round.sim), t);
         while let Some(event) = session.poll_event() {
             match event {
+                SessionEvent::Honoured(name) => report(&format!("achievement: {name}")),
+                SessionEvent::Grown(growth) => report(&format!("a number grows: {growth:?}")),
+                SessionEvent::CheatsOn => report("cheats are on at the server"),
                 SessionEvent::File(news) => report(&format!("a file: {news:?}")),
                 SessionEvent::Joined => report("joined"),
                 SessionEvent::LobbyChanged => {

@@ -85,6 +85,9 @@ pub struct CharacterParams {
     pub music_range: f32,
     /// `hideinthermalgoggles`.
     pub hide_in_thermal: bool,
+    /// `unlockkillachievementforwholecrew`: the achievement for killing it is everybody's
+    /// (`achievements.md` §3.2).
+    pub kill_counts_for_crew: bool,
 }
 
 /// Default sonar range, the default outdoor simple-physics distance.
@@ -136,6 +139,7 @@ impl CharacterParams {
             music_commonness: r.f32("musiccommonness", 1.0),
             music_range: r.f32("musicrangemultiplier", 1.0),
             hide_in_thermal: r.bool("hideinthermalgoggles", false),
+            kill_counts_for_crew: r.bool("unlockkillachievementforwholecrew", false),
         }
     }
 }

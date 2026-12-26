@@ -10,37 +10,43 @@
 //! `docs/specs/machine-interfaces.md` §7.1 (centre rule).
 
 use abyssal_content::prefabs::inventory::slot;
+use bevy_ecs::prelude::World;
 
 use super::inventory::Inventories;
 use super::{EntityIndex, Simulation};
 use crate::EntityId;
 
+/// The items in the character's non-`Any` slots, each once, in slot order
+/// (`character-hud.md` §13.8 "equipped").
+pub(crate) fn of(world: &World, character: EntityId) -> Vec<EntityId> {
+    let Some(store) = world.get_resource::<Inventories>() else {
+        return Vec::new();
+    };
+    let Some(inv) = store
+        .character_inventory(character)
+        .and_then(|i| store.get(i))
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (k, s) in inv.slots.iter().enumerate() {
+        if inv.slot_type(k).is_none_or(|t| t == slot::ANY) {
+            continue;
+        }
+        if let Some(&item) = s.first()
+            && !out.contains(&item)
+        {
+            out.push(item);
+        }
+    }
+    out
+}
+
 impl Simulation {
     /// The items in the character's non-`Any` slots, each once, in slot
     /// order (`character-hud.md` §13.8 "equipped").
     pub fn equipped_items(&self, character: EntityId) -> Vec<EntityId> {
-        let world = self.world();
-        let Some(store) = world.get_resource::<Inventories>() else {
-            return Vec::new();
-        };
-        let Some(inv) = store
-            .character_inventory(character)
-            .and_then(|i| store.get(i))
-        else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        for (k, s) in inv.slots.iter().enumerate() {
-            if inv.slot_type(k).is_none_or(|t| t == slot::ANY) {
-                continue;
-            }
-            if let Some(&item) = s.first()
-                && !out.contains(&item)
-            {
-                out.push(item);
-            }
-        }
-        out
+        of(self.world(), character)
     }
 
     /// The interfaces of equipped items may show for this character: alive,

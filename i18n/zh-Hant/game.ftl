@@ -14,9 +14,13 @@ settings-remote-content = 從遊戲網站載入新聞
 # review
 settings-remote-content-tooltip = 在主選單顯示新聞欄，並使用遊戲網站上的垃圾伺服器清單。預設關閉：未經您允許，Abyssal 不會連線任何伺服器。
 # review
-settings-use-steam = 在多人遊戲中使用 Steam
+settings-use-steam = 使用 Steam
 # review
-settings-use-steam-tooltip = 公共伺服器、好友以及其他玩家的伺服器需要它。開啟多人遊戲畫面時會啟動 Steam。從那時起直到您離開遊戲，它會顯示您正在遊戲並記錄時間。關閉後，Abyssal 完全不會載入 Steam，您可以透過位址加入伺服器。
+settings-use-steam-tooltip = 成就、公共伺服器、好友以及其他玩家的伺服器需要它。Steam 執行時會顯示您正在遊戲並記錄時間。關閉後，Abyssal 完全不會載入 Steam，您可以透過位址加入伺服器。
+# review
+settings-achievements = Steam 成就
+# review
+settings-achievements-tooltip = Abyssal 會把您的成就以及行駛公里數等資料告訴 Steam。為此，Steam 會隨遊戲一起啟動。關閉後，Steam 不會得到任何資訊，只在您開啟多人遊戲畫面時才啟動。使用作弊後，在重新啟動遊戲之前無法獲得成就。
 # review
 steam-off-by-setting = 設定中已關閉 Steam：不顯示公共伺服器和好友。您可以透過位址加入。
 # review

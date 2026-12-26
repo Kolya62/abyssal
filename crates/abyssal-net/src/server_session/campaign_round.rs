@@ -15,9 +15,9 @@ use crate::round_build::{Lent, ServerRoundJob};
 use crate::round_messages::MULTIPLAYER_CAMPAIGN;
 use crate::server_campaign::prepare::CampaignOrder;
 use abyssal_formats::save::session::UNAUTHENTICATED;
-use abyssal_world::campaign::death;
 use abyssal_world::campaign::players::{self, Who};
 use abyssal_world::campaign::{SessionSignal, TransitionKind, leave, round_end};
+use abyssal_world::campaign::{death, feats};
 use abyssal_world::flow::RoundBuilder;
 use abyssal_world::round::{BuiltRound, RoundBuilderImpl, settle_crew};
 use abyssal_world::session::multiplayer::{MultiplayerSave, PackedSave};
@@ -441,6 +441,7 @@ impl<S: Datagram> ServerSession<S> {
         self.before_saving(round);
         death::keep_experience(round);
         let end = round_end::end_round(content, round, kind, false);
+        self.step_honours(&mut round.sim);
         let saved = end.save.is_some() || end.ending;
         self.bring_home(round, content);
         // After the end of the campaign everybody meets in the lobby.
@@ -463,6 +464,8 @@ impl<S: Datagram> ServerSession<S> {
                 false
             }
         };
+        feats::end(&mut round.view());
+        self.step_honours(&mut round.sim);
         self.bring_home(round, content);
         self.end_campaign_round(TransitionKind::None, saved);
     }
@@ -492,6 +495,8 @@ impl<S: Datagram> ServerSession<S> {
         if let Phase::Round(running) = &mut self.phase {
             running.round.missions.end(&mut round.view(), content);
         }
+        feats::end(&mut round.view());
+        self.step_honours(&mut round.sim);
         self.end_traitors(round);
         round.session = None;
         self.end_campaign_round(TransitionKind::None, false);

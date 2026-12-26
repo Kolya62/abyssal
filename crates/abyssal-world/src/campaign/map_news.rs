@@ -177,7 +177,9 @@ pub fn follow(round: &mut RoundView<'_>, content: &RoundContent, news: MapNews) 
             let Some(c) = campaign else { return };
             let now = c.metadata.get(&key).map(to_sim);
             if let Some(v) = combine_data(operation, now.as_ref(), &value) {
-                c.metadata.set(&key, to_save(&v));
+                let value = to_save(&v);
+                super::feats::remembered(round.sim, &key, &value);
+                c.metadata.set(&key, value);
             }
         }
     }

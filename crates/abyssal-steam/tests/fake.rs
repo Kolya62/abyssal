@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use abyssal_steam::fake::FakeNetwork;
 use abyssal_steam::{
-    Answer, CloseReason, Found, ListedServer, News, Refusal, Relay, RelayEvent, State, Steam,
-    SteamError, SteamId, TicketFor, Worker, WorkshopItem,
+    Answer, CloseReason, Found, ListedServer, News, NumberKind, Refusal, Relay, RelayEvent, State,
+    Steam, SteamError, SteamId, TicketFor, Worker, WorkshopItem,
 };
 
 const HOST: SteamId = SteamId(76_561_197_960_265_999);
@@ -389,4 +389,65 @@ fn items_are_found_and_subscribed_to() {
     let state = guest.steam.item_states(vec![1]);
     turn(&mut [&mut guest]);
     assert!(!answer(&state)[0].subscribed);
+}
+
+#[test]
+fn achievements_and_numbers_reach_steam() {
+    let (net, _, mut guest) = two();
+    net.set_records(
+        &["healcrit", "killclown"],
+        &[
+            ("kmstraveled", NumberKind::Fraction),
+            ("monsterskilled", NumberKind::Whole),
+        ],
+    );
+    let earn = |guest: &Player, name: &str| guest.steam.achieve(name.to_owned());
+    let add = |guest: &Player, name: &str, by| guest.steam.add_to_number(name.to_owned(), by);
+    earn(&guest, "healcrit");
+    earn(&guest, "nosuchthing");
+    add(&guest, "nosuchnumber", 1.0);
+    turn(&mut [&mut guest]);
+    let has = net.records(GUEST);
+    assert_eq!(Vec::from_iter(has.achievements), ["healcrit"]);
+    assert!(has.numbers.is_empty());
+
+    // Numbers wait until they are stored.
+    add(&guest, "kmstraveled", 1.5);
+    add(&guest, "kmstraveled", 0.25);
+    add(&guest, "monsterskilled", 1.0);
+    turn(&mut [&mut guest]);
+    assert!(net.records(GUEST).numbers.is_empty());
+    guest.steam.store_numbers();
+    turn(&mut [&mut guest]);
+    let numbers = Vec::from_iter(net.records(GUEST).numbers);
+    let wanted = [("kmstraveled", 1.75), ("monsterskilled", 1.0)];
+    assert_eq!(numbers, wanted.map(|(n, v)| (n.to_owned(), v)));
+
+    // What could not be sent goes with the next that can.
+    net.set_offline(GUEST, true);
+    earn(&guest, "killclown");
+    turn(&mut [&mut guest]);
+    assert_eq!(net.records(GUEST).achievements.len(), 1);
+    net.set_offline(GUEST, false);
+    guest.steam.store_numbers();
+    turn(&mut [&mut guest]);
+    assert_eq!(net.records(GUEST).achievements.len(), 2);
+
+    let all = guest.steam.achievements();
+    let kinds = { guest.steam }.number_kinds(vec!["monsterskilled".into(), "x".into()]);
+    guest.worker.turn();
+    let all = answer(&all).expect("achievements");
+    assert_eq!((all.held.len(), all.open.len()), (2, 0));
+    assert_eq!(answer(&kinds), [Some(NumberKind::Whole), None]);
+}
+
+#[test]
+fn what_is_left_is_stored_when_steam_ends() {
+    let net = FakeNetwork::new();
+    net.set_records(&[], &[("hoursineditor", NumberKind::Fraction)]);
+    let backend = net.account(GUEST, "Bo");
+    let steam = Steam::start(move || Ok(Box::new(backend)));
+    steam.add_to_number("hoursineditor".to_owned(), 0.5);
+    assert!(steam.end(Duration::from_secs(5)));
+    assert_eq!(net.records(GUEST).numbers["hoursineditor"], 0.5);
 }

@@ -18,6 +18,7 @@ pub mod ending;
 pub mod event_history;
 pub mod event_requests;
 pub mod facts;
+pub mod feats;
 pub mod header;
 pub mod leave;
 pub mod linked;

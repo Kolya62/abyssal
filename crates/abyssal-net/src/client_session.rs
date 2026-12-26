@@ -21,6 +21,7 @@ use crate::bitstream::{BitReader, BitWriter};
 use crate::campaign::CampaignRequest;
 use crate::campaign::clinic::ClinicNews;
 use crate::campaign::crew::RecipeUnlocked;
+use crate::campaign::fields::read_fields;
 use crate::campaign::setup::{BackupList, SaveList};
 use crate::chat::{ChatMessageType, ChatMode, ClientChatMessage, ServerChatMessage};
 use crate::client_list::{ClientListEntry, ClientListSegment};
@@ -35,6 +36,7 @@ use crate::files::{FileKind, FileMessage, FileNews, FileReceiver, FileRequest};
 use crate::headers::{
     ClientNetSegment, ClientPacketHeader, DeliveryMethod, ServerNetSegment, ServerPacketHeader,
 };
+use crate::honours::{DebugValues, Growth};
 use crate::ids::is_newer;
 use crate::lobby::{ClientLobbySyncIds, LobbyPermissions, LobbySub, ServerLobbySyncIds};
 use crate::netstruct::from_reader;
@@ -268,6 +270,12 @@ pub enum SessionEvent {
     File(FileNews),
     /// The connection ended.
     Disconnected(PeerDisconnect),
+    /// The player has earned an achievement.
+    Honoured(String),
+    /// A number Steam keeps of the player has grown.
+    Grown(Growth),
+    /// Cheats are on now: no achievements any more.
+    CheatsOn,
     /// The server offers to begin a campaign or to go on with one of these
     /// ([`ClientSession::begin_campaign`]).
     SavesOffered(SaveList),
@@ -347,6 +355,8 @@ pub struct ClientSession<S: Datagram> {
     exchanging: exchanges::Exchanging,
     /// The messages of scripts, if this machine runs any.
     scripts: Option<scripts::ScriptDesk>,
+    /// Cheats are on, as far as the server has said.
+    cheats: bool,
 }
 
 impl<S: Datagram> ClientSession<S> {
@@ -416,6 +426,7 @@ impl<S: Datagram> ClientSession<S> {
             waits: None,
             exchanging: exchanges::Exchanging::default(),
             scripts: None,
+            cheats: false,
         }
     }
 
@@ -801,7 +812,14 @@ impl<S: Datagram> ClientSession<S> {
         if building
             && !matches!(
                 header,
-                H::Startgamefinalize | H::Endgame | H::PingRequest | H::FileTransfer | H::Voice
+                H::Startgamefinalize
+                    | H::Endgame
+                    | H::PingRequest
+                    | H::FileTransfer
+                    | H::Voice
+                    | H::Achievement
+                    | H::AchievementStat
+                    | H::DebugValues
             )
         {
             // The server is already ahead; its news makes sense once the round exists.
@@ -958,6 +976,24 @@ impl<S: Datagram> ClientSession<S> {
             H::ReadyCheck => self.read_ready_check(&mut r, now)?,
             H::Stores => self.read_stores(&mut r)?,
             H::StoreChangesRejected => self.read_rejection(&mut r)?,
+            H::Achievement => {
+                r.read_byte()?;
+                self.events
+                    .push_back(SessionEvent::Honoured(r.read_string()?));
+            }
+            H::AchievementStat => {
+                r.read_byte()?;
+                self.events
+                    .push_back(SessionEvent::Grown(read_fields(&mut r)?));
+            }
+            H::DebugValues => {
+                r.read_byte()?;
+                let values = DebugValues::read(&mut r)?;
+                if values.cheats && !self.cheats {
+                    self.events.push_back(SessionEvent::CheatsOn);
+                }
+                self.cheats = values.cheats;
+            }
             H::SendBackupIndices => self.read_backups(&mut r)?,
             H::Endgame => {
                 r.read_byte()?;

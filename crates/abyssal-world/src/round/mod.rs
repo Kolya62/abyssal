@@ -354,6 +354,8 @@ impl RoundBuilder for RoundBuilderImpl {
     fn start_round(&self, session: GameSession, cx: &JobContext) -> Result<BuiltRound, BuildError> {
         let mut round = start_campaign_round(&self.content, session, cx)?;
         round.campaign.content = Some(Arc::clone(&self.content));
+        let alone = abyssal_sim::sim::feats::Judge::Alone { campaign: true };
+        crate::campaign::feats::begin(&mut round.view(), alone);
         Ok(round)
     }
 
@@ -440,6 +442,7 @@ impl RoundBuilder for RoundBuilderImpl {
             save: end.save,
             next: end.next,
             ending: end.ending,
+            feats: round.sim.take_feats(),
         })
     }
 

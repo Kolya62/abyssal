@@ -7,15 +7,15 @@
 //! with nothing else. Its tickets are numbers in its own memory: no library and no server outside
 //! could take them for real ones.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::SocketAddrV4;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::backend::{Backend, Event};
 use crate::types::{
-    CloseReason, Friend, ItemPage, ItemState, Licence, LinkChange, LinkId, ListedServer, LobbyId,
-    Me, ServerFields, SteamId, Ticket, TicketFor, WorkshopItem,
+    Achievements, CloseReason, Friend, ItemPage, ItemState, Licence, LinkChange, LinkId,
+    ListedServer, LobbyId, Me, NumberKind, ServerFields, SteamId, Ticket, TicketFor, WorkshopItem,
 };
 use crate::{SteamError, SteamResult};
 
@@ -38,6 +38,19 @@ struct Account {
     friends: Vec<SteamId>,
     /// The items it is subscribed to.
     items: HashSet<u64>,
+    /// Its achievements and numbers: as this machine has them, and as Steam's servers do.
+    records: [Records; 2],
+    /// The servers cannot be reached.
+    offline: bool,
+}
+
+/// What Steam keeps of a player.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Records {
+    /// The achievements.
+    pub achievements: BTreeSet<String>,
+    /// The numbers.
+    pub numbers: BTreeMap<String, f32>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -70,6 +83,9 @@ struct Net {
     checks: HashSet<(SteamId, SteamId)>,
     lobbies: Vec<(LobbyId, FakeLobby)>,
     servers: Vec<(ListedServer, HashMap<String, String>)>,
+    /// The achievements of the game, and its numbers with how they are kept.
+    achievements: Vec<String>,
+    numbers: HashMap<String, NumberKind>,
     /// The Workshop, and where subscribers have its items.
     workshop: Vec<(WorkshopItem, Option<PathBuf>)>,
     /// How many unreliable messages are lost before the next one arrives.
@@ -209,6 +225,27 @@ impl FakeNetwork {
     #[must_use]
     pub fn tickets(&self) -> usize {
         self.net().tickets.len()
+    }
+
+    /// The game has these achievements and numbers.
+    pub fn set_records(&self, achievements: &[&str], numbers: &[(&str, NumberKind)]) {
+        let mut net = self.net();
+        net.achievements = achievements.iter().map(|&a| a.to_owned()).collect();
+        net.numbers = { numbers.iter() }
+            .map(|&(n, k)| (n.to_owned(), k))
+            .collect();
+    }
+
+    /// Whether what a player achieves cannot be sent to Steam's servers.
+    pub fn set_offline(&self, player: SteamId, offline: bool) {
+        self.change(player, |a| a.offline = offline);
+    }
+
+    /// What Steam's servers have of a player.
+    #[must_use]
+    pub fn records(&self, player: SteamId) -> Records {
+        let net = self.net();
+        { net.accounts.get(&player) }.map_or_else(Records::default, |a| a.records[1].clone())
     }
 
     /// Puts an item into the Workshop. `folder`: where subscribers have it; `None`: it is being downloaded for ever.
@@ -354,6 +391,53 @@ impl Backend for FakeSteam {
             }
         };
         items.iter().map(state).collect()
+    }
+
+    fn achieve(&mut self, name: &str) -> SteamResult<bool> {
+        if !self.net.net().achievements.iter().any(|a| a == name) {
+            return Err(SteamError::Refused(name.to_owned()));
+        }
+        let mut new = false;
+        self.net.change(self.id, |a| {
+            new = a.records[0].achievements.insert(name.to_owned());
+        });
+        Ok(new)
+    }
+
+    fn add_to_number(&mut self, name: &str, amount: f32) -> SteamResult<()> {
+        let kind = self.number_kind(name);
+        let kind = kind.ok_or_else(|| SteamError::Refused(name.to_owned()))?;
+        self.net.change(self.id, |a| {
+            let number = a.records[0].numbers.entry(name.to_owned()).or_default();
+            *number += match kind {
+                NumberKind::Whole => amount.trunc(),
+                NumberKind::Fraction => amount,
+            };
+        });
+        Ok(())
+    }
+
+    fn store_numbers(&mut self) -> bool {
+        let mut done = false;
+        self.net.change(self.id, |a| {
+            if !a.offline {
+                a.records[1] = a.records[0].clone();
+                done = true;
+            }
+        });
+        done
+    }
+
+    fn achievements(&mut self) -> Option<Achievements> {
+        let net = self.net.net();
+        let own = &net.accounts.get(&self.id)?.records[0].achievements;
+        let all = net.achievements.iter().cloned();
+        let (held, open) = all.partition(|a| own.contains(a));
+        Some(Achievements { held, open })
+    }
+
+    fn number_kind(&mut self, name: &str) -> Option<NumberKind> {
+        self.net.net().numbers.get(name).copied()
     }
 
     fn subscribe(&mut self, item: u64, on: bool) -> SteamResult<()> {

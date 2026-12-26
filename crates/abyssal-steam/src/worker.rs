@@ -15,8 +15,8 @@ use crate::SteamResult;
 use crate::backend::{Backend, Event};
 use crate::steam::{Found, News, RelayEvent, Shared, State, query_address, state_of};
 use crate::types::{
-    CloseReason, Friend, ItemPage, ItemState, Licence, LinkChange, LinkId, ListedServer, LobbyId,
-    Proof, Refusal, ServerFields, SteamId, Ticket, TicketFor,
+    Achievements, CloseReason, Friend, ItemPage, ItemState, Licence, LinkChange, LinkId,
+    ListedServer, LobbyId, NumberKind, Proof, Refusal, ServerFields, SteamId, Ticket, TicketFor,
 };
 
 /// How often the library is asked what has happened.
@@ -118,6 +118,11 @@ pub(crate) enum Request {
     ItemStates(Vec<u64>, Sender<Vec<ItemState>>),
     Subscribe(u64, bool),
     DownloadItem(u64),
+    Achieve(String),
+    AddToNumber(String, f32),
+    StoreNumbers,
+    Achievements(Sender<Option<Achievements>>),
+    NumberKinds(Vec<String>, Sender<Vec<Option<NumberKind>>>),
 }
 
 /// One end of relay connections.
@@ -196,6 +201,10 @@ pub struct Worker {
     /// The lobby of the server the player is on.
     inside: Option<LobbyId>,
     search: Option<Search>,
+    /// Achievements Steam has taken or had in this run.
+    achieved: HashSet<String>,
+    /// Numbers have changed that Steam has not been sent.
+    unsent: bool,
     /// The last field, so that the library is shut down before anybody hears that it is.
     _ending: Ending,
 }
@@ -223,6 +232,8 @@ impl Worker {
             entering: None,
             inside: None,
             search: None,
+            achieved: HashSet::new(),
+            unsent: false,
         }
     }
 
@@ -391,10 +402,53 @@ impl Worker {
                     tracing::warn!("Steam does not change the subscription: {e}");
                 }
             }
+            Request::Achieve(name) => self.achieve(name),
+            Request::AddToNumber(name, amount) => match self.backend.add_to_number(&name, amount) {
+                Ok(()) => self.unsent = true,
+                Err(e) => tracing::warn!("a number does not grow: {e}"),
+            },
+            Request::StoreNumbers => self.store_numbers(),
+            Request::Achievements(answer) => {
+                let _ = answer.send(self.backend.achievements());
+            }
+            Request::NumberKinds(names, answer) => {
+                let kinds = names.iter().map(|n| self.backend.number_kind(n));
+                let _ = answer.send(kinds.collect());
+            }
             Request::DownloadItem(item) => {
                 if !self.backend.download_item(item) {
                     tracing::warn!("Steam does not download the item {item}");
                 }
+            }
+        }
+    }
+
+    // ---- achievements and numbers ----
+
+    fn achieve(&mut self, name: String) {
+        if self.achieved.contains(&name) {
+            return;
+        }
+        match self.backend.achieve(&name) {
+            Ok(new) => {
+                if new {
+                    tracing::info!("new achievement: {name}");
+                    self.unsent = true;
+                    self.store_numbers();
+                }
+                self.achieved.insert(name);
+            }
+            // Steam may not have this one, or may not be ready: it is tried again next time.
+            Err(e) => tracing::warn!("no achievement: {e}"),
+        }
+    }
+
+    fn store_numbers(&mut self) {
+        if self.unsent {
+            // What has not been sent is tried again with the next change, and at the end.
+            self.unsent = !self.backend.store_numbers();
+            if self.unsent {
+                tracing::warn!("Steam does not take the achievements and numbers now");
             }
         }
     }
@@ -783,6 +837,7 @@ impl Worker {
     // ---- the end ----
 
     fn end(&mut self) {
+        self.store_numbers();
         self.stop_search();
         self.leave_own_lobby();
         if let Some(lobby) = self.inside.take() {

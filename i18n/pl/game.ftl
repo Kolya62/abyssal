@@ -14,9 +14,13 @@ settings-remote-content = Wczytuj wiadomości ze strony gry
 # review
 settings-remote-content-tooltip = Pokazuje kolumnę wiadomości w menu głównym i używa listy serwerów spamu ze strony gry. Domyślnie wyłączone: Abyssal nie łączy się z serwerami bez Twojej zgody.
 # review
-settings-use-steam = Używaj Steam w grze wieloosobowej
+settings-use-steam = Używaj Steam
 # review
-settings-use-steam-tooltip = Potrzebne do serwerów publicznych, znajomych i serwerów innych graczy. Steam uruchamia się, gdy otworzysz ekrany gry wieloosobowej. Od tej chwili pokazuje, że grasz, i liczy czas, aż wyjdziesz z gry. Po wyłączeniu Abyssal w ogóle nie wczytuje Steam, a do serwerów dołączasz przez adres.
+settings-use-steam-tooltip = Potrzebne do osiągnięć, serwerów publicznych, znajomych i serwerów innych graczy. Dopóki Steam działa, pokazuje, że grasz, i liczy czas. Po wyłączeniu Abyssal w ogóle nie wczytuje Steam, a do serwerów dołączasz przez adres.
+# review
+settings-achievements = Osiągnięcia Steam
+# review
+settings-achievements-tooltip = Abyssal przekazuje Steam twoje osiągnięcia i liczby, na przykład przebyte kilometry. W tym celu Steam uruchamia się razem z grą. Po wyłączeniu Steam nic o tym nie wie i uruchamia się dopiero, gdy otworzysz ekrany gry wieloosobowej. Po użyciu kodów nie ma osiągnięć aż do ponownego uruchomienia gry.
 # review
 steam-off-by-setting = Steam jest wyłączony w ustawieniach: brak serwerów publicznych i znajomych. Możesz dołączyć przez adres.
 # review

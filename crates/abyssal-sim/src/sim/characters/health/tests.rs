@@ -81,6 +81,10 @@ const AFFLICTIONS: &str = r#"<Afflictions>
   <Affliction identifier="timed" duration="1">
     <Effect minstrength="0" maxstrength="100"/>
   </Affliction>
+  <Affliction identifier="honoured" maxstrength="100" achievementonreceived="Ascension" achievementonremoved="healhusk">
+    <Effect minstrength="0" maxstrength="100" strengthchange="-60"/>
+  </Affliction>
+  <Affliction identifier="unknown" maxstrength="100" achievementonreceived="nosuchthing" achievementonremoved="healpsychosis"/>
 </Afflictions>"#;
 
 const HUMAN_HEALTH: &str = r#"<health vitality="100" burnreduction="0.075">
@@ -1125,4 +1129,38 @@ fn saved_health_loads_in_order_with_its_errors() {
     );
     assert_eq!(list[5], ("blunttrauma", 12.5, Some(1)));
     assert_eq!(list.len(), 6);
+}
+
+/// `achievements.md` §3.1: an affliction that comes, and one that has gone.
+#[test]
+fn afflictions_bring_achievements() {
+    let mut f = Fixture::new();
+    let mut h = f.human();
+    let told = |f: &mut Fixture| -> Vec<&'static str> {
+        { f.out.effects.drain(..) }
+            .filter_map(|e| match e {
+                HealthEffect::Achievement(name) => Some(name),
+                _ => None,
+            })
+            .collect()
+    };
+    f.apply(&mut h, "unknown", 10.0, None);
+    assert!(told(&mut f).is_empty());
+    f.apply(&mut h, "honoured", 1.0, None);
+    assert_eq!(told(&mut f), ["ascension"]);
+    // More of the same is nothing new.
+    f.apply(&mut h, "honoured", 1.0, None);
+    assert!(told(&mut f).is_empty());
+    let mut heard = Vec::new();
+    for _ in 0..10 {
+        f.tick(&mut h);
+        heard.extend(told(&mut f));
+    }
+    assert_eq!(heard, ["healhusk"], "told once when it has gone");
+
+    // A treatment that takes all that is left tells it at once.
+    f.apply(&mut h, "honoured", 1.0, None);
+    told(&mut f);
+    h.reduce(&f.reg, 5.0, Some("honoured"), None, &mut f.out);
+    assert_eq!(told(&mut f), ["healhusk"]);
 }

@@ -296,6 +296,12 @@ impl ConsoleCore {
         self.achievements_off
     }
 
+    /// Cheats are on from before: the campaign that is loaded remembers them.
+    pub fn go_on_cheating(&mut self) {
+        self.cheats = true;
+        self.achievements_off = true;
+    }
+
     /// Sets whether cheats are allowed without `enablecheats`.
     pub fn set_cheat_context(&mut self, allowed: bool) {
         self.cheat_context = allowed;

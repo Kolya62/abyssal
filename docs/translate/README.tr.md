@@ -55,13 +55,14 @@ Abyssal **geliştirilme aşamasındadır** ve Linux ile Windows paketleri [sür�
 
 - Baştan sona tek oyunculu sefer modu: bölümler, görevler, karakollar, mürettebat ve düşman yapay zekâsı, yetenekler ve iki yönlü kayıtlar.
 - Kurulumunuzda varsa Home & Harbor DLC'si. Henüz kimse sonuna kadar oynamadı.
-- Aynı oyun sürümündeki orijinal istemci ve sunucularla çok oyunculu: sandbox, görevler ve sefer. Oyunun içinden oda kurabilir ya da penceresiz bir sunucu çalıştırabilirsiniz.
+- Aynı oyun sürümündeki orijinal istemci ve sunucularla çok oyunculu: sandbox, görevler ve sefer. Oyunun içinden oda kurabilir, başlatıcıda sunucu başlatabilir ya da onu penceresiz çalıştırabilirsiniz.
 - Modlar: içerik paketleri, LuaCs için Lua ve C# modları ve Abyssal'ın kendi Rust modları. Denenenler arasında Real Sonar ve Neurotrauma var.
 - Denizaltı düzenleyicisi ve orijinalinden daha basit bir karakter düzenleyicisi; oyun kopyanızda sisteminiz için Steam kitaplığı varsa Atölye'nin popüler modları.
+- Sisteminiz için bir Steam kitaplığı varsa tek oyunculu modda ve sunucularda Steam başarımları. Henüz kimse gerçek bir hesapla başarım kazanmadı. Ayarlardan kapatılabilirler.
 
 **Eksikler**
 
-- Karakter düzenleyicisinde sıfırdan karakter oluşturma ve animasyonları fareyle ayarlama. Atölye'de yayımlama, başarımlar.
+- Karakter düzenleyicisinde sıfırdan karakter oluşturma ve animasyonları fareyle ayarlama. Atölye'de yayımlama.
 - Bazı modlar: Soundproof Walls 2.0 çalışmıyor, Enhanced Immersion ise yalnızca kısmen çalışıyor.
 - macOS, FreeBSD ve ARM64 paketleri derleniyor, ancak henüz kimse denemedi.
 
@@ -97,6 +98,8 @@ cargo build --release
 ```
 
 Oyun klasörünü göstermek için `--game-dir <DIR>` veya `ABYSSAL_GAME_DIR` ortam değişkenini kullanın.
+
+Oyunun Windows sürümünde Linux için Steam kitaplığı yoktur. Linux'ta bu sürümle Steam kullanmak için oyunun Linux sürümündeki `libsteam_api64.so` dosyasını `~/.local/share/abyssal/steam` klasörüne koyun.
 
 C# modları ayrıca .NET 8 çalışma zamanını ve Abyssal'ın bunlar için hazırladığı derlemeleri gerektirir. Bu komut onları derler ve .NET 8 SDK ister:
 

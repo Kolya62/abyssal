@@ -65,9 +65,11 @@ pub struct Settings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OnlineSettings {
-    /// Steam may be used in multiplayer. While this is off its library is not even loaded
+    /// Steam may be used. While this is off its library is not even loaded
     /// (`docs/specs/net-steam.md` §11).
     pub use_steam: bool,
+    /// Steam is told what the player achieves (`docs/specs/achievements.md` §7).
+    pub achievements: bool,
     /// The name; empty: "Player".
     pub name: String,
     /// The tags of the chosen head; empty: none is chosen yet.
@@ -88,6 +90,7 @@ impl Default for OnlineSettings {
     fn default() -> Self {
         Self {
             use_steam: true,
+            achievements: true,
             name: String::new(),
             head_tags: Vec::new(),
             attachments: [0; 4],

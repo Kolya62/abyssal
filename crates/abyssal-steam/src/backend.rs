@@ -12,8 +12,8 @@ use std::fmt::Debug;
 use std::net::SocketAddrV4;
 
 use crate::types::{
-    Friend, ItemPage, ItemState, Licence, LinkChange, LinkId, ListedServer, LobbyId, Me,
-    ServerFields, SteamId, Ticket, TicketFor,
+    Achievements, Friend, ItemPage, ItemState, Licence, LinkChange, LinkId, ListedServer, LobbyId,
+    Me, NumberKind, ServerFields, SteamId, Ticket, TicketFor,
 };
 use crate::{SteamError, SteamResult};
 
@@ -246,6 +246,34 @@ pub trait Backend: Debug {
     /// Has an item downloaded, or a newer version of it.
     fn download_item(&mut self, _item: u64) -> bool {
         false
+    }
+
+    // ---- achievements and numbers ----
+
+    /// Gives the player an achievement; false if they have it already. It is Steam's only after
+    /// [`Backend::store_numbers`].
+    fn achieve(&mut self, _name: &str) -> SteamResult<bool> {
+        no("achievements")
+    }
+
+    /// Adds to a number Steam keeps of the player.
+    fn add_to_number(&mut self, _name: &str, _amount: f32) -> SteamResult<()> {
+        no("numbers")
+    }
+
+    /// Sends new achievements and numbers to Steam.
+    fn store_numbers(&mut self) -> bool {
+        false
+    }
+
+    /// The achievements there are. Changes nothing.
+    fn achievements(&mut self) -> Option<Achievements> {
+        None
+    }
+
+    /// How a number is kept, if it is known. Changes nothing.
+    fn number_kind(&mut self, _name: &str) -> Option<NumberKind> {
+        None
     }
 
     // ---- a dedicated server ----

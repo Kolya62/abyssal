@@ -58,16 +58,19 @@ there, but much of it has only been checked by tests and short runs, not by long
   enemy AI, talents, and saves in both directions.
 - The Home & Harbor DLC, if your installation has it. Nobody has played it through yet.
 - Multiplayer with original clients and servers of the same game version: sandbox, missions
-  and the campaign. You can host from the game or run a server without a window.
+  and the campaign. You can host from the game, start a server in the launcher or run one
+  without a window.
 - Mods: content packages, Lua and C# mods made for LuaCs, and Rust mods of Abyssal's own.
   Real Sonar and Neurotrauma are among those tried.
 - The submarine editor, a character editor that is simpler than the original's, and the popular
   mods of the Workshop if your copy of the game has a Steam library for your system.
+- Steam achievements, alone and on servers, if there is a Steam library for your system. Nobody
+  has earned one with a real account yet. The settings can switch them off.
 
 **What is missing**
 
 - In the character editor: making a character from nothing, and setting animations with the mouse.
-  Publishing to the Workshop, achievements.
+  Publishing to the Workshop.
 - Some mods: Soundproof Walls 2.0 does not run, Enhanced Immersion only in part.
 - The packages for macOS, FreeBSD and ARM64 are built, but nobody has tried them.
 
@@ -109,6 +112,9 @@ cargo build --release
 
 Use `--game-dir <DIR>` or the `ABYSSAL_GAME_DIR` environment variable to point
 Abyssal to your game folder.
+
+The Windows version of the game has no Steam library for Linux. To use Steam on Linux with it, put
+`libsteam_api64.so` from the Linux version of the game into `~/.local/share/abyssal/steam`.
 
 C# mods also need the .NET 8 runtime and Abyssal's own assemblies for them. This builds the
 assemblies and needs the .NET 8 SDK:

@@ -286,6 +286,9 @@ fn attack_limb_with(
     };
     let limb_world = to_world(world, space, limb_pos);
     let direction = impulse_direction(world, hit, limb_world, at);
+    if hit.source.is_some() {
+        crate::sim::feats::harmed(world, character, hit.source);
+    }
     let attacker_id = hit.attacker.and_then(|a| gid(world, a));
     // The talents and stats of both sides, then the afflictions
     // (character-health.md §5.5).

@@ -24,6 +24,9 @@ The original game ships both next to its executable: a self-contained .NET runti
   for the platform's file name (`steam_api64.dll` on Windows, `libsteam_api.so` on Linux),
   through the case-insensitive resolver. No hash list is kept, so Valve updates of the
   library need no change in Abyssal.
+- **A library the player provides** (2026-12-26). The Windows version of the game has no library that Linux can load,
+  and it is played on Linux through Proton. If the install has none for the platform, Abyssal looks for the same
+  names in the folder `steam` of its own data. It never puts anything there itself.
 - **Any Steam API library is loaded.** Abyssal loads whatever file it finds at the
   platform's file name without checking whether it is Valve's genuine library or a
   Steam emulator replacement. Steam features that require a running Steam client

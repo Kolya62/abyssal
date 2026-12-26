@@ -82,11 +82,17 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/AchievementManager.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/feats.rs"
+source = "reference"
+notes = "Rounds in abyssal-world/src/campaign/feats.rs, a server's clients in abyssal-net/src/server_session/honours.rs, Steam in abyssal/src/play/honours.rs. The names were compared with the real Steam; giving one there is UNVERIFIED (spec: docs/specs/achievements.md)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/CachedDistance.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-sim/src/sim/feats.rs"
+source = "reference"
+notes = "The way back for crewaway only, looked up again after 3 s (spec: docs/specs/achievements.md §3.3)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/CommandPattern.cs"

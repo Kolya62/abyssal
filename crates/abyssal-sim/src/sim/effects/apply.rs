@@ -1717,6 +1717,7 @@ fn afflictions_immediate(
     if templates.is_empty() {
         return;
     }
+    crate::sim::feats::harmed(world, ch, entity);
     let def = eff.def.clone();
     let allow_stacking = !def.set_value;
     let only_limb = match t {

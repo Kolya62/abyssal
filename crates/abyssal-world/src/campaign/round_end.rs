@@ -703,6 +703,7 @@ fn finish(
     // §9 step 3d.
     round.sim.raise_crew_talents(Trigger::OnRoundEnd, None);
     super::round_state::drain_events(round, content, None);
+    super::feats::end(round);
     let summary = build_summary(content, round, kind, game_over, steps);
     // §9 step 3g: the campaign end of round.
     campaign_end_of_round(content, round, kind != TransitionKind::None);

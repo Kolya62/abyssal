@@ -490,6 +490,7 @@ fn hurt_characters(
             })
             .map(|(limb, _)| limb)
             .filter(|_| def.play_damage_sounds);
+        crate::sim::feats::harmed(world, e, x.source);
         let mut sound = None;
         let underwater = underwater_at(world, x.position);
         // Per limb: its damage after resistances (step 6).

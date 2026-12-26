@@ -11,7 +11,7 @@ use abyssal_config::Settings;
 use abyssal_net::host::{HostKind, HostSetup, HostSteam, bind};
 use abyssal_net::server_settings::{ServerSettings, Setting, Value};
 use abyssal_platform::GameInstall;
-use abyssal_steam::{Library, ServerStart, Steam, locate_steam_library};
+use abyssal_steam::{Library, ServerStart, Steam};
 
 use super::{load_server_settings, server_settings_path, sub_list};
 
@@ -37,7 +37,7 @@ pub struct ServerOptions {
 
 /// Starts Steam for this server.
 fn steam(content: &crate::play::Content, server: &ServerSettings) -> Option<HostSteam> {
-    let Some(library) = locate_steam_library(&content.install_root) else {
+    let Some(library) = crate::play::steam::library(&content.install_root) else {
         tracing::warn!("no Steam library for this system in the install");
         return None;
     };

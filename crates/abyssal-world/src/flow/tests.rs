@@ -144,6 +144,7 @@ impl RoundBuilder for Fake {
             save,
             next: !game_over,
             ending: kind == ENDING,
+            feats: Vec::new(),
         })
     }
 

@@ -260,6 +260,7 @@ impl Simulation {
             for &who in others.iter().chain([&main]) {
                 mark(self.world_mut(), who, true);
             }
+            crate::sim::feats::plots(self.world_mut(), traitor);
             let team = info::team_of(self.world(), main);
             if let Some(ev) = e.scripted_mut() {
                 ev.ctx.plot = Some(Plot {

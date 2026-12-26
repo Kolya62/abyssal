@@ -167,6 +167,9 @@ pub enum HealthEffect {
         /// The flat karma change.
         change: f32,
     },
+    /// An affliction that Steam has an achievement for has come or gone
+    /// (`achievements.md` §3.1).
+    Achievement(&'static str),
     /// The character imploded (`character-health.md` §12.3): each
     /// non-severed limb gets an impulse 50 × (centre of mass − limb).
     Implode,
@@ -1313,6 +1316,8 @@ impl CharacterHealth {
             rng,
         );
         self.insert(Entry { aff, limb: health });
+        let honour = crate::sim::feats::of_affliction(reg, template.prefab, true);
+        out.effects.extend(honour.map(HealthEffect::Achievement));
         if recalc {
             self.recalculate_vitality(reg, rng, out);
         }
@@ -1812,6 +1817,7 @@ impl CharacterHealth {
             if s < r {
                 self.set_strength(reg, slot, 0.0, out);
                 set.remove(i);
+                self.gone(reg, slot, out);
                 let surplus = r - s;
                 if i == 0 {
                     // Matches original behaviour: consuming the first entry
@@ -1827,6 +1833,13 @@ impl CharacterHealth {
             }
         }
         self.calculate_vitality(reg);
+    }
+
+    /// The affliction in a slot has no strength left.
+    pub(super) fn gone(&self, reg: &AfflictionPrefabs, slot: usize, out: &mut HealthOut) {
+        let honour = { self.entry(slot) }
+            .and_then(|e| crate::sim::feats::of_affliction(reg, e.aff.prefab, false));
+        out.effects.extend(honour.map(HealthEffect::Achievement));
     }
 
     /// Removes every affliction of a type (a talent reset takes the

@@ -12,6 +12,7 @@ pub(crate) mod console;
 pub(crate) mod ending;
 pub(crate) mod flow;
 pub(crate) mod frames;
+mod honours;
 pub mod input_queue;
 pub(crate) mod loading;
 mod mods;

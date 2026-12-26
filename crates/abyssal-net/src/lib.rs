@@ -42,6 +42,7 @@ pub mod finalize_tail;
 pub mod fragments;
 pub mod game_world;
 pub mod headers;
+pub mod honours;
 pub mod host;
 pub mod ids;
 pub mod ingame;

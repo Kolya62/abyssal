@@ -14,9 +14,13 @@ settings-remote-content = 게임 웹사이트에서 뉴스 불러오기
 # review
 settings-remote-content-tooltip = 메인 메뉴에 뉴스 열을 표시하고 게임 웹사이트의 스팸 서버 목록을 사용합니다. 기본값은 꺼짐이며, 허락 없이 abyssal은 어떤 서버에도 연결하지 않습니다.
 # review
-settings-use-steam = 멀티플레이에서 Steam 사용
+settings-use-steam = Steam 사용
 # review
-settings-use-steam-tooltip = 공개 서버, 친구, 다른 플레이어의 서버에 필요합니다. Steam은 멀티플레이 화면을 열 때 시작됩니다. 그때부터 게임을 종료할 때까지 플레이 중으로 표시되고 시간이 기록됩니다. 끄면 Abyssal은 Steam을 전혀 불러오지 않으며, 서버에는 주소로 참가합니다.
+settings-use-steam-tooltip = 도전 과제, 공개 서버, 친구, 다른 플레이어의 서버에 필요합니다. Steam이 실행되는 동안 플레이 중으로 표시되고 시간이 기록됩니다. 끄면 Abyssal은 Steam을 전혀 불러오지 않으며, 서버에는 주소로 참가합니다.
+# review
+settings-achievements = Steam 도전 과제
+# review
+settings-achievements-tooltip = Abyssal은 도전 과제와 이동한 거리 같은 수치를 Steam에 알립니다. 이를 위해 Steam은 게임과 함께 시작됩니다. 끄면 Steam에 아무것도 알리지 않으며, 멀티플레이 화면을 열 때만 시작됩니다. 치트를 사용한 후에는 게임을 다시 시작할 때까지 도전 과제를 얻을 수 없습니다.
 # review
 steam-off-by-setting = 설정에서 Steam이 꺼져 있습니다. 공개 서버와 친구가 표시되지 않습니다. 주소로 참가할 수 있습니다.
 # review

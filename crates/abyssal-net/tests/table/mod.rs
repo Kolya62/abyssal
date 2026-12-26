@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use abyssal_net::client_peer::ClientConfig;
 use abyssal_net::client_session::{ClientSession, MyChoices, Phase, ServerCommand, SessionEvent};
+use abyssal_net::honours::Growth;
 use abyssal_net::round_build::{build_client_round, build_server_round};
 use abyssal_net::round_messages::{EndGame, JobPreference, NetCharacterInfo};
 use abyssal_net::server_peer::ServerConfig;
@@ -35,6 +36,9 @@ pub struct Guest {
     pub left: Option<PeerDisconnect>,
     pub ended: Option<EndGame>,
     pub read: Vec<String>,
+    /// The achievements the server has told of, and the numbers that have grown.
+    pub honours: Vec<String>,
+    pub numbers: Vec<Growth>,
 }
 
 impl Guest {
@@ -65,6 +69,8 @@ impl Guest {
                     self.session.round_built(running, checks);
                 }
                 SessionEvent::Chat(message) => self.read.push(message.text),
+                SessionEvent::Honoured(name) => self.honours.push(name),
+                SessionEvent::Grown(growth) => self.numbers.push(growth),
                 SessionEvent::RoundFailed(why) => panic!("the round failed: {why}"),
                 SessionEvent::RoundEnded(end) => self.ended = Some(end),
                 SessionEvent::Disconnected(d) => self.left = Some(d),
@@ -157,6 +163,8 @@ impl Table {
             left: None,
             ended: None,
             read: Vec::new(),
+            honours: Vec::new(),
+            numbers: Vec::new(),
         });
     }
 

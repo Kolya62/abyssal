@@ -253,6 +253,24 @@ pub struct ServerFields {
     pub password: bool,
 }
 
+/// The achievements of the game.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Achievements {
+    /// The names of those the player has.
+    pub held: Vec<String>,
+    /// The names of the others.
+    pub open: Vec<String>,
+}
+
+/// How Steam keeps a number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NumberKind {
+    /// Without a fraction.
+    Whole,
+    /// With one.
+    Fraction,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

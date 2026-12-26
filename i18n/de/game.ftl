@@ -14,9 +14,13 @@ settings-remote-content = Neuigkeiten von der Spiel-Website laden
 # review
 settings-remote-content-tooltip = Zeigt die Neuigkeiten im Hauptmenü und nutzt die Spam-Serverliste der Spiel-Website. Standardmäßig aus: Abyssal kontaktiert ohne deine Erlaubnis keinen Server.
 # review
-settings-use-steam = Steam im Mehrspielermodus verwenden
+settings-use-steam = Steam verwenden
 # review
-settings-use-steam-tooltip = Wird für die öffentlichen Server, für Freunde und für Server anderer Spieler gebraucht. Steam startet, wenn du die Mehrspieler-Bildschirme öffnest. Ab dann zeigt es an, dass du spielst, und zählt die Zeit, bis du das Spiel beendest. Ist dies aus, lädt Abyssal Steam gar nicht, und du trittst Servern über ihre Adresse bei.
+settings-use-steam-tooltip = Wird für Errungenschaften, für die öffentlichen Server, für Freunde und für Server anderer Spieler gebraucht. Solange Steam läuft, zeigt es an, dass du spielst, und zählt die Zeit. Ist dies aus, lädt Abyssal Steam gar nicht, und du trittst Servern über ihre Adresse bei.
+# review
+settings-achievements = Steam-Errungenschaften
+# review
+settings-achievements-tooltip = Abyssal meldet Steam deine Errungenschaften und Zahlen wie die zurückgelegten Kilometer. Dafür startet Steam zusammen mit dem Spiel. Ist dies aus, erfährt Steam nichts davon und startet erst, wenn du die Mehrspieler-Bildschirme öffnest. Nach Cheats gibt es keine Errungenschaften, bis du das Spiel neu startest.
 # review
 steam-off-by-setting = Steam ist in den Einstellungen ausgeschaltet: keine öffentlichen Server oder Freunde. Du kannst über eine Adresse beitreten.
 # review

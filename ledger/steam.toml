@@ -27,7 +27,7 @@ original = "Barotrauma/BarotraumaClient/ClientSource/Steam/SteamManager.cs"
 status = "implemented"
 rust = "crates/abyssal/src/play/steam.rs"
 source = "reference"
-notes = "Only what multiplayer needs; starts with the multiplayer screens (Abyssal decision). Achievements, statistics and the overlay are missing. Real Steam UNVERIFIED (spec: docs/specs/net-steam.md §11)."
+notes = "Starts with the game if achievements are wanted, else with the multiplayer screens (Abyssal decision). The overlay is missing (spec: docs/specs/net-steam.md §11, docs/specs/achievements.md)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Steam/SteamTimelineManager.cs"
@@ -111,7 +111,10 @@ notes = "Sub editor: cloud sub listing and deletion. (spec: docs/specs/sub-edito
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Steam/SteamManager.cs"
-status = "todo"
+status = "implemented"
+rust = "crates/abyssal-steam/src/flat/stats.rs"
+source = "reference"
+notes = "Achievements and numbers; the kinds of the numbers were read from the real Steam, writing is UNVERIFIED (spec: docs/specs/achievements.md §6). Family sharing and free weekends are not asked for."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Steam/Workshop.cs"

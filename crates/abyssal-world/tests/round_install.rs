@@ -167,7 +167,13 @@ fn a_new_campaign_starts_and_its_on_load_save_loads() {
     .unwrap();
     wait_ready(&mut flow);
     flow.command(FlowCommand::RoundShown).unwrap();
-    let round = flow.take_round().expect("round");
+    let mut round = flow.take_round().expect("round");
+    // The first biome is an achievement (`achievements.md` §5.1).
+    let first = abyssal_sim::sim::feats::Feat::Achievement {
+        name: "discovercoldcaverns",
+        to: abyssal_sim::sim::feats::Share::Everybody,
+    };
+    assert_eq!(round.sim.take_feats(), [first]);
     eprintln!("{:#?}", round.info);
     assert_eq!(round.info.crew.len(), 3);
     let names: Vec<String> = round

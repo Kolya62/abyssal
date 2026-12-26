@@ -254,6 +254,7 @@ impl CharacterHealth {
                 let Some(e) = self.entry(slot) else { continue };
                 let p = &reg.prefabs[e.aff.prefab];
                 if e.aff.strength <= 0.0 {
+                    self.gone(reg, slot, out);
                     if !self.is_irremovable(slot) {
                         remove.push(slot);
                     }

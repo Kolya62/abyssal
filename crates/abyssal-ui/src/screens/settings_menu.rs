@@ -171,6 +171,7 @@ enum Field {
     TextScale,
     RemoteContent,
     UseSteam,
+    Achievements,
 }
 
 impl Field {
@@ -245,6 +246,7 @@ impl Field {
             Self::SpeechBubbles => s.gameplay.chat_speech_bubbles,
             Self::RemoteContent => s.gameplay.remote_content,
             Self::UseSteam => s.online.use_steam,
+            Self::Achievements => s.online.achievements,
             _ => false,
         }
     }
@@ -266,6 +268,7 @@ impl Field {
             Self::SpeechBubbles => s.gameplay.chat_speech_bubbles = v,
             Self::RemoteContent => s.gameplay.remote_content = v,
             Self::UseSteam => s.online.use_steam = v,
+            Self::Achievements => s.online.achievements = v,
             _ => {}
         }
     }
@@ -1527,6 +1530,14 @@ impl SettingsMenu {
             &texts.own("settings-use-steam", &[]),
             Some(texts.own("settings-use-steam-tooltip", &[])),
             Field::UseSteam,
+        );
+        // Abyssal: achievements.md §7.
+        self.tick(
+            ui,
+            right,
+            &texts.own("settings-achievements", &[]),
+            Some(texts.own("settings-achievements-tooltip", &[])),
+            Field::Achievements,
         );
     }
 

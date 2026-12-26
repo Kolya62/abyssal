@@ -27,6 +27,7 @@ pub mod effects;
 pub mod equipped;
 pub mod events;
 pub mod fabricators;
+pub mod feats;
 pub mod fire;
 mod gap_barriers;
 pub mod gardening;
@@ -476,6 +477,7 @@ impl Simulation {
         scanner::update(&mut self.world);
         if decides {
             makers::update(self);
+            feats::update(&mut self.world, STEP as f32);
         }
         occupant::update(&mut self.world);
         effects::speak_forced_lines(self);

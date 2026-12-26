@@ -251,12 +251,15 @@ pub fn run_story(
 
 /// Shows the ending while the flow is in `CampaignEnd`.
 pub fn run(screens: &mut Screens, flow: &mut Flow, closing: &AtomicBool) -> SummaryExit {
+    screens.steam.campaign_completed();
     play(screens, &mut Behind::Flow(flow), closing, None)
 }
 
 /// Shows the ending to a client whose server has ended the campaign (`net-campaign.md` §13.5). The
 /// session goes on behind it; a round that begins ends it.
 pub fn run_online(screens: &mut Screens, link: &mut Link, closing: &AtomicBool) -> SummaryExit {
+    link.tell_steam(&mut screens.steam);
+    screens.steam.campaign_completed();
     play(screens, &mut Behind::Server(link), closing, None)
 }
 

@@ -208,10 +208,20 @@ impl Simulation {
         if asked {
             return true;
         }
-        self.panel_action(id, |k| match k {
-            Logic::ButtonTerminal(t) => Some(t.press(button, None)),
+        let sender = crate::sim::events::world::controlled(&self.world);
+        let mut sent = false;
+        let taken = self.panel_action(id, |k| match k {
+            Logic::ButtonTerminal(t) => {
+                let outs = t.press(button, sender);
+                sent = !outs.is_empty();
+                Some(outs)
+            }
             _ => None,
-        })
+        });
+        if let Some(e) = { self.world.resource::<EntityIndex>().get(id) }.filter(|_| sent) {
+            crate::sim::feats::terminal_pressed(&mut self.world, e, sender);
+        }
+        taken
     }
 
     /// Sets tick box element `element` of the custom interface of item

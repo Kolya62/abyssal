@@ -55,13 +55,14 @@ Abyssal **正在开发中**,Linux 和 Windows 的安装包在[发布页面](http
 
 - 从头到尾的单人战役:关卡、任务、前哨站、船员和敌人的 AI、天赋,以及双向存档。
 - Home & Harbor DLC(如果你的安装中包含它)。目前还没有人完整通关过。
-- 与相同游戏版本的原版客户端和服务器联机:沙盒、任务和战役。可以在游戏内开设房间,也可以运行无窗口服务器。
+- 与相同游戏版本的原版客户端和服务器联机:沙盒、任务和战役。可以在游戏内开设房间,在启动器中启动服务器,也可以无窗口运行。
 - 模组:内容包、为 LuaCs 制作的 Lua 和 C# 模组,以及 Abyssal 自己的 Rust 模组。已试过的包括 Real Sonar 和 Neurotrauma。
 - 潜艇编辑器,以及比原版简单的角色编辑器;如果你的游戏带有适用于本系统的 Steam 库,还可以浏览创意工坊的热门模组。
+- Steam 成就,单人游戏和服务器上均可获得,前提是有适用于本系统的 Steam 库。目前还没有人用真实账户获得过成就。可以在设置中关闭。
 
 **尚未完成**
 
-- 角色编辑器中从零创建角色和用鼠标调整动画。发布到创意工坊、成就。
+- 角色编辑器中从零创建角色和用鼠标调整动画。发布到创意工坊。
 - 部分模组:Soundproof Walls 2.0 无法运行,Enhanced Immersion 只能部分运行。
 - macOS、FreeBSD 和 ARM64 的安装包可以构建,但还没有人试用过。
 
@@ -97,6 +98,8 @@ cargo build --release
 ```
 
 使用 `--game-dir <DIR>` 或环境变量 `ABYSSAL_GAME_DIR` 指定游戏文件夹。
+
+Windows 版游戏不带 Linux 用的 Steam 库。要在 Linux 上配合它使用 Steam,请把 Linux 版游戏中的 `libsteam_api64.so` 放到 `~/.local/share/abyssal/steam`。
 
 C# 模组还需要 .NET 8 运行时和 Abyssal 为它们准备的程序集。下面的命令用于构建这些程序集,需要 .NET 8 SDK:
 

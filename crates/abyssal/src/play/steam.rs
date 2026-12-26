@@ -1,19 +1,34 @@
 // Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
-//! Steam while the program runs: started when the player first goes online, not before.
+//! Steam while the program runs: started with the game if the player wants achievements, otherwise
+//! when they first go online.
 //!
 //! Rules: `docs/specs/net-steam.md` §11. From the moment it starts friends see that the player
-//! plays, and Steam counts the time. So it does not start for single player, and the setting "use
-//! Steam" keeps the library from being loaded at all.
+//! plays, and Steam counts the time. The setting "use Steam" keeps the library from being loaded at
+//! all. What is told about achievements is in `honours.rs`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use abyssal_steam::{Library, State, Steam, SteamError, locate_steam_library};
+use abyssal_config::OnlineSettings;
+use abyssal_steam::{Library, State, Steam, SteamError, SteamLibrary, locate_steam_library};
+
+use super::honours::Rules;
 
 /// How long the end of the program waits for Steam's.
 const LAST_WORDS: Duration = Duration::from_secs(3);
+
+/// The folder in Abyssal's own data where the player can put a Steam library for their system.
+const OWN_FOLDER: &str = "steam";
+
+/// The Steam library to use: the install's, else the one the player has put into Abyssal's own
+/// folder. The Windows version of the game has none for Linux, for example.
+#[must_use]
+pub fn library(install: &Path) -> Option<SteamLibrary> {
+    let own: Option<PathBuf> = super::console::data_dir().map(|d| d.join(OWN_FOLDER));
+    locate_steam_library(install).or_else(|| locate_steam_library(&own?))
+}
 
 /// Why there is no Steam.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,9 +44,31 @@ enum Without {
 pub struct Seat {
     steam: Option<Steam>,
     without: Option<Without>,
+    pub(super) rules: Rules,
+    /// The settings that were last seen: Steam, achievements.
+    seen: Option<[bool; 2]>,
 }
 
 impl Seat {
+    /// The game starts, or its settings may have changed: whoever wants achievements needs Steam
+    /// from the beginning.
+    pub fn begin(&mut self, online: &OnlineSettings, install: &Path) {
+        let now = Some([online.use_steam, online.achievements]);
+        if std::mem::replace(&mut self.seen, now) == now {
+            return;
+        }
+        let wanted = online.use_steam && online.achievements;
+        if wanted {
+            self.go_online(true, install);
+        }
+        self.want_honours(wanted);
+    }
+
+    /// Steam, whether the player is logged on or not.
+    pub(super) fn steam(&self) -> Option<&Steam> {
+        self.steam.as_ref()
+    }
+
     /// The player goes online: starts Steam, unless it runs or the player does not want it. If they
     /// have changed their mind it ends.
     pub fn go_online(&mut self, wanted: bool, install: &Path) {
@@ -45,7 +82,7 @@ impl Seat {
         if known || self.steam.as_ref().is_some_and(|s| !failed(s)) {
             return;
         }
-        let Some(library) = locate_steam_library(install) else {
+        let Some(library) = library(install) else {
             tracing::info!("no Steam library for this system in the install: direct IP only");
             self.without = Some(Without::Library);
             return;
@@ -66,6 +103,8 @@ impl Seat {
         Self {
             steam: Some(steam),
             without: None,
+            rules: Rules::default(),
+            seen: None,
         }
     }
 

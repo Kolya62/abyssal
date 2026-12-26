@@ -182,7 +182,7 @@ Those of the events' actions and of the interface.
 ## Implementation status (Abyssal)
 
 Not there: the hints `traitorsonboard` at the start of a round; the reactor of a beacon station does not break with
-traitors on; achievements. A round without a mission shows the word that there was none as the first line of the list,
+traitors on. A round without a mission shows the word that there was none as the first line of the list,
 without its picture, when there are logged events below it.
 
 ## Verification

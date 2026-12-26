@@ -77,6 +77,7 @@ pub(super) fn answer(
             if let Some(c) = round.session.as_deref_mut().and_then(|s| s.campaign_mut()) {
                 let value = super::facts::to_save(&value);
                 let text = value.text();
+                super::feats::remembered(round.sim, &key, &value);
                 c.metadata.set(&key, value);
                 map_news::note(round, |_| {
                     Some(MapNews::Memory {

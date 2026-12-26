@@ -310,18 +310,20 @@ chat, friendly fire, mods, DLC, each "any", "yes" or "no"; play styles and game 
 
 ## 11. Abyssal's design
 
-**When Steam starts.** Not with the program, but when the player first goes online: with the list of
-servers, joining, or hosting. The original starts it at once. From that moment Steam tells friends
-that the player plays Barotrauma and counts the time, and it does so until the program ends, whatever
-is shut down before. Somebody who plays alone, or only looks at the editor or the launcher, is not
-surprised by that. The price: an invitation or "join game" of a friend only arrives once the player
-has been online in this run.
+**When Steam starts.** With the game, as in the original, if the player wants achievements
+(`achievements.md`; `online.achievements`, on). Otherwise when the player first goes online: with the
+list of servers, joining, or hosting. From that moment Steam tells friends that the player plays
+Barotrauma and counts the time, and it does so until the program ends, whatever is shut down before.
+Without achievements somebody who plays alone, or only looks at the editor, is not surprised by that;
+the price is that an invitation or "join game" of a friend only arrives once the player has been
+online in this run. The launcher never starts Steam.
 
-**The switch.** The setting "Use Steam in multiplayer" (`online.use_steam`, on; game settings, tab
-Gameplay) decides whether the library is touched at all. While it is off the library is neither
-looked for nor loaded; addresses work as ever, and the list of servers says why there are no public
-servers. Switched off in a running game, Steam is shut down when the player next goes online; Steam
-itself shows the player as playing until the program ends.
+**The switches.** The setting "Use Steam" (`online.use_steam`, on; game settings, tab Gameplay) decides
+whether the library is touched at all. While it is off the library is neither looked for nor loaded;
+addresses work as ever, and the list of servers says why there are no public servers. Switched off in
+a running game, Steam is told nothing any more and is shut down when the player next goes online; Steam
+itself shows the player as playing until the program ends. "Steam achievements" below it decides
+whether Steam hears of achievements, and with that when it starts.
 
 **A dedicated server** (`abyssal server`) uses Steam only with `--steam`: a public entry in Steam's
 list is something others see.
@@ -332,9 +334,10 @@ happen before there is a second thread; by itself it starts nothing.
 
 **Finding and starting.** `abyssal-steam` looks for the library by its names in the install:
 `steam_api64.dll`, `libsteam_api.so`, `libsteam_api64.so`, `libsteam_api.dylib`,
-`libsteam_api64.dylib` (ADR 0019). Without one there is one line in the log, a notice in the list of
-servers, and everything else goes on over addresses. A Windows install on Linux has none that Linux
-can load.
+`libsteam_api64.dylib` (ADR 0019). A Windows install on Linux has none that Linux can load; so the
+folder `steam` in Abyssal's own data (`~/.local/share/abyssal/steam` on Linux) is looked into next, where
+the player can put the library of their system. Without one there is one line in the log, a notice in
+the list of servers, and everything else goes on over addresses.
 
 **One thread.** Only the thread `steam` touches the library. It starts it, reads its callbacks (every
 10 ms, relay messages every millisecond while there are connections), and shuts it down. Everybody
@@ -357,6 +360,7 @@ function or version is off, its calls answer "not supported", the others work.
 | sockets | `SteamAPI_SteamNetworkingSockets_SteamAPI_v012` |
 | network utilities | `SteamAPI_SteamNetworkingUtils_SteamAPI_v004` |
 | game server | `SteamAPI_SteamGameServer_v015` |
+| achievements and numbers | `SteamAPI_SteamUserStats_v013` |
 
 These are the versions the game was built with; the library in its folder exports exactly them.
 

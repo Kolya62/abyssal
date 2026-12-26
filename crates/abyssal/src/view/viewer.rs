@@ -32,6 +32,7 @@ use super::scene::{SceneBuilder, light_brightness};
 use super::screen_effects::{ViewerFx, los_color};
 use crate::play::online::link::{Link, Over};
 use crate::play::render::Frame;
+use crate::play::steam::Seat;
 use crate::play::{Content, UserEvent};
 
 /// What the view needs besides the content.
@@ -73,6 +74,8 @@ pub struct ViewSetup {
     /// The last round's summary, open when the round starts
     /// (`round-flow.md` §11 step 3); the view takes it.
     pub summary: std::cell::RefCell<Option<Box<RoundSummaryUi>>>,
+    /// Steam, which hears what the player achieves (`achievements.md` §7).
+    pub steam: std::cell::RefCell<Seat>,
 }
 
 /// What the view hands back when the player quits to the main menu
@@ -91,6 +94,8 @@ pub struct ToMainMenu {
     pub backdrop: Option<abyssal_content::prefabs::SpriteDef>,
     /// The debug console's `tracing` feed, and what it remembers.
     pub console_feed: crate::play::console::ConsoleFeed,
+    /// Steam.
+    pub steam: Seat,
     /// The window events.
     pub input: crate::play::input_queue::InputQueue,
     /// The frames to the render thread.
@@ -528,6 +533,7 @@ fn show_round(
         system: system.clone(),
         scripted: view.unattended,
         summary: std::cell::RefCell::new(summary),
+        steam: std::cell::RefCell::new(steam),
     };
     let proxy_of_view = proxy.clone();
     match run(
@@ -549,7 +555,7 @@ fn show_round(
                 size: back.size,
                 rate_hz,
                 sound: back.sound,
-                steam,
+                steam: back.steam,
                 backdrop: back.backdrop,
                 summary: None,
                 console_feed: back.console_feed,
@@ -1016,9 +1022,9 @@ pub fn run(
         // Ticks per second for the FPS counter's physics line.
         let mut physics_ticks: u32 = 0;
         let mut physics_window = Instant::now();
-        // The debug console (`debug-console.md`): the view is the sub
-        // editor's test mode, so cheats need no `enablecheats` (§13). The
-        // `--dev` debug keys run console lines (§18 decision 1).
+        // The debug console (`debug-console.md`): in the sub editor's test
+        // mode cheats need no `enablecheats` (§13). The `--dev` debug keys
+        // run console lines (§18 decision 1), so there neither.
         let mut console = {
             let language = abyssal_l10n::fluent::Localizer::new(setup.settings.language.as_deref())
                 .language()
@@ -1029,7 +1035,7 @@ pub fn run(
                 &setup.settings,
                 &language,
                 size,
-                true,
+                matches!(setup.session, SessionMode::Test { .. }) || setup.dev,
                 &setup.console_feed,
             )?;
             let overlay = crate::play::console::Overlay::new(
@@ -1043,6 +1049,9 @@ pub fn run(
             let mut console = super::console::ViewConsole::new(window, overlay, &content, &texts);
             setup.console_feed.recall_overlay(&mut console.overlay);
             console.recall(&setup.console_feed.kept.borrow().view, &mut sim);
+            if setup.dev {
+                setup.steam.borrow_mut().cheated();
+            }
             console.window.core.set_remote(link.is_some());
             console
         };
@@ -1620,6 +1629,7 @@ pub fn run(
                     Some(crate::play::flow::ViewAction::ServerLobby)
                 } else {
                     let over = link.frame(Some(&mut sim));
+                    link.tell_steam(&mut setup.steam.borrow_mut());
                     let mut rv = abyssal_world::round::RoundView {
                         session: session.as_mut(),
                         records: &records,
@@ -1662,6 +1672,9 @@ pub fn run(
                         sound.play_ui(s);
                     }
                     tab_menu.set_renaming(link);
+                    if over == Some(Over::Ended) {
+                        link.arrived(&rv, &setup.steam.borrow());
+                    }
                     // The server's end of the round: its summary, then the lobby.
                     if over == Some(Over::Ended)
                         && let Some(s) = link.summary(&mut rv)
@@ -1738,6 +1751,25 @@ pub fn run(
                 let mut invocations = out.invocations;
                 for line in console_lines.drain(..) {
                     invocations.extend(console.window.core.execute(line));
+                }
+                // Before anything that a cheat brings can count.
+                if link.is_none() {
+                    let save = session.as_mut().and_then(|s| s.campaign_mut());
+                    let mut seat = setup.steam.borrow_mut();
+                    if super::cheating::follow(&mut seat, &mut console.window.core, save) {
+                        let language = setup.settings.language.as_deref();
+                        let language = abyssal_l10n::fluent::effective_language(language);
+                        let texts = content.texts.store(language.original);
+                        let text = |key: &str| {
+                            { texts.get(key) }.map_or_else(String::new, abyssal_l10n::unescape)
+                        };
+                        let told = abyssal_world::campaign::round_state::Message {
+                            header: text("CheatsEnabledTitle"),
+                            text: text("CheatsEnabledDescription"),
+                        };
+                        let notice = abyssal_world::campaign::RoundNotice::Message(told);
+                        campaign.notices.push(notice);
+                    }
                 }
                 if let Some(link) = link.as_deref_mut() {
                     let cursor = camera.camera.screen_to_world(cursor, size);
@@ -2638,6 +2670,10 @@ pub fn run(
                 }
                 if let Some(b) = &mut backdrop {
                     b.tick(level_view.as_ref().map(|v| v.effects.velocity()), step);
+                }
+                let feats = sim.take_feats();
+                if !feats.is_empty() {
+                    setup.steam.borrow().feats(&feats);
                 }
                 let interaction_events = sim.take_interaction_events();
                 let health_events = sim.take_health_events();
@@ -3724,6 +3760,7 @@ pub fn run(
             sound: sound_slot,
             backdrop: destination,
             console_feed: setup.console_feed,
+            steam: setup.steam.into_inner(),
             input,
             frames,
         };
@@ -4006,6 +4043,7 @@ mod install_tests {
                 event: None,
                 settings_path: None,
                 console_feed: Default::default(),
+                steam: Default::default(),
                 system: Default::default(),
                 scripted: true,
                 summary: Default::default(),

@@ -449,6 +449,16 @@ impl<S: Datagram> ServerSession<S> {
             });
         }
         let caught = self.results.as_ref().is_some_and(|r| r.voted_correctly);
+        let winners: Vec<u8> = { self.traitors.active.iter() }
+            .filter(|a| !caught && state_of(&a.choice.event.identifier) == EventState::Completed)
+            .flat_map(|a| a.choice.helpers.iter().chain([&a.choice.traitor]))
+            .map(|c| c.client)
+            .collect();
+        for id in winners {
+            if let Some(k) = self.clients.iter().position(|c| c.id == id) {
+                self.honour(k, "traitorwin");
+            }
+        }
         self.traitors.end(|a| {
             if state_of(&a.choice.event.identifier) == EventState::Completed && !caught {
                 EventState::Completed

@@ -103,6 +103,7 @@ mod campaign_votes;
 mod clinic;
 mod console;
 mod door;
+mod honours;
 mod karma;
 mod listing;
 mod mods;
@@ -207,6 +208,8 @@ struct Client {
     filter: ChatFilter,
     /// Its mods run scripts: it has said so.
     runs_scripts: bool,
+    /// The achievements they have been told of.
+    honours: Vec<&'static str>,
 }
 
 impl Client {
@@ -318,6 +321,8 @@ pub struct ServerSession<S: Datagram> {
     map_news: NewsDesk,
     /// The messages of scripts, if the server's mods run any.
     scripts: Option<ScriptDesk>,
+    /// Somebody has cheated: there are no achievements until the server ends.
+    cheats: bool,
 }
 
 impl<S: Datagram> ServerSession<S> {
@@ -344,6 +349,7 @@ impl<S: Datagram> ServerSession<S> {
             ready_check: None,
             map_news: NewsDesk::default(),
             scripts: None,
+            cheats: false,
             peer: ServerPeer::new(socket, cfg),
             sub: SubRef::default(),
             shuttle: SubRef::default(),
@@ -523,6 +529,7 @@ impl<S: Datagram> ServerSession<S> {
             };
         }
         self.map_news = NewsDesk::default();
+        self.begin_honours(built);
         self.begin_traitors(built);
         self.log("Round started.");
         if let Phase::Round(running) = &self.phase {
@@ -575,6 +582,7 @@ impl<S: Datagram> ServerSession<S> {
         self.tell_events();
         self.tell_map_news(round);
         self.step_traitors(round, dt);
+        self.step_honours(&mut round.sim);
         if campaign {
             self.after_campaign_tick(round, signal);
             return;
@@ -586,6 +594,8 @@ impl<S: Datagram> ServerSession<S> {
             if let Phase::Round(running) = &mut self.phase {
                 running.round.missions.end(&mut round.view(), &content);
             }
+            abyssal_world::campaign::feats::end(&mut round.view());
+            self.step_honours(&mut round.sim);
             self.end_traitors(round);
             // What the end has brought is news too.
             self.tell_events();
@@ -753,6 +763,7 @@ impl<S: Datagram> ServerSession<S> {
             saves_shown: false,
             filter: ChatFilter::default(),
             runs_scripts: false,
+            honours: Vec::new(),
         };
         let who = client.log_name();
         self.log(&format!("{} has joined the server.", client.log_name()));
@@ -772,6 +783,7 @@ impl<S: Datagram> ServerSession<S> {
             self.tell(k, ChatMessageType::Server, &motd);
         }
         self.tell_permissions(id);
+        self.tell_debug_values(self.clients.len() - 1);
     }
 
     fn lose_client(&mut self, k: usize, packet: &PeerDisconnect) {

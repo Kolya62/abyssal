@@ -14,9 +14,13 @@ settings-remote-content = Oyunun web sitesinden haberleri yükle
 # review
 settings-remote-content-tooltip = Ana menüde haber sütununu gösterir ve oyunun web sitesindeki istenmeyen sunucu listesini kullanır. Varsayılan olarak kapalıdır: Abyssal izniniz olmadan hiçbir sunucuya bağlanmaz.
 # review
-settings-use-steam = Çok oyunculuda Steam'i kullan
+settings-use-steam = Steam'i kullan
 # review
-settings-use-steam-tooltip = Herkese açık sunucular, arkadaşlar ve diğer oyuncuların sunucuları için gereklidir. Steam, çok oyunculu ekranları açtığınızda başlar. O andan itibaren oynadığınızı gösterir ve oyundan çıkana kadar süreyi sayar. Kapalıysa Abyssal Steam'i hiç yüklemez ve sunuculara adresle katılırsınız.
+settings-use-steam-tooltip = Başarımlar, herkese açık sunucular, arkadaşlar ve diğer oyuncuların sunucuları için gereklidir. Steam çalıştığı sürece oynadığınızı gösterir ve süreyi sayar. Kapalıysa Abyssal Steam'i hiç yüklemez ve sunuculara adresle katılırsınız.
+# review
+settings-achievements = Steam başarımları
+# review
+settings-achievements-tooltip = Abyssal, başarımlarınızı ve katettiğiniz kilometre gibi sayıları Steam'e bildirir. Bunun için Steam oyunla birlikte başlar. Kapalıysa Steam'e hiçbir şey bildirilmez ve Steam yalnızca çok oyunculu ekranları açtığınızda başlar. Hile kullandıktan sonra, oyunu yeniden başlatana kadar başarım kazanılmaz.
 # review
 steam-off-by-setting = Steam ayarlarda kapalı: herkese açık sunucular ve arkadaşlar yok. Adresle katılabilirsiniz.
 # review
