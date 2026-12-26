@@ -60,7 +60,7 @@ Abyssal **geliştirilme aşamasındadır** ve Linux, Windows, macOS ve FreeBSD p
 - Aynı oyun sürümündeki orijinal istemci ve sunucularla çok oyunculu: sandbox, görevler ve sefer. Oyunun içinden oda kurabilir, başlatıcıda sunucu başlatabilir ya da onu penceresiz çalıştırabilirsiniz.
 - Modlar: içerik paketleri, LuaCs için Lua ve C# modları ve Abyssal'ın kendi Rust modları. Denenenler arasında Real Sonar ve Neurotrauma var.
 - Denizaltı düzenleyicisi ve orijinalinden daha basit bir karakter düzenleyicisi; oyun kopyanızda sisteminiz için Steam kitaplığı varsa Atölye'nin popüler modları.
-- Sisteminiz için bir Steam kitaplığı varsa tek oyunculu modda ve sunucularda Steam başarımları. Henüz kimse gerçek bir hesapla başarım kazanmadı. Ayarlardan kapatılabilirler.
+- Sisteminiz için bir Steam kitaplığı varsa tek oyunculu modda ve sunucularda Steam başarımları. Biri gerçek bir hesapla kazanıldı, diğerleri yalnızca testlerle denendi. Ayarlardan kapatılabilirler.
 
 **Eksikler**
 

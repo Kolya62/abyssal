@@ -26,7 +26,7 @@ _Last updated: 2026-12-26._
 - **Steam achievements** are done in code (`docs/specs/achievements.md`), since 0.2.0: alone and on servers, with the
   numbers (kills, kilometres, hours in the editor, launches). `abyssal-sim` `sim/feats.rs` collects, `abyssal-world` `campaign/feats.rs` has the
   start and the end of a round, `abyssal-net` `server_session/honours.rs` tells the clients, `play/honours.rs` tells Steam. Read-only with the
-  real Steam: the 76 names and the kinds of the numbers fit. **None has been given on a real account.** Steam now starts with the game
+  real Steam: the 76 names and the kinds of the numbers fit, and `discovercoldcaverns` was given on the user's account on 2026-12-26, with their word. Steam now starts with the game
   unless "Steam achievements" is off in the settings; **a game started for a check needs `[online] use_steam = false`**, or the launch counts.
   Checked: clippy, all ordinary tests, a campaign round in the game with Steam off, and of the tests that need the game those of traitors,
   new campaigns, the campaign's end and the settings page. The other network, world, simulation and interface tests with the game were not
@@ -101,8 +101,8 @@ fight; nobody has listened to the voice.
 with players of the same version. The user has the licensed game, Windows version 1.15.41.0 under Proton in
 `~/.local/share/Steam/steamapps/common/Barotrauma`. Steam checks with their account are allowed, publications are not (server entry,
 lobby, invitations, achievements: ask each time). On Linux Abyssal needs `libsteam_api64.so`, which the Windows version does not have;
-a copy of the Linux version with it is in `~/.cache/abyssal-parity/linuxgame`; put into `~/.local/share/abyssal/steam` (nobody has
-done it) it would serve the Windows version too. All recordings of the original are of 1.15.40.0.
+a copy of the Linux version with it is in `~/.cache/abyssal-parity/linuxgame`; it also lies in `~/.local/share/abyssal/steam` now, so that Steam
+works with the Windows version too. All recordings of the original are of 1.15.40.0.
 
 **Checked on 1.15.41.0** (2026-12-26): clippy, the unit tests, the 15 suites of multiplayer rounds and the tests that need the game, without
 a failure; only `multiplayer_saves_install` (needs `ABYSSAL_MP_SAVE_DIR`) was not run again on this version, it passed on 1.15.40.0.
@@ -231,7 +231,7 @@ a failure; only `multiplayer_saves_install` (needs `ABYSSAL_MP_SAVE_DIR`) was no
    for a new character, handles for animations, saving a ragdoll or an animation under another name in the character editor.
 4. **Code mods**: the limits are in "Known limits" of `lua-mods.md` and `csharp-mods.md`; Enhanced Immersion wants hooks on the camera; Soundproof
    Walls 2.0 needs a decision of the user (below).
-5. **Steam**: one achievement on the real account, with the user's word (below); then friends, invitations, publishing, the timeline.
+5. **Steam**: friends, invitations, publishing, the timeline.
 6. **Packages** for macOS, FreeBSD and ARM64 are built by GitHub and tried by nobody; the Windows one needs a try on a real Windows.
 
 What phases 7 to 9 were and how they came about: [`phases-7-9.md`](docs/handoff-archive/phases-7-9.md).
@@ -397,7 +397,6 @@ Done, but never confirmed by the user in the running game.
 ### Waiting for the user
 
 - Soundproof Walls 2.0 works inside the original's sound engine: a stand-in for that engine, or a feature of our own with the same effect?
-- achievements: may the library be put into `~/.local/share/abyssal/steam`, and may a game with Steam on the account be played until one is given?
 - spire-avoiding autopilot on or off by default (0-l)
 - one try in the original: does its autopilot bump outposts; seeds 5 and 7 for comparison (0-h)
 - 2 or 3 fresh campaigns of the original with other seeds, one after a finished round (asked "later", after the phase 5 commit) (0-u)

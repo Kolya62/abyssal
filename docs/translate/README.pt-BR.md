@@ -60,7 +60,7 @@ O Abyssal está **em desenvolvimento** e os pacotes para Linux, Windows, macOS e
 - Multijogador com clientes e servidores originais da mesma versão do jogo: sandbox, missões e campanha. Você pode hospedar pelo jogo, iniciar um servidor no launcher ou rodá-lo sem janela.
 - Mods: pacotes de conteúdo, mods em Lua e C# para o LuaCs e mods em Rust do próprio Abyssal. Real Sonar e Neurotrauma estão entre os testados.
 - O editor de submarinos e um editor de personagens mais simples que o do original, além dos mods populares da Oficina, se a sua cópia do jogo tiver uma biblioteca da Steam para o seu sistema.
-- As conquistas da Steam, sozinho e em servidores, se houver uma biblioteca da Steam para o seu sistema. Ninguém ganhou nenhuma com uma conta real ainda. Podem ser desativadas nas configurações.
+- As conquistas da Steam, sozinho e em servidores, se houver uma biblioteca da Steam para o seu sistema. Uma foi obtida com uma conta real; as outras só passaram por testes. Podem ser desativadas nas configurações.
 
 **O que falta**
 

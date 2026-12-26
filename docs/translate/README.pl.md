@@ -60,7 +60,7 @@ Abyssal jest **w trakcie tworzenia** a pakiety dla systemów Linux, Windows, mac
 - Gra wieloosobowa z oryginalnymi klientami i serwerami tej samej wersji gry: piaskownica, misje i kampania. Serwer można założyć z gry, uruchomić w launcherze albo włączyć bez okna.
 - Mody: pakiety treści, mody Lua i C# dla LuaCs oraz własne mody Abyssal w Rust. Wśród wypróbowanych są Real Sonar i Neurotrauma.
 - Edytor okrętów i prostszy niż w oryginale edytor postaci oraz popularne mody z Warsztatu, jeśli twoja kopia gry ma bibliotekę Steam dla twojego systemu.
-- Osiągnięcia Steam, w grze jednoosobowej i na serwerach, jeśli jest biblioteka Steam dla twojego systemu. Nikt jeszcze nie zdobył żadnego na prawdziwym koncie. Można je wyłączyć w ustawieniach.
+- Osiągnięcia Steam, w grze jednoosobowej i na serwerach, jeśli jest biblioteka Steam dla twojego systemu. Jedno zdobyto na prawdziwym koncie, pozostałe sprawdzono tylko testami. Można je wyłączyć w ustawieniach.
 
 **Czego brakuje**
 

@@ -6,8 +6,8 @@ The name of a release: first the version of the game it is made for, then Abyssa
 
 ## New in 1.15.41.0-0.2.0
 
-- Steam achievements, with the numbers Steam keeps (kills, kilometres, hours in the submarine editor), alone and on servers. Nobody
-  has earned one with a real account yet: tell us how it goes.
+- Steam achievements, with the numbers Steam keeps (kills, kilometres, hours in the submarine editor), alone and on servers. One has
+  been earned with a real account, the others are only tested: tell us if one does not come.
 - Because of them **Steam now starts together with the game**, and your friends see that you are playing. To avoid that, switch off
   "Steam achievements" in the game settings (tab Gameplay); "Use Steam" above it switches Steam off altogether.
 - In a campaign the console's cheats need `enablecheats` first, as in the original. They end achievements until the game is restarted, and

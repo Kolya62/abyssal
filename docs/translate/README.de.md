@@ -60,7 +60,7 @@ Abyssal ist **in Entwicklung**, Pakete für Linux, Windows, macOS und FreeBSD li
 - Mehrspieler mit originalen Clients und Servern derselben Spielversion: Sandbox, Missionen und Kampagne. Du kannst aus dem Spiel heraus hosten, einen Server im Launcher starten oder ihn ohne Fenster laufen lassen.
 - Mods: Inhaltspakete, Lua- und C#-Mods für LuaCs sowie eigene Rust-Mods von Abyssal. Ausprobiert wurden unter anderem Real Sonar und Neurotrauma.
 - Der U-Boot-Editor und ein Charaktereditor, der einfacher ist als der des Originals, sowie beliebte Mods aus dem Workshop, wenn deine Kopie des Spiels eine Steam-Bibliothek für dein System hat.
-- Steam-Errungenschaften, allein und auf Servern, wenn es eine Steam-Bibliothek für dein System gibt. Mit einem echten Konto hat noch niemand eine erhalten. In den Einstellungen lassen sie sich ausschalten.
+- Steam-Errungenschaften, allein und auf Servern, wenn es eine Steam-Bibliothek für dein System gibt. Eine wurde mit einem echten Konto erhalten, die übrigen sind nur getestet. In den Einstellungen lassen sie sich ausschalten.
 
 **Was fehlt**
 

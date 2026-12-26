@@ -114,7 +114,7 @@ original = "Barotrauma/BarotraumaShared/SharedSource/Steam/SteamManager.cs"
 status = "implemented"
 rust = "crates/abyssal-steam/src/flat/stats.rs"
 source = "reference"
-notes = "Achievements and numbers; the kinds of the numbers were read from the real Steam, writing is UNVERIFIED (spec: docs/specs/achievements.md §6). Family sharing and free weekends are not asked for."
+notes = "Achievements and numbers; the kinds of the numbers were read from the real Steam, and an achievement was given there (spec: docs/specs/achievements.md §6). Family sharing and free weekends are not asked for."
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Steam/Workshop.cs"

@@ -66,8 +66,8 @@ there, but much of it has only been checked by tests and short runs, not by long
   Real Sonar and Neurotrauma are among those tried.
 - The submarine editor, a character editor that is simpler than the original's, and the popular
   mods of the Workshop if your copy of the game has a Steam library for your system.
-- Steam achievements, alone and on servers, if there is a Steam library for your system. Nobody
-  has earned one with a real account yet. The settings can switch them off.
+- Steam achievements, alone and on servers, if there is a Steam library for your system. One
+  has been earned with a real account, the others are only tested. The settings can switch them off.
 
 **What is missing**
 

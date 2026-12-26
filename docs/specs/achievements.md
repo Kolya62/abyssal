@@ -237,9 +237,13 @@ With the real Steam, only reading (`cargo xtask steam-check <install> --start --
 76 achievements there, the ones of §2 and no others. The launches and kills are whole numbers, the kilometres and
 hours fractions; the metres and minutes of §5.3 are unknown to Steam.
 
+With the user's word one was earned on their account on 2026-12-26: the first round of a new campaign gave `discovercoldcaverns`, and
+`steam-check` read it back from Steam after the game had ended.
+
 | UNVERIFIED | How to check |
 |---|---|
-| That Steam takes an achievement from Abyssal and shows its notice | play until one is earned; writes to the account, so only with the user's word |
+| That Steam's notice shows over the game's window | look when one is earned; the try below ran on an invisible screen |
+| The kills, kilometres and hours arrive as numbers | compare them on the account before and after; writes to it, so only with the user's word |
 | That an original server's messages are read right | join one and earn something; `xtask net-play` reports them |
 
 ## 9. Test plan

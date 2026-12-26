@@ -60,7 +60,7 @@ Abyssal est **en développement** et les paquets pour Linux, Windows, macOS et F
 - Le multijoueur avec des clients et serveurs originaux de la même version du jeu : bac à sable, missions et campagne. Vous pouvez héberger depuis le jeu, démarrer un serveur dans le lanceur ou le lancer sans fenêtre.
 - Les mods : paquets de contenu, mods Lua et C# faits pour LuaCs, et mods Rust propres à Abyssal. Real Sonar et Neurotrauma font partie de ceux essayés.
 - L'éditeur de sous-marins et un éditeur de personnages plus simple que celui de l'original, ainsi que les mods populaires du Workshop si votre copie du jeu a une bibliothèque Steam pour votre système.
-- Les succès Steam, en solo et sur les serveurs, s'il existe une bibliothèque Steam pour votre système. Personne n'en a encore obtenu avec un vrai compte. On peut les désactiver dans les paramètres.
+- Les succès Steam, en solo et sur les serveurs, s'il existe une bibliothèque Steam pour votre système. Un succès a été obtenu avec un vrai compte, les autres n'ont été vérifiés que par des tests. On peut les désactiver dans les paramètres.
 
 **Ce qui manque**
 
