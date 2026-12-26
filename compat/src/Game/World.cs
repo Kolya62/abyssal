@@ -19,13 +19,23 @@ internal static class World
 {
     private static readonly Dictionary<Thing, object> known = new();
 
+    /// <summary>The items the mods have been given in this call: only into these can they have written, or into ones they keep.</summary>
+    private static readonly HashSet<Item> given = new();
+
+    /// <summary>How many calls of the simulation are under way: what a mod does may make it call again.</summary>
+    public static int Calls;
+
     /// <summary>Asks the simulation about a thing.</summary>
     public static object? Ask(string what, params object?[] values) => Bridge.Game.Ask(what, values);
 
     /// <summary>The object of a thing. An unknown kind has none.</summary>
     public static object? Object(Thing thing)
     {
-        if (known.TryGetValue(thing, out var found)) { return found; }
+        if (known.TryGetValue(thing, out var found))
+        {
+            if (found is Item item) { given.Add(item); }
+            return found;
+        }
         object? made = thing.Kind switch
         {
             ThingKind.Item => new Item(thing),
@@ -38,6 +48,7 @@ internal static class World
             _ => null,
         };
         if (made is not null) { known[thing] = made; }
+        if (made is Item fresh) { given.Add(fresh); }
         return made;
     }
 
@@ -91,6 +102,7 @@ internal static class World
     public static void Forget()
     {
         known.Clear();
+        given.Clear();
         Character.CharacterList.Clear();
         Item.ItemList.Clear();
         Hull.HullList.Clear();
@@ -127,16 +139,22 @@ internal static class World
             var isNew = now[0] is Thing thing && !known.ContainsKey(thing);
             if (Of<Item>(now[0]) is not { } item) { continue; }
             if (isNew) { Item.ItemList.Add(item); }
-            item.condition = item.told = Number(now[1]);
+            // What a mod has written and nobody has fetched yet stays.
+            var wrote = item.condition != item.told;
+            item.told = Number(now[1]);
+            if (!wrote || isNew) { item.condition = item.told; }
             if (now[2] is string tags) { item.Tell(tags); }
         }
     }
 
-    /// <summary>What mods have written into fields, for the simulation: (thing, field, value).</summary>
-    public static List<object?> Written()
+    /// <summary>
+    /// What mods have written into fields, for the simulation: (thing, field, value). There are thousands of items and
+    /// many calls in a tick: after most calls only the items the mods were given are looked at, and all of them once a tick.
+    /// </summary>
+    public static List<object?> Written(bool all)
     {
         var written = new List<object?>();
-        foreach (var item in Item.ItemList)
+        foreach (var item in all ? (IEnumerable<Item>)Item.ItemList : given)
         {
             if (item.condition != item.told)
             {
@@ -144,6 +162,8 @@ internal static class World
                 item.told = item.condition;
             }
         }
+        // The call around this one is not over yet.
+        if (Calls <= 1) { given.Clear(); }
         return written;
     }
 }

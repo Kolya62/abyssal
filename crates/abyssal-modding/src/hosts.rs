@@ -6,9 +6,12 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 use abyssal_sim::sim::scripting::{Arg, Args, Method, ModHost, Mods};
 use bevy_ecs::prelude::{Resource, World};
+
+use crate::pace;
 
 /// The languages in the order in which their mods are called.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -31,13 +34,71 @@ pub fn set(world: &mut World, language: Language, host: Option<Arc<dyn ModHost>>
         Some(host) => hosts.0.insert(language, host),
         None => hosts.0.remove(&language),
     };
-    let all: Vec<_> = hosts.0.values().cloned().collect();
+    let mut all: Vec<_> = hosts.0.values().cloned().collect();
+    if pace::wanted() {
+        let named = { hosts.0.iter() }.map(|(l, h)| Arc::new(Timed(*l, Arc::clone(h))) as _);
+        all = named.collect();
+        pace::prepare(world);
+    }
     match <[_; 1]>::try_from(all) {
         Ok([one]) => world.insert_resource(Mods(one)),
         Err(none) if none.is_empty() => {
             world.remove_resource::<Mods>();
         }
         Err(all) => world.insert_resource(Mods(Arc::new(All(all)))),
+    }
+}
+
+/// The mods of a language with a clock beside them.
+struct Timed(Language, Arc<dyn ModHost>);
+
+impl Timed {
+    fn end(&self, world: &World, begun: Option<Instant>, what: &str, name: &str) {
+        pace::end(world, begun, || format!("{:?}: {what} {name}", self.0));
+    }
+}
+
+impl ModHost for Timed {
+    fn hears(&self, world: &World, event: &str) -> bool {
+        let begun = pace::begin();
+        let answer = self.1.hears(world, event);
+        self.end(world, begun, "hears?", "");
+        answer
+    }
+
+    fn event(&self, world: &mut World, event: &str, args: Vec<Arg>) -> Arg {
+        let begun = pace::begin();
+        let answer = self.1.event(world, event, args);
+        self.end(world, begun, "event", event);
+        answer
+    }
+
+    fn patched(&self, world: &World, of: &str, method: &str) -> bool {
+        let begun = pace::begin();
+        let answer = self.1.patched(world, of, method);
+        self.end(world, begun, "patched?", "");
+        answer
+    }
+
+    fn before(&self, world: &mut World, method: Method, this: Arg, args: &mut Args) -> Option<Arg> {
+        let begun = pace::begin();
+        let answer = self.1.before(world, method, this, args);
+        self.end(world, begun, "before", method.name);
+        answer
+    }
+
+    fn after(
+        &self,
+        world: &mut World,
+        method: Method,
+        this: Arg,
+        args: &Args,
+        value: Arg,
+    ) -> Option<Arg> {
+        let begun = pace::begin();
+        let answer = self.1.after(world, method, this, args, value);
+        self.end(world, begun, "after", method.name);
+        answer
     }
 }
 

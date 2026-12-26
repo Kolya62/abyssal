@@ -65,12 +65,17 @@ impl crate::sim::Simulation {
 
 /// The item's tags (instance tags, else the prefab's).
 pub fn item_tags(world: &World, e: Entity) -> Vec<String> {
+    item_tags_of(world, e).to_vec()
+}
+
+/// The same without a copy.
+pub fn item_tags_of(world: &World, e: Entity) -> &[String] {
     if let Some(id) = id_of(world, e)
         && let Some(p) = world
             .get_resource::<crate::sim::inventory::Placements>()
             .and_then(|p| p.0.get(&id))
     {
-        return p.tags.clone();
+        return &p.tags;
     }
     world
         .get::<ItemRef>(e)
@@ -79,7 +84,7 @@ pub fn item_tags(world: &World, e: Entity) -> Vec<String> {
                 .get_resource::<InventoryDefs>()?
                 .0
                 .get(r.prefab)
-                .map(|d| d.tags.clone())
+                .map(|d| d.tags.as_slice())
         })
         .unwrap_or_default()
 }

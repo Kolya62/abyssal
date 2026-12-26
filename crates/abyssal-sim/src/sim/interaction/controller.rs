@@ -355,6 +355,10 @@ pub(crate) fn item_update(world: &mut World, item: Entity, logic: usize) {
     else {
         return;
     };
+    // One that is not active is not updated at all, so its patches are not called either.
+    if !runs(world, item, logic) {
+        return;
+    }
     use crate::sim::scripting::{Arg, CONTROLLER_UPDATE, Target, around};
     let this = |_: &World| {
         let time = Arg::Number(crate::sim::STEP);
@@ -369,22 +373,16 @@ pub(crate) fn item_update(world: &mut World, item: Entity, logic: usize) {
     });
 }
 
+/// Whether the component is updated: it is active, and its item is whole or does not mind.
+fn runs(world: &World, item: Entity, logic: usize) -> bool {
+    let part = world.get::<LogicParts>(item).and_then(|p| p.0.get(logic));
+    let broken = { world.get::<ItemCondition>(item) }.is_some_and(|c| c.value <= 0.0);
+    part.is_some_and(|s| s.active && (!broken || s.update_when_broken))
+}
+
 fn update(world: &mut World, item: Entity, logic: usize, k: usize) {
-    let active = world
-        .get::<LogicParts>(item)
-        .and_then(|p| p.0.get(logic))
-        .is_some_and(|s| s.active);
-    if !active {
-        return;
-    }
-    let broken = world
-        .get::<ItemCondition>(item)
-        .is_some_and(|c| c.value <= 0.0);
-    let updates_broken = world
-        .get::<LogicParts>(item)
-        .and_then(|p| p.0.get(logic))
-        .is_some_and(|s| s.update_when_broken);
-    if broken && !updates_broken {
+    // A mod may have switched it off just now.
+    if !runs(world, item, logic) {
         return;
     }
     let Some(d) = def(world, item, k) else {

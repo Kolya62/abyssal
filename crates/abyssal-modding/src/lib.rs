@@ -10,6 +10,7 @@ pub mod files;
 pub mod hosts;
 pub mod lua;
 pub mod network;
+pub mod pace;
 pub mod registry;
 pub mod wasm;
 pub mod windows;

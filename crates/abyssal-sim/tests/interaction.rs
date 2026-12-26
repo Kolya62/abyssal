@@ -691,6 +691,57 @@ fn controller_select_walk_and_deselect() {
     assert_eq!(sim.interaction(ch).expect("view").view_target, None);
 }
 
+/// `lua-mods.md` §5: the patches of a controller's update are called while somebody uses it, not for
+/// every chair of the submarine in every tick.
+#[test]
+fn mods_hear_only_of_consoles_that_are_used() {
+    use abyssal_sim::sim::scripting::{Arg, Args, CONTROLLER_UPDATE, Method, ModHost, Mods};
+    use bevy_ecs::world::World;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct Counts(AtomicUsize);
+    impl ModHost for Counts {
+        fn hears(&self, _: &World, _: &str) -> bool {
+            false
+        }
+        fn event(&self, _: &mut World, _: &str, _: Vec<Arg>) -> Arg {
+            Arg::Nil
+        }
+        fn patched(&self, _: &World, of: &str, method: &str) -> bool {
+            (of, method) == (CONTROLLER_UPDATE.of, CONTROLLER_UPDATE.name)
+        }
+        fn before(&self, _: &mut World, _: Method, _: Arg, _: &mut Args) -> Option<Arg> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            None
+        }
+        fn after(&self, _: &mut World, _: Method, _: Arg, _: &Args, _: Arg) -> Option<Arg> {
+            None
+        }
+    }
+
+    let mut f = Fixture::new();
+    let scope = f.item("periscope", "200,-80,67,101", "");
+    let gun = f.item("gun", "250,150,32,32", "");
+    f.wire((scope, "position_out"), (gun, "position_in"));
+    let mut sim = f.build();
+    let counts = std::sync::Arc::new(Counts::default());
+    sim.world_mut().insert_resource(Mods(counts.clone()));
+    let ch = walker(&mut sim, 150.0, false);
+    // It is active when it is made, and rests when it finds that nobody uses it.
+    run(&mut sim, 5);
+    counts.0.store(0, Ordering::Relaxed);
+    run(&mut sim, 30);
+    assert_eq!(counts.0.load(Ordering::Relaxed), 0, "nobody uses it");
+    let at = [233.0, -130.0];
+    hover(&mut sim, ch, at);
+    press(&mut sim, ch, at, |i| i.select = hit());
+    assert_eq!(sim.interaction(ch).expect("view").selected, Some(scope));
+    counts.0.store(0, Ordering::Relaxed);
+    run(&mut sim, 30);
+    assert_eq!(counts.0.load(Ordering::Relaxed), 30, "once in every tick");
+}
+
 /// §11.1, `item-containers.md` §11.2: clicking a bracket that
 /// auto-interacts picks the contained tool instead of opening the bracket;
 /// a cabinet becomes the selection; a loose wrench is picked up; a timed

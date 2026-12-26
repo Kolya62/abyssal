@@ -43,7 +43,12 @@ public static class Mods
     private static readonly List<Loaded> mods = [];
 
     /// <summary>The first call, by the bridge.</summary>
-    public static void Connect() => Game.Answer = Answer;
+    public static void Connect() => Game.Answer = (what, values) =>
+    {
+        World.Calls++;
+        try { return Answer(what, values); }
+        finally { World.Calls--; }
+    };
 
     private static object? Answer(string what, object?[] v)
     {
@@ -59,15 +64,15 @@ public static class Mods
                         ((object?[])v[3]!).Select(Submarine.Of).Concat(new Submarine?[2]).Take(2).ToArray();
                 }
                 return null;
-            case "written": return World.Written().ToArray();
-            case "event": return World.Id(Setup.Services.Call((string)v[0]!, ((object?[])v[1]!).Select(Convert.Object).ToArray()));
-            case "before": return Patches.Before((string)v[0]!, (string)v[1]!, v[2], (object?[])v[3]!);
-            case "after": return Patches.After((string)v[0]!, (string)v[1]!, v[2], (object?[])v[3]!, v[4]);
+            case "event":
+                return Called(World.Id(Setup.Services.Call((string)v[0]!, ((object?[])v[1]!).Select(Convert.Object).ToArray())));
+            case "before": return Called(Patches.Before((string)v[0]!, (string)v[1]!, v[2], (object?[])v[3]!));
+            case "after": return Called(Patches.After((string)v[0]!, (string)v[1]!, v[2], (object?[])v[3]!, v[4]));
             case "update":
                 Timing.TotalTime = (double)v[0]!;
                 Setup.Services.Advance();
                 Setup.Services.Call("think");
-                return null;
+                return Called(null, true);
             case "later":
                 Guard(() => Later.Call((int)World.Number(v[0]), World.Of<Item>(v[1])), "what was to happen later");
                 return null;
@@ -84,7 +89,7 @@ public static class Mods
             case "pause_menu":
                 OpenPauseMenu(v);
                 return null;
-            case "command": return Command((string)v[0]!, ((object?[])v[1]!).Select(World.Text).ToArray());
+            case "command": return Called(Command((string)v[0]!, ((object?[])v[1]!).Select(World.Text).ToArray()), true);
             case "listens": return Setup.Services.Heard.Select(e => (object?)e).ToArray();
             case "end":
                 End();
@@ -92,6 +97,9 @@ public static class Mods
             default: throw new ArgumentException($"nobody answers \"{what}\"");
         }
     }
+
+    /// <summary>The answer after code of mods has run: its value, and what it has written into fields.</summary>
+    private static object?[] Called(object? value, bool all = false) => [value, World.Written(all).ToArray()];
 
     private static LuaCsSetup Setup => LuaCsSetup.Instance;
 

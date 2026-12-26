@@ -100,20 +100,22 @@ fn submarine_of(world: &World, thing: Target) -> Option<usize> {
 
 /// The afflictions of a character as C# reads them: (number, prefab, strength, part of the body or −1).
 pub(super) fn afflictions(world: &World, e: Entity) -> Value {
+    { ills(world, e) }
+        .map(|(id, prefab, strength, limb)| {
+            let limb = limb.map_or(-1.0, |l| l as f64);
+            list![id as f64, prefab, strength, limb]
+        })
+        .collect()
+}
+
+/// The same as plain numbers.
+pub(super) fn ills(world: &World, e: Entity) -> impl Iterator<Item = super::Ill> {
     let health = world.get::<Character>(e).and_then(|c| {
         let healths = world.get_resource::<abyssal_sim::sim::characters::health::Healths>()?;
         healths.0.get(&c.id)
     });
     { health.into_iter().flat_map(|h| h.afflictions()) }
-        .map(|(a, limb)| {
-            list![
-                a.id as f64,
-                a.prefab,
-                a.strength,
-                limb.map_or(-1.0, |l| l as f64)
-            ]
-        })
-        .collect()
+        .map(|(a, limb)| (a.id, a.prefab, a.strength, limb))
 }
 
 fn character_is(world: &World, e: Entity, what: &str) -> bool {

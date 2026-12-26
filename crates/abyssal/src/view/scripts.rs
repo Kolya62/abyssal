@@ -13,7 +13,7 @@ use std::sync::Arc;
 use abyssal_config::Settings;
 use abyssal_content::{ContentPackage, ModCode, code_allowed};
 use abyssal_modding::lua::{self, Mod};
-use abyssal_modding::{csharp, wasm};
+use abyssal_modding::{csharp, pace, wasm};
 use abyssal_sim::sim::Simulation;
 use abyssal_ui::Color;
 
@@ -251,11 +251,16 @@ impl RoundScripts for ServerScripts {
 /// Time for the scripts: after every tick, and for every picture while the game
 /// is paused.
 pub fn update(sim: &mut Simulation, seconds: f32, paused: bool) {
+    let begun = pace::begin();
     lua::update(sim.world_mut(), f64::from(seconds), paused);
+    pace::end(sim.world(), begun, || "all Lua mods, at the end".to_owned());
     if !paused {
         wasm::update(sim.world_mut(), seconds);
     }
+    let begun = pace::begin();
     csharp::update(sim.world_mut(), f64::from(seconds), paused);
+    pace::end(sim.world(), begun, || "all C# mods, at the end".to_owned());
+    pace::tick(sim.world());
 }
 
 fn lines_of(sim: &mut Simulation) -> Vec<lua::Line> {

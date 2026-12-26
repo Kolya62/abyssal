@@ -10,7 +10,7 @@ mod gui;
 pub mod wire;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -20,13 +20,15 @@ use abyssal_net::round_scripts::{ScriptNews, ScriptWishes};
 use abyssal_sim::sim::characters::Character;
 use abyssal_sim::sim::characters::health::AfflictionRegistry;
 use abyssal_sim::sim::items::RuntimePrefabs;
-use abyssal_sim::sim::scripting::{self, Arg, Args, Method, ModHost, Property, Put, Target};
-use abyssal_sim::sim::{EntityOrder, ai};
+use abyssal_sim::sim::scripting::{self, Arg, Args, Method, ModHost, Put, Target};
+use abyssal_sim::sim::{EntityOrder, ItemCondition, ai};
+use bevy_ecs::entity::EntityHashMap;
 use bevy_ecs::prelude::{Entity, Mut, Resource, World};
 
 use crate::hosts::{self, Language};
 use crate::lua::{Line, Texts};
 use crate::network::{Message, Network};
+use crate::pace;
 use crate::windows::{Deed, WidgetId, Windows};
 use wire::{Value, list, pack, unpack};
 
@@ -82,12 +84,17 @@ struct Spawn {
     later: Option<f64>,
 }
 
+/// An affliction as C# is told of it: number, prefab, strength, part of the body.
+type Ill = (u64, usize, f32, Option<usize>);
+
 /// What C# knows of the world, so that only news are sent.
 #[derive(Debug, Default)]
 struct Told {
-    characters: HashMap<Entity, Value>,
-    afflictions: HashMap<Entity, Value>,
-    items: HashMap<Entity, (f32, String)>,
+    /// Those who were there the last time all were looked through, in the order of the simulation.
+    here: [Vec<Entity>; 2],
+    characters: EntityHashMap<[Value; 5]>,
+    afflictions: EntityHashMap<Vec<Ill>>,
+    items: EntityHashMap<(f32, Vec<String>)>,
 }
 
 /// The C# mods of a world.
@@ -100,7 +107,8 @@ struct Plugins {
     /// The events somebody listens to, in small letters.
     events: HashSet<String>,
     /// Patched methods: before and after.
-    patches: HashMap<(String, String), (bool, bool)>,
+    /// There are few, and they are asked for all the time: a list is searched faster than names are copied for a map.
+    patches: Vec<(String, String, (bool, bool))>,
     commands: Vec<String>,
     windows: Windows<()>,
     network: Network<()>,
@@ -129,6 +137,20 @@ impl Plugins {
 /// Asks C#. The world is lent to it for that time: it answers what C# asks back. `None`: it went wrong, which
 /// is written down.
 fn request(world: &mut World, what: &str, values: Vec<Value>) -> Option<Value> {
+    let begun = pace::begin();
+    let about = begun.map(|_| {
+        let names = values.iter().take(2).filter_map(|v| match v {
+            Value::Text(t) => Some(t.as_str()),
+            _ => None,
+        });
+        names.fold(format!("C# {what}"), |all, name| format!("{all} {name}"))
+    });
+    let answer = ask(world, what, values);
+    pace::end(world, begun, || about.unwrap_or_default());
+    answer
+}
+
+fn ask(world: &mut World, what: &str, values: Vec<Value>) -> Option<Value> {
     let mut plugins = world.get_resource_mut::<Plugins>()?;
     let dotnet = Arc::clone(&plugins.dotnet);
     let spare = plugins.spare.take().unwrap_or_default();
@@ -142,14 +164,18 @@ fn request(world: &mut World, what: &str, values: Vec<Value>) -> Option<Value> {
         };
         let mut reply = Vec::new();
         match unpack(bytes) {
-            Ok((what, values)) => match asked::answer(&mut world, &what, &asked::Given(&values)) {
-                Some(value) => value.write(&mut reply),
-                None => {
-                    // What cannot be answered (a thing that has gone) is nothing.
-                    tracing::trace!("C# asks \"{what}\", which has no answer");
-                    Value::Nothing.write(&mut reply);
+            Ok((what, values)) => {
+                let begun = pace::begin();
+                match asked::answer(&mut world, &what, &asked::Given(&values)) {
+                    Some(value) => value.write(&mut reply),
+                    None => {
+                        // What cannot be answered (a thing that has gone) is nothing.
+                        tracing::trace!("C# asks \"{what}\", which has no answer");
+                        Value::Nothing.write(&mut reply);
+                    }
                 }
-            },
+                pace::end(&world, begun, || format!("asked by C#: {what}"));
+            }
             Err(e) => {
                 tracing::error!("a question of C# cannot be read: {e}");
                 Value::Nothing.write(&mut reply);
@@ -252,7 +278,7 @@ pub fn start(world: &mut World, dotnet: Arc<dyn Dotnet>, settings: Settings) {
         settings,
         spare: None,
         events: HashSet::new(),
-        patches: HashMap::new(),
+        patches: Vec::new(),
         commands: Vec::new(),
         windows: Windows::default(),
         network: Network::default(),
@@ -287,7 +313,7 @@ pub fn start(world: &mut World, dotnet: Arc<dyn Dotnet>, settings: Settings) {
             let (of, method) = (patch.text(0).to_owned(), patch.text(1).to_owned());
             if known(&of, &method) {
                 let when = (patch.get(2).is_true(), patch.get(3).is_true());
-                plugins.patches.insert((of, method), when);
+                plugins.patches.push((of, method, when));
             } else {
                 let text =
                     format!("Abyssal cannot patch {of}.{method} yet, so this patch does nothing");
@@ -325,57 +351,50 @@ fn character_news(world: &World, told: &mut Told, e: Entity) -> Option<Value> {
     let c = world.get::<Character>(e)?;
     let team = abyssal_sim::sim::info::team_of(world, e) as i32;
     let hull = c.hull.map(Target::Hull);
-    let mut now = vec![
+    let now: [Value; 5] = [
         Target::Character(e).into(),
         hull.into(),
         team.into(),
         (!c.alive).into(),
         c.ragdolled.into(),
     ];
-    let state = Value::List(now.clone());
-    let afflictions = asked::afflictions(world, e);
-    let changed = told.afflictions.get(&e) != Some(&afflictions);
-    if !changed && told.characters.get(&e) == Some(&state) {
+    let known = told.afflictions.get(&e);
+    let changed = known.is_none_or(|k| !asked::ills(world, e).eq(k.iter().copied()));
+    if !changed && told.characters.get(&e) == Some(&now) {
         return None;
     }
-    now.push(if changed {
-        afflictions.clone()
+    let mut news = now.to_vec();
+    news.push(if changed {
+        told.afflictions
+            .insert(e, asked::ills(world, e).collect::<Vec<Ill>>());
+        asked::afflictions(world, e)
     } else {
         Value::Nothing
     });
-    told.characters.insert(e, state);
-    told.afflictions.insert(e, afflictions);
-    Some(Value::List(now))
+    told.characters.insert(e, now);
+    Some(Value::List(news))
 }
 
 /// The same of an item.
 fn item_news(world: &World, told: &mut Told, e: Entity) -> Option<Value> {
-    let condition = match scripting::read(world, Target::Item(e), "condition") {
-        Some(Property::Float(v)) => v,
-        _ => 0.0,
-    };
-    let tags = ai::items::item_tags(world, e).join(",");
+    let condition = world.get::<ItemCondition>(e).map_or(0.0, |c| c.value);
+    let tags = ai::items::item_tags_of(world, e);
     let known = told.items.get(&e);
-    if known.is_some_and(|(c, t)| *c == condition && *t == tags) {
+    if known.is_some_and(|(c, t)| *c == condition && t == tags) {
         return None;
     }
-    let news = list![Target::Item(e), condition, tags.as_str()];
-    told.items.insert(e, (condition, tags));
-    Some(news)
+    told.items.insert(e, (condition, tags.to_vec()));
+    Some(list![Target::Item(e), condition, tags.join(",")])
 }
 
-/// Tells C# what has changed since it was called last, for the fields mods read directly.
-fn refresh(world: &mut World) {
-    let Some(order) = world.get_resource::<EntityOrder>() else {
-        return;
-    };
-    let (characters, items) = (order.characters.clone(), order.items.clone());
-    let Some(mut plugins) = world.get_resource_mut::<Plugins>() else {
-        return;
-    };
-    let mut told = std::mem::take(&mut plugins.told);
+/// Forgets those who have gone, and says who they are.
+fn gone(told: &mut Told, now: [&[Entity]; 2]) -> Vec<Value> {
     let mut gone = Vec::new();
-    let here: HashSet<Entity> = characters.iter().chain(&items).copied().collect();
+    // Hardly ever does anybody come or go.
+    if told.here[0] == now[0] && told.here[1] == now[1] {
+        return gone;
+    }
+    let here: HashSet<Entity> = now.into_iter().flatten().copied().collect();
     told.characters.retain(|e, _| {
         let there = here.contains(e);
         if !there {
@@ -391,12 +410,24 @@ fn refresh(world: &mut World) {
         }
         there
     });
-    let characters: Vec<Value> = { characters.into_iter() }
-        .filter_map(|e| character_news(world, &mut told, e))
-        .collect();
-    let items: Vec<Value> = { items.into_iter() }
-        .filter_map(|e| item_news(world, &mut told, e))
-        .collect();
+    told.here = now.map(<[Entity]>::to_vec);
+    gone
+}
+
+/// Tells C# what has changed since it was called last, for the fields mods read directly.
+fn refresh(world: &mut World) {
+    let Some(mut plugins) = world.get_resource_mut::<Plugins>() else {
+        return;
+    };
+    let mut told = std::mem::take(&mut plugins.told);
+    let (mut gone_now, mut characters, mut items) = (Vec::new(), Vec::new(), Vec::new());
+    if let Some(order) = world.get_resource::<EntityOrder>() {
+        gone_now = gone(&mut told, [&order.characters, &order.items]);
+        let all = order.characters.iter();
+        characters.extend(all.filter_map(|e| character_news(world, &mut told, *e)));
+        let all = order.items.iter();
+        items.extend(all.filter_map(|e| item_news(world, &mut told, *e)));
+    }
     let subs: Value = scripting::main_submarines(world)
         .into_iter()
         .map(Value::from)
@@ -404,7 +435,7 @@ fn refresh(world: &mut World) {
     if let Some(mut plugins) = world.get_resource_mut::<Plugins>() {
         plugins.told = told;
     }
-    let news = vec![gone.into(), characters.into(), items.into(), subs];
+    let news = vec![gone_now.into(), characters.into(), items.into(), subs];
     request(world, "refresh", news);
 }
 
@@ -457,20 +488,21 @@ pub fn update(world: &mut World, seconds: f64, paused: bool) {
     plugins.paused = paused;
     plugins.seconds += seconds;
     let now = plugins.seconds;
+    let begun = pace::begin();
     refresh(world);
-    request(world, "update", vec![now.into()]);
-    written(world);
+    pace::end(world, begun, || "news for C#".to_owned());
+    call(world, "update", vec![now.into()]);
     spawn_and_remove(world);
 }
 
-/// Takes back what mods have written into fields.
-fn written(world: &mut World) {
-    let Some(written) = request(world, "written", Vec::new()) else {
-        return;
-    };
-    for change in written.list() {
+/// Asks for something that calls code of mods, and takes back what they have written into fields meanwhile.
+fn call(world: &mut World, what: &str, values: Vec<Value>) -> Option<Value> {
+    let answer = request(world, what, values)?;
+    let parts = asked::Given(answer.list());
+    for change in parts.get(1).list() {
         asked::answer(world, "set", &asked::Given(change.list()));
     }
+    Some(parts.get(0).clone())
 }
 
 fn spawn_and_remove(world: &mut World) {
@@ -515,8 +547,7 @@ pub fn command(world: &mut World, name: &str, words: &[String]) -> bool {
     }
     refresh(world);
     let words: Value = words.iter().map(|w| Value::from(w.as_str())).collect();
-    let run = request(world, "command", vec![name.into(), words]);
-    written(world);
+    let run = call(world, "command", vec![name.into(), words]);
     run.is_some_and(|r| r.is_true())
 }
 
@@ -650,13 +681,9 @@ struct CSharpHost;
 
 fn patch(world: &World, of: &str, method: &str) -> Option<(bool, bool)> {
     let plugins = world.get_resource::<Plugins>()?;
-    if plugins.patches.is_empty() {
-        return None;
-    }
-    plugins
-        .patches
-        .get(&(of.to_owned(), method.to_owned()))
-        .copied()
+    { plugins.patches.iter() }
+        .find(|(o, m, _)| m == method && o == of)
+        .map(|p| p.2)
 }
 
 impl ModHost for CSharpHost {
@@ -670,8 +697,7 @@ impl ModHost for CSharpHost {
     fn event(&self, world: &mut World, event: &str, args: Vec<Arg>) -> Arg {
         refresh_some(world, args.iter());
         let values = args.iter().map(from_arg).collect();
-        let answer = request(world, "event", vec![event.into(), values]);
-        written(world);
+        let answer = call(world, "event", vec![event.into(), values]);
         answer.map_or(Arg::Nil, Value::into_arg)
     }
 
@@ -691,9 +717,7 @@ impl ModHost for CSharpHost {
             from_arg(&this),
             arguments(args),
         ];
-        let answer = request(world, "before", values);
-        written(world);
-        let answer = answer?;
+        let answer = call(world, "before", values)?;
         let parts = asked::Given(answer.list());
         for change in parts.get(2).list() {
             let change = asked::Given(change.list());
@@ -724,9 +748,7 @@ impl ModHost for CSharpHost {
             arguments(args),
             from_arg(&value),
         ];
-        let answer = request(world, "after", values);
-        written(world);
-        let answer = answer?;
+        let answer = call(world, "after", values)?;
         let parts = asked::Given(answer.list());
         { parts.get(0).is_true() }.then(|| parts.get(1).clone().into_arg())
     }

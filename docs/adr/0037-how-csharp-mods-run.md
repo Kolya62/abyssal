@@ -26,6 +26,8 @@ refers to and which methods it patches; it reads only the tables of its metadata
   long as it lives, so that comparing and storing them works. Properties and methods ask the simulation.
 - **Fields cannot ask.** Those that mods read directly (`Character.CurrentHull`, `Item.condition`, …) are filled in before mods are called, for
   the things whose values have changed, and what mods have written into them is taken back afterwards. Only fields that some mod uses exist.
+  What was written comes back with the answer of the call: after most calls only the items the mod was given in it are looked through, all of
+  them once a tick (there are thousands of items and dozens of calls). `RUST_LOG=abyssal::pace=debug` tells what each kind of call costs.
 - **The bridge**: `abyssal-dotnet` starts the runtime itself (`coreclr_initialize`: `hostfxr` wants files that describe an application, and the
   original's own runtime beside its program has none) and calls one function of our C# side, which gets one function back. Both pass a
   block of bytes with a name and values (`Abyssal.Bridge/Wire.cs`, `abyssal-modding/src/csharp/wire.rs`). This is the one place with `unsafe` (AGENTS.md §3), small and on its own.
