@@ -7,3 +7,10 @@ xtask = "run --quiet --package xtask --"
 # A `RUSTFLAGS` / `CARGO_ENCODED_RUSTFLAGS` environment variable replaces this.
 [target.'cfg(target_arch = "x86_64")']
 rustflags = ["-C", "target-cpu=x86-64-v2"]
+
+# FreeType's bundled libpng wants zlib.h, which Windows does not have. `libz-sys` brings zlib along, and
+# `freetype-sys` compiles in its own folder beside it, so this names the header there. The number is the version of
+# `libz-sys` in Cargo.lock; a test of xtask compares them.
+[env]
+CFLAGS_x86_64_pc_windows_msvc = "-I../libz-sys-1.1.33/src/zlib"
+CFLAGS_x86_64_pc_windows_gnu = "-I../libz-sys-1.1.33/src/zlib"

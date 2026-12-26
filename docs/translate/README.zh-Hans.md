@@ -72,6 +72,8 @@ Abyssal **正在开发中**,目前还没有现成的安装版本。游戏的大�
 
 **你需要:** 稳定版 [Rust](https://rustup.rs) 1.100.1+ 工具链、支持 Vulkan 的显卡、Linux 或 Windows,以及你自己安装的 Barotrauma。
 
+在 Linux 上构建需要 C 编译器以及 ALSA 和 zlib 的头文件(Debian 和 Ubuntu:`sudo apt install build-essential pkg-config libasound2-dev zlib1g-dev`),在 Windows 上需要 Visual Studio 的 C++ 工具。
+
 ```bash
 cargo build --release
 ```

@@ -72,6 +72,8 @@ Abyssal **в разработке**, готовых сборок пока нет
 
 **Нужно:** стабильный [Rust](https://rustup.rs) 1.100.1+, видеокарта с поддержкой Vulkan, Linux или Windows и ваша собственная установка Barotrauma.
 
+На Linux для сборки нужны компилятор C и заголовки ALSA и zlib (Debian и Ubuntu: `sudo apt install build-essential pkg-config libasound2-dev zlib1g-dev`), на Windows — инструменты C++ из Visual Studio.
+
 ```bash
 cargo build --release
 ```

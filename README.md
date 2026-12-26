@@ -78,6 +78,10 @@ The detailed state is in [`HANDOFF.md`](HANDOFF.md) and the design in
 **You need:** the stable [Rust](https://rustup.rs) toolchain, version 1.100.1 or newer (`rust-toolchain.toml` keeps it on the latest stable), a Vulkan-capable GPU,
 Linux or Windows, and your own Barotrauma installation.
 
+On Linux the build needs a C compiler and the headers of ALSA and zlib (Debian and Ubuntu:
+`sudo apt install build-essential pkg-config libasound2-dev zlib1g-dev`), on Windows the C++ tools of
+Visual Studio.
+
 ```bash
 cargo build --release
 ```

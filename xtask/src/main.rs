@@ -67,3 +67,25 @@ fn workspace_root() -> Result<PathBuf> {
         .map(PathBuf::from)
         .context("xtask must live inside the workspace")
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::path::Path;
+
+    /// `.cargo/config.toml` names the folder of `libz-sys` for the Windows build of FreeType.
+    #[test]
+    fn zlib_is_where_the_windows_build_looks() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
+        let lock = read("Cargo.lock").replace('\r', "");
+        let version = lock
+            .split("name = \"libz-sys\"\nversion = \"")
+            .nth(1)
+            .unwrap();
+        let version = version.split('"').next().unwrap();
+        let config = read(".cargo/config.toml");
+        let folder = format!("-I../libz-sys-{version}/src/zlib\"");
+        assert_eq!(config.matches(&folder).count(), 2, "libz-sys is {version}");
+    }
+}

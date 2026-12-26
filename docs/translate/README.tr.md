@@ -72,6 +72,8 @@ Ayrıntılı durum [`HANDOFF.md`](../../HANDOFF.md) dosyasında, tasarım ise [`
 
 **Gerekenler:** kararlı [Rust](https://rustup.rs) 1.100.1+ araç zinciri, Vulkan destekli bir ekran kartı, Linux veya Windows ve kendi Barotrauma kurulumunuz.
 
+Linux'ta derleme için bir C derleyicisi ile ALSA ve zlib başlık dosyaları gerekir (Debian ve Ubuntu: `sudo apt install build-essential pkg-config libasound2-dev zlib1g-dev`), Windows'ta ise Visual Studio'nun C++ araçları.
+
 ```bash
 cargo build --release
 ```

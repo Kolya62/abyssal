@@ -72,6 +72,8 @@ Abyssal は**開発中**で、すぐに使えるビルドはまだありませ�
 
 **必要なもの:** 安定版の [Rust](https://rustup.rs) 1.100.1+ ツールチェーン、Vulkan 対応の GPU、Linux または Windows、そしてご自身の Barotrauma のインストール。
 
+Linux でのビルドには C コンパイラーと ALSA および zlib のヘッダーが必要です(Debian と Ubuntu: `sudo apt install build-essential pkg-config libasound2-dev zlib1g-dev`)。Windows では Visual Studio の C++ ツールが必要です。
+
 ```bash
 cargo build --release
 ```

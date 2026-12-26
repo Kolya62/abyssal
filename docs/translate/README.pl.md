@@ -72,6 +72,8 @@ Szczegółowy stan opisuje [`HANDOFF.md`](../../HANDOFF.md), a architekturę [`d
 
 **Potrzebujesz:** stabilnego [Rust](https://rustup.rs) 1.100.1+, karty graficznej z obsługą Vulkan, Linuksa lub Windowsa i własnej instalacji Barotrauma.
 
+W Linuksie do kompilacji potrzebne są kompilator C oraz nagłówki ALSA i zlib (Debian i Ubuntu: `sudo apt install build-essential pkg-config libasound2-dev zlib1g-dev`), a w Windowsie narzędzia C++ z Visual Studio.
+
 ```bash
 cargo build --release
 ```

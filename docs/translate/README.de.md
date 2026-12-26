@@ -72,6 +72,8 @@ Den genauen Stand findest du in [`HANDOFF.md`](../../HANDOFF.md), das Design in 
 
 **Du brauchst:** die stabile [Rust](https://rustup.rs) 1.100.1+-Toolchain, eine Vulkan-fähige Grafikkarte, Linux oder Windows und deine eigene Barotrauma-Installation.
 
+Unter Linux braucht der Build einen C-Compiler und die Header von ALSA und zlib (Debian und Ubuntu: `sudo apt install build-essential pkg-config libasound2-dev zlib1g-dev`), unter Windows die C++-Werkzeuge von Visual Studio.
+
 ```bash
 cargo build --release
 ```
