@@ -40,6 +40,8 @@ impl StairDirection {
 /// A structure prefab.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StructurePrefab {
+    /// The package it is from.
+    pub package: String,
     /// Identifier (original spelling).
     pub identifier: String,
     /// The `name` attribute (or the element name as a last resort).
@@ -50,6 +52,8 @@ pub struct StructurePrefab {
     pub tags: Vec<String>,
     /// `subcategory`.
     pub subcategory: String,
+    /// What the submarine editor wants to know.
+    pub editing: super::editing::EditingDef,
     /// Main sprite.
     pub sprite: Option<SpriteDef>,
     /// Background sprite (revealed through holes, drop shadows).
@@ -183,6 +187,7 @@ pub fn parse_structure(
     let ts = vec2_or(el, "texturescale", [1.0, 1.0]);
     let min_health = f32_or(el, "minhealth", 0.0);
     StructurePrefab {
+        package: String::new(),
         name: el
             .attr("name")
             .map_or_else(|| el.name.clone(), str::to_owned),
@@ -210,6 +215,7 @@ pub fn parse_structure(
         stair_angle: f32_or(el, "stairangle", 45.0),
         subcategory: crate::level_subs::subcategory(el.attr("category"), el.attr("subcategory"))
             .to_owned(),
+        editing: super::editing::EditingDef::parse(el),
         cast_shadow: bool_or(el, "castshadow", false),
         resize: [
             bool_or(el, "resizehorizontal", false),

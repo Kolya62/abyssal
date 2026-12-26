@@ -122,3 +122,9 @@ net-mods-content-failed = 서버의 모드로 게임을 불러올 수 없습니�
 
 # review
 server-settings-without-effect = * Abyssal 서버에서는 아직 효과가 없습니다.
+
+# The Workshop in the Mods tab.
+# review
+workshop-needs-steam = 인기 모드 목록은 Steam에서 가져옵니다. Steam을 실행하고 로그인하세요.
+# review
+workshop-nothing-found = 이 단어에 맞는 모드가 없습니다.

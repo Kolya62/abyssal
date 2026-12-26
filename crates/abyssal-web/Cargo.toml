@@ -1,0 +1,19 @@
+[package]
+name = "abyssal-web"
+description = "Files from the internet, over HTTPS only"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Certificates come from the system: no list of them is built in.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+thiserror = "2.0.21"
+ureq = { version = "3.6", default-features = false, features = ["platform-verifier", "rustls-no-provider"] }

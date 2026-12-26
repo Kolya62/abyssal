@@ -44,7 +44,14 @@ pub struct GpuOptions {
     pub vulkan_validation: bool,
 }
 
-/// Creates a Vulkan-only instance; `window` provides the display handle that
+/// What the graphics card is asked through: Vulkan; on Apple's systems, which have none, their own Metal.
+const BACKEND: wgpu::Backends = if cfg!(target_vendor = "apple") {
+    wgpu::Backends::METAL
+} else {
+    wgpu::Backends::VULKAN
+};
+
+/// Creates an instance of [`BACKEND`] only; `window` provides the display handle that
 /// surfaces need on Wayland.
 fn instance(validation: bool, window: Option<Arc<Window>>) -> wgpu::Instance {
     let mut flags = wgpu::InstanceFlags::from_build_config();
@@ -55,7 +62,7 @@ fn instance(validation: bool, window: Option<Arc<Window>>) -> wgpu::Instance {
         Some(window) => wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window)),
         None => wgpu::InstanceDescriptor::new_without_display_handle(),
     };
-    descriptor.backends = wgpu::Backends::VULKAN;
+    descriptor.backends = BACKEND;
     descriptor.flags = flags;
     wgpu::Instance::new(descriptor)
 }
@@ -63,7 +70,7 @@ fn instance(validation: bool, window: Option<Arc<Window>>) -> wgpu::Instance {
 /// Lists the Vulkan adapters of this machine, best first.
 pub fn list_gpus() -> Vec<GpuInfo> {
     let instance = instance(false, None);
-    let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
+    let mut adapters = pollster::block_on(instance.enumerate_adapters(BACKEND));
     adapters.sort_by_key(|a| rank(&a.get_info()));
     adapters
         .iter()
@@ -161,7 +168,7 @@ impl GpuContext {
         let instance = instance(options.vulkan_validation, Some(Arc::clone(&window)));
         let surface = instance.create_surface(window)?;
         let mut adapters: Vec<wgpu::Adapter> =
-            pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN))
+            pollster::block_on(instance.enumerate_adapters(BACKEND))
                 .into_iter()
                 .filter(|a| a.is_surface_supported(&surface))
                 .collect();
@@ -206,7 +213,7 @@ impl GpuContext {
     /// tests and render checks).
     pub fn headless() -> Result<Self, RenderError> {
         let instance = instance(false, None);
-        let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
+        let mut adapters = pollster::block_on(instance.enumerate_adapters(BACKEND));
         adapters.sort_by_key(|a| rank(&a.get_info()));
         if adapters.is_empty() {
             return Err(RenderError::NoAdapter);

@@ -160,3 +160,17 @@ mods-code-note = 指令碼會改變遊戲的運作方式。它們只能讀取模
 mods-code-csharp = 此模組包含 C# 程式碼。Abyssal 目前不執行它。
 # review
 mods-code-rights = 此模組使用 C# 編寫。其程式碼在這台電腦上擁有與您相同的權限：僅在信任作者時才啟用。
+
+# Newer versions of Abyssal, in the About tab.
+# review
+update-look = 檢查新版本
+# review
+update-asking = 正在詢問 GitHub...
+# review
+update-none = 這是最新版本。
+# review
+update-newer = 已有版本 { $version }。
+# review
+update-open = 開啟頁面
+# review
+update-failed = GitHub 沒有回應。

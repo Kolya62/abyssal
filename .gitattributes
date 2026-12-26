@@ -1,0 +1,5 @@
+# Text has the same line ends on every system: test files are compared byte by byte.
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.webm binary

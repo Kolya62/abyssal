@@ -13,9 +13,13 @@ _Last updated: 2026-12-26._
 - **Phases 0 to 5 are done in code**: content and mods, launcher, menus and settings, submarine view, simulation, crew and enemy
   AI, the single-player campaign from its first screen to its end, tutorials' interface, saves in both directions.
 - **The Home & Harbor DLC is done in code**; nobody has played it yet.
-- **Optimization passes are done** (numbers: `docs/MEASUREMENTS.md`, ADR 0026, 0027, 0029 to 0031); PGO is left for phase 9.
-- **Phase 6 (multiplayer) is done in code**, see below. Phase 7 (code mods) is done as far as the test mods
-  need it ("Next steps", 1); 8 (editors) and 9 (release) have not begun.
+- **Optimization passes are done** (numbers: `docs/MEASUREMENTS.md`, ADR 0026, 0027, 0029 to 0031). Packages are not built with PGO: GitHub has no game for the training run.
+- **Phase 6 (multiplayer) is done in code**, see below. **Phase 7 (code mods)** is done as far as the test mods need it: Lua (ADR 0035), Rust
+  as WebAssembly (ADR 0036), C# (ADR 0019, 0037). Mods are found in our folder, the original's own folder and Steam's Workshop folder.
+- **Phase 8 (editors)** is done but for the parts named in the specs' "Status": the submarine editor (ADR 0038), the character editor (ADR 0039), and
+  popular mods of the Workshop in the Mods tab (`docs/specs/workshop-menu.md` §16; the list has been seen with the real Steam).
+- **Phase 9 (release)**: `cargo xtask dist` makes packages, `.github/workflows/release.yml` builds them for all systems (ARCHITECTURE §17); the
+  launcher looks for a newer version when it is asked to.
 - Much has been accepted by tests and test pictures only: see "To see in the game window".
 
 ### How to run
@@ -206,29 +210,17 @@ a failure; only `multiplayer_saves_install` (needs `ABYSSAL_MP_SAVE_DIR`) was no
 
 ## Next steps
 
-1. **Phase 7 (code mods)**: done in code. All tests of the workspace passed on 2026-12-26 (3 729, without those that need the game), clippy too; with
-   the game the suites of the mods ran. What is left is in the "Known limits" of `lua-mods.md` and `csharp-mods.md`.
-   - **Lua: done as far as the test mods need it** (ADR 0035, `docs/specs/lua-mods.md`, its "Status" says what is missing). Crates `abyssal-lua`,
-     `abyssal-modding`; `abyssal-sim/src/sim/scripting.rs`; in the game `view/scripts.rs`, `view/mod_windows.rs`. Seen in the game window (own invisible
-     display): the settings windows of Real Sonar and the old Neurotrauma in the pause menu, alone and as a client of our own server, both sides
-     running the scripts. Messages between scripts have LuaCs' format (`abyssal-net/src/script_messages.rs`), never tried against a real LuaCs.
-     Patches that do nothing yet are reported once by the console.
-   - **Rust mods** (ADR 0007, ADR 0036, `mods/README.md`): `abyssal-modding/src/wasm`, interface `wit/abyssal-mod.wit`, `mods/api`, `mods/example`,
-     `cargo xtask mod-build`. Mod systems beside the engine's own systems are not built (ARCHITECTURE §7.5).
-   - **C# mods** (ADR 0019 with its addendum, ADR 0037, `docs/specs/csharp-mods.md`): crate `abyssal-dotnet` (starts .NET; the only new `unsafe`, in `host.rs`),
-     `abyssal-modding/src/csharp`, our assemblies in `compat/`, in the game `view/dotnet.rs`. Neurotrauma CS runs in a round and wounds as it
-     should. `cargo xtask compat-build <folder>` (needs a .NET 8 SDK, here in `~/src/dotnet/sdk`; variable `DOTNET`) builds them; the game looks for `compat`
-     beside the program or in `ABYSSAL_COMPAT_DIR`, and for the runtime in the install, in `DOTNET_ROOT` and in the system's places.
-     `compat/tools/ApiUsage <mod.dll> --against <folder>` says what a mod would miss. Soundproof Walls 2.0 needs the user's decision: it works inside the original's
-     sound engine. The spec lists the known limits.
-   - **Mods are found** in our folder, the original's own folder and Steam's `workshop/content/602960`, on Windows, Linux, macOS and BSD
-     (`abyssal-platform/src/steam.rs`, `install.rs`); on real macOS and BSD nobody has tried it.
-   - Test mods are in `~/src/abyssal-test-mods` (user, 2026-12-25: a few popular ones, without subscribing; wanted by name: Real Sonar,
-     Neurotrauma, Barotraumatic). Every creature and item of the six with content comes into a round without an error
-     (`abyssal-modding/tests/mods_install.rs`). Code from `PackageOrigin::Downloaded` (sent by a server) must never run.
-2. **Phase 8 (editors) right after phase 7**, without asking again (user, 2026-12-26: "Как закончишь 7 этап сразу к 8 переходи").
-   Steam achievements were asked for too and are still open; granting any on the user's account needs their word.
-3. The user plays: phase 5 and the DLC in the window (list below).
+1. **The user plays**: phase 5, the DLC, multiplayer and the editors in the window (list below). Every report goes into this file at once.
+2. **The original opens our files**: a submarine saved by our editor, and a copy of a species, in the original's own editors
+   (`docs/specs/sub-editor/README.md` and `docs/specs/character-editor/README.md`, "Status"). Nobody has done it yet.
+3. **What the editors do not have yet**, in the order in which it hurts: opening containers and circuit boxes in the submarine editor; the wizard
+   for a new character, handles for animations, saving a ragdoll or an animation under another name in the character editor.
+4. **Code mods**: the limits are in "Known limits" of `lua-mods.md` and `csharp-mods.md`; Enhanced Immersion wants hooks on the camera; Soundproof
+   Walls 2.0 needs a decision of the user (below).
+5. **Steam**: achievements (asked for by the user; granting any on their account needs their word), friends, invitations, publishing.
+6. **Packages** for macOS, FreeBSD and ARM64 are built by GitHub and tried by nobody.
+
+What phases 7 to 9 were and how they came about: [`phases-7-9.md`](docs/handoff-archive/phases-7-9.md).
 
 ### Open points
 
@@ -336,7 +328,7 @@ Collected on 2026-12-25 from the old handoff. `[code: …]`: confirmed in the co
 
 **Later phases**
 - phase 7: content mods, one hook registry, Lua, Rust/WASM, C# last (Soundproof Walls 2.0 first); each off by default with a launcher switch. Also 679, 1997 (0-p)
-- sub editor and character editor: specs done, ADR "editor sessions" and code missing [code: `main_menu.rs` 745]; 1941: file browser code [no hit] (P6)
+- sub editor: only its core without a window; character editor: spec done, ADR and code missing [code: `main_menu.rs` 745]; 1941: file browser code [no hit] (P6)
 - sub editor parts of gardening and genetics (phase 8) (7b)
 - as a network client, `kept_aboard` must follow the server (P3)
 - disembark perks, multiplayer only [code: only read] (3.)
@@ -359,6 +351,8 @@ Collected on 2026-12-25 from the old handoff. `[code: …]`: confirmed in the co
 
 Done, but never confirmed by the user in the running game.
 
+- the submarine editor: open, change, save, test round and back; the character editor: every mode, copy a character, save; popular mods in the Mods
+  tab, subscribing to one (2026-12-26)
 - last level, slides, new run; arriving; chat over the map; undocking at a terminal (also Kastrull); boss bar; beacon stations with nests (6a)
 - red texts at locked door and cabinet; characters behind seats and on ladders; a person in the deconstructor (6b)
 - image quality settings (6c)
@@ -388,6 +382,8 @@ Done, but never confirmed by the user in the running game.
 
 ### Waiting for the user
 
+- Soundproof Walls 2.0 works inside the original's sound engine: a stand-in for that engine, or a feature of our own with the same effect?
+- achievements: may one be granted on the account to try it?
 - spire-avoiding autopilot on or off by default (0-l)
 - one try in the original: does its autopilot bump outposts; seeds 5 and 7 for comparison (0-h)
 - 2 or 3 fresh campaigns of the original with other seeds, one after a finished round (asked "later", after the phase 5 commit) (0-u)
@@ -522,9 +518,8 @@ Done, but never confirmed by the user in the running game.
   menu music; `RUST_LOG=info` logs `audio output:` and `music:` lines.
 - The user's laptop microphone clips at system level (`pw-record` shows full
   scale), so the level meter is full; not an Abyssal bug.
-- Cross-checking the whole workspace for Windows (`--target x86_64-pc-windows-gnu`)
-  fails in `freetype-sys` (no zlib for the cross C build); check single crates
-  without C dependencies instead.
+- Checking for Windows from Linux: `cargo check --target x86_64-pc-windows-gnu` (needs `mingw-w64`). FreeType finds `zlib.h` through
+  `.cargo/config.toml`, which names the version of `libz-sys`; after an update of it a test of xtask says what to change.
 - `--screenshot` captures after the script; an Apply that reloads content blocks
   the client thread, so add `--screenshot-frame 600` to see the result.
 - Context-menu and list items sized with `set_abs_size` keep a size relative to

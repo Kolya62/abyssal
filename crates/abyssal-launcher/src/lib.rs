@@ -10,6 +10,7 @@ mod scan;
 mod system_fonts;
 mod theme;
 mod ui;
+mod updates;
 mod window;
 
 pub use app::Tab;

@@ -8,6 +8,9 @@ use abyssal_font::LineAlign;
 
 use super::*;
 
+/// Texts are made smaller to fit, but not below this part of their size.
+const SMALLEST: f32 = 0.6;
+
 /// A text as it is drawn.
 struct Drawn {
     id: NodeId,
@@ -95,6 +98,91 @@ impl Ui {
             .collect()
     }
 
+    /// Parts of the last update that stick out of what they are in or out of the window, and controls that lie on each
+    /// other. `free`: parts that are meant to stick out.
+    pub fn frame_problems(&self, free: &[NodeId]) -> Vec<String> {
+        let mut out = Vec::new();
+        let window = Rect::new(0, 0, self.screen.0 as i32, self.screen.1 as i32);
+        let named =
+            |id: NodeId, n: &Node| {
+                let words = self.children(id).into_iter().chain([id]).find_map(|c| {
+                    match &self.node(c)?.kind {
+                        Kind::Text(b) if !b.raw.trim().is_empty() => Some(b.raw.clone()),
+                        _ => None,
+                    }
+                });
+                format!(
+                    "{} {:?} {:?}",
+                    kind_name(&n.kind),
+                    words.unwrap_or_default(),
+                    n.t.rect
+                )
+            };
+        let is_control = |n: &Node| {
+            matches!(
+                n.kind,
+                Kind::Button { .. } | Kind::TextBox(_) | Kind::TickBox { .. } | Kind::Drop(_)
+            )
+        };
+        let shown: Vec<NodeId> = { self.update_list.iter().copied() }
+            .filter(|id| {
+                self.node(*id)
+                    .is_some_and(|n| n.visible && !n.overlay && !n.t.rect.is_empty())
+            })
+            .collect();
+        for &id in &shown {
+            let Some(node) = self.node(id) else { continue };
+            // A text that was made to fit until nobody can read it.
+            if let Kind::Text(block) = &node.kind
+                && let Some(l) = &block.layout
+                && l.scale < SMALLEST
+                && !l.wrapped.trim().is_empty()
+            {
+                out.push(format!(
+                    "{} is only {:.2} of its size",
+                    named(id, node),
+                    l.scale
+                ));
+            }
+            if matches!(node.kind, Kind::Text(_)) || free.contains(&id) {
+                continue;
+            }
+            let r = node.t.rect;
+            let parent = node.t.parent.filter(|p| !self.rect(*p).is_empty());
+            let (area, scrolls) = match parent {
+                Some(p) => {
+                    let list = self.node_parent(p).and_then(|l| self.node(l));
+                    let scrolls =
+                        list.is_some_and(|l| matches!(&l.kind, Kind::List(l) if l.content == p));
+                    (self.rect(p), scrolls)
+                }
+                None => (window, false),
+            };
+            let past = r.x < area.x - 2 || r.right() > area.right() + 2;
+            let past = past || (!scrolls && (r.y < area.y - 2 || r.bottom() > area.bottom() + 2));
+            if past {
+                out.push(format!("{} sticks out of {area:?}", named(id, node)));
+            }
+            if !is_control(node) {
+                continue;
+            }
+            // What is drawn earlier beside it, under the same parent.
+            for &other in shown.iter().take_while(|o| **o != id) {
+                let Some(o) = self
+                    .node(other)
+                    .filter(|o| o.t.parent == node.t.parent && is_control(o))
+                else {
+                    continue;
+                };
+                let both = o.t.rect.intersect(r);
+                if both.w > 2 && both.h > 2 && both != r && both != o.t.rect {
+                    out.push(format!("{} lies on {}", named(id, node), named(other, o)));
+                }
+            }
+        }
+        out
+    }
+
     /// Texts of the last update that are cut off, stick out of their
     /// component or the window, or run into a neighbour.
     pub fn text_problems(&self) -> Vec<String> {
@@ -126,7 +214,12 @@ impl Ui {
             );
             // Wrapped lines end with a space nobody sees.
             let slack = if lines > 1 { h / 2 } else { 1 };
-            if l.overflow || w > r.w + slack {
+            // What is typed scrolls in its box.
+            let up = |id: &NodeId| self.node_parent(*id);
+            let typed = std::iter::successors(up(&id), up)
+                .filter_map(|p| self.node(p))
+                .any(|n| matches!(n.kind, Kind::TextBox(_)));
+            if !typed && (l.overflow || w > r.w + slack) {
                 out.push(format!("{text:?}: {w} px wide in {r:?}"));
             }
             if block.params.wrap && text::is_torn(&block.params.text, &l.wrapped) {
@@ -195,6 +288,20 @@ fn left_edge(anchor: i32, width: i32, align: LineAlign) -> i32 {
         LineAlign::Left => anchor,
         LineAlign::Center => anchor - width / 2,
         LineAlign::Right => anchor - width,
+    }
+}
+
+/// What a part is, for the reports.
+fn kind_name(kind: &Kind) -> &'static str {
+    match kind {
+        Kind::Button { .. } => "a button",
+        Kind::TextBox(_) => "a text box",
+        Kind::TickBox { .. } => "a tick box",
+        Kind::Drop(_) => "a drop-down",
+        Kind::List(_) => "a list",
+        Kind::Text(_) => "a text",
+        Kind::Group(_) => "a group",
+        _ => "a frame",
     }
 }
 

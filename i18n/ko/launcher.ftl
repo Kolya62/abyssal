@@ -160,3 +160,17 @@ mods-code-note = 스크립트는 게임의 동작을 바꿉니다. 모드 자체
 mods-code-csharp = 이 모드에는 C# 코드가 포함되어 있습니다. Abyssal은 아직 이를 실행하지 않습니다.
 # review
 mods-code-rights = 이 모드는 C#으로 작성되었습니다. 모드의 코드는 이 컴퓨터에서 사용자와 같은 권한을 가집니다. 제작자를 신뢰하는 경우에만 켜세요.
+
+# Newer versions of Abyssal, in the About tab.
+# review
+update-look = 새 버전 확인
+# review
+update-asking = GitHub에 묻는 중...
+# review
+update-none = 최신 버전입니다.
+# review
+update-newer = 버전 { $version }이(가) 나왔습니다.
+# review
+update-open = 페이지 열기
+# review
+update-failed = GitHub가 응답하지 않습니다.

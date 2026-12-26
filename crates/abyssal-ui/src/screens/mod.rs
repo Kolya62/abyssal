@@ -6,6 +6,7 @@
 pub mod campaign_end;
 pub mod campaign_map;
 pub mod campaign_settings;
+pub mod character_editor;
 pub mod credits;
 pub mod crew_hiring;
 pub mod dlc_ending;
@@ -31,8 +32,10 @@ pub mod service_window;
 pub mod settings_menu;
 pub mod shipyard;
 pub mod store;
+pub mod sub_editor;
 pub mod sub_preview;
 pub mod support;
 pub mod tutorials;
 pub mod upgrade_store;
+pub mod workshop;
 pub mod xml_layout;

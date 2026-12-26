@@ -19,6 +19,7 @@ abyssal-steam = { path = "../crates/abyssal-steam" }
 abyssal-world = { path = "../crates/abyssal-world" }
 anyhow = "1.0.105"
 serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0"
 toml = "1.2.3"
 
 [lints]

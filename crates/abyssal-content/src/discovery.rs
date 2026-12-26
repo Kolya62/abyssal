@@ -15,6 +15,9 @@ use crate::{ContentPackage, ManifestError, PackageOrigin};
 /// File name of a mod or DLC manifest.
 const FILELIST: &str = "filelist.xml";
 
+/// The folder of the player's own packages.
+pub const LOCAL_MODS: &str = "LocalMods";
+
 /// Marker file of a Workshop item that is still being copied.
 const COPYING_MARKER: &str = ".copying";
 
@@ -49,7 +52,8 @@ impl Discovery {
 /// Discovers vanilla, DLC, local and Workshop packages, plus packages in
 /// the folder Steam downloads subscribed items to and in
 /// `extra_mod_dirs` (folders laid out like the Workshop folder: one package
-/// per subfolder, e.g. a steamcmd download). Manifests are parsed in parallel;
+/// per subfolder, e.g. a steamcmd download; the packages of a folder named `LocalMods` are
+/// the player's own). Manifests are parsed in parallel;
 /// the result order does not depend on thread timing. Nothing is created or
 /// deleted on disk (unlike the original).
 pub fn discover(
@@ -82,7 +86,13 @@ pub fn discover(
         candidates.extend(steam.filter(new));
     }
     for dir in extra_mod_dirs {
-        candidates.extend(manifests_in(dir, PackageOrigin::Workshop));
+        let own = dir.file_name().is_some_and(|n| n == LOCAL_MODS);
+        let origin = if own {
+            PackageOrigin::Local
+        } else {
+            PackageOrigin::Workshop
+        };
+        candidates.extend(manifests_in(dir, origin));
     }
 
     let results: Vec<_> = candidates

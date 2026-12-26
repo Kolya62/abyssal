@@ -13,8 +13,10 @@
 //! - `pgo`: profile-guided `dist` build of the game (needs `ABYSSAL_GAME_DIR`).
 
 mod compat_build;
+mod dist;
 mod i18n;
 mod ledger;
+mod licences;
 mod license;
 mod mod_build;
 mod net_client;
@@ -47,6 +49,8 @@ fn main() -> Result<()> {
         ["mod-build", folder] => mod_build::run(&root, folder),
         ["compat-build", folder] => compat_build::run(&root, folder),
         ["pgo"] => pgo::run(&root),
+        ["dist", rest @ ..] => dist::run(&root, rest),
+        ["licences", file] => licences::write(&root, std::path::Path::new(file), None),
         ["net-relay", rest @ ..] => net_relay::run(rest),
         ["net-client", rest @ ..] => net_client::run(rest),
         ["net-play", rest @ ..] => net_play::run(rest),
@@ -54,7 +58,7 @@ fn main() -> Result<()> {
         ["net-round", rest @ ..] => net_round::run(rest),
         ["steam-check", rest @ ..] => steam_check::run(rest),
         _ => bail!(
-            "usage: cargo xtask <i18n-check | ledger sync | license-check | mod-build | compat-build | pgo | net-relay | net-client | net-play | net-decode | net-round | steam-check>"
+            "usage: cargo xtask <i18n-check | ledger sync | license-check | mod-build | compat-build | pgo | dist | licences | net-relay | net-client | net-play | net-decode | net-round | steam-check>"
         ),
     }
 }
@@ -86,6 +90,6 @@ mod tests {
         let version = version.split('"').next().unwrap();
         let config = read(".cargo/config.toml");
         let folder = format!("-I../libz-sys-{version}/src/zlib\"");
-        assert_eq!(config.matches(&folder).count(), 2, "libz-sys is {version}");
+        assert_eq!(config.matches(&folder).count(), 3, "libz-sys is {version}");
     }
 }

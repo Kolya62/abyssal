@@ -15,8 +15,8 @@ use crate::SteamResult;
 use crate::backend::{Backend, Event};
 use crate::steam::{Found, News, RelayEvent, Shared, State, query_address, state_of};
 use crate::types::{
-    CloseReason, Friend, Licence, LinkChange, LinkId, ListedServer, LobbyId, Proof, Refusal,
-    ServerFields, SteamId, Ticket, TicketFor,
+    CloseReason, Friend, ItemPage, ItemState, Licence, LinkChange, LinkId, ListedServer, LobbyId,
+    Proof, Refusal, ServerFields, SteamId, Ticket, TicketFor,
 };
 
 /// How often the library is asked what has happened.
@@ -69,6 +69,9 @@ pub const LOBBY_KEYS: [&str; 29] = [
 /// Who is told the head of a lobby and its server's name, or that the lobby cannot be entered.
 type EntryAnswer = Sender<Option<(SteamId, String)>>;
 
+/// Who is told the items of a search, or that Steam does not answer.
+type ItemsAnswer = Sender<Option<ItemPage>>;
+
 /// What the thread is asked for.
 #[derive(Debug)]
 pub(crate) enum Request {
@@ -110,6 +113,11 @@ pub(crate) enum Request {
     Presence(Vec<(String, String)>),
     Invite(SteamId, String),
     Publish(ServerFields, Vec<(String, String)>),
+    /// Items of the Workshop that suit a text, or the popular ones; which page of them.
+    FindItems(String, u32, ItemsAnswer),
+    ItemStates(Vec<u64>, Sender<Vec<ItemState>>),
+    Subscribe(u64, bool),
+    DownloadItem(u64),
 }
 
 /// One end of relay connections.
@@ -181,6 +189,9 @@ pub struct Worker {
     lobby: Option<Lobby>,
     /// Lobbies that were asked for and are not wanted any more.
     unwanted_lobbies: u32,
+    /// Who waits for the items of the search that runs, and the search after it.
+    items_asked: Option<ItemsAnswer>,
+    items_wanted: Option<(String, u32, ItemsAnswer)>,
     entering: Option<(LobbyId, EntryAnswer)>,
     /// The lobby of the server the player is on.
     inside: Option<LobbyId>,
@@ -207,6 +218,8 @@ impl Worker {
             news: Vec::new(),
             lobby: None,
             unwanted_lobbies: 0,
+            items_asked: None,
+            items_wanted: None,
             entering: None,
             inside: None,
             search: None,
@@ -365,6 +378,42 @@ impl Worker {
                     tracing::warn!("the server is not in Steam's list: {e}");
                 }
             }
+            Request::FindItems(words, page, answer) => {
+                // One search at a time; of those that wait only the last one matters.
+                self.items_wanted = Some((words, page, answer));
+                self.find_items();
+            }
+            Request::ItemStates(items, answer) => {
+                let _ = answer.send(self.backend.item_states(&items));
+            }
+            Request::Subscribe(item, on) => {
+                if let Err(e) = self.backend.subscribe(item, on) {
+                    tracing::warn!("Steam does not change the subscription: {e}");
+                }
+            }
+            Request::DownloadItem(item) => {
+                if !self.backend.download_item(item) {
+                    tracing::warn!("Steam does not download the item {item}");
+                }
+            }
+        }
+    }
+
+    // ---- the Workshop ----
+
+    fn find_items(&mut self) {
+        if self.items_asked.is_some() {
+            return;
+        }
+        let Some((words, page, answer)) = self.items_wanted.take() else {
+            return;
+        };
+        match self.backend.find_items(&words, page) {
+            Ok(()) => self.items_asked = Some(answer),
+            Err(e) => {
+                tracing::warn!("no items of the Workshop: {e}");
+                let _ = answer.send(None);
+            }
         }
     }
 
@@ -486,6 +535,12 @@ impl Worker {
                     }
                 }
                 Event::ServerValues { server, values } => self.server_answered(server, values),
+                Event::Items(page) => {
+                    if let Some(answer) = self.items_asked.take() {
+                        let _ = answer.send(page);
+                    }
+                    self.find_items();
+                }
                 Event::JoinLine(line) => self.tell_news(&News::JoinLine(line)),
                 Event::JoinLobby(lobby) => self.tell_news(&News::JoinLobby(lobby)),
                 Event::Invited { friend, line } => self.tell_news(&News::Invited { friend, line }),

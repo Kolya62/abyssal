@@ -122,3 +122,9 @@ net-mods-content-failed = Oyun, sunucunun modlarıyla yüklenemedi: { $reason }
 
 # review
 server-settings-without-effect = * Abyssal sunucularında henüz etkisi yok.
+
+# The Workshop in the Mods tab.
+# review
+workshop-needs-steam = Popüler modların listesi Steam'den gelir. Görmek için Steam'i başlatıp giriş yapın.
+# review
+workshop-nothing-found = Bu sözcüklere uyan mod yok.

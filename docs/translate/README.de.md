@@ -49,7 +49,7 @@ Multithreading · GPU-Rendering mit Vulkan · Kompatibel mit Inhalten, Spielstä
 
 ## 🚧 Stand
 
-Abyssal ist **in Entwicklung**, fertige Builds gibt es noch nicht. Der größte Teil des Spiels ist vorhanden, vieles wurde aber nur durch Tests und kurze Läufe geprüft, nicht durch langes Spielen.
+Abyssal ist **in Entwicklung**, Pakete für Linux und Windows liegen auf der [Seite der Releases](https://github.com/Kolya62/abyssal/releases). Der größte Teil des Spiels ist vorhanden, vieles wurde aber nur durch Tests und kurze Läufe geprüft, nicht durch langes Spielen.
 
 **Was funktioniert**
 
@@ -57,12 +57,13 @@ Abyssal ist **in Entwicklung**, fertige Builds gibt es noch nicht. Der größte 
 - Der DLC Home & Harbor, falls deine Installation ihn hat. Ganz durchgespielt hat ihn noch niemand.
 - Mehrspieler mit originalen Clients und Servern derselben Spielversion: Sandbox, Missionen und Kampagne. Du kannst aus dem Spiel heraus hosten oder einen Server ohne Fenster starten.
 - Mods: Inhaltspakete, Lua- und C#-Mods für LuaCs sowie eigene Rust-Mods von Abyssal. Ausprobiert wurden unter anderem Real Sonar und Neurotrauma.
+- Der U-Boot-Editor und ein Charaktereditor, der einfacher ist als der des Originals, sowie beliebte Mods aus dem Workshop, wenn deine Kopie des Spiels eine Steam-Bibliothek für dein System hat.
 
 **Was fehlt**
 
-- Der U-Boot- und der Charaktereditor und die Workshop-Ansicht.
+- Im Charaktereditor: einen Charakter von Grund auf anlegen und Animationen mit der Maus einstellen. Veröffentlichen im Workshop, Errungenschaften.
 - Einige Mods: Soundproof Walls 2.0 läuft nicht, Enhanced Immersion nur zum Teil.
-- Builds für macOS und BSD.
+- Pakete für macOS, FreeBSD und ARM64 werden gebaut, aber noch niemand hat sie ausprobiert.
 
 Mods mit Code sind aus, bis du sie im Launcher einschaltest. Eine C#-Mod kann auf deinem Computer alles, was du auch kannst. Schalte also nur solche ein, deren Autoren du vertraust.
 

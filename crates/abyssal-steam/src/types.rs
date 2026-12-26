@@ -8,6 +8,7 @@
 
 use std::fmt;
 use std::net::{SocketAddr, SocketAddrV4};
+use std::path::PathBuf;
 
 /// Barotrauma's number at Steam.
 pub const APP_ID: u32 = 602_960;
@@ -179,6 +180,53 @@ pub enum Playing {
     ThisGame,
     /// Another one.
     SomethingElse,
+}
+
+/// An item of the Workshop.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WorkshopItem {
+    /// Its number.
+    pub id: u64,
+    /// Its title.
+    pub title: String,
+    /// What its maker says of it, with Steam's marks for looks.
+    pub description: String,
+    /// When it was changed last, in seconds since 1970.
+    pub updated: u32,
+    /// Its tags.
+    pub tags: Vec<String>,
+    /// Its size in bytes.
+    pub size: u64,
+    /// Votes for and against it.
+    pub votes: (u32, u32),
+    /// The address of its picture.
+    pub preview: String,
+    /// How many players are subscribed to it.
+    pub subscribers: u64,
+}
+
+/// Some items and how many there are.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ItemPage {
+    /// The items.
+    pub items: Vec<WorkshopItem>,
+    /// How many the whole search has.
+    pub total: u32,
+}
+
+/// What Steam has of an item on this machine.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ItemState {
+    /// The item.
+    pub item: u64,
+    /// The player is subscribed to it.
+    pub subscribed: bool,
+    /// There is a newer version.
+    pub outdated: bool,
+    /// It is being downloaded: bytes so far and all of them, 0 while unknown.
+    pub progress: Option<(u64, u64)>,
+    /// Where it is, once it is complete.
+    pub folder: Option<PathBuf>,
 }
 
 /// How a dedicated server starts.

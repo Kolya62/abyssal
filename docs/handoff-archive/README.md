@@ -6,6 +6,7 @@ is a task: open points stay in the live file.
 
 | File | Content |
 |---|---|
+| [`phases-7-9.md`](phases-7-9.md) | 2026-12-26: code mods, the editors, the way to the release |
 | [`phase-6.md`](phase-6.md) | 2026-12-25 – 26: multiplayer as finished: what was seen working, and with whom |
 | [`phase-6-foundation.md`](phase-6-foundation.md) | 2026-12-24: networking foundation, first recordings of the original, how a recording is made |
 | [`performance-and-dlc.md`](performance-and-dlc.md) | 2026-12-22 – 24: optimization passes with numbers, memory, lights (0-u … 0-v); Home & Harbor (0-t) |

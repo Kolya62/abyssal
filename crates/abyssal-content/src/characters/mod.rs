@@ -23,6 +23,7 @@ pub mod ai;
 pub mod animation;
 pub mod appearance;
 mod appendage;
+pub mod editing;
 pub mod health;
 mod husk;
 pub mod inventory;
@@ -98,6 +99,8 @@ pub struct CharacterPrefab {
     pub vanilla: bool,
     /// Content path of the defining file.
     pub file: String,
+    /// That file.
+    pub path: PathBuf,
     /// The file's own element (after `override`): for a variant, the
     /// unmerged variant document several rules read (§3.1).
     pub own: Element,
@@ -633,6 +636,7 @@ impl CharacterPrefabs {
                 package: file.package.to_owned(),
                 vanilla: file.vanilla,
                 file: file.file.clone(),
+                path: file.path.clone(),
                 own: c.element.clone(),
                 element,
                 parent,

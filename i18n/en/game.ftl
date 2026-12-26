@@ -75,3 +75,7 @@ net-mods-error-hash = What the server has sent is not the mod it plays with.
 net-mods-content-failed = The game could not be loaded with the server's mods: { $reason }
 
 server-settings-without-effect = * Has no effect on Abyssal's servers yet.
+
+# The Workshop in the Mods tab.
+workshop-needs-steam = The list of popular mods comes from Steam. Start Steam and log on to see it.
+workshop-nothing-found = No mods suit these words.

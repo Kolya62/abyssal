@@ -557,6 +557,17 @@ struct Parts {
     worn_depths: Vec<f32>,
 }
 
+/// The part of a texture that a limb shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LimbFile {
+    /// The texture.
+    pub path: Arc<Path>,
+    /// Its size.
+    pub size: [f32; 2],
+    /// The part: left, top, width, height.
+    pub source: [f32; 4],
+}
+
 /// Maps a content path to a real file.
 pub type ResolvePath = Box<dyn Fn(&str) -> Option<PathBuf> + Send>;
 
@@ -677,6 +688,27 @@ impl CharacterViews {
     /// frame share it, `view/items`): its frame texture id.
     pub fn register_texture(&mut self, path: &Path) -> u32 {
         self.texture_id(path)
+    }
+
+    /// What a character's limbs show: the file, its size and the part of it, by limb. Known after a [`Self::frame`]
+    /// with the character.
+    pub fn limb_sprites(&mut self, id: EntityId) -> Vec<Option<LimbFile>> {
+        let Some(v) = self.visuals.get(&id) else {
+            return Vec::new();
+        };
+        let all: Vec<_> = v.textures.iter().map(|t| (t.base, t.src)).collect();
+        all.into_iter()
+            .map(|(base, source)| {
+                let base = base?;
+                let size = self.texture_dims(base)?;
+                let i = base.checked_sub(FRAME_TEXTURE_BASE)? as usize;
+                Some(LimbFile {
+                    path: Arc::clone(self.textures.get(i)?),
+                    size,
+                    source,
+                })
+            })
+            .collect()
     }
 
     /// The frame texture list so far.

@@ -37,6 +37,28 @@ Path abbreviations used in all parts: `S/` = `Barotrauma/BarotraumaShared/Shared
 `C/` = `Barotrauma/BarotraumaClient/ClientSource/`, `L/` =
 `Libraries/BarotraumaLibs/BarotraumaCore/`.
 
+## Status (Abyssal, 2026-12-26; decisions in ADR 0039)
+
+Built: the test room with an endless floor, every species with its animations, the five modes with their parameters (all fields of
+`fields.md`), adding and removing parts, the sheet with the handles of a limb, selecting limbs on the sheet and on the body,
+nudging, joints with their ends and limits, colliders, skeleton, armour, pull points, pairs of limbs, undo and redo, deleting and duplicating
+limbs, Save All, Reset, Recreate, Reload Textures, Copy Character.
+
+Different on purpose:
+
+- The body has a changed value 0.35 s after the last change, or when a handle is let go, not only after F5 (`04` §6).
+- Undo goes over every change of every file in one list, structure edits too (`01` §9 has two lists that leave those out).
+- The sheet begins beside the panels at the left and is never larger than the room between them and the parameters (`02` §2.3).
+- A limit's handle points to where the second limb would lie at that limit (`02` §6.4 draws an angle from the top).
+- Swimmers are high above the floor (`01` §3.3 lets them fall through it).
+- The zoom at the beginning shows the whole body; every species is listed (D5 b).
+- D1 (b): only Abyssal's own folder is written. D4 (c): titles are the names of the elements, there are no descriptions.
+
+Not built: the wizard for a character from nothing (`06` §3), drawing limbs and creating joints with the mouse (`02` §10, §11), sprite
+orientation handle (`02` §5), scale sliders (`02` §7.2; the values are in the panel), handles for animations (`03` §2 to §4), the test
+pose, loading and saving ragdolls and animations under other names (`05` §4, §5), jobs and worn items of people, the background
+colour, sounds of steps. The original has never opened a file written here (README test 5).
+
 ## Parts
 
 | File | Content |

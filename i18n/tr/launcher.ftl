@@ -160,3 +160,17 @@ mods-code-note = Betikler oyunun işleyişini değiştirir. Yalnızca modun kend
 mods-code-csharp = Bu mod C# kodu içeriyor. Abyssal bunu henüz çalıştırmıyor.
 # review
 mods-code-rights = Bu mod C# ile yazılmıştır. Kodu bu bilgisayarda sizinle aynı haklara sahiptir: yalnızca yazarlarına güveniyorsanız açın.
+
+# Newer versions of Abyssal, in the About tab.
+# review
+update-look = Yeni sürüm ara
+# review
+update-asking = GitHub'a soruluyor...
+# review
+update-none = En yeni sürüm sizde.
+# review
+update-newer = { $version } sürümü çıktı.
+# review
+update-open = Sayfasını aç
+# review
+update-failed = GitHub yanıt vermedi.

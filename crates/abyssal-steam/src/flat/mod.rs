@@ -19,6 +19,7 @@ mod servers;
 mod sockets;
 mod symbols;
 mod user;
+mod workshop;
 
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void};
@@ -32,12 +33,13 @@ use servers::Servers;
 use sockets::Sockets;
 use symbols::{Loaded, functions};
 use user::User;
+use workshop::Workshop;
 
 use crate::backend::{Backend, Event};
 use crate::discovery::SteamLibrary;
 use crate::types::{
-    APP_ID, Friend, Licence, LinkId, LobbyId, Me, ServerFields, ServerStart, SteamId, Ticket,
-    TicketFor,
+    APP_ID, Friend, ItemState, Licence, LinkId, LobbyId, Me, ServerFields, ServerStart, SteamId,
+    Ticket, TicketFor,
 };
 use crate::{SteamError, SteamResult};
 
@@ -108,6 +110,7 @@ pub struct Library {
     servers: Part<Servers>,
     sockets: Part<Sockets>,
     game_server: Part<GameServer>,
+    workshop: Part<Workshop>,
     /// Calls whose results are awaited.
     calls: HashMap<u64, i32>,
 }
@@ -153,6 +156,7 @@ pub fn missing_functions(library: &SteamLibrary) -> SteamResult<Vec<String>> {
         servers::missing(loaded),
         sockets::missing(loaded),
         game_server::missing(loaded),
+        workshop::missing(loaded),
     ];
     Ok(found.into_iter().flatten().map(|e| e.to_string()).collect())
 }
@@ -192,6 +196,7 @@ impl Library {
             servers: Servers::open(loaded),
             sockets: Sockets::open(loaded),
             game_server: Err(SteamError::Unsupported("this is no server".to_owned())),
+            workshop: Workshop::open(loaded),
             calls: HashMap::new(),
         };
         library.say_what_is_off();
@@ -243,6 +248,7 @@ impl Library {
             servers: Err(off()),
             sockets: Err(off()),
             game_server: GameServer::open(loaded),
+            workshop: Err(off()),
             calls: HashMap::new(),
         })
     }
@@ -254,6 +260,7 @@ impl Library {
             ("lobbies", self.lobbies.as_ref().err()),
             ("list of servers", self.servers.as_ref().err()),
             ("connections", self.sockets.as_ref().err()),
+            ("Workshop", self.workshop.as_ref().err()),
         ];
         for (name, why) in parts {
             if let Some(why) = why {
@@ -316,6 +323,7 @@ impl Library {
         match kind {
             callback::LOBBY_CREATED => Some(Event::LobbyCreated(None)),
             callback::LOBBY_LIST => Some(Event::Lobbies(Vec::new())),
+            callback::ITEMS_FOUND => Some(Event::Items(None)),
             _ => None,
         }
     }
@@ -326,7 +334,17 @@ impl Library {
             // These come twice: to everybody and as the result of the call. The result counts.
             Callback::Event(Event::LobbyCreated(_)) if !awaited => {}
             Callback::Event(Event::LobbyEntered { .. }) if !awaited => {}
-            Callback::LobbyList(_) if !awaited => {}
+            Callback::LobbyList(_) | Callback::ItemsFound { .. } if !awaited => {}
+            Callback::ItemsFound {
+                search,
+                count,
+                total,
+            } => {
+                let workshop = self.workshop.as_ref().ok();
+                out.push(Event::Items(
+                    workshop.map(|w| w.found(search, count, total)),
+                ));
+            }
             Callback::Event(event) => out.push(event),
             Callback::LobbyList(count) => {
                 let lobbies = { self.lobbies.as_ref() }.map(|l| l.listed(count));
@@ -437,6 +455,33 @@ impl Backend for Library {
 
     fn receive(&mut self) -> Vec<(LinkId, Vec<u8>)> {
         { self.sockets.as_ref() }.map_or_else(|_| Vec::new(), Sockets::receive)
+    }
+
+    fn find_items(&mut self, words: &str, page: u32) -> SteamResult<()> {
+        let call = part(&mut self.workshop)?.find(words, page);
+        self.awaits(call, callback::ITEMS_FOUND)
+    }
+
+    fn item_states(&mut self, items: &[u64]) -> Vec<ItemState> {
+        let workshop = self.workshop.as_ref();
+        workshop.map_or_else(
+            |_| Vec::new(),
+            |w| items.iter().map(|i| w.state(*i)).collect(),
+        )
+    }
+
+    fn subscribe(&mut self, item: u64, on: bool) -> SteamResult<()> {
+        let call = part(&mut self.workshop)?.subscribe(item, on);
+        let kind = if on {
+            callback::SUBSCRIBED
+        } else {
+            callback::UNSUBSCRIBED
+        };
+        self.awaits(call, kind)
+    }
+
+    fn download_item(&mut self, item: u64) -> bool {
+        self.workshop.as_ref().is_ok_and(|w| w.download(item))
     }
 
     fn create_lobby(&mut self, members: i32) -> SteamResult<()> {

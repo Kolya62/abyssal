@@ -12,8 +12,8 @@ use std::fmt::Debug;
 use std::net::SocketAddrV4;
 
 use crate::types::{
-    Friend, Licence, LinkChange, LinkId, ListedServer, LobbyId, Me, ServerFields, SteamId, Ticket,
-    TicketFor,
+    Friend, ItemPage, ItemState, Licence, LinkChange, LinkId, ListedServer, LobbyId, Me,
+    ServerFields, SteamId, Ticket, TicketFor,
 };
 use crate::{SteamError, SteamResult};
 
@@ -60,6 +60,8 @@ pub enum Event {
         /// The values.
         values: Option<HashMap<String, String>>,
     },
+    /// The items of the Workshop that were asked for, unless Steam did not answer.
+    Items(Option<ItemPage>),
     /// The player wants to join a friend by this line.
     JoinLine(String),
     /// The player wants to join a friend's lobby.
@@ -220,6 +222,29 @@ pub trait Backend: Debug {
 
     /// Invites a friend with a line that joins the player's server.
     fn invite(&mut self, _friend: SteamId, _line: &str) -> bool {
+        false
+    }
+
+    // ---- the Workshop ----
+
+    /// Asks for a page of items, the popular ones or those that suit a text; the answer is an
+    /// [`Event::Items`].
+    fn find_items(&mut self, _words: &str, _page: u32) -> SteamResult<()> {
+        no("the Workshop")
+    }
+
+    /// What Steam has of some items here.
+    fn item_states(&mut self, _items: &[u64]) -> Vec<ItemState> {
+        Vec::new()
+    }
+
+    /// Subscribes the player to an item, or ends that.
+    fn subscribe(&mut self, _item: u64, _on: bool) -> SteamResult<()> {
+        no("the Workshop")
+    }
+
+    /// Has an item downloaded, or a newer version of it.
+    fn download_item(&mut self, _item: u64) -> bool {
         false
     }
 

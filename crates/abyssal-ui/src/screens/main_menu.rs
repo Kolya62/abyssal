@@ -86,6 +86,10 @@ pub enum MenuAction {
     NewGameOpened,
     /// Show the list of servers.
     JoinServer,
+    /// Open the submarine editor.
+    SubEditor,
+    /// The character editor.
+    CharacterEditor,
 }
 
 /// The panel shown on the right (`main-menu.md` §5.1).
@@ -740,11 +744,9 @@ impl MainMenu {
                 }
                 Button::Wiki => actions.push(MenuAction::OpenLink(WIKI_URL.to_owned())),
                 Button::Quit => actions.push(MenuAction::Quit),
-                // Screens not ported yet.
                 Button::JoinServer => actions.push(MenuAction::JoinServer),
-                Button::SubEditor | Button::CharacterEditor => {
-                    tracing::info!("{button:?}: not implemented yet");
-                }
+                Button::SubEditor => actions.push(MenuAction::SubEditor),
+                Button::CharacterEditor => actions.push(MenuAction::CharacterEditor),
             }
         }
         actions

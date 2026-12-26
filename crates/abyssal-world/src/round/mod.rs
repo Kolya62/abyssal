@@ -33,6 +33,7 @@ pub mod multiplayer;
 pub mod npcs;
 pub mod outpost;
 pub mod perks;
+pub mod studio;
 pub mod test_round;
 
 use std::path::{Path, PathBuf};

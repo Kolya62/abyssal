@@ -2,7 +2,14 @@
 
 Abyssal uses the following third-party components that require notices.
 Rust crate dependencies keep their own licences (see `Cargo.lock`; all are
-compatible with GPL-3.0-or-later).
+compatible with GPL-3.0-or-later). Every package for players has their texts in
+`LICENCES-OF-CRATES.txt`, written by `cargo xtask licences`.
+
+## .NET runtime (Linux packages)
+
+The AppImages contain the .NET 8 runtime, unchanged, in `usr/bin/dotnet`, for C#
+mods. Copyright (c) .NET Foundation and Contributors, MIT License; its own
+`LICENSE.txt` and `ThirdPartyNotices.txt` are in that folder.
 
 ## FreeType
 

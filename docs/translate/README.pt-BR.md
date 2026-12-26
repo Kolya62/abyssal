@@ -49,7 +49,7 @@ Multithread · Renderização na GPU com Vulkan · Compatível com o conteúdo, 
 
 ## 🚧 Estado
 
-O Abyssal está **em desenvolvimento** e ainda não há versões prontas para baixar. A maior parte do jogo já existe, mas muita coisa só foi verificada por testes e execuções curtas, não por longas partidas.
+O Abyssal está **em desenvolvimento** e os pacotes para Linux e Windows estão na [página de versões](https://github.com/Kolya62/abyssal/releases). A maior parte do jogo já existe, mas muita coisa só foi verificada por testes e execuções curtas, não por longas partidas.
 
 **O que funciona**
 
@@ -57,12 +57,13 @@ O Abyssal está **em desenvolvimento** e ainda não há versões prontas para ba
 - A DLC Home & Harbor, se a sua instalação a tiver. Ninguém a jogou até o fim ainda.
 - Multijogador com clientes e servidores originais da mesma versão do jogo: sandbox, missões e campanha. Você pode hospedar pelo jogo ou rodar um servidor sem janela.
 - Mods: pacotes de conteúdo, mods em Lua e C# para o LuaCs e mods em Rust do próprio Abyssal. Real Sonar e Neurotrauma estão entre os testados.
+- O editor de submarinos e um editor de personagens mais simples que o do original, além dos mods populares da Oficina, se a sua cópia do jogo tiver uma biblioteca da Steam para o seu sistema.
 
 **O que falta**
 
-- Os editores de submarinos e de personagens e o navegador da Oficina.
+- No editor de personagens: criar um do zero e ajustar as animações com o mouse. Publicar na Oficina, conquistas.
 - Alguns mods: o Soundproof Walls 2.0 não funciona e o Enhanced Immersion só em parte.
-- Versões para macOS e BSD.
+- Os pacotes para macOS, FreeBSD e ARM64 são compilados, mas ninguém os testou ainda.
 
 Mods com código ficam desativados até você ativá-los no launcher. Um mod em C# pode fazer no seu computador tudo o que você pode, então ative apenas aqueles em cujos autores você confia.
 

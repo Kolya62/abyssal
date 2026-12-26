@@ -49,7 +49,7 @@
 
 ## 🚧 Durum
 
-Abyssal **geliştirilme aşamasındadır** ve henüz hazır sürümü yoktur. Oyunun büyük bölümü hazır, ancak çoğu uzun süre oynanarak değil, yalnızca testlerle ve kısa çalıştırmalarla denetlendi.
+Abyssal **geliştirilme aşamasındadır** ve Linux ile Windows paketleri [sürümler sayfasındadır](https://github.com/Kolya62/abyssal/releases). Oyunun büyük bölümü hazır, ancak çoğu uzun süre oynanarak değil, yalnızca testlerle ve kısa çalıştırmalarla denetlendi.
 
 **Çalışanlar**
 
@@ -57,12 +57,13 @@ Abyssal **geliştirilme aşamasındadır** ve henüz hazır sürümü yoktur. Oy
 - Kurulumunuzda varsa Home & Harbor DLC'si. Henüz kimse sonuna kadar oynamadı.
 - Aynı oyun sürümündeki orijinal istemci ve sunucularla çok oyunculu: sandbox, görevler ve sefer. Oyunun içinden oda kurabilir ya da penceresiz bir sunucu çalıştırabilirsiniz.
 - Modlar: içerik paketleri, LuaCs için Lua ve C# modları ve Abyssal'ın kendi Rust modları. Denenenler arasında Real Sonar ve Neurotrauma var.
+- Denizaltı düzenleyicisi ve orijinalinden daha basit bir karakter düzenleyicisi; oyun kopyanızda sisteminiz için Steam kitaplığı varsa Atölye'nin popüler modları.
 
 **Eksikler**
 
-- Denizaltı ve karakter düzenleyicileri ile Atölye tarayıcısı.
+- Karakter düzenleyicisinde sıfırdan karakter oluşturma ve animasyonları fareyle ayarlama. Atölye'de yayımlama, başarımlar.
 - Bazı modlar: Soundproof Walls 2.0 çalışmıyor, Enhanced Immersion ise yalnızca kısmen çalışıyor.
-- macOS ve BSD sürümleri.
+- macOS, FreeBSD ve ARM64 paketleri derleniyor, ancak henüz kimse denemedi.
 
 Kod içeren modlar, siz başlatıcıda açana kadar kapalıdır. Bir C# modu bilgisayarınızda sizin yapabildiğiniz her şeyi yapabilir, bu yüzden yalnızca yazarlarına güvendiklerinizi açın.
 

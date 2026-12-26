@@ -82,3 +82,11 @@ mods-code-run = Запускать Lua-скрипты этого мода
 mods-code-note = Скрипты меняют работу игры. Им доступны только файлы самого мода и их собственные файлы. Действует со следующего раунда.
 mods-code-csharp = В этом моде есть код на C#. Abyssal его пока не запускает.
 mods-code-rights = Этот мод написан на C#. Его код может делать на этом компьютере всё, что можете вы: включайте его, только если доверяете авторам.
+
+# Newer versions of Abyssal, in the About tab.
+update-look = Проверить обновления
+update-asking = Спрашиваю GitHub...
+update-none = У вас самая новая версия.
+update-newer = Вышла версия { $version }.
+update-open = Открыть страницу
+update-failed = GitHub не ответил.

@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 
 use crate::backend::Backend;
 use crate::types::{
-    CloseReason, Friend, ListedServer, LobbyId, Me, Proof, Refusal, ServerFields, SteamId, Ticket,
-    TicketFor,
+    CloseReason, Friend, ItemPage, ItemState, ListedServer, LobbyId, Me, Proof, Refusal,
+    ServerFields, SteamId, Ticket, TicketFor,
 };
 use crate::worker::{Request, Worker};
 use crate::{SteamError, SteamResult};
@@ -308,6 +308,29 @@ impl Steam {
     /// Invites a friend with a line that joins the player's server.
     pub fn invite(&self, friend: SteamId, line: String) {
         self.ask(Request::Invite(friend, line));
+    }
+
+    /// Asks for a page of the Workshop's items: those that suit a text, or the popular ones. Pages count from 1.
+    /// `None`: Steam does not answer.
+    #[must_use]
+    pub fn find_items(&self, words: String, page: u32) -> Answer<Option<ItemPage>> {
+        self.question(|to| Request::FindItems(words, page, to))
+    }
+
+    /// What Steam has of these items on this machine.
+    #[must_use]
+    pub fn item_states(&self, items: Vec<u64>) -> Answer<Vec<ItemState>> {
+        self.question(|to| Request::ItemStates(items, to))
+    }
+
+    /// Subscribes the player to an item, or ends that. Steam downloads it, or deletes it.
+    pub fn subscribe(&self, item: u64, on: bool) {
+        self.ask(Request::Subscribe(item, on));
+    }
+
+    /// Has an item downloaded, or a newer version of it.
+    pub fn download_item(&self, item: u64) {
+        self.ask(Request::DownloadItem(item));
     }
 
     /// Tells the list of servers about this dedicated one.

@@ -160,3 +160,17 @@ mods-code-note = スクリプトはゲームの動作を変更します。読み
 mods-code-csharp = この MOD には C# コードが含まれています。Abyssal はまだ実行しません。
 # review
 mods-code-rights = このMODはC#で書かれています。コードはこのコンピューター上であなたと同じ権限を持ちます。作者を信頼できる場合のみ有効にしてください。
+
+# Newer versions of Abyssal, in the About tab.
+# review
+update-look = 新しいバージョンを確認
+# review
+update-asking = GitHub に問い合わせ中...
+# review
+update-none = 最新のバージョンです。
+# review
+update-newer = バージョン { $version } があります。
+# review
+update-open = ページを開く
+# review
+update-failed = GitHub から応答がありません。

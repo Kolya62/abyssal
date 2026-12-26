@@ -55,6 +55,8 @@ pub struct ViewOptions {
     pub event: Option<String>,
     /// Scripted or screenshot run.
     pub unattended: bool,
+    /// The round is a test of the submarine editor.
+    pub editor: bool,
 }
 
 /// Everything a screen hands to the next one.
@@ -192,21 +194,75 @@ pub enum ViewAction {
     CrewDead,
     /// Back to the lobby of the server.
     ServerLobby,
+    /// Back to the submarine editor, which this round was a test of.
+    Editor,
     /// The story of the Home & Harbor DLC is over: the game is saved, then
     /// come the video, the slideshow (its place in the content) and the
     /// credits.
     StoryEnding(usize),
 }
 
+/// A test round for the submarine editor (`sub-editor/01-screen.md` §18.2).
+fn editor_test(sub: PathBuf) -> TestSetup {
+    TestSetup {
+        sub,
+        reactor_on: false,
+        supplies: None,
+        supplies_seed: None,
+        start_item_set: String::new(),
+        unsynced_seed: abyssal_world::flow::clock_seed(),
+        outpost: None,
+        level: None,
+    }
+}
+
+/// Packages that the editor has made or changed: they are enabled, and the content is loaded anew.
+fn take_packages(
+    screens: &mut Screens,
+    flow: &mut Flow,
+    changed: &[PathBuf],
+) -> anyhow::Result<()> {
+    let install = screens.content.install.clone();
+    let mut list = screens
+        .settings
+        .content_packages
+        .clone()
+        .unwrap_or_else(|| {
+            let mods = &screens.content.mods;
+            abyssal_launcher::to_settings(&mods.enabled.stored_list(&install.root, &mods.packages))
+        });
+    for manifest in changed.iter().filter(|m| m.is_file()) {
+        let path = manifest.display().to_string();
+        let name =
+            abyssal_content::ContentPackage::read(manifest, abyssal_content::PackageOrigin::Local)
+                .map(|p| p.name)
+                .ok();
+        let known = |p: &abyssal_config::StoredPackage| p.path.as_ref() == Some(&path);
+        if !list.regular.iter().any(known) {
+            let path = Some(path);
+            list.regular
+                .push(abyssal_config::StoredPackage { path, name });
+        }
+    }
+    screens.settings.content_packages = Some(list);
+    if let Err(e) = screens.settings.save(&screens.settings_path) {
+        tracing::error!("{e}");
+    }
+    screens.content = super::load_content(&install, &screens.settings)?;
+    let content = round_content(&screens.content, &screens.settings);
+    flow.set_builder(Arc::new(RoundBuilderImpl::new(content)));
+    Ok(())
+}
+
 /// The pause menu's mode for a round (`pause-menu.md` §6.1).
-pub fn session_mode(round: &BuiltRound) -> SessionMode {
+pub fn session_mode(round: &BuiltRound, editor: bool) -> SessionMode {
     match round.mode {
         RoundMode::Campaign => SessionMode::SinglePlayerCampaign {
             friendly_outpost: round.info.friendly_outpost,
             crew_dead: false,
             saving_disallowed: round.campaign.missions.disallow_saving(),
         },
-        RoundMode::Test => crate::view::pause::TEST_MODE,
+        RoundMode::Test => SessionMode::Test { editor },
     }
 }
 
@@ -250,6 +306,11 @@ pub fn run(
         }
         found.map(super::online::Start::Join)
     });
+    // The submarine editor is to be shown, as it was if it was left for a test round.
+    let mut editing: Option<Option<Box<crate::editor::Editor>>> = None;
+    let mut tested: Option<Box<crate::editor::Editor>> = None;
+    // The character editor is to be shown, with a species or with people.
+    let mut character: Option<Option<String>> = None;
     loop {
         if let Some(start) = online.take() {
             let mut new_content = |content| {
@@ -270,16 +331,63 @@ pub fn run(
                 }
             }
         }
+        if editing.is_some() || character.is_some() {
+            let exit = match (editing.take(), character.take()) {
+                (Some(kept), _) => crate::editor::run(&mut screens, kept, &closing),
+                (None, species) => {
+                    let species = species.flatten();
+                    crate::editor::character::run(&mut screens, species.as_deref(), &closing)
+                }
+            };
+            match exit {
+                crate::editor::Exit::Closed => break,
+                crate::editor::Exit::Menu(changed) => {
+                    if !changed.is_empty()
+                        && let Err(e) = take_packages(&mut screens, &mut flow, &changed)
+                    {
+                        exit_error = Some(format!("{e:#}"));
+                        break;
+                    }
+                }
+                crate::editor::Exit::Species(changed, species) => {
+                    if let Err(e) = take_packages(&mut screens, &mut flow, &changed) {
+                        exit_error = Some(format!("{e:#}"));
+                        break;
+                    }
+                    character = Some(Some(species));
+                }
+                crate::editor::Exit::Test(editor, sub) => {
+                    let command = FlowCommand::StartTest(editor_test(sub));
+                    match flow.command(command) {
+                        Ok(()) => tested = Some(editor),
+                        Err(e) => {
+                            tracing::error!("{e}");
+                            editing = Some(Some(editor));
+                        }
+                    }
+                }
+            }
+            continue;
+        }
         flow.poll();
         for event in flow.take_events() {
             match event {
                 FlowEvent::ErrorBox(text) => error_box = Some(Trouble::Round(text)),
-                FlowEvent::TestFailed(text) => exit_error = Some(text),
+                FlowEvent::TestFailed(text) => match tested.take() {
+                    Some(mut editor) => {
+                        editor.tell(&text);
+                        editing = Some(Some(editor));
+                    }
+                    None => exit_error = Some(text),
+                },
                 other => tracing::debug!("flow: {other:?}"),
             }
         }
         if exit_error.is_some() {
             break;
+        }
+        if editing.is_some() {
+            continue;
         }
         match flow.state() {
             FlowState::MainMenu | FlowState::PreparingSession => {
@@ -287,6 +395,14 @@ pub fn run(
                     super::client::run(screens, &mut flow, error_box.take(), &mut online);
                 match (back, exit) {
                     (Some(s), MenuExit::Flow | MenuExit::Online) => screens = s,
+                    (Some(s), MenuExit::SubEditor) => {
+                        screens = s;
+                        editing = Some(None);
+                    }
+                    (Some(s), MenuExit::CharacterEditor) => {
+                        screens = s;
+                        character = Some(None);
+                    }
                     (_, MenuExit::Failed(e)) => {
                         exit_error = Some(e);
                         break;
@@ -312,6 +428,7 @@ pub fn run(
                 let Some(round) = flow.take_round() else {
                     break;
                 };
+                screens.view.editor = tested.is_some();
                 match crate::view::viewer::run_round(screens, round) {
                     crate::view::viewer::ViewOutcome::Leave {
                         screens: back,
@@ -320,13 +437,20 @@ pub fn run(
                     } => {
                         screens = *back;
                         flow.return_round(*round);
+                        // Whoever leaves for the main menu leaves the editor too.
+                        let kept = tested.take();
+                        if action == ViewAction::Editor {
+                            editing = Some(kept);
+                        }
                         let story = match action {
                             ViewAction::StoryEnding(slides) => Some(slides),
                             _ => None,
                         };
                         let command = match action {
                             ViewAction::StoryEnding(_) => FlowCommand::SaveAndQuit,
-                            ViewAction::MainMenu | ViewAction::ServerLobby => FlowCommand::Quit,
+                            ViewAction::MainMenu | ViewAction::ServerLobby | ViewAction::Editor => {
+                                FlowCommand::Quit
+                            }
                             ViewAction::Retry => FlowCommand::Reload,
                             ViewAction::SaveAndQuit => FlowCommand::SaveAndQuit,
                             ViewAction::EndRound(kind) => FlowCommand::EndRound(kind),

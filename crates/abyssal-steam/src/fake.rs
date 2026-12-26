@@ -9,12 +9,13 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::SocketAddrV4;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::backend::{Backend, Event};
 use crate::types::{
-    CloseReason, Friend, Licence, LinkChange, LinkId, ListedServer, LobbyId, Me, ServerFields,
-    SteamId, Ticket, TicketFor,
+    CloseReason, Friend, ItemPage, ItemState, Licence, LinkChange, LinkId, ListedServer, LobbyId,
+    Me, ServerFields, SteamId, Ticket, TicketFor, WorkshopItem,
 };
 use crate::{SteamError, SteamResult};
 
@@ -35,6 +36,8 @@ struct Account {
     owner: Option<SteamId>,
     presence: Vec<(String, String)>,
     friends: Vec<SteamId>,
+    /// The items it is subscribed to.
+    items: HashSet<u64>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -67,6 +70,8 @@ struct Net {
     checks: HashSet<(SteamId, SteamId)>,
     lobbies: Vec<(LobbyId, FakeLobby)>,
     servers: Vec<(ListedServer, HashMap<String, String>)>,
+    /// The Workshop, and where subscribers have its items.
+    workshop: Vec<(WorkshopItem, Option<PathBuf>)>,
     /// How many unreliable messages are lost before the next one arrives.
     lose: u32,
     unreliable: u32,
@@ -206,6 +211,11 @@ impl FakeNetwork {
         self.net().tickets.len()
     }
 
+    /// Puts an item into the Workshop. `folder`: where subscribers have it; `None`: it is being downloaded for ever.
+    pub fn add_item(&self, item: WorkshopItem, folder: Option<PathBuf>) {
+        self.net().workshop.push((item, folder));
+    }
+
     /// What friends see of an account.
     #[must_use]
     pub fn presence(&self, player: SteamId) -> Vec<(String, String)> {
@@ -308,6 +318,53 @@ impl Backend for FakeSteam {
             Some(_) => Licence::NotOwned,
             None => Licence::Unknown,
         }
+    }
+
+    fn find_items(&mut self, words: &str, page: u32) -> SteamResult<()> {
+        const PAGE: usize = 50;
+        let mut net = self.net.net();
+        let words = words.to_lowercase();
+        let all: Vec<WorkshopItem> = { net.workshop.iter() }
+            .filter(|(i, _)| i.title.to_lowercase().contains(&words))
+            .map(|(i, _)| i.clone())
+            .collect();
+        let total = all.len() as u32;
+        let before = (page.max(1) as usize - 1) * PAGE;
+        let items = all.into_iter().skip(before).take(PAGE).collect();
+        net.tell(self.id, Event::Items(Some(ItemPage { items, total })));
+        Ok(())
+    }
+
+    fn item_states(&mut self, items: &[u64]) -> Vec<ItemState> {
+        let net = self.net.net();
+        let mine = |i: &u64| {
+            net.accounts
+                .get(&self.id)
+                .is_some_and(|a| a.items.contains(i))
+        };
+        let state = |i: &u64| {
+            let there = net.workshop.iter().find(|(w, _)| w.id == *i);
+            let folder = there.and_then(|(_, f)| f.clone()).filter(|_| mine(i));
+            ItemState {
+                item: *i,
+                subscribed: mine(i),
+                outdated: false,
+                progress: (mine(i) && folder.is_none()).then_some((1, 4)),
+                folder,
+            }
+        };
+        items.iter().map(state).collect()
+    }
+
+    fn subscribe(&mut self, item: u64, on: bool) -> SteamResult<()> {
+        self.net.change(self.id, |a| {
+            if on {
+                a.items.insert(item);
+            } else {
+                a.items.remove(&item);
+            }
+        });
+        Ok(())
     }
 
     fn listen(&mut self) -> SteamResult<()> {

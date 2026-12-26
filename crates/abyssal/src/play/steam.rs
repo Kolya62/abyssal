@@ -60,6 +60,15 @@ impl Seat {
         }));
     }
 
+    /// A seat with this Steam, for tests.
+    #[cfg(test)]
+    pub fn with(steam: Steam) -> Self {
+        Self {
+            steam: Some(steam),
+            without: None,
+        }
+    }
+
     /// Steam, if the player is logged on to it.
     #[must_use]
     pub fn ready(&self) -> Option<&Steam> {

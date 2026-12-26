@@ -1038,8 +1038,8 @@ Items marked **proposal** needed the user's decision. **Decided with the user
 
 ### 12.1 Steam
 
-Abyssal always shows the no-Steam variant (§10.2). No Workshop queries, no overlay, no
-subscription handling.
+Without a Steam library Abyssal shows the no-Steam variant (§10.2); with one it has the bar and the
+popular mods of §16.
 
 ### 12.2 Where the enabled list and presets live (proposal)
 
@@ -1319,3 +1319,31 @@ and Russian):
 Parity checks still to do (UNVERIFIED items): swap-button deselect (§5.4), drag with
 filters active (§5.5), DLC filtering with Steam (§5.6), preset file formatting (§8.1),
 merge into own folder (§9.3), read-only hover sprite (§2.1).
+
+## 16. The Workshop in Abyssal (2026-12-26)
+
+Abyssal's own design; what the original does is in §10.1.
+
+- **When it is there**: the install has a Steam library for this system (`net-steam.md` §11) and "use Steam" is on. Otherwise the tab
+  is that of §10.2. Steam starts when the tab "Popular mods" is opened, not before, because friends see from then on that the player
+  plays.
+- **Bar** (§3.1): "Installed mods", "Popular mods", and under it "Find more mods...", which opens the Workshop in the browser: Abyssal
+  has no Steam overlay.
+- **Popular mods**: a search field, a list of 50 items a page with picture, subscribers and state, two buttons to turn the page. Without
+  words the items are those that have been popular in the last seven days; with words those that suit them best.
+- **An item**: title, picture, subscribers, size, tags, state, the words of its maker without Steam's marks, and the buttons Subscribe or
+  Unsubscribe, Update (when there is a newer version) and Show in Steam (the browser).
+- **Subscribing** is the player's own click and nothing else. Steam downloads into its own folder, where Abyssal reads the mods anyhow
+  (`content-packages.md` §1.4). Twice a second Steam is asked how the items of the page are; when one is complete or gone the list of
+  installed mods is read again. Nothing is enabled by itself.
+- **Pictures** are fetched over HTTPS from the address Steam gives, one at a time, 12 MB at most, made as small as 320 px and kept in
+  `<cache>/abyssal/workshop/<item>-<time of its last change>.png`.
+- **Texts** are the game's; two are Abyssal's: `workshop-needs-steam`, `workshop-nothing-found`.
+- **Library**: `ISteamUGC` version 020, `flat/workshop.rs`. The struct of an item is read byte by byte in both packings.
+
+Not there: the Publish tab (publishing is left to the original), update-all and the update button of the main menu, tooltips with
+descriptions in the installed list, dependencies that Steam knows, scores.
+
+Seen with the real Steam on 2026-12-26 (`xtask steam-check <folder> --start --workshop`): the popular items and a search, with titles,
+texts, tags, sizes, subscribers and addresses of pictures. **UNVERIFIED**: subscribing, the progress of a download and an update; they have
+only been tried with the stand-in, for a subscription changes the player's account.

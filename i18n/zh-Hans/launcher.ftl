@@ -160,3 +160,17 @@ mods-code-note = 脚本会改变游戏的运行方式。它们只能读取模组
 mods-code-csharp = 此模组包含 C# 代码。Abyssal 目前不运行它。
 # review
 mods-code-rights = 此模组使用 C# 编写。其代码在这台计算机上拥有与您相同的权限：仅在信任作者时才启用。
+
+# Newer versions of Abyssal, in the About tab.
+# review
+update-look = 检查新版本
+# review
+update-asking = 正在询问 GitHub...
+# review
+update-none = 这是最新版本。
+# review
+update-newer = 已有版本 { $version }。
+# review
+update-open = 打开页面
+# review
+update-failed = GitHub 没有响应。

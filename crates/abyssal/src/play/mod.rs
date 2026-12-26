@@ -24,6 +24,7 @@ pub(crate) mod summary;
 pub(crate) mod video;
 pub(crate) mod video_test;
 pub(crate) mod warm;
+mod workshop;
 
 pub use video_test::VideoTest;
 
@@ -249,8 +250,7 @@ fn load_sounds(
 /// (`workshop-menu.md` §5.1 step 2, §12 decision).
 pub fn scan_mods(install: &GameInstall, settings: &Settings) -> anyhow::Result<ModsState> {
     let user = OriginalUserData::locate().filter(OriginalUserData::exists);
-    let discovery =
-        abyssal_content::discover(install, user.as_ref(), &settings.game.extra_mod_dirs);
+    let discovery = abyssal_content::discover(install, user.as_ref(), &settings.game.mod_dirs());
     let packages = discovery.packages;
     let enabled = EnabledSet::resolve(stored_list(settings).as_ref(), &install.root, &packages)
         .ok_or_else(|| anyhow::anyhow!("no Vanilla package"))?;
@@ -1442,6 +1442,7 @@ impl App {
                 || !self.script.click.is_empty()
                 || !self.script.steps.is_empty()
                 || self.script.hover.is_some(),
+            editor: false,
         };
         let test_requested = test.is_some();
         let video_test = self.script.video_test.clone();
@@ -1670,6 +1671,7 @@ impl App {
                 }
             }
             WindowEvent::Focused(focused) => InputEvent::Focused(focused),
+            WindowEvent::DroppedFile(path) => InputEvent::FileDropped(path),
             WindowEvent::ModifiersChanged(m) => {
                 let state = m.state();
                 InputEvent::Modifiers(Modifiers {

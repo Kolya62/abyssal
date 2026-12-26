@@ -45,6 +45,7 @@ pub mod prosthetics;
 pub mod ragdoll;
 pub mod sever;
 pub mod slowdown;
+pub mod studio;
 pub mod sub_contact;
 pub mod update;
 pub mod use_item;

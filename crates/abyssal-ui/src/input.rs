@@ -95,6 +95,8 @@ pub enum InputEvent {
     Focused(bool),
     /// The held modifier keys changed.
     Modifiers(Modifiers),
+    /// A file was dropped on the window.
+    FileDropped(std::path::PathBuf),
     /// Testing: end the current input batch; the following events belong to
     /// the next GUI update.
     Barrier,

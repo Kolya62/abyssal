@@ -49,7 +49,7 @@ Wielowątkowość · Renderowanie na GPU przez Vulkan · Zgodność z treścią,
 
 ## 🚧 Stan
 
-Abyssal jest **w trakcie tworzenia** i nie ma jeszcze gotowych wersji do pobrania. Większość gry już działa, ale wiele rzeczy sprawdzono tylko testami i krótkimi uruchomieniami, a nie długą grą.
+Abyssal jest **w trakcie tworzenia** a pakiety dla Linuksa i Windows są na [stronie wydań](https://github.com/Kolya62/abyssal/releases). Większość gry już działa, ale wiele rzeczy sprawdzono tylko testami i krótkimi uruchomieniami, a nie długą grą.
 
 **Co działa**
 
@@ -57,12 +57,13 @@ Abyssal jest **w trakcie tworzenia** i nie ma jeszcze gotowych wersji do pobrani
 - DLC Home & Harbor, jeśli masz je w swojej instalacji. Nikt jeszcze nie przeszedł go w całości.
 - Gra wieloosobowa z oryginalnymi klientami i serwerami tej samej wersji gry: piaskownica, misje i kampania. Serwer można założyć z gry albo uruchomić bez okna.
 - Mody: pakiety treści, mody Lua i C# dla LuaCs oraz własne mody Abyssal w Rust. Wśród wypróbowanych są Real Sonar i Neurotrauma.
+- Edytor okrętów i prostszy niż w oryginale edytor postaci oraz popularne mody z Warsztatu, jeśli twoja kopia gry ma bibliotekę Steam dla twojego systemu.
 
 **Czego brakuje**
 
-- Edytorów okrętów i postaci oraz przeglądarki Warsztatu.
+- W edytorze postaci: tworzenia od zera i ustawiania animacji myszą. Publikowania w Warsztacie, osiągnięć.
 - Części modów: Soundproof Walls 2.0 nie działa, a Enhanced Immersion działa tylko częściowo.
-- Wersji dla macOS i BSD.
+- Pakiety dla macOS, FreeBSD i ARM64 są budowane, ale nikt ich jeszcze nie wypróbował.
 
 Mody z kodem są wyłączone, dopóki nie włączysz ich w launcherze. Mod w C# może zrobić na twoim komputerze wszystko to, co ty, więc włączaj tylko te, których autorom ufasz.
 

@@ -13,4 +13,5 @@ rustflags = ["-C", "target-cpu=x86-64-v2"]
 # `libz-sys` in Cargo.lock; a test of xtask compares them.
 [env]
 CFLAGS_x86_64_pc_windows_msvc = "-I../libz-sys-1.1.33/src/zlib"
+CFLAGS_aarch64_pc_windows_msvc = "-I../libz-sys-1.1.33/src/zlib"
 CFLAGS_x86_64_pc_windows_gnu = "-I../libz-sys-1.1.33/src/zlib"

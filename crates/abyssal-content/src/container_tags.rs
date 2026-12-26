@@ -17,6 +17,12 @@ pub struct ContainerTag {
     pub name_identifier: Option<String>,
     /// `showincontainerui` (default true).
     pub show_in_container_ui: bool,
+    /// `category`: the kind of submarine it is for.
+    pub category: String,
+    /// `recommendedamount`: so many containers of it a submarine should have.
+    pub recommended_amount: usize,
+    /// `warnifless` (default true).
+    pub warn_if_less: bool,
 }
 
 impl ContainerTag {
@@ -46,6 +52,13 @@ pub fn parse_container_tags(root: &Element, into: &mut Vec<ContainerTag>) {
                 .map(str::to_owned),
             show_in_container_ui: el
                 .attr("showincontainerui")
+                .and_then(|v| parse_bool(v.trim()).ok())
+                .unwrap_or(true),
+            category: el.attr("category").unwrap_or_default().trim().to_owned(),
+            recommended_amount: { el.attr("recommendedamount") }
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(0),
+            warn_if_less: { el.attr("warnifless") }
                 .and_then(|v| parse_bool(v.trim()).ok())
                 .unwrap_or(true),
         };

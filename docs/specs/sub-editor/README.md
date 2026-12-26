@@ -6,8 +6,17 @@ that can be implemented in the order of §4. Every part follows `AGENTS.md` §8.
 in our own words, sources listed, UNVERIFIED items with the exact check, decisions that
 belong to the user listed separately, a test plan, and ledger notes to apply.
 
-Status: **spec written, not implemented**. No part has been checked against the running
-original yet (all behaviour is derived from the reference source and the install's data).
+Status (2026-12-26): **built**, except for what is listed here; decisions in ADR 0038. No part has been checked against
+the running original yet: all behaviour is derived from the reference source and the install's data, and the original has
+never opened a file written here.
+
+- **Different on purpose**: wires are laid by clicking an item and choosing one of its pins in a menu (the original
+  gives a character the panels of `wiring.md`); autosaves are made every 300 s and 8 are kept, as constants; saving goes
+  into Abyssal's own folder of packages only (D1 b); a `.sub` that is dropped on the window is opened after a question,
+  wherever the mouse is.
+- **Not built**: opening containers, circuit boxes and other interfaces of items in the editor, the list of things that
+  lie on each other, ruler, background pictures, colour and text pickers, `autohull`, reloading sprites, a forced
+  outpost module in a test round, Steam Cloud.
 
 Path abbreviations in all parts: `S/` = `Barotrauma/BarotraumaShared/SharedSource/`,
 `C/` = `Barotrauma/BarotraumaClient/ClientSource/`, `L/` = `Libraries/BarotraumaLibs/BarotraumaCore/`.
@@ -93,31 +102,11 @@ draw path), `camera.md`, `wiring.md` §9, `circuit-box.md` §8, `main-menu.md` �
   starts the test round without a level, returns to the editor rebuilt from that snapshot
   with an empty undo history.
 
-## 3. Abyssal architecture (needs an ADR before code)
+## 3. Abyssal architecture
 
-The editor is mostly original behaviour (specified in the parts), but its placement in
-Abyssal's threads and crates is Abyssal's own design and needs **ADR 0022 "Sub editor
-architecture"** before any code (`AGENTS.md` §8.1 item 5). The parts' Abyssal notes agree on
-this shape, which the ADR should confirm or change:
-
-- The edited sub, the dummy character and every edit live in the simulation-thread
-  `World` (`docs/ARCHITECTURE.md` §3, ADR 0013); the editor screen, panels, camera, hover
-  and selection state run on the client thread and send ordered edit commands; the
-  renderer reads snapshots only. Editor visibility flags and the layer table are an editor
-  resource included in the snapshot.
-- An editor session object (not globals) holds what the original keeps in statics across
-  visits (layer table, visibility flags, images, previously used list, backup snapshot,
-  camera).
-- Stable editor handles per logical entity replace the original's object replacement
-  chains (02 Abyssal notes).
-- The `.sub` writer lives in `abyssal-formats` next to the reader, reusing gzip from
-  `save/write.rs` and the lossless XML model (`abyssal-xml/src/lossless.rs`) if Decision D2
-  is "preserve"; document generation reads the World on the simulation thread, I/O on a
-  worker.
-- Test uses `StartTest(TestSetup { source: EditorDocument, return_to: SubEditor })` (ADR 0021
-  §8).
-- Files go through `abyssal-platform`; nothing is written into the install unless the user
-  decides otherwise (D1).
+Decided in **ADR 0038**: the edited submarine is a document (the header and one lossless element for each entity) in the crate `abyssal-editor`, not a part of a running
+simulation. Where the parts speak of "the World", of commands to the simulation thread or of replacement chains, the ADR takes their place: commands are functions on the document, and
+an entity has a handle that stays the same.
 
 ## 4. Implementation order (phases)
 
@@ -125,8 +114,8 @@ Each phase builds, passes `AGENTS.md` §3 checks, and ends with its tests from t
 
 | Phase | Content | Parts | Done when |
 |---|---|---|---|
-| E0 | ADR 0022 (§3); user decisions D1–D3 settled | — | ADR accepted |
-| E1 | **`.sub` writer** (no UI): value text, property registry shared by reader, writer and panel (03 Appendix A, 06 §5.5), header per type, every entity element, gzip; semantic round trip of all vanilla subs | 06 §5–§6 | install round-trip test passes (06 tests 1–5, 11–12) |
+| E0 | ADR 0038 (§3); user decisions D1–D3 settled | — | done 2026-12-26 |
+| E1 (done 2026-12-26, see below) | **`.sub` writer** (no UI): value text, property registry shared by reader, writer and panel (03 Appendix A, 06 §5.5), header per type, every entity element, gzip; semantic round trip of all vanilla subs | 06 §5–§6 | install round-trip test passes (06 tests 1–5, 11–12) |
 | E2 | Editor screen shell: enter/leave from the main menu, top bar (buttons inert where later phases fill them), camera, grid, editor draw path, visibility panel, lighting toggle, music, Escape/pause menu; load an existing sub read-only (load dialog without delete) | 01 §2–§6, §11–§12, §15, §19–§21; 05 §10–§14 | screenshot parity of the empty editor and of Humpback loaded |
 | E3 | Entity menu and placement, selection, move/nudge, delete, copy/paste/duplicate, snap to grid, undo/redo with the history panel, context menu | 01 §5, §8, §10; 02 §1–§4, §9–§12 | 02 test plan |
 | E4 | Transform widget, flips, resize handles, layers (panel, grouping, visibility) | 02 §5–§8; 01 §7 | 02/01 test plans |
@@ -136,6 +125,12 @@ Each phase builds, passes `AGENTS.md` §3 checks, and ends with its tests from t
 | E8 | Test button and return | 01 §18 | test round starts and returns; state per 01 §18.3 |
 | E9 | Wiring mode in the editor (wire picker, dummy), opening items (containers, interfaces, planters), circuit box deltas | 03 §7–§8, §10; `wiring.md` §9; 01 §9, §16 | 03 tests; wiring screenshot parity |
 | E10 | Item assemblies (list, place, paste, save, delete), background reference images, ruler, file drops | 03 §9; 01 §13–§14; 05 §16 | 03/01 tests |
+
+**E1 as built** (`abyssal-editor`): `catalogue` (the table of properties), `document` (opening, old versions, the middle, ids), `header`, `history` (commands, undo), `parts` (components and
+values), `grid`, `selection`. All 301 submarines of the game go through it and load into the same entities; the headers of the 179 files of 1.15 keep their attributes,
+order and values; the table's order and texts agree with every element of those files (`tests/round_trip_install.rs`). Not there yet: the order of the entity list
+(02 §1.2), new entities beyond the short form (name, identifier, id, rectangle: what is not said loads from the prefab), files and packages (06 §2), the
+report (06 §3), the picture (06 §4), autosaves (06 §7). The original has never opened a file written here.
 
 E1 comes first because it is the compatibility-critical core and needs no UI; E2–E7 give a
 usable editor that can open, change and save subs; E8–E10 complete parity. Sounds are part of
@@ -231,6 +226,8 @@ options in **bold**.
   editor (03 §7.6) needs a growables spec (written 2026-12-21: `growables.md`); the Workshop publishing flow is
   a separate phase 8 item. Options: **(a) phases E0–E10 without these three, which stay
   hidden/no-op until their layers exist**; (b) wait for them.
+
+**Changed 2026-12-26 (ADR 0038)**: D6: entities that come back keep their ids.
 
 **Decided 2026-12-21.** D1 by the user: the editor saves into Abyssal's own data folder by
 default; an explicit "export to the game's LocalMods" action writes into the install only on

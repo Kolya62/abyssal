@@ -30,8 +30,8 @@ pub use steam::{
     Answer, Found, News, OwnLobby, OwnTicket, Relay, RelayEvent, State, Steam, TicketRequest,
 };
 pub use types::{
-    APP_ID, CloseReason, Friend, Licence, ListedServer, LobbyId, Me, Playing, Proof, Refusal,
-    ServerFields, ServerStart, SteamId, Ticket, TicketFor,
+    APP_ID, CloseReason, Friend, ItemPage, ItemState, Licence, ListedServer, LobbyId, Me, Playing,
+    Proof, Refusal, ServerFields, ServerStart, SteamId, Ticket, TicketFor, WorkshopItem,
 };
 pub use worker::{Worker, account_from_text, account_text};
 

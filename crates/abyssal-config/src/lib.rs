@@ -140,6 +140,12 @@ pub struct StoredPackage {
     pub name: Option<String>,
 }
 
+/// Abyssal's folder for the player's own content packages: what the editors save goes there, never into the game's
+/// `LocalMods`.
+pub fn own_mods_dir() -> Option<PathBuf> {
+    dirs::data_dir().map(|d| d.join("abyssal").join("LocalMods"))
+}
+
 /// Game install settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -151,6 +157,17 @@ pub struct GameSettings {
     /// The mods whose code may run: their numbers in the Workshop, else their
     /// names (`docs/ARCHITECTURE.md` §7.5). None unless the player says so.
     pub mod_code: Vec<String>,
+}
+
+impl GameSettings {
+    /// The folders mods are looked for in besides the game's own: the player's packages and the extra folders.
+    #[must_use]
+    pub fn mod_dirs(&self) -> Vec<PathBuf> {
+        let own = own_mods_dir().filter(|d| d.is_dir());
+        own.into_iter()
+            .chain(self.extra_mod_dirs.iter().cloned())
+            .collect()
+    }
 }
 
 /// Window mode, as the original's `WindowMode` (same names and order).

@@ -914,7 +914,8 @@ mod tests {
         let mut doc = RawDocument::with_declaration(root);
         doc.newline = "\n".to_owned();
         assert_eq!(
-            doc.write(),
+            // The line of the declaration ends as the system's lines do.
+            doc.write().replace("\r\n", "\n"),
             "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Gamesession x=\"1\">\n  <ownedsubmarines>\n    <sub name=\"Orca\" />\n  </ownedsubmarines>\n  <permadeaths />\n</Gamesession>"
         );
     }

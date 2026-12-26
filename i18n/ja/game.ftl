@@ -122,3 +122,9 @@ net-mods-content-failed = サーバーのMODでゲームを読み込めません
 
 # review
 server-settings-without-effect = * Abyssalのサーバーではまだ効果がありません。
+
+# The Workshop in the Mods tab.
+# review
+workshop-needs-steam = 人気の Mod の一覧は Steam から取得します。Steam を起動してログインしてください。
+# review
+workshop-nothing-found = この言葉に合う Mod はありません。

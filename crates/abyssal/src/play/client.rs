@@ -25,6 +25,7 @@ use abyssal_ui::screens::settings_menu::{
     Confirm, SettingsAction, SettingsContext, SettingsMenu, Tab,
 };
 use abyssal_ui::screens::tutorials::TutorialInfo;
+use abyssal_ui::screens::workshop::WorkshopPage;
 use abyssal_ui::screens::xml_layout::XmlContext;
 use abyssal_ui::{Clipboard, InputEvent, StyleRegistry, Ui, UiDrawList, UiResources};
 use crossbeam_channel::TryRecvError;
@@ -58,9 +59,23 @@ pub struct ClientSetup {
 }
 
 /// Game texts of the active language plus Abyssal's own strings.
-struct Texts {
+pub(crate) struct Texts {
     game: TextStore,
     own: Localizer,
+}
+
+impl Texts {
+    /// The texts of the language the settings name.
+    pub(crate) fn new(content: &Content, settings: &Settings) -> Self {
+        let own = Localizer::new(settings.language.as_deref());
+        let game = content.texts.store(own.language().original);
+        Self { game, own }
+    }
+
+    /// The language's name in the game.
+    pub(crate) fn language(&self) -> &str {
+        self.own.language().original
+    }
 }
 
 impl MenuTexts for Texts {
@@ -198,6 +213,8 @@ struct Client {
     attempts: HashMap<PathBuf, EnablingAttempt>,
     /// The Mods tab while the settings menu is open.
     mods_page: Option<ModsPage>,
+    /// The Workshop in it, when there is a Steam library.
+    workshop: Option<super::workshop::Workshop>,
     /// Output device, volumes, UI sounds and music.
     sound: SoundSystem,
     /// Microphone capture for the Audio tab's level meter, with the device
@@ -584,7 +601,18 @@ impl Client {
             &self.ui.resources().styles.clone(),
             &self.texts,
         );
-        self.mods_page = Some(ModsPage::build(&mut self.ui, page, &self.texts, data));
+        // Without a library for this system the tab is that of a game without Steam (§10.2).
+        let steam = self.settings.online.use_steam
+            && abyssal_steam::locate_steam_library(&self.content.install.root).is_some();
+        self.workshop =
+            steam.then(|| super::workshop::Workshop::new(&mut self.ui, page, &self.texts));
+        let top = if steam {
+            WorkshopPage::bar_height(&self.ui)
+        } else {
+            0
+        };
+        let mods = ModsPage::build_below(&mut self.ui, page, &self.texts, data, top);
+        self.mods_page = Some(mods);
     }
 
     /// Rebuilds the Mods tab's lists from the applied state (refresh).
@@ -598,6 +626,30 @@ impl Client {
         );
         if let Some(page) = self.mods_page.as_mut() {
             page.populate(&mut self.ui, &self.texts, data, after_apply);
+        }
+    }
+
+    /// The Workshop's part of the Mods tab; a mod that has come or gone is looked for on the disk.
+    fn update_workshop(
+        &mut self,
+        events: &[abyssal_ui::UiEvent],
+        seat: &mut super::steam::Seat,
+        dt: f32,
+    ) {
+        let (Some(workshop), Some(mods)) = (&mut self.workshop, &self.mods_page) else {
+            return;
+        };
+        let wanted = self.settings.online.use_steam;
+        let root = &self.content.install.root;
+        let changed = workshop.update(
+            (&mut self.ui, events, &self.texts),
+            mods.content(),
+            seat,
+            &|seat| seat.go_online(wanted, root),
+            dt,
+        );
+        if changed {
+            self.handle_mods(vec![ModsAction::Refresh]);
         }
     }
 
@@ -950,6 +1002,7 @@ impl Client {
         self.sound.apply(&self.settings.audio);
         // Pending mod-list changes are dropped (`workshop-menu.md` §7.4).
         self.mods_page = None;
+        self.workshop = None;
         self.ui.close_context_menu();
         if let Some(old) = self.settings_menu.take() {
             self.ui.remove(old.root());
@@ -1019,6 +1072,10 @@ pub enum MenuExit {
     Flow,
     /// The player goes online ([`run`] puts how into `online`).
     Online,
+    /// The submarine editor.
+    SubEditor,
+    /// The character editor.
+    CharacterEditor,
     /// Quit was clicked.
     Quit,
     /// The window closed.
@@ -1045,7 +1102,7 @@ pub fn run(
         size: start_size,
         rate_hz,
         sound: start_sound,
-        steam,
+        mut steam,
         backdrop: _,
         summary: _,
         console_feed,
@@ -1149,6 +1206,7 @@ pub fn run(
             online: None,
             attempts: HashMap::default(),
             mods_page: None,
+            workshop: None,
             capture: None,
             proxy: proxy.clone(),
         });
@@ -1267,6 +1325,8 @@ pub fn run(
             {
                 match action {
                     MenuAction::Quit => return Ok(MenuExit::Quit),
+                    MenuAction::SubEditor => return Ok(MenuExit::SubEditor),
+                    MenuAction::CharacterEditor => return Ok(MenuExit::CharacterEditor),
                     MenuAction::OpenLink(url) => client.show_box(Purpose::OpenLink(url)),
                     MenuAction::TutorialWarning(target) => {
                         client.show_box(Purpose::TutorialWarning(target));
@@ -1306,6 +1366,7 @@ pub fn run(
                 None => Vec::new(),
             };
             client.handle_mods(mods_actions);
+            client.update_workshop(&events, &mut steam, dt);
             if let (Some(menu), Some(page)) = (client.settings_menu.as_mut(), &client.mods_page) {
                 menu.set_mods_changed(page.has_changes(&client.ui));
             }

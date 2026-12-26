@@ -159,3 +159,17 @@ mods-code-note = Los scripts cambian el funcionamiento del juego. Solo pueden le
 mods-code-csharp = Este mod contiene código C#. Abyssal aún no lo ejecuta.
 # review
 mods-code-rights = Este mod está escrito en C#. Su código tiene los mismos derechos que tú en esta computadora: actívalo solo si confías en sus autores.
+
+# Newer versions of Abyssal, in the About tab.
+# review
+update-look = Buscar una versión nueva
+# review
+update-asking = Preguntando a GitHub...
+# review
+update-none = Tienes la versión más reciente.
+# review
+update-newer = Hay una versión { $version }.
+# review
+update-open = Abrir la página
+# review
+update-failed = GitHub no respondió.

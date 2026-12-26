@@ -39,7 +39,8 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Steam/WorkshopMenu/BBCode.cs"
-status = "todo"
+status = "implemented"
+notes = "Abyssal 2026-12-26 (docs/specs/workshop-menu.md §16): marks are left out, not drawn (play/workshop.rs, plain)."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Steam/WorkshopMenu/Immutable/ImmutableWorkshopMenu.cs"
@@ -54,7 +55,8 @@ notes = "No-Steam installed tab: core dropdown (text entries, no action buttons)
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Steam/WorkshopMenu/Mutable/ItemList.cs"
-status = "todo"
+status = "implemented"
+notes = "Abyssal 2026-12-26 (docs/specs/workshop-menu.md §16): popular mods with search, pages, pictures, subscribing and details (abyssal-steam flat/workshop.rs, abyssal-ui screens/workshop.rs, crates/abyssal/src/play/workshop.rs). Not yet: the user's own items, scores, bulk updates."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Steam/WorkshopMenu/Mutable/ModListPreset.cs"
@@ -74,7 +76,7 @@ notes = "No-Steam frame and Apply (stored in config.toml, content reloaded) done
 original = "Barotrauma/BarotraumaClient/ClientSource/Steam/WorkshopMenu/Mutable/PublishTab.cs"
 status = "studying"
 source = "reference"
-notes = "Thumbnail Browse only: file browser caller, package folder, 1 MiB limit. (spec: docs/specs/file-browser.md §1)"
+notes = "Thumbnail Browse only: file browser caller, package folder, 1 MiB limit. (spec: docs/specs/file-browser.md §1) Abyssal 2026-12-26 (docs/specs/workshop-menu.md §16): publishing is left to the original."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Steam/WorkshopMenu/UiUtil.cs"

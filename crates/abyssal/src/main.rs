@@ -7,6 +7,7 @@
 //! developer tools are subcommands. Only `check-install` exists so far.
 
 mod check_install;
+mod editor;
 mod event_run;
 mod memory;
 mod outposts;

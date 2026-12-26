@@ -49,7 +49,7 @@ Multithread · Rendu GPU avec Vulkan · Compatible avec le contenu, les sauvegar
 
 ## 🚧 État
 
-Abyssal est **en développement** et il n'existe pas encore de version prête à télécharger. La plus grande partie du jeu est là, mais beaucoup de choses n'ont été vérifiées que par des tests et de courtes parties, pas en jouant longtemps.
+Abyssal est **en développement** et les paquets pour Linux et Windows se trouvent sur la [page des versions](https://github.com/Kolya62/abyssal/releases). La plus grande partie du jeu est là, mais beaucoup de choses n'ont été vérifiées que par des tests et de courtes parties, pas en jouant longtemps.
 
 **Ce qui fonctionne**
 
@@ -57,12 +57,13 @@ Abyssal est **en développement** et il n'existe pas encore de version prête à
 - Le DLC Home & Harbor, si votre installation le contient. Personne ne l'a encore terminé.
 - Le multijoueur avec des clients et serveurs originaux de la même version du jeu : bac à sable, missions et campagne. Vous pouvez héberger depuis le jeu ou lancer un serveur sans fenêtre.
 - Les mods : paquets de contenu, mods Lua et C# faits pour LuaCs, et mods Rust propres à Abyssal. Real Sonar et Neurotrauma font partie de ceux essayés.
+- L'éditeur de sous-marins et un éditeur de personnages plus simple que celui de l'original, ainsi que les mods populaires du Workshop si votre copie du jeu a une bibliothèque Steam pour votre système.
 
 **Ce qui manque**
 
-- Les éditeurs de sous-marins et de personnages, et le navigateur du Workshop.
+- Dans l'éditeur de personnages : créer un personnage à partir de rien et régler les animations à la souris. Publier sur le Workshop, les succès.
 - Certains mods : Soundproof Walls 2.0 ne fonctionne pas, Enhanced Immersion seulement en partie.
-- Des versions pour macOS et BSD.
+- Les paquets pour macOS, FreeBSD et ARM64 sont compilés, mais personne ne les a essayés.
 
 Les mods avec du code sont désactivés tant que vous ne les activez pas dans le lanceur. Un mod C# peut faire sur votre ordinateur tout ce que vous pouvez faire : n'activez que ceux dont vous connaissez et croyez les auteurs.
 

@@ -520,7 +520,7 @@ fn show_round(
         dev: view.dev,
         session: match &link {
             Some(link) => link.pause_mode(&round),
-            None => crate::play::flow::session_mode(&round),
+            None => crate::play::flow::session_mode(&round, view.editor),
         },
         event: view.event.clone(),
         settings_path: Some(settings_path.clone()),
@@ -1597,6 +1597,8 @@ pub fn run(
             }
             let action = if pause_frame.quit_to_menu {
                 Some(crate::play::flow::ViewAction::MainMenu)
+            } else if pause_frame.to_editor {
+                Some(crate::play::flow::ViewAction::Editor)
             } else if pause_frame.retry {
                 Some(crate::play::flow::ViewAction::Retry)
             } else if pause_frame.save_quit && link.is_none() {

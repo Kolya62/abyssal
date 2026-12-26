@@ -462,6 +462,8 @@ pub struct ItemPrefab {
     /// Root element attributes as written (initial values of item
     /// properties status effects read, `status-effects.md` §6.2).
     pub attributes: Vec<(String, String)>,
+    /// What the submarine editor wants to know.
+    pub editing: super::editing::EditingDef,
     /// What the inventory interface reads (`inventory-hud.md`).
     pub inventory_ui: super::inventory_ui::ItemInventoryUi,
     /// `<Fabricate>` recipes (`fabricators.md` §1).
@@ -870,6 +872,7 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
             .and_then(|v| abyssal_xml::values::parse_f32(v.trim()).ok())
             .unwrap_or(0.0),
         attributes: el.attributes.clone(),
+        editing: super::editing::EditingDef::parse(el),
         name: str_or(el, "name").to_owned(),
         aliases: Vec::new(),
         tags: abyssal_xml::values::identifier_list(str_or(el, "tags"))

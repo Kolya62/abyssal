@@ -122,3 +122,9 @@ net-mods-content-failed = Não foi possível carregar o jogo com os mods do serv
 
 # review
 server-settings-without-effect = * Ainda não tem efeito nos servidores do Abyssal.
+
+# The Workshop in the Mods tab.
+# review
+workshop-needs-steam = A lista de mods populares vem da Steam. Abra a Steam e entre na sua conta para vê-la.
+# review
+workshop-nothing-found = Nenhum mod corresponde a estas palavras.

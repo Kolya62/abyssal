@@ -122,3 +122,9 @@ net-mods-content-failed = 无法使用服务器的模组加载游戏：{ $reason
 
 # review
 server-settings-without-effect = * 在 Abyssal 服务器上尚未生效。
+
+# The Workshop in the Mods tab.
+# review
+workshop-needs-steam = 热门模组列表来自 Steam。请启动 Steam 并登录后查看。
+# review
+workshop-nothing-found = 没有符合这些词的模组。

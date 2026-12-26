@@ -30,7 +30,8 @@ Architecture Decision Record in `docs/adr/` before code depends on them.
    original data (`Content/UI/*.xml`) and look the same.
 7. A **launcher** with settings (install path, language, graphics, mods,
    diagnostics) that starts the game or a dedicated server.
-8. Platforms: **Linux** (distributed only as `.AppImage`) and **Windows**.
+8. Platforms: **Linux** (distributed only as `.AppImage`) and **Windows**, each for x86-64 and ARM64; **macOS** and
+   **FreeBSD** are built too, but nobody has tried them yet.
 9. **Code mods**: C# mods (the original's plugin system, Harmony patches) and
    Lua mods (LuaCs API) run through a compatibility layer (§7.4).
 10. **Original saves work both ways**: Abyssal loads saves made by the original,
@@ -45,7 +46,7 @@ Architecture Decision Record in `docs/adr/` before code depends on them.
 
 - Cross-version play: compatibility is only with the exact pinned game version.
 - Epic Online Services crossplay (the install we target uses Steam only).
-- Consoles, mobile. (macOS, BSD and ARM64 are planned for phase 9.)
+- Consoles, mobile.
 - Shipping or redistributing any original file.
 
 ### 1.1 Target version, and stepping to a new one
@@ -206,6 +207,8 @@ abyssal/
 │   ├── abyssal-lua/           # interpreter for the scripts of mods (ADR 0035)
 │   ├── abyssal-modding/       # mod hook registry, scripting stage, mod API (Rust side)
 │   ├── abyssal-dotnet/        # hosts the .NET runtime (CoreCLR) for C# mods; on its own, the only `unsafe` for it
+│   ├── abyssal-editor/        # documents of the editors and what can be done to them (ADR 0038, 0039)
+│   ├── abyssal-web/           # reads files over HTTPS: pictures of the Workshop, the list of our releases
 │   └── abyssal-parity/        # parity comparisons against original dumps
 ├── compat/                    # C# side for mods (GPL-3.0-or-later, `cargo xtask compat-build`): one project for
 │                              #   each assembly mods name (ADR 0037, §7.4), tools/ApiUsage
@@ -214,8 +217,8 @@ abyssal/
 ├── i18n/                      # Fluent files for OUR strings, one folder per language
 ├── ledger/                    # port ledger (TOML)
 ├── tools/parity-probe/        # dev-only helper that runs original logic and dumps JSON
-├── xtask/                     # cargo xtask: ledger, shaders, i18n check, appimage, dist
-├── packaging/                 # AppImage recipe, desktop file, icons, Windows resources
+├── xtask/                     # cargo xtask: ledger, i18n check, licence check, licences, dist, compat-build, checks of the network
+├── packaging/                 # desktop file and icons for the AppImage
 └── docs/
     ├── ARCHITECTURE.md        # this file
     ├── adr/                   # architecture decision records
@@ -239,7 +242,9 @@ abyssal (bin)
 Also: `abyssal-net` → `abyssal-steam`, `abyssal-world`; `abyssal-modding` →
 `abyssal-sim`, `abyssal-lua`, and `abyssal-net` for the messages of scripts (the network
 itself only knows the trait `RoundScripts`, which the binary implements); `abyssal-dotnet` depends on no other crate of ours: the binary connects
-it with `abyssal-modding` (trait `csharp::Dotnet`) when a C# mod is switched on. `abyssal-video` → `abyssal-platform`;
+it with `abyssal-modding` (trait `csharp::Dotnet`) when a C# mod is switched on. `abyssal-editor` → `abyssal-sim` (the loader's records, never a
+running simulation), `abyssal-content`, `abyssal-formats`; the living character of the character editor is the binary's
+(`abyssal-world::round::studio`). `abyssal-web` depends on no other crate of ours; the binary and the launcher use it. `abyssal-video` → `abyssal-platform`;
 it depends on neither `abyssal-audio` nor `abyssal-render` nor `abyssal-ui`: the binary
 connects its audio blocks to the mixer, hands its pictures to `abyssal-render`'s
 `video-yuv` pass as plane slices, and implements `abyssal-ui`'s `ScreenVideo` trait for the
@@ -812,9 +817,9 @@ Settings are stored in `abyssal/config.toml`. Settings that also exist in the
 original (language, key bindings, audio volumes) are imported once from
 `config_player.xml` on first run.
 
-Updates: the AppImage embeds update information (zsync). The launcher can check
-for and apply updates with the user's consent. Windows: the launcher checks for
-updates and links to the download.
+Updates: the About tab has a button that asks GitHub for the newest release (`updates.rs`), never by itself;
+a newer version is named with a link to its page. The AppImage embeds update information (zsync) for tools
+such as AppImageUpdate.
 
 ---
 
@@ -862,18 +867,22 @@ behaviour updates its entries.
 
 ## 17. Packaging
 
-- **Linux**: only `.AppImage`, built by `cargo xtask appimage` (release build,
-  `linuxdeploy`/`appimagetool`). The Vulkan loader is not bundled: the system
-  loader and drivers are used. Built on an old-glibc base image for
-  compatibility. `packaging/linux/` holds the desktop entry and the icon theme
-  folders; the windows carry its name (`abyssal`), so desktops find the icon.
-  Icons up to 32 px are a crop of the picture without the gear ring.
-- **Windows**: `cargo xtask dist windows` produces a zip (portable). An
-  installer is optional, later.
-- Both bundle the .NET 8 runtime and the compat assemblies (§7.4) for code mods,
-  plus `THIRD_PARTY_NOTICES.md` for every bundled component.
-- Neither package contains any original file, and neither bundles the Steamworks
-  library: it is loaded from the Steam client or the game install at runtime.
+`cargo xtask dist <folder>` builds the program (`--profile dist`) and puts it together with what belongs to it: the licence, the
+notices, the licences of every crate that is linked into it (`cargo xtask licences`), the libraries for C# mods
+(`cargo xtask compat-build`, needs a .NET 8 SDK) and, where it is given one, a .NET 8 runtime. It refuses to make a package with a
+file of the game or of Steam in it.
+
+- **Linux**: only `.AppImage` (`--appimage <appimagetool>`), for x86-64 and ARM64, built on the oldest Ubuntu GitHub offers, because
+  a program runs on systems as new as the one it was built on, not on older ones. The Vulkan loader, ALSA and zlib are the system's. A
+  .NET 8 runtime is bundled, for an install of the Windows version has none for Linux. `packaging/linux/` holds the desktop entry
+  and the icon theme folders; the windows carry its name (`abyssal`), so desktops find the icon. Icons up to 32 px are a crop of the
+  picture without the gear ring.
+- **Windows**: a zip for x86-64 and ARM64, without an installer and without .NET: the install brings its own (ADR 0019).
+- **macOS** (ARM64, x86-64) and **FreeBSD** (x86-64): an archive with the program. They are built so that they keep building; nobody has
+  run them. macOS has no Vulkan: there `wgpu` uses Metal. The programs are not signed.
+- `.github/workflows/release.yml` builds all of them. A tag `v*` makes a draft of a release with the packages and `SHA256SUMS`; it
+  is published by hand, after the packages have been tried.
+- No package contains an original file, and none bundles the Steamworks library: it is loaded from the game install at runtime.
 
 ---
 

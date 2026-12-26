@@ -48,7 +48,8 @@ Multithreaded · GPU-rendered with Vulkan · Compatible with the original's cont
 
 ## 🚧 Status
 
-Abyssal is **in development**, and there are no ready-made builds yet. Most of the game is
+Abyssal is **in development**, and packages for Linux and Windows are on the
+[releases page](https://github.com/Kolya62/abyssal/releases). Most of the game is
 there, but much of it has only been checked by tests and short runs, not by long play.
 
 **What works**
@@ -60,12 +61,15 @@ there, but much of it has only been checked by tests and short runs, not by long
   and the campaign. You can host from the game or run a server without a window.
 - Mods: content packages, Lua and C# mods made for LuaCs, and Rust mods of Abyssal's own.
   Real Sonar and Neurotrauma are among those tried.
+- The submarine editor, a character editor that is simpler than the original's, and the popular
+  mods of the Workshop if your copy of the game has a Steam library for your system.
 
 **What is missing**
 
-- The submarine and character editors and the Workshop browser.
+- In the character editor: making a character from nothing, and setting animations with the mouse.
+  Publishing to the Workshop, achievements.
 - Some mods: Soundproof Walls 2.0 does not run, Enhanced Immersion only in part.
-- Builds for macOS and BSD.
+- The packages for macOS, FreeBSD and ARM64 are built, but nobody has tried them.
 
 Mods with code are off until you switch them on in the launcher. A C# mod can do everything
 on your computer that you can, so switch on only those whose authors you trust.

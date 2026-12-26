@@ -132,8 +132,12 @@ mod tests {
         let fuzzy = resolver
             .resolve(&tmp.join("content/ITEMS/tools.XML"))
             .unwrap();
-        assert!(fuzzy.case_mismatch);
-        assert_eq!(fuzzy.path, tmp.join("Content/Items/Tools.xml"));
+        // Where the system itself does not tell large letters from small ones the file is found as it is asked for.
+        if fuzzy.case_mismatch {
+            assert_eq!(fuzzy.path, tmp.join("Content/Items/Tools.xml"));
+        } else {
+            assert!(cfg!(any(windows, target_os = "macos")) && fuzzy.path.is_file());
+        }
 
         assert!(resolver.resolve(&tmp.join("Content/Missing.xml")).is_none());
         std::fs::remove_dir_all(&tmp).unwrap();

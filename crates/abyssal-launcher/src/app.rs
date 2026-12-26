@@ -114,6 +114,8 @@ pub struct LauncherState {
     pub monitors: Vec<MonitorInfo>,
     /// The game's own texts in the current language (from the scan).
     game_texts: Option<abyssal_l10n::TextStore>,
+    /// What is known of newer versions of Abyssal.
+    pub updates: crate::updates::Updates,
     /// The boat's picture: loaded or not decodable.
     picture: Option<Option<egui::TextureHandle>>,
 }
@@ -151,6 +153,7 @@ impl LauncherState {
             monitor_size: None,
             monitors: Vec::new(),
             game_texts: None,
+            updates: crate::updates::Updates::default(),
             picture: None,
         };
         state.rescan();
@@ -179,6 +182,7 @@ impl LauncherState {
             monitor_size: None,
             monitors: Vec::new(),
             game_texts: None,
+            updates: crate::updates::Updates::default(),
             picture: None,
         }
     }
@@ -203,7 +207,7 @@ impl LauncherState {
         self.pending_scan = self.install.as_ref().ok().map(|i| {
             scan::start(
                 i.clone(),
-                self.settings.game.extra_mod_dirs.clone(),
+                self.settings.game.mod_dirs(),
                 self.settings
                     .content_packages
                     .as_ref()

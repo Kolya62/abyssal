@@ -23,6 +23,7 @@ const USAGE: &str = "usage: cargo xtask steam-check <install folder> [switches]
   --start         start Steam: friends see that you play, and Steam counts the time until this ends.
                   Then: is there an account, can a ticket be made, which servers are listed
   --friends       with --start: count friends and how many of them play (nothing is changed)
+  --workshop      with --start: look for popular mods and for one word (nothing is subscribed to)
   --lobby         with --start: open a lobby for ten seconds that friends can see
   --public-lobby  with --start: open a lobby for ten seconds that everybody can see
   --server        instead of the player: register a dedicated server for a minute that everybody can
@@ -32,6 +33,7 @@ const USAGE: &str = "usage: cargo xtask steam-check <install folder> [switches]
 struct Wanted {
     start: bool,
     friends: bool,
+    workshop: bool,
     lobby: bool,
     public_lobby: bool,
     server: bool,
@@ -45,6 +47,7 @@ pub fn run(args: &[&str]) -> anyhow::Result<()> {
         match *arg {
             "--start" => wanted.start = true,
             "--friends" => wanted.friends = true,
+            "--workshop" => wanted.workshop = true,
             "--lobby" => wanted.lobby = true,
             "--public-lobby" => wanted.public_lobby = true,
             "--server" => wanted.server = true,
@@ -53,7 +56,7 @@ pub fn run(args: &[&str]) -> anyhow::Result<()> {
         }
     }
     let install = install.context(USAGE)?;
-    let steps = wanted.friends || wanted.lobby || wanted.public_lobby;
+    let steps = wanted.friends || wanted.workshop || wanted.lobby || wanted.public_lobby;
     if (steps && !wanted.start) || (wanted.server && wanted.start) {
         bail!("{USAGE}");
     }
@@ -115,10 +118,54 @@ fn start(open: impl FnOnce() -> Steam) -> anyhow::Result<Steam> {
     }
 }
 
+/// Looks for items; nothing is changed.
+fn workshop(steam: &Steam) {
+    for words in ["", "sonar"] {
+        let name = if words.is_empty() { "popular" } else { words };
+        let answer = steam.find_items(words.to_owned(), 1);
+        let Some(Ok(Some(page))) = wait(20, || answer.poll()) else {
+            say(&format!("Workshop, {name}: no answer"));
+            continue;
+        };
+        let items = &page.items;
+        let count = |has: &dyn Fn(&abyssal_steam::WorkshopItem) -> bool| {
+            items.iter().filter(|i| has(i)).count()
+        };
+        say(&format!(
+            "Workshop, {name}: {} of {} items; with a title {}, a text {}, a picture {}, tags {}, subscribers {}, a size {}",
+            items.len(),
+            page.total,
+            count(&|i| !i.title.is_empty()),
+            count(&|i| !i.description.is_empty()),
+            count(&|i| i.preview.starts_with("https://")),
+            count(&|i| !i.tags.is_empty()),
+            count(&|i| i.subscribers > 0),
+            count(&|i| i.size > 0),
+        ));
+        for item in items.iter().take(3) {
+            say(&format!(
+                "  {}: {} ({})",
+                item.id,
+                item.title,
+                item.tags.join(", ")
+            ));
+        }
+        let states = steam.item_states(items.iter().map(|i| i.id).collect());
+        if let Some(Ok(states)) = wait(10, || states.poll()) {
+            let here = states.iter().filter(|s| s.folder.is_some()).count();
+            say(&format!("  here on this machine: {here}"));
+        }
+    }
+}
+
 fn play(library: SteamLibrary, wanted: &Wanted) -> anyhow::Result<()> {
     let steam = start(|| Steam::start(move || Ok(Box::new(Library::player(&library)?))))?;
     let logged_on = wait(10, || steam.me()).is_some();
     say(&format!("started; logged on: {}", yes(logged_on)));
+
+    if wanted.workshop {
+        workshop(&steam);
+    }
 
     let request = steam.ticket(TicketFor::Address(([127, 0, 0, 1], 27015).into()));
     match wait(10, || request.poll()) {

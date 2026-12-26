@@ -42,9 +42,9 @@ notes = "Overlay tabs, map tab location panel and mission list, balance element.
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/CharacterEditor/CharacterEditorScreen.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Character editor screen: entry/exit, test room, layout, modes, handles, files panel, undo. (spec: docs/specs/character-editor/01-screen.md, 02-ragdoll-editing.md, 03-animation-editing.md, 05-files.md)"
+notes = "Character editor screen: entry/exit, test room, layout, modes, handles, files panel, undo. (spec: docs/specs/character-editor/01-screen.md, 02-ragdoll-editing.md, 03-animation-editing.md, 05-files.md) Abyssal 2026-12-26 (ADR 0039; docs/specs/character-editor/README.md, Status): test room, species, animations, five modes with all fields, sheet and limb handles, joints, undo, save, copy character (crates/abyssal-editor/src/character, crates/abyssal/src/editor/character, abyssal-ui screens/character_editor.rs). Not yet: the wizard, drawing limbs, animation handles, scale sliders, test pose, files under other names."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/CharacterEditor/Wizard.cs"
@@ -165,9 +165,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/SubEditorScreen.cs"
-status = "studying"
+status = "implemented"
 source = "reference"
-notes = "Editor draw path, editor camera (max zoom 10, middle-mouse pan), editor ambient light. (spec: docs/specs/world-rendering.md §2.3, §3.6) Prefab/drawing side: Editor batches A-D and their entity predicates. (spec: docs/specs/map-entity-prefabs.md §5.4) Test mode selects the game screen (not an editor), so wall damage creates breach gaps. (spec: docs/specs/wall-damage.md §10.3) Sub editor master spec: screen, layout, entity menu, layers, history, modes, context menu, camera, grid, ruler, images, dummy, autosave timer, Test, update/draw order (spec: docs/specs/sub-editor/01-screen.md); selection helpers, snap to grid, paste assembly, prefab choice, undo storage (02-entity-editing.md); colour picker, wiring panel, opened items, assembly save (03-properties.md); waypoint generation entry, autohull (04-hulls-gaps-waypoints.md); save dialog, load dialog, delete, file drop (05-sub-info-and-load.md); save procedure, validation, autosave, image capture (06-saving.md). Sub editor: save procedure (target package/path, file type, filelist update), preview capture, autosave timer/files/index/label, quick save. (spec: docs/specs/sub-editor/06-saving.md §1–§4, §7)"
+notes = "Editor draw path, editor camera (max zoom 10, middle-mouse pan), editor ambient light. (spec: docs/specs/world-rendering.md §2.3, §3.6) Prefab/drawing side: Editor batches A-D and their entity predicates. (spec: docs/specs/map-entity-prefabs.md §5.4) Test mode selects the game screen (not an editor), so wall damage creates breach gaps. (spec: docs/specs/wall-damage.md §10.3) Sub editor master spec: screen, layout, entity menu, layers, history, modes, context menu, camera, grid, ruler, images, dummy, autosave timer, Test, update/draw order (spec: docs/specs/sub-editor/01-screen.md); selection helpers, snap to grid, paste assembly, prefab choice, undo storage (02-entity-editing.md); colour picker, wiring panel, opened items, assembly save (03-properties.md); waypoint generation entry, autohull (04-hulls-gaps-waypoints.md); save dialog, load dialog, delete, file drop (05-sub-info-and-load.md); save procedure, validation, autosave, image capture (06-saving.md). Sub editor: save procedure (target package/path, file type, filelist update), preview capture, autosave timer/files/index/label, quick save. (spec: docs/specs/sub-editor/06-saving.md §1–§4, §7) Abyssal 2026-12-26: document, commands, undo and selection order without a window (crates/abyssal-editor; ADR 0038). Abyssal 2026-12-26 (ADR 0038; docs/specs/sub-editor/README.md, Status): the submarine editor (crates/abyssal-editor, crates/abyssal/src/editor, abyssal-ui screens/sub_editor). The status section lists what is missing."
 
 [[entry]]
 original = "Barotrauma/BarotraumaClient/ClientSource/Screens/TestScreen.cs"

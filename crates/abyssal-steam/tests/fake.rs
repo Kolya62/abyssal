@@ -12,7 +12,7 @@ use std::time::Duration;
 use abyssal_steam::fake::FakeNetwork;
 use abyssal_steam::{
     Answer, CloseReason, Found, ListedServer, News, Refusal, Relay, RelayEvent, State, Steam,
-    SteamError, SteamId, TicketFor, Worker,
+    SteamError, SteamId, TicketFor, Worker, WorkshopItem,
 };
 
 const HOST: SteamId = SteamId(76_561_197_960_265_999);
@@ -343,4 +343,50 @@ fn the_thread_ends_with_the_last_handle() {
     let none = Steam::start(|| Err(SteamError::Unavailable("no library".to_owned())));
     wait(&|| none.state() == State::Off("no library".to_owned()));
     assert!(none.me().is_none());
+}
+
+#[test]
+fn items_are_found_and_subscribed_to() {
+    let (net, _, mut guest) = two();
+    for (id, title) in [(1, "Big Snail"), (2, "Small Snail"), (3, "A Lamp")] {
+        let item = WorkshopItem {
+            id,
+            title: title.to_owned(),
+            ..WorkshopItem::default()
+        };
+        let folder = (id != 2).then(|| format!("/items/{id}").into());
+        net.add_item(item, folder);
+    }
+    // Of two searches at once the later one is made after the first.
+    let all = guest.steam.find_items(String::new(), 1);
+    let lost = guest.steam.find_items("lamp".to_owned(), 1);
+    let snails = guest.steam.find_items("snail".to_owned(), 1);
+    turn(&mut [&mut guest]);
+    assert_eq!(answer(&all).map(|p| (p.items.len(), p.total)), Some((3, 3)));
+    assert!(
+        matches!(lost.poll(), Some(Err(_))),
+        "nobody needs it any more"
+    );
+    let snails = answer(&snails).expect("items");
+    let titles: Vec<&str> = snails.items.iter().map(|i| i.title.as_str()).collect();
+    assert_eq!(titles, ["Big Snail", "Small Snail"]);
+
+    guest.steam.subscribe(1, true);
+    guest.steam.subscribe(2, true);
+    let states = guest.steam.item_states(vec![1, 2, 3]);
+    turn(&mut [&mut guest]);
+    let states = answer(&states);
+    assert_eq!(
+        states[0].folder.as_deref(),
+        Some(std::path::Path::new("/items/1"))
+    );
+    assert_eq!(
+        (states[1].progress, states[1].folder.is_none()),
+        (Some((1, 4)), true)
+    );
+    assert!(!states[2].subscribed && states[2].folder.is_none());
+    guest.steam.subscribe(1, false);
+    let state = guest.steam.item_states(vec![1]);
+    turn(&mut [&mut guest]);
+    assert!(!answer(&state)[0].subscribed);
 }

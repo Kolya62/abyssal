@@ -250,7 +250,9 @@ fn autorun(root: &Path) -> Vec<PathBuf> {
 pub(super) fn script_name(settings: &Settings, path: &str) -> String {
     let inside = |of: &Mod| {
         let inside = Path::new(path).strip_prefix(&of.root).ok()?;
-        Some(format!("{}/{}", of.name, inside.display()))
+        // The same name on every system.
+        let parts: Vec<_> = inside.iter().map(|p| p.to_string_lossy()).collect();
+        Some(format!("{}/{}", of.name, parts.join("/")))
     };
     { settings.packages.iter().find_map(inside) }.unwrap_or_else(|| path.to_owned())
 }

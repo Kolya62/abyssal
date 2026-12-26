@@ -1,0 +1,159 @@
+# Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+# SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
+
+# Packages for players (docs/ARCHITECTURE.md §17). A tag `v*` makes a draft of a release with all of them; started by
+# hand it only builds them.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+jobs:
+  compat:
+    name: C# libraries
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev zlib1g-dev pkg-config
+      - run: cargo xtask compat-build out/compat
+      - uses: actions/upload-artifact@v4
+        with:
+          name: compat
+          path: out/compat
+
+  build:
+    name: ${{ matrix.name }}
+    needs: compat
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest system GitHub has: a program built there runs on newer ones, not the other way round.
+          - { name: linux-x86_64, os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { name: linux-aarch64, os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+          - { name: windows-x86_64, os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { name: windows-aarch64, os: windows-11-arm, target: aarch64-pc-windows-msvc }
+          - { name: macos-aarch64, os: macos-latest, target: aarch64-apple-darwin }
+          - { name: macos-x86_64, os: macos-latest, target: x86_64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: compat
+          path: out/compat
+      - name: Version
+        shell: bash
+        run: echo "VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" >> "$GITHUB_ENV"
+
+      - name: Build and package (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update && sudo apt-get install -y libasound2-dev zlib1g-dev pkg-config zsync
+          arch="${{ matrix.target }}"; arch="${arch%%-*}"
+          curl -fsSL -o appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$arch.AppImage"
+          chmod +x appimagetool
+          curl -fsSL https://dot.net/v1/dotnet-install.sh | bash -s -- --runtime dotnet --channel 8.0 --install-dir out/dotnet
+          # There is no FUSE on the runner.
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          cargo xtask dist "out/Abyssal-$VERSION-$arch" --target ${{ matrix.target }} --compat out/compat \
+            --dotnet out/dotnet --appimage "$PWD/appimagetool" \
+            --update "gh-releases-zsync|${GITHUB_REPOSITORY/\//|}|latest|Abyssal-*-$arch.AppImage.zsync"
+          mkdir packages && mv out/*.AppImage packages/
+          mv ./*.zsync packages/ 2>/dev/null || true
+
+      - name: Build and package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $arch = "${{ matrix.target }}".Split("-")[0]
+          $name = "Abyssal-$env:VERSION-windows-$arch"
+          cargo xtask dist "out/$name" --target ${{ matrix.target }} --compat out/compat
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          New-Item -ItemType Directory packages | Out-Null
+          Compress-Archive -Path "out/$name" -DestinationPath "packages/$name.zip"
+
+      - name: Build and package (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          # The runner has too little memory for the whole program at once.
+          CARGO_PROFILE_DIST_LTO: thin
+        run: |
+          arch="${{ matrix.target }}"; name="Abyssal-$VERSION-macos-${arch%%-*}"
+          cargo xtask dist "out/$name" --target ${{ matrix.target }} --compat out/compat
+          mkdir packages && tar -C out -czf "packages/$name.tar.gz" "$name"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.name }}
+          path: packages/*
+          if-no-files-found: error
+
+  freebsd:
+    name: freebsd-x86_64
+    needs: compat
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: compat
+          path: out/compat
+      - uses: vmactions/freebsd-vm@v1
+        with:
+          usesh: true
+          mem: 12288
+          prepare: pkg install -y curl pkgconf alsa-lib cmake
+          run: |
+            curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+            . "$HOME/.cargo/env"
+            export CARGO_PROFILE_DIST_LTO=thin
+            version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+            name="Abyssal-$version-freebsd-x86_64"
+            cargo xtask dist "out/$name" --compat out/compat
+            mkdir -p packages && tar -C out -czf "packages/$name.tar.gz" "$name"
+            rm -rf target
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-freebsd-x86_64
+          path: packages/*
+          if-no-files-found: error
+
+  release:
+    name: Draft of the release
+    # One system that cannot be built does not hold back the others.
+    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.compat.result == 'success'
+    needs: [compat, build, freebsd]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: package-*
+          path: packages
+          merge-multiple: true
+      - name: Checksums
+        run: cd packages && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+      - name: Draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --draft --title "Abyssal ${GITHUB_REF_NAME#v}" --notes-file docs/releases/notes.md packages/*

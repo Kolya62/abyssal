@@ -53,7 +53,7 @@ pub use apply::{
     AppliedList, EnablingAttempt, RefusedPackage, apply_mod_list, dependency_display_name,
 };
 pub use assess::{Assessment, KNOWN_CONTENT_TYPES, assess, fatal_load_errors, is_known_type};
-pub use discovery::{Discovery, DiscoveryProblem, discover};
+pub use discovery::{Discovery, DiscoveryProblem, LOCAL_MODS, discover};
 pub use enabled::{EnabledSet, PLAYER_CONFIG, PackageRef, StoredList};
 pub use hash::Md5Hash;
 pub use libraries::libraries;
@@ -70,4 +70,4 @@ pub use package::{
     ContentFileEntry, ContentPackage, DEFAULT_MOD_VERSION, Dependency, DependencyOrder, FileGroup,
     ManifestError, PackageOrigin, parse_workshop_id,
 };
-pub use path::{ContentPath, PathError, satisfies};
+pub use path::{ContentPath, PathError, expand_folders, satisfies};

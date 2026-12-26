@@ -683,6 +683,31 @@ impl Ragdoll {
         }
     }
 
+    /// Moves everything by `by` as it is, across a world that looks the same there: poses, speeds and what is
+    /// drawn between two ticks stay.
+    pub(super) fn shift(&mut self, solver: &mut Solver, by: Vec2) {
+        let one = |solver: &mut Solver, body: BodyHandle, prev: &mut Pose| {
+            let (old, now) = (*prev, pose(solver, body));
+            set_pose(solver, body, prev, now.position + by, now.angle);
+            *prev = Pose {
+                position: old.position + by,
+                angle: old.angle,
+            };
+        };
+        for l in &mut self.limbs {
+            one(solver, l.body, &mut l.prev);
+            if let Some(j) = l.pull_joint
+                && let Some(anchor) = solver.joint_anchor_b(j)
+            {
+                warn_err("pull target", solver.set_mouse_target(j, anchor));
+            }
+        }
+        for c in &mut self.colliders {
+            one(solver, c.body, &mut c.prev);
+        }
+        self.floor_timer = 0.0;
+    }
+
     /// The ragdoll controls movement (§9.2): levitation off, collider
     /// rotation free, collider disabled and snapped to the main limb.
     pub fn controls_movement(&mut self, solver: &mut Solver) {

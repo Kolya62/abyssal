@@ -11,7 +11,9 @@ use std::ffi::CStr;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 
 use crate::backend::Event;
-use crate::types::{CloseReason, LinkChange, LinkId, ListedServer, LobbyId, SteamId, TicketFor};
+use crate::types::{
+    CloseReason, LinkChange, LinkId, ListedServer, LobbyId, SteamId, TicketFor, WorkshopItem,
+};
 
 /// The greatest alignment within structs that Steam's headers ask for on this platform.
 pub(super) const PACK: usize = if cfg!(target_os = "windows") { 8 } else { 4 };
@@ -22,6 +24,9 @@ pub(super) const IDENTITY: usize = 136;
 pub(super) const SERVER_ITEM: usize = 372;
 /// The size of what a friend plays.
 pub(super) const FRIEND_GAME: usize = 24;
+
+/// Room for an item of the Workshop, more than any version of the struct has.
+pub(super) const ITEM: usize = 16 * 1024;
 
 /// Numbers of callbacks.
 pub(super) mod callback {
@@ -36,6 +41,9 @@ pub(super) mod callback {
     pub const LOBBY_CREATED: i32 = 513;
     pub const CALL_COMPLETED: i32 = 703;
     pub const LINK_CHANGED: i32 = 1221;
+    pub const SUBSCRIBED: i32 = 1313;
+    pub const UNSUBSCRIBED: i32 = 1315;
+    pub const ITEMS_FOUND: i32 = 3401;
 }
 
 /// Reads a struct field by field, each at its place.
@@ -114,6 +122,8 @@ pub(super) enum Callback {
     Event(Event),
     /// How many lobbies have been found; they are asked for by number.
     LobbyList(u32),
+    /// A search of the Workshop is done: which, how many items it has given and how many there are.
+    ItemsFound { search: u64, count: u32, total: u32 },
     /// A friend has written something.
     FriendMessage { friend: SteamId, message: i32 },
     /// The result of a call is there: which call, and the kind and size of the result.
@@ -164,6 +174,16 @@ pub(super) fn callback(kind: i32, bytes: &[u8], pack: usize) -> Option<Callback>
             size: f.u32()?,
         },
         callback::LINK_CHANGED => link_changed(&mut f)?,
+        callback::ITEMS_FOUND => {
+            let search = f.u64()?;
+            let good = f.i32()? == 1;
+            let count = f.u32()?;
+            Callback::ItemsFound {
+                search,
+                count: if good { count } else { 0 },
+                total: f.u32()?,
+            }
+        }
         _ => return None,
     })
 }
@@ -195,6 +215,43 @@ fn link_changed(f: &mut Fields<'_>) -> Option<Callback> {
         player,
         change,
     }))
+}
+
+/// Reads an item of the Workshop. Its picture and its subscribers come from elsewhere.
+pub(super) fn workshop_item(bytes: &[u8], pack: usize) -> Option<WorkshopItem> {
+    let mut f = Fields::new(bytes, pack);
+    let id = f.u64()?;
+    if f.i32()? != 1 {
+        return None;
+    }
+    let (_kind, _maker_app, _app) = (f.i32()?, f.u32()?, f.u32()?);
+    let title = f.text(129)?;
+    let description = f.text(8000)?;
+    let _owner = f.u64()?;
+    let (_made, updated, _added) = (f.u32()?, f.u32()?, f.u32()?);
+    let _visibility = f.i32()?;
+    let banned = f.byte()? != 0;
+    f.raw(2)?;
+    let tags = f.text(1025)?;
+    let (_file, _preview) = (f.u64()?, f.u64()?);
+    f.raw(260)?;
+    let size = f.i32()?;
+    f.i32()?;
+    f.raw(256)?;
+    let votes = (f.u32()?, f.u32()?);
+    let (_score, _children) = (f.u32()?, f.u32()?);
+    let whole = f.u64()?;
+    let some = |t: &str| Some(t.trim().to_owned()).filter(|t| !t.is_empty());
+    (!banned).then(|| WorkshopItem {
+        id,
+        title,
+        description,
+        updated,
+        tags: tags.split(',').filter_map(some).collect(),
+        size: whole.max(u64::try_from(size).unwrap_or(0)),
+        votes,
+        ..WorkshopItem::default()
+    })
 }
 
 /// The account of an identity, if it is one.

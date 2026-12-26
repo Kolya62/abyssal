@@ -1296,12 +1296,39 @@ fn diagnostics(ui: &mut egui::Ui, state: &mut LauncherState) {
 }
 
 fn about(ui: &mut egui::Ui, state: &mut LauncherState) {
+    use crate::updates::Updates;
+    if state.updates.poll() {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(100));
+    }
     let t = &state.l10n;
+    let updates = &mut state.updates;
     section(ui, "", |ui| {
         ui.label(t.tr_args(
             "about-version",
             &[("version", abyssal_core::ENGINE_VERSION)],
         ));
+        ui.horizontal_wrapped(|ui| {
+            let (words, asks) = match &*updates {
+                Updates::Unasked => (None, true),
+                Updates::Asking(_) => (Some(t.tr("update-asking")), false),
+                Updates::None => (Some(t.tr("update-none")), true),
+                Updates::Newer(version) => (
+                    Some(t.tr_args("update-newer", &[("version", version)])),
+                    false,
+                ),
+                Updates::Failed => (Some(t.tr("update-failed")), true),
+            };
+            if let Some(words) = words {
+                ui.label(words);
+            }
+            if matches!(updates, Updates::Newer(_)) && ui.button(t.tr("update-open")).clicked() {
+                Updates::open_page();
+            }
+            if asks && ui.button(t.tr("update-look")).clicked() {
+                updates.ask();
+            }
+        });
         ui.add_space(6.0);
         ui.label(t.tr("about-licence"));
         ui.add_space(6.0);

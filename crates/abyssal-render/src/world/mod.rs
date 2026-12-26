@@ -600,6 +600,36 @@ pub struct WorldFrame {
 }
 
 impl WorldFrame {
+    /// A frame that shows a scene as it was built: nothing moves, nothing is broken, and there is no lighting.
+    pub fn plain(scene: Arc<WorldScene>, camera: Camera) -> Self {
+        Self {
+            scene,
+            camera,
+            lighting: false,
+            chromatic_aberration: false,
+            brightness: Vec::new(),
+            light_power: Vec::new(),
+            bodies: Vec::new(),
+            los: None,
+            hull_water: Vec::new(),
+            door_open: Vec::new(),
+            wall_damage: Vec::new(),
+            particles: ParticleLists::default(),
+            characters: CharacterFrame::default(),
+            dynamic_lights: Vec::new(),
+            screen: ScreenEffects::default(),
+            gap_glows: Vec::new(),
+            halos: Vec::new(),
+            electrical_arcs: Vec::new(),
+            debug_lines: Vec::new(),
+            sub_offsets: Vec::new(),
+            sub_shades: Vec::new(),
+            level: None,
+            water: WaterScroll::default(),
+            light: LightFrame::default(),
+        }
+    }
+
     /// The casters of this frame.
     pub fn casters(&self) -> &Arc<Casters> {
         self.light.casters.as_ref().unwrap_or(&self.scene.casters)

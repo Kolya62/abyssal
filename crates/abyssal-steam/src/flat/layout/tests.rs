@@ -227,3 +227,83 @@ fn texts_have_no_zero_within() {
     assert_eq!(text(b"ab\0cd"), "ab");
     assert_eq!(text(b"ab"), "ab");
 }
+
+#[test]
+fn an_item_of_the_workshop_is_read() {
+    fn fixed(text: &str, size: usize) -> Vec<u8> {
+        let mut out = text.as_bytes().to_vec();
+        out.resize(size, 0);
+        out
+    }
+    let number = |n: u32| n.to_ne_bytes();
+    let (title, about) = (fixed("Slow Things", 129), fixed("A [b]snail[/b]", 8000));
+    let (tags, name, url) = (fixed("Monster, item", 1025), fixed("", 260), fixed("", 256));
+    let item = |pack: usize, result: u32, banned: u8| {
+        made(
+            pack,
+            &[
+                (8, &77u64.to_ne_bytes()),
+                (4, &number(result)),
+                (4, &number(0)),
+                (4, &number(602_960)),
+                (4, &number(602_960)),
+                (1, &title),
+                (1, &about),
+                (8, &PLAYER.0.to_ne_bytes()),
+                (4, &number(1)),
+                (4, &number(1_700_000_000)),
+                (4, &number(0)),
+                (4, &number(0)),
+                (1, &[banned, 1, 0]),
+                (1, &tags),
+                (8, &5u64.to_ne_bytes()),
+                (8, &6u64.to_ne_bytes()),
+                (1, &name),
+                (4, &number(2_048)),
+                (4, &number(0)),
+                (1, &url),
+                (4, &number(9)),
+                (4, &number(2)),
+                (4, &0.8f32.to_ne_bytes()),
+                (4, &number(0)),
+                (8, &4_096u64.to_ne_bytes()),
+            ],
+        )
+    };
+    for pack in [4, 8] {
+        let mut bytes = item(pack, 1, 0);
+        // The library gets more room than it needs.
+        bytes.resize(ITEM, 0);
+        let read = workshop_item(&bytes, pack).expect("an item");
+        assert_eq!((read.id, read.title.as_str()), (77, "Slow Things"));
+        assert_eq!(read.description, "A [b]snail[/b]");
+        assert_eq!(read.tags, ["Monster", "item"]);
+        assert_eq!((read.updated, read.size), (1_700_000_000, 4_096));
+        assert_eq!(read.votes, (9, 2));
+        assert_eq!(workshop_item(&item(pack, 9, 0), pack), None);
+        assert_eq!(workshop_item(&item(pack, 1, 1), pack), None);
+        assert_eq!(workshop_item(&bytes[..400], pack), None);
+
+        let done = made(
+            pack,
+            &[
+                (8, &3u64.to_ne_bytes()),
+                (4, &number(1)),
+                (4, &number(2)),
+                (4, &number(40)),
+                (1, &[0]),
+            ],
+        );
+        let found = |search, count, total| {
+            Some(Callback::ItemsFound {
+                search,
+                count,
+                total,
+            })
+        };
+        assert_eq!(
+            callback(callback::ITEMS_FOUND, &done, pack),
+            found(3, 2, 40)
+        );
+    }
+}

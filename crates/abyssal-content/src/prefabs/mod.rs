@@ -12,6 +12,7 @@ pub mod ballast_flora;
 pub mod decals;
 pub mod decorative;
 pub mod editable;
+pub mod editing;
 pub mod extensions;
 pub mod gardening;
 pub mod genetics;
@@ -278,12 +279,13 @@ impl MapPrefabs {
                 resolve: file.resolve,
             };
             let mut errors = Vec::new();
-            let prefab =
+            let mut prefab =
                 structure::parse_structure(c.element, c.identifier.clone(), ctx, &mut errors);
             self.errors
                 .extend(errors.into_iter().map(|e| (file.priority, e)));
             self.structure_ids
                 .insert(c.identifier.to_ascii_lowercase(), self.structures.len());
+            prefab.package = file.package.to_owned();
             self.structures.push(prefab);
         }
     }

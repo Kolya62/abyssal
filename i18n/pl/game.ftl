@@ -122,3 +122,9 @@ net-mods-content-failed = Nie udało się wczytać gry z modami serwera: { $reas
 
 # review
 server-settings-without-effect = * Na serwerach Abyssal jeszcze nie działa.
+
+# The Workshop in the Mods tab.
+# review
+workshop-needs-steam = Lista popularnych modów pochodzi ze Steam. Uruchom Steam i zaloguj się, aby ją zobaczyć.
+# review
+workshop-nothing-found = Żaden mod nie pasuje do tych słów.

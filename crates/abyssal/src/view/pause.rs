@@ -49,6 +49,7 @@ impl MenuTexts for Texts {
 
 /// `play --sub` is the editor test mode without an editor to return to
 /// (`pause-menu.md` §12, D2).
+#[cfg(test)]
 pub const TEST_MODE: SessionMode = SessionMode::Test { editor: false };
 
 /// Tags of the settings confirmation boxes.
@@ -70,6 +71,8 @@ pub struct PauseFrame {
     /// "Return to server lobby" was confirmed: the round goes on without
     /// this player.
     pub server_lobby: bool,
+    /// Back to the editor that this round is a test of.
+    pub to_editor: bool,
     /// "End round" was confirmed (multiplayer).
     pub end_round: bool,
     /// What happened to the menu's controls, for those of mods.
@@ -97,6 +100,36 @@ impl PauseView {
         size: (u32, u32),
         session: SessionMode,
     ) -> anyhow::Result<Self> {
+        let context = MenuContext {
+            screen: MenuScreen::Game,
+            session: Some(session),
+        };
+        Self::with(content, settings, settings_path, system, size, context)
+    }
+
+    /// The menu of the submarine editor (`sub-editor/01-screen.md` §21).
+    pub fn for_editor(
+        content: &crate::play::Content,
+        settings: &Settings,
+        settings_path: Option<PathBuf>,
+        system: System,
+        size: (u32, u32),
+    ) -> anyhow::Result<Self> {
+        let context = MenuContext {
+            screen: MenuScreen::SubEditor,
+            session: None,
+        };
+        Self::with(content, settings, settings_path, system, size, context)
+    }
+
+    fn with(
+        content: &crate::play::Content,
+        settings: &Settings,
+        settings_path: Option<PathBuf>,
+        system: System,
+        size: (u32, u32),
+        context: MenuContext,
+    ) -> anyhow::Result<Self> {
         let own = Localizer::new(settings.language.as_deref());
         let language = own.language().original.to_owned();
         let texts = Texts {
@@ -115,14 +148,7 @@ impl PauseView {
         };
         let languages = content.texts.languages();
         Ok(Self {
-            menu: PauseMenu::new(
-                resources,
-                size,
-                MenuContext {
-                    screen: MenuScreen::Game,
-                    session: Some(session),
-                },
-            )?,
+            menu: PauseMenu::new(resources, size, context)?,
             texts,
             settings: settings.clone(),
             settings_path,
@@ -255,8 +281,8 @@ impl PauseView {
             Some(Entry::SaveQuit) => frame.save_quit = true,
             Some(Entry::ServerLobby) => frame.server_lobby = true,
             Some(Entry::EndRound) => frame.end_round = true,
+            Some(Entry::ReturnToEditor) => frame.to_editor = true,
             Some(Entry::Resume) | None => {}
-            Some(other) => tracing::warn!("pause menu entry {other:?} has no action here"),
         }
         for action in out.settings {
             match action {

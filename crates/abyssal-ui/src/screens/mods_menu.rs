@@ -163,6 +163,8 @@ struct DependencyDialog {
 pub struct ModsPage {
     data: ModsData,
     page: NodeId,
+    /// All of it, below the bar of the Workshop.
+    content: NodeId,
     core_drop: NodeId,
     core_selected: usize,
     enabled: NodeId,
@@ -194,10 +196,21 @@ pub struct ModsPage {
 impl ModsPage {
     /// Builds the tab into the settings menu's Mods page (§3–§4).
     pub fn build(ui: &mut Ui, page: NodeId, t: &dyn MenuTexts, data: ModsData) -> Self {
+        Self::build_below(ui, page, t, data, 0)
+    }
+
+    /// The same below something `top` pixels high: the bar of the Workshop (§3.1).
+    pub fn build_below(
+        ui: &mut Ui,
+        page: NodeId,
+        t: &dyn MenuTexts,
+        data: ModsData,
+        top: i32,
+    ) -> Self {
         let scale = ui.scale().scale;
         // §3.1: without Steam the sub-tab bar has no size but its spacing
         // stays, so the content frame starts trunc(4 × scale) px lower.
-        let gap = (4.0 * scale) as i32;
+        let gap = top.max((4.0 * scale) as i32);
         let page_rect = ui.rect(page);
         let content = ui.frame(
             Some(page),
@@ -378,6 +391,7 @@ impl ModsPage {
             core_selected: data.applied_core,
             data: ModsData::default(),
             page,
+            content,
             core_drop,
             enabled,
             disabled,
@@ -404,6 +418,12 @@ impl ModsPage {
         };
         menu.populate(ui, t, data, true);
         menu
+    }
+
+    /// The part of the page with the installed mods.
+    #[must_use]
+    pub fn content(&self) -> NodeId {
+        self.content
     }
 
     /// The page node.
