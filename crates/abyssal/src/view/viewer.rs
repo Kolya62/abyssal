@@ -799,6 +799,9 @@ pub fn run(
         )?;
         // The votes of the crew on a server.
         let mut votes = super::votes::VotesHud::new(&content, &setup.settings, size)?;
+        let mut mod_hud = super::mod_hud::ModHud::new(&content, &setup.settings, size)?;
+        // Mods keep the player's keys from the character for the next picture.
+        let mut mod_controls_off = false;
         let mut ready = super::ready::ReadyChecks::new(&content, &setup.settings, size)?;
         // The vote for ending the round and the server's log.
         let mut corner = super::corner::CornerHud::new(&content, &setup.settings, size)?;
@@ -1213,6 +1216,13 @@ pub fn run(
                 {
                     continue;
                 }
+                // The windows of mods lie above those of the machines.
+                if let Ok(ev) = &received
+                    && (matches!(ev, InputEvent::Resized(..)) || !pause.blocks_input())
+                    && mod_hud.event(ev)
+                {
+                    continue;
+                }
                 if let Ok(ev) = &received
                     && link.is_some()
                     && (matches!(ev, InputEvent::Resized(..)) || !pause.blocks_input())
@@ -1380,6 +1390,7 @@ pub fn run(
                                     || (controlled.is_some()
                                         && (inventory.window_open()
                                             || machines.is_open()
+                                            || mod_hud.is_open()
                                             || focused));
                                 pause.escape(blocked);
                             }
@@ -1415,7 +1426,10 @@ pub fn run(
                             // (periscope / turret): `pause-menu.md` §1 "item
                             // interface active", INT §14.3.
                             let focused = controlled.is_some_and(|c| sim.hud_conditions(c).focus);
-                            if (inventory.window_open() || machines.is_open() || focused)
+                            if (inventory.window_open()
+                                || machines.is_open()
+                                || mod_hud.is_open()
+                                || focused)
                                 && let Some(id) = controlled
                             {
                                 sim.select_item(id, None);
@@ -2211,7 +2225,8 @@ pub fn run(
                 &content.prefabs,
                 setup.settings.language.as_deref(),
             );
-            let question_mouse = votes.mouse_on()
+            let question_mouse = mod_hud.mouse_on()
+                || votes.mouse_on()
                 || ready.mouse_on()
                 || corner.mouse_on()
                 || death.mouse_on()
@@ -2333,7 +2348,7 @@ pub fn run(
             last = now;
             // Over a reactor or steering area the movement keys drive the
             // interface (`machine-interfaces.md` §2.6).
-            let controls_off = machine_out.disable_controls;
+            let controls_off = machine_out.disable_controls || mod_controls_off;
             let is = |b: &str| held.iter().any(|k| k.eq_ignore_ascii_case(b));
             // The Health key goes to the own health HUD before the
             // interaction update (`character-hud.md` §7.1).
@@ -2539,6 +2554,11 @@ pub fn run(
                         link.look_at(sim_point(camera.camera.position, drift));
                         link.before_tick(&mut sim);
                     }
+                    let eye = abyssal_render::world::Camera {
+                        position: sim_point(camera.camera.position, drift),
+                        ..camera.camera
+                    };
+                    mod_hud.before_tick(&mut sim, &eye, size);
                     sim.tick();
                     super::scripts::update(&mut sim, step, false);
                     pace.tick(started.elapsed());
@@ -2961,6 +2981,20 @@ pub fn run(
                 sound.update(now.duration_since(last_sound).as_secs_f32());
                 last_sound = now;
             }
+            // Mods draw what they show, and say what else they want.
+            if !paused {
+                for s in mod_hud.frame(&mut sim, frame_dt) {
+                    sound.play_ui(s);
+                }
+                let wishes = abyssal_modding::csharp::take_wishes(sim.world_mut());
+                mod_controls_off = wishes.no_controls;
+                if wishes.shake > 0.0 {
+                    camera.shake_at_least(wishes.shake);
+                }
+                for (s, at) in super::mod_hud::sounds(wishes) {
+                    world_audio.play_at(&s, at, sound.engine());
+                }
+            }
             // Each submarine drawn at its own position (`sub_frames.rs`).
             let sub_offsets = super::sub_frames::sub_offsets(&sim, &sub_positions, drift);
             // The collapse of the last level pulls the things outside the
@@ -3322,6 +3356,11 @@ pub fn run(
                 // HUD (`npc-interactions.md` §5.2).
                 let hud_hidden = console.hud_hidden || director.active();
                 if !hud_hidden && !campaign_hud.map_open() {
+                    let eye = abyssal_render::world::Camera {
+                        position: sim_point(camera.camera.position, drift),
+                        ..camera.camera
+                    };
+                    mod_hud.draw_world(&mut ui, &eye, size);
                     char_hud.draw_world(&mut ui);
                     char_hud.draw_messages_above(&mut ui, &people, clock.alpha(), drift);
                     if let Some(c) = controlled {
@@ -3397,6 +3436,7 @@ pub fn run(
                     machines.draw(&mut ui);
                     inventory.draw_windows(&mut ui);
                     machines.draw_overlays(&mut ui, &mut inventory);
+                    mod_hud.draw(&mut ui);
                     char_hud.draw_health(&mut ui);
                     inventory.draw_health_panel(&mut ui);
                     inventory.draw_front_layer(&mut ui);

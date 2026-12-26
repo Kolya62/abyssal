@@ -15,8 +15,17 @@ public interface ISerializableEntity
     string Name { get; }
 }
 
+/// <summary>Something that has a place. In metres its place is that in its submarine.</summary>
+public interface ISpatialEntity
+{
+    Vector2 Position { get; }
+    Vector2 WorldPosition { get; }
+    Vector2 SimPosition { get; }
+    Submarine? Submarine { get; }
+}
+
 /// <summary>Something with a number in the round.</summary>
-public abstract class Entity
+public abstract class Entity : ISpatialEntity
 {
     internal readonly Thing Thing;
 
@@ -28,30 +37,39 @@ public abstract class Entity
     internal Entity(Thing thing)
     {
         Thing = thing;
-        ID = (ushort)World.Number(World.Ask("entity.id", thing));
+        ID = (ushort)Sim.Number(Sim.Ask("entity.id", thing));
     }
+    /// <summary>One the simulation has no thing for: a submarine, the level.</summary>
+    private protected Entity() => Thing = new(ThingKind.None, 0, 0);
 
     public bool Removed { get; internal set; }
     public bool IdFreed => Removed;
-    public virtual Vector2 WorldPosition => World.Point(World.Ask("position", Thing));
+    public virtual Vector2 WorldPosition => Sim.Point(Sim.Ask("position", Thing));
+    public virtual Vector2 Position => Submarine is { } sub ? WorldPosition - sub.WorldPosition : WorldPosition;
+    public virtual Vector2 SimPosition => FarseerPhysics.ConvertUnits.ToSimUnits(Position);
     public Vector2 DrawPosition => WorldPosition;
-    public Submarine? Submarine => Submarine.Of(World.Ask("submarine", Thing));
+    public Submarine? Submarine => Submarine.Of(Sim.Ask("submarine", Thing));
 
-    public static Entity? FindEntityByID(ushort ID) => World.Of<Entity>(World.Ask("entity.find", ID));
+    public static Entity? FindEntityByID(ushort ID) => Sim.Of<Entity>(Sim.Ask("entity.find", ID));
 
-    public virtual void Remove() => World.Ask("remove", Thing);
+    public virtual void Remove() => Sim.Ask("remove", Thing);
 }
 
 public abstract class MapEntity : Entity
 {
     internal MapEntity(Thing thing) : base(thing) { }
 
-    public virtual string Name => World.Text(World.Ask("name", Thing));
+    public virtual string Name => Sim.Text(Sim.Ask("name", Thing));
+
+    /// <summary>Its place, from the upper left corner: where its submarine was built, and in the world.</summary>
+    public virtual Rectangle Rect => Sim.Box(Sim.Ask("rect", Thing, false));
+    public virtual Rectangle WorldRect => Sim.Box(Sim.Ask("rect", Thing, true));
+    public override Vector2 Position => new(Rect.X + Rect.Width / 2.0f, Rect.Y - Rect.Height / 2.0f);
 
     public virtual float Scale
     {
-        get => World.Number(World.Ask("get", Thing, "scale"));
-        set => World.Ask("set", Thing, "scale", value);
+        get => Sim.Number(Sim.Ask("get", Thing, "scale"));
+        set => Sim.Ask("set", Thing, "scale", value);
     }
 }
 
@@ -61,7 +79,7 @@ public class EntitySpawner
     public void AddEntityToRemoveQueue(Entity? entity, Action<Entity>? onRemoved = null)
     {
         if (entity is null || entity.Removed) { return; }
-        World.Ask("remove.later", entity.Thing);
+        Sim.Ask("remove.later", entity.Thing);
         onRemoved?.Invoke(entity);
     }
 
@@ -70,13 +88,13 @@ public class EntitySpawner
     public void AddItemToSpawnQueue(
         ItemPrefab itemPrefab, Vector2 worldPosition, float? condition = null, int? quality = null,
         Action<Item>? onSpawned = null) =>
-        World.Ask("spawn", itemPrefab.Index, worldPosition, condition, quality, Later.Keep(onSpawned));
+        Sim.Ask("spawn", itemPrefab.Index, worldPosition, condition, quality, Later.Keep(onSpawned));
 
     public void AddItemToSpawnQueue(
         ItemPrefab itemPrefab, Inventory inventory, float? condition = null, int? quality = null,
         Action<Item>? onSpawned = null, bool spawnIfInventoryFull = true, bool ignoreLimbSlots = false,
         InvSlotType slot = InvSlotType.None) =>
-        World.Ask("spawn", itemPrefab.Index, World.Id(inventory.Owner), condition, quality, Later.Keep(onSpawned));
+        Sim.Ask("spawn", itemPrefab.Index, Sim.Id(inventory.Owner), condition, quality, Later.Keep(onSpawned));
 }
 
 public class Hull : MapEntity
@@ -85,32 +103,9 @@ public class Hull : MapEntity
 
     internal Hull(Thing thing) : base(thing) => HullList.Add(this);
 
-    public float WaterPercentage => World.Number(World.Ask("get", Thing, "waterpercentage"));
-    public float WaterVolume => World.Number(World.Ask("get", Thing, "watervolume"));
-    public float Oxygen => World.Number(World.Ask("get", Thing, "oxygen"));
-}
-
-public class Submarine
-{
-    private static readonly Dictionary<int, Submarine> known = new();
-    internal readonly int Index;
-
-    private Submarine(int index) => Index = index;
-
-    /// <summary>The main submarine of each team. Read anew for every call of a mod.</summary>
-    public static Submarine?[] MainSubs = new Submarine?[2];
-    public static Submarine? MainSub => MainSubs[0];
-
-    internal static Submarine? Of(object? index)
-    {
-        if (index is not double number) { return null; }
-        var i = (int)number;
-        if (!known.TryGetValue(i, out var found)) { known[i] = found = new(i); }
-        return found;
-    }
-
-    public Vector2 WorldPosition => World.Point(World.Ask("submarine.position", Index));
-    public Vector2 DrawPosition => WorldPosition;
+    public float WaterPercentage => Sim.Number(Sim.Ask("get", Thing, "waterpercentage"));
+    public float WaterVolume => Sim.Number(Sim.Ask("get", Thing, "watervolume"));
+    public float Oxygen => Sim.Number(Sim.Ask("get", Thing, "oxygen"));
 }
 
 /// <summary>What waits to be called back by the simulation.</summary>

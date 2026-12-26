@@ -11,6 +11,7 @@ using Barotrauma;
 using Barotrauma.Items.Components;
 using Barotrauma.LuaCs;
 using Barotrauma.LuaCs.Compatibility;
+using Barotrauma.Networking;
 using FarseerPhysics.Dynamics;
 using HarmonyLib;
 using Microsoft.Xna.Framework;
@@ -69,7 +70,7 @@ internal static class Patches
         {
             Mods.Guard(() => runs &= !call.Run(own), call.Name);
         }
-        return [!runs, World.Id(call.Result), call.Changes()];
+        return [!runs, Sim.Id(call.Result), call.Changes()];
     }
 
     /// <summary>Calls what comes after a method. The answer: whether its value has changed, and the new one.</summary>
@@ -85,7 +86,7 @@ internal static class Patches
         {
             Mods.Guard(() => call.Run(own), call.Name);
         }
-        return [!Equals(before, call.Result), World.Id(call.Result)];
+        return [!Equals(before, call.Result), Sim.Id(call.Result)];
     }
 
     private static IEnumerable<Patch> Of(string type, string method, Func<HarmonyLib.Patches, IEnumerable<Patch>> which) =>
@@ -118,7 +119,7 @@ internal static class Patches
                 var parameter = known?.GetParameters().FirstOrDefault(p => p.Name == name);
                 arguments[name] = Convert.To(pair[1], parameter?.ParameterType ?? typeof(object));
             }
-            sent = arguments.ToDictionary(a => a.Key, a => World.Id(a.Value));
+            sent = arguments.ToDictionary(a => a.Key, a => Sim.Id(a.Value));
             Result = Convert.To(result, (known as MethodInfo)?.ReturnType ?? typeof(object));
         }
 
@@ -164,7 +165,7 @@ internal static class Patches
 
         /// <summary>The arguments that are not what they were; also lists that mods have written into.</summary>
         public object?[] Changes() => arguments
-            .Select(a => (Name: a.Key, Now: World.Id(a.Value)))
+            .Select(a => (Name: a.Key, Now: Sim.Id(a.Value)))
             .Where(a => !Convert.Same(a.Now, sent.GetValueOrDefault(a.Name)))
             .Select(a => (object?)new object?[] { a.Name, a.Now }).ToArray();
     }
@@ -175,10 +176,10 @@ internal static class Convert
 {
     public static object? Object(object? value) => value switch
     {
-        Thing thing => World.Object(thing),
-        HealthOf health => World.Of<Character>(health.Character)?.CharacterHealth,
-        BodyOf body => World.Of<Character>(body.Character)?.AnimController,
-        Attack attack => new AttackResult(Afflictions(attack.Afflictions), null),
+        Thing thing => Sim.Object(thing),
+        HealthOf health => Sim.Of<Character>(health.Character)?.CharacterHealth,
+        BodyOf body => Sim.Of<Character>(body.Character)?.AnimController,
+        Bridge.Attack attack => new AttackResult(Afflictions(attack.Afflictions), null),
         ElementText element => new ContentXElement(XElement.Parse(element.Xml)),
         Strength strength => AfflictionPrefab.At(strength.Prefab)?.Instantiate(strength.Amount),
         object?[] list when list.Length > 0 && list.All(v => v is Strength) => Afflictions(list),
@@ -190,6 +191,7 @@ internal static class Convert
     public static object? Self(object? value, Type? type)
     {
         var given = Object(value);
+        if (type == typeof(ChatBox)) { return GameMain.GameSession.CrewManager?.ChatBox; }
         if (type is null || given is not Character character || type.IsInstanceOfType(given)) { return given; }
         return type.IsAssignableTo(typeof(AIController)) ? character.AIController
             : type.IsAssignableTo(typeof(CharacterHealth)) ? character.CharacterHealth
@@ -200,7 +202,7 @@ internal static class Convert
     /// <summary>Whether two values for the simulation are the same.</summary>
     public static bool Same(object? a, object? b) => (a, b) switch
     {
-        (Attack x, Attack y) => Same(x.Afflictions, y.Afflictions),
+        (Bridge.Attack x, Bridge.Attack y) => Same(x.Afflictions, y.Afflictions),
         (object?[] x, object?[] y) => x.Length == y.Length && x.Zip(y).All(p => Same(p.First, p.Second)),
         _ => Equals(a, b),
     };
@@ -221,6 +223,10 @@ internal static class Convert
         {
             if (plain.IsEnum) { return Enum.ToObject(plain, (int)number); }
             if (plain.IsPrimitive) { return System.Convert.ChangeType(number, plain, System.Globalization.CultureInfo.InvariantCulture); }
+        }
+        if (plain == typeof(ChatMessage) && given is List<object?> { Count: 4 } line)
+        {
+            return ChatMessage.Create((string?)line[0] ?? "", (string?)line[1] ?? "", (ChatMessageType)(int)Sim.Number(line[2]), line[3] as Entity);
         }
         if (given is string text && plain.IsEnum && Enum.TryParse(plain, text, true, out var named)) { return named; }
         if (given is List<object?> none && none.Count == 0 && plain.IsAssignableFrom(typeof(List<Affliction>)))

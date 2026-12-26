@@ -477,6 +477,23 @@ fn to_value(vm: &mut Machine, world: &World, arg: Arg) -> Value {
                 .into()
         }
         Arg::AttackResult(list, damage) => Thing::AttackResult(Arc::new((list, damage))).into(),
+        Arg::Message(name, text, kind, sender) => {
+            let sender = sender.map_or(Value::Nil, |e| {
+                Thing::Target(scripting::Target::Character(e)).into()
+            });
+            let kind = Value::Number(f64::from(kind));
+            let line = vm.new_table();
+            for (name, value) in [
+                ("SenderName", Value::text(&name)),
+                ("Text", Value::text(&text)),
+                ("Type", kind),
+                ("Sender", sender.clone()),
+                ("SenderCharacter", sender),
+            ] {
+                vm.set(line, Value::text(name), value);
+            }
+            line.into()
+        }
         Arg::Thing(v) => Thing::Target(v).into(),
         Arg::Things(v) => vm
             .list(v.into_iter().map(|t| Thing::Target(t).into()))

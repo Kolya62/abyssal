@@ -67,6 +67,7 @@ fn make(windows: &mut Windows<()>, v: &Given<'_>) -> Value {
         "TextBox" => Kind::TextBox,
         "Number" => Kind::Number,
         "MessageBox" => Kind::MessageBox,
+        "Own" => Kind::Own,
         _ => Kind::Frame,
     };
     let at = Given(v.get(1).list());
@@ -75,6 +76,8 @@ fn make(windows: &mut Windows<()>, v: &Given<'_>) -> Value {
         pivot: text(at.get(4)),
         min: at.get(5).point().map(whole),
         max: at.get(6).point().map(whole),
+        offset: at.get(7).point().unwrap_or_default(),
+        shift: at.get(8).point().map(whole).unwrap_or_default(),
         ..Place::default()
     };
     place.relative = at.get(1).point().unwrap_or(place.relative);
@@ -200,6 +203,8 @@ fn set_place(widget: &mut Widget<()>, what: &str, value: &Value) {
         "absolute_size" => place.absolute = Some(whole(at)),
         "relative_offset" => place.offset = at,
         "absolute_offset" => place.shift = whole(at),
+        "min_size" => place.min = Some(whole(at)),
+        "max_size" => place.max = Some(whole(at)),
         _ => {}
     }
 }
@@ -234,6 +239,8 @@ pub(super) fn answer(world: &mut World, what: &str, v: &Given<'_>) -> Option<Val
         }
         "width" => windows.screen[0].into(),
         "height" => windows.screen[1].into(),
+        // The interface is made for this height.
+        "scale" => (windows.screen[1] as f32 / 1080.0).into(),
         // The fonts of the original's sizes, as the screen scales them.
         "line_height" => (line(v.text(0)) * windows.screen[1] as f32 / 1080.0).into(),
         "measure" => {

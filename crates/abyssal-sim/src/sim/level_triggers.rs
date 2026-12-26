@@ -1129,6 +1129,13 @@ fn create_body(
     Some(body)
 }
 
+/// What a kind of level object is called.
+#[must_use]
+pub fn object_name(world: &World, prefab: usize) -> Option<&str> {
+    let objects = world.get_resource::<LevelObjects>()?;
+    { objects.prefabs.prefabs.get(prefab) }.map(|p| p.identifier.as_str())
+}
+
 impl Simulation {
     /// Adds level objects in placement order after those there are (§3, §4.7
     /// step 4). The timers of their triggers draw from the unsynced stream.

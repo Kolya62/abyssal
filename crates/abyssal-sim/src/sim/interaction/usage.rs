@@ -13,6 +13,8 @@ use super::reach::{self, Spaces};
 use super::{InteractionEvent, Interactor, controller, emit};
 use crate::sim::characters::Character;
 use crate::sim::inventory::{Inventories, PutOptions, with_world_inventories};
+use crate::sim::mod_components;
+use crate::sim::scripting::Moment;
 use crate::sim::{EntityIndex, GameId, ItemCondition};
 
 /// One tick (s).
@@ -155,7 +157,9 @@ pub(crate) fn use_item(world: &mut World, e: Entity, item: Entity) {
         if !crate::sim::weapons::item_use::has_contained(world, item, k) {
             continue;
         }
+        let of_a_mod = mod_components::asked(world, item, k, Moment::Use(Some(e)));
         let ok = match c.role {
+            _ if of_a_mod.is_some() => of_a_mod == Some(true),
             ComponentRole::Controller => controller::use_controller(world, e, item, k),
             _ if c.name == "lightcomponent" => true,
             // `repair-tool.md` §4.3.
@@ -210,7 +214,9 @@ pub(crate) fn secondary_use(world: &mut World, e: Entity, item: Entity) {
         if !crate::sim::weapons::item_use::has_contained(world, item, k) {
             continue;
         }
+        let of_a_mod = mod_components::asked(world, item, k, Moment::SecondaryUse(Some(e)));
         let ok = match c.role {
+            _ if of_a_mod.is_some() => of_a_mod == Some(true),
             ComponentRole::Controller => controller::secondary_use(world, e, item, k),
             // `holdable.md` §7.2: a holdable's secondary use always succeeds
             // with a user (its OnSecondaryUse effects run every tick while

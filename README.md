@@ -45,7 +45,7 @@ Multithreaded · GPU-rendered with Vulkan · Compatible with the original's cont
 | ⚡ **Fast** | Multithreaded simulation and GPU rendering (wgpu / Vulkan). |
 | 💾 **Saves both ways** | Saves from the original load in Abyssal, and the other way round. |
 | 🌐 **Multiplayer** | Speaks the original's network protocol, so it can play with original clients. |
-| 🧩 **Mods** | Content packages, Lua and C# mods made for LuaCs, and Rust mods of Abyssal's own. |
+| 🧩 **Mods** | Content packages, Lua and C# mods made for LuaCs, C# plugins of the game itself, and Rust mods of Abyssal's own. |
 | 🌍 **All languages** | The 13 languages the original supports. |
 
 ## 🚧 Status
@@ -62,7 +62,7 @@ there, but much of it has only been checked by tests and short runs, not by long
 - Multiplayer with original clients and servers of the same game version: sandbox, missions
   and the campaign. You can host from the game, start a server in the launcher or run one
   without a window.
-- Mods: content packages, Lua and C# mods made for LuaCs, and Rust mods of Abyssal's own.
+- Mods: content packages, Lua and C# mods made for LuaCs, C# plugins of the game itself, and Rust mods of Abyssal's own.
   Real Sonar and Neurotrauma are among those tried.
 - The submarine editor, a character editor that is simpler than the original's, and the popular
   mods of the Workshop if your copy of the game has a Steam library for your system.

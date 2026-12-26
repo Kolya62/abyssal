@@ -19,7 +19,8 @@ use abyssal_xml::Element;
 use bevy_ecs::prelude::{Component, Entity, Resource, World};
 
 use super::characters::health::{AfflictionRegistry, AttackAffliction, HeldHit, with_healths};
-use super::components::ItemRef;
+use super::components::{EntityIndex, ItemRef};
+use super::crew::chat::{ChatMessage, ChatSender};
 pub use super::effects::Target;
 use super::effects::{self, props, target};
 use super::inventory::{PutOptions, with_world_inventories};
@@ -60,6 +61,8 @@ pub enum Arg {
     Afflictions(Vec<(usize, f32)>),
     /// The same as the result of an attack, with the damage they mean.
     AttackResult(Vec<(usize, f32)>, f32),
+    /// A line of the chat: whose it is by name, the text, its kind by number, and who has said it.
+    Message(String, String, i32, Option<Entity>),
 }
 
 impl From<Option<Target>> for Arg {
@@ -96,6 +99,55 @@ pub trait ModHost: Send + Sync {
         args: &Args,
         value: Arg,
     ) -> Option<Arg>;
+
+    /// Something happens to an item component that a mod has brought ([`super::mod_components`]). Whether it
+    /// has agreed, where it is asked: when somebody uses, selects or picks it.
+    fn component(&self, _: &mut World, _item: Entity, _component: usize, _: Moment<'_>) -> bool {
+        false
+    }
+
+    /// What such a component wants to be kept in a save. `None`: nothing is known of it.
+    fn saved(&self, _: &mut World, _item: Entity, _component: usize) -> Option<Element> {
+        None
+    }
+
+    /// Something has touched a body of a mod ([`super::mod_bodies`]). Whether it is held up.
+    fn touched(&self, _: &mut World, _: &super::mod_bodies::Touch) -> bool {
+        true
+    }
+}
+
+/// What happens to an item component of a mod (`docs/specs/plugins.md` §4).
+#[derive(Debug, Clone, Copy)]
+pub enum Moment<'a> {
+    /// It is to be made.
+    Made,
+    /// All components of its item are made.
+    Loaded,
+    /// Its turn in a tick.
+    Update,
+    /// The same while the item is broken.
+    UpdateBroken,
+    /// A signal has come to this connection of the item.
+    Signal(&'a str, &'a super::signals::Signal),
+    /// Somebody uses the item, or a signal does.
+    Use(Option<Entity>),
+    /// The other use.
+    SecondaryUse(Option<Entity>),
+    /// Somebody wants to stand at it.
+    Select(Entity),
+    /// Somebody wants to take it.
+    Pick(Entity),
+    /// Somebody has it in their hands or wears it now.
+    Equip(Entity),
+    /// No longer.
+    Unequip(Entity),
+    /// It has been let go.
+    Drop(Option<Entity>),
+    /// Its item has broken.
+    Broken,
+    /// Its item goes out of the round.
+    Removed,
 }
 
 /// A method of the original that can be patched: its type and its name.
@@ -124,7 +176,14 @@ pub const METHODS: &[Method] = &[
     RESCUE_TARGET,
     STATUS_EFFECTS,
     PROJECTILE_COLLISION,
+    CHAT_LINE,
 ];
+
+/// A line comes into the chat of the player.
+pub const CHAT_LINE: Method = Method {
+    of: "Barotrauma.ChatBox",
+    name: "AddMessage",
+};
 
 /// A limb is hit.
 pub const DAMAGE_LIMB: Method = Method {
@@ -286,6 +345,48 @@ pub(crate) fn use_stopped(world: &mut World, item: Entity, user: Option<Entity>)
         || stopped(world, "item.use", |_| vec![item, user, Arg::Nil, Arg::Nil])
 }
 
+/// A line comes into the chat: as mods leave it, or not at all.
+pub(crate) fn chat_line(world: &mut World, mut line: ChatMessage) -> Option<ChatMessage> {
+    let index = world.get_resource::<EntityIndex>();
+    let sender = line.sender.and_then(|s| {
+        let (ChatSender::Character(id) | ChatSender::Item(id)) = s;
+        index?.get(id)
+    });
+    let message = |line: &ChatMessage| {
+        Arg::Message(
+            line.sender_name.clone(),
+            line.text.clone(),
+            line.kind as i32,
+            sender,
+        )
+    };
+    match before(world, CHAT_LINE, |_| {
+        (Arg::Nil, vec![("message", message(&line))])
+    }) {
+        Some(Err(_)) => return None,
+        Some(Ok(args)) => {
+            if let Arg::Message(_, text, ..) = arg(&args, "message") {
+                line.text.clone_from(text);
+            }
+        }
+        None => {}
+    }
+    Some(line)
+}
+
+/// The mods hear that it has come.
+pub(crate) fn chat_line_shown(world: &mut World, line: &ChatMessage) {
+    let sender = line.sender.and_then(|s| {
+        let (ChatSender::Character(id) | ChatSender::Item(id)) = s;
+        world.get_resource::<EntityIndex>()?.get(id)
+    });
+    after(world, CHAT_LINE, Arg::Nil, |_| {
+        let (name, text) = (line.sender_name.clone(), line.text.clone());
+        let message = Arg::Message(name, text, line.kind as i32, sender);
+        (Arg::Nil, vec![("message", message)])
+    });
+}
+
 /// Whether mods want a say in hits.
 pub(crate) fn watches_damage(world: &World) -> bool {
     let events = ["character.applyDamage", "character.damageLimb"];
@@ -354,7 +455,7 @@ fn attack_result(world: &World, held: &HeldHit) -> (Vec<(usize, f32)>, f32) {
 
 fn damage_limb_args(world: &World, character: Entity, held: &HeldHit) -> Args {
     let at = { held.hit.point }.or_else(|| target::character_world_position(world, character));
-    let index = world.get_resource::<super::EntityIndex>();
+    let index = world.get_resource::<EntityIndex>();
     let attacker = held.attacker.and_then(|a| index.and_then(|i| i.get(a)));
     vec![
         ("worldPosition", at.map_or(Arg::Nil, Arg::Vector)),

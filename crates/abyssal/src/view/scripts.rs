@@ -112,6 +112,7 @@ fn chosen(content: &Content, settings: &Settings) -> Option<Chosen> {
                 workshop_id: p.workshop_id,
                 version: p.mod_version.clone(),
                 libraries: Vec::new(),
+                plugin: Vec::new(),
             })
             .collect(),
         data: data.join("mods"),
@@ -146,15 +147,31 @@ pub fn start(sim: &mut Simulation, content: &Content, settings: &Settings, onlin
 
 fn begin(sim: &mut Simulation, mut mods: Chosen) {
     let server = mods.csharp.server;
+    let (os, names) = (std::env::consts::OS, mods.csharp.packages.clone());
+    let there = |name: &str| {
+        names.iter().any(|p| {
+            let number = p.workshop_id.map(|n| n.to_string());
+            p.name.eq_ignore_ascii_case(name) || number.as_deref() == Some(name)
+        })
+    };
     for (package, allowed) in mods.csharp.packages.iter_mut().zip(&mods.allowed) {
         if let Some(allowed) = allowed {
-            package.libraries = abyssal_content::libraries(allowed, server, std::env::consts::OS);
+            package.libraries = abyssal_content::libraries(allowed, server, os);
+            if let Some(plugin) = abyssal_content::plugin_files(allowed, server, os, &there) {
+                if plugin.of_another_system {
+                    tracing::info!(
+                        "{}: its plugin was not made for this system; .NET code should run here all the same",
+                        package.name
+                    );
+                }
+                package.plugin = plugin.assemblies;
+            }
         }
     }
     let lua = mods.lua.mods.iter().map(|m| m.name.as_str());
     let rust = mods.rust.mods.iter().map(|m| m.name.as_str());
     let csharp = { mods.csharp.packages.iter() }
-        .filter(|p| !p.libraries.is_empty())
+        .filter(|p| !p.libraries.is_empty() || !p.plugin.is_empty())
         .map(|p| p.name.as_str());
     let has_csharp = csharp.clone().next().is_some();
     let names: Vec<&str> = lua.chain(rust).chain(csharp).collect();
@@ -259,6 +276,7 @@ pub fn update(sim: &mut Simulation, seconds: f32, paused: bool) {
     }
     let begun = pace::begin();
     csharp::update(sim.world_mut(), f64::from(seconds), paused);
+    csharp::carry_out(sim);
     pace::end(sim.world(), begun, || "all C# mods, at the end".to_owned());
     pace::tick(sim.world());
 }

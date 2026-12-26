@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md) -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception -->
+<PluginInfo>
+  <MainAssemblyInfo AssemblyPath="%ModDir%/OwnPlugin.dll" Platforms="Windows" Targets="Client" />
+</PluginInfo>

@@ -66,6 +66,9 @@ pub fn set_condition(world: &mut World, e: Entity, value: f32) -> bool {
             net.condition_changed(id, now);
         }
         effects::on_condition_changed(world, e);
+        if now <= 0.0 {
+            crate::sim::mod_components::tell_all(world, e, crate::sim::scripting::Moment::Broken);
+        }
     }
     crossed
 }

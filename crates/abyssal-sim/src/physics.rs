@@ -1931,6 +1931,14 @@ impl PhysicsScene {
         }
     }
 
+    /// The submarines docked to one, directly or over others, itself included.
+    pub fn connected_set(&self, index: usize) -> Vec<usize> {
+        { self.connected.get(index) }
+            .filter(|set| !set.is_empty())
+            .cloned()
+            .unwrap_or_else(|| vec![index])
+    }
+
     /// Sets the connected (docked) set of every submarine, itself included
     /// (`docking-port.md` §11); buoyancy sums water and volume over it.
     pub fn set_connected_sets(&mut self, sets: Vec<Vec<usize>>) {

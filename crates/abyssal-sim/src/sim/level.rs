@@ -369,6 +369,21 @@ pub trait LevelRuntime: Send + Sync {
         false
     }
 
+    /// The whole level as mods see it; not kept, so not to be asked for each tick.
+    fn map(&self) -> Option<super::level_map::LevelMap> {
+        None
+    }
+
+    /// Its extra walls that have not broken, where they are now.
+    fn map_walls(
+        &self,
+        scene: &PhysicsScene,
+        bodies: &[Option<BodyHandle>],
+    ) -> Vec<super::level_map::MapWall> {
+        let _ = (scene, bodies);
+        Vec::new()
+    }
+
     /// The hits and breaks since the last call (presentation only).
     fn take_wall_events(&mut self) -> Vec<LevelWallEvent> {
         Vec::new()

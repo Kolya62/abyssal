@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md) -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception -->
+<contentpackage name="Own plugin" modversion="1.0.0" corepackage="False" gameversion="1.15.41.0">
+  <Item file="%ModDir%/items.xml" />
+  <PluginInfo file="%ModDir%/plugin.xml" />
+</contentpackage>

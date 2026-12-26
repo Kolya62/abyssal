@@ -16,7 +16,7 @@ namespace Barotrauma
     {
         public static readonly List<Item> ItemList = new();
 
-        // Mods read and write it directly: `World.Refresh` and `World.Written`.
+        // Mods read and write it directly: `Sim.Refresh` and `Sim.Written`.
         internal float condition;
         /// <summary>What the simulation has said last.</summary>
         internal float told;
@@ -25,8 +25,19 @@ namespace Barotrauma
 
         private List<ItemComponent>? components;
 
-        internal Item(Thing thing) : base(thing) =>
-            Prefab = ItemPrefab.At((int)World.Number(World.Ask("item.prefab", thing)))!;
+        /// <summary>Its solid body; <c>null</c>: it has none. A field of the game, so it is filled in at once.</summary>
+        public PhysicsBody? body;
+
+        public StatusEffectEnumerable GetStatusEffectsOfType(ActionType type) => new(null);
+        /// <summary>Events of plugins do not travel yet: alone nobody has to hear of them.</summary>
+        public void CreateClientEvent<T>(T ic) where T : ItemComponent, Networking.IClientSerializable { }
+        public void CreateServerEvent<T>(T ic) where T : ItemComponent, Networking.IServerSerializable { }
+
+        internal Item(Thing thing) : base(thing)
+        {
+            Prefab = ItemPrefab.At((int)Sim.Number(Sim.Ask("item.prefab", thing)))!;
+            body = Sim.Flag(Sim.Ask("body.there", thing)) ? new(this) : null;
+        }
 
         public ItemPrefab Prefab { get; }
 
@@ -38,40 +49,40 @@ namespace Barotrauma
 
         public string Description
         {
-            get => World.Text(World.Ask("get", Thing, "description"));
-            set => World.Ask("set", Thing, "description", value);
+            get => Sim.Text(Sim.Ask("get", Thing, "description"));
+            set => Sim.Ask("set", Thing, "description", value);
         }
 
         public float Condition
         {
-            get => World.Number(World.Ask("get", Thing, "condition"));
+            get => Sim.Number(Sim.Ask("get", Thing, "condition"));
             set
             {
-                World.Ask("set", Thing, "condition", value);
+                Sim.Ask("set", Thing, "condition", value);
                 condition = told = value;
             }
         }
         public string Tags
         {
-            get => World.Text(World.Ask("item.tags", Thing));
+            get => Sim.Text(Sim.Ask("item.tags", Thing));
             set
             {
-                World.Ask("item.set_tags", Thing, value);
+                Sim.Ask("item.set_tags", Thing, value);
                 Tell(value);
             }
         }
         public string DescriptionTag
         {
-            get => World.Text(World.Ask("get", Thing, "descriptiontag"));
-            set => World.Ask("set", Thing, "descriptiontag", value);
+            get => Sim.Text(Sim.Ask("get", Thing, "descriptiontag"));
+            set => Sim.Ask("set", Thing, "descriptiontag", value);
         }
 
-        public Inventory? ParentInventory => Inventory.Of(World.Ask("item.holder", Thing));
+        public Inventory? ParentInventory => Inventory.Of(Sim.Ask("item.holder", Thing));
         public ItemInventory? OwnInventory =>
-            World.Flag(World.Ask("inventory.there", Thing)) ? Inventory.Of(Thing) as ItemInventory : null;
-        public Entity? GetRootInventoryOwner() => World.Of<Entity>(World.Ask("item.root", Thing)) ?? this;
+            Sim.Flag(Sim.Ask("inventory.there", Thing)) ? Inventory.Of(Thing) as ItemInventory : null;
+        public Entity? GetRootInventoryOwner() => Sim.Of<Entity>(Sim.Ask("item.root", Thing)) ?? this;
 
-        public List<ItemComponent> Components => components ??= World.All<ItemComponent>(World.Ask("components", Thing));
+        public List<ItemComponent> Components => components ??= Sim.All<ItemComponent>(Sim.Ask("components", Thing));
         public T? GetComponent<T>() where T : ItemComponent
         {
             var found = Components.OfType<T>().FirstOrDefault();
@@ -79,27 +90,44 @@ namespace Barotrauma
             return found;
         }
 
-        public bool HasTag(Identifier tag) => World.Flag(World.Ask("item.has_tag", Thing, tag.Value));
+        public bool HasTag(Identifier tag) => Sim.Flag(Sim.Ask("item.has_tag", Thing, tag.Value));
         public bool HasTag(string tag) => HasTag(tag.ToIdentifier());
         public void AddTag(string tag)
         {
-            World.Ask("item.add_tag", Thing, tag);
+            Sim.Ask("item.add_tag", Thing, tag);
             tags.Add(tag.ToIdentifier());
         }
         public void AddTag(Identifier tag) => AddTag(tag.Value);
 
         public void Drop(
             Character? dropper, bool createNetworkEvent = true, bool setTransform = true, bool ignoreStuckInHand = false) =>
-            World.Ask("item.drop", Thing, dropper?.Thing);
+            Sim.Ask("item.drop", Thing, dropper?.Thing);
         public void SendSignal(string signal, string connectionName) =>
-            World.Ask("item.signal", Thing, connectionName, signal);
+            Sim.Ask("item.signal", Thing, connectionName, signal);
+        public void SendSignal(Signal signal, string connectionName) => Sim.Ask(
+            "item.signal", Thing, connectionName, signal.value, signal.sender?.Thing, signal.source?.Thing, signal.power,
+            signal.strength, signal.stepsTaken);
+        public void SendSignal(Signal signal, Connection connection) => SendSignal(signal, connection.Name);
+
+        private List<Connection>? connections;
+        /// <summary>Its places for wires; <c>null</c>: it has none.</summary>
+        public List<Connection>? Connections
+        {
+            get
+            {
+                connections ??= Connection.Of(this);
+                return connections.Count > 0 ? connections : null;
+            }
+        }
+        public float Speed => Sim.Number(Sim.Ask("get", Thing, "speed"));
+        public float MaxCondition => Sim.Number(Sim.Ask("get", Thing, "maxcondition"));
 
         // Patched by mods; the simulation calls the patches.
         public void Use(
             float deltaTime, Character? user = null, Limb? targetLimb = null, Entity? useTarget = null,
             Character? userForOnUsedEvent = null) { }
         public void ApplyTreatment(Character user, Character character, Limb targetLimb) { }
-        public bool IsStuckInHandSlot => World.Flag(World.Ask("item.stuck", Thing));
+        public bool IsStuckInHandSlot => Sim.Flag(Sim.Ask("item.stuck", Thing));
 
         public override string ToString() => $"{Name} (ID: {ID})";
     }
@@ -117,15 +145,20 @@ namespace Barotrauma
         internal int maxStackSizeHoldableOrWearableInventory;
         private (int, int, int) told;
 
-        private ItemPrefab(int index, object?[] of) : base(World.Text(of[0]).ToIdentifier())
+        // (identifier, name, three sizes of a stack, its package, its file)
+        private ItemPrefab(int index, object?[] of) : base(Sim.Text(of[0]).ToIdentifier(), FileOf(of))
         {
             Index = index;
-            Name = World.Text(of[1]);
-            maxStackSize = (int)World.Number(of[2]);
-            maxStackSizeCharacterInventory = (int)World.Number(of[3]);
-            maxStackSizeHoldableOrWearableInventory = (int)World.Number(of[4]);
+            Name = Sim.Text(of[1]);
+            maxStackSize = (int)Sim.Number(of[2]);
+            maxStackSizeCharacterInventory = (int)Sim.Number(of[3]);
+            maxStackSizeHoldableOrWearableInventory = (int)Sim.Number(of[4]);
             told = Sizes;
         }
+
+        private static ContentFile? FileOf(object?[] of) =>
+            of.Length > 6 && of[5] is double package && ContentPackageManager.EnabledPackages.Packages.ElementAtOrDefault((int)package) is { } from
+                ? new(from, new(Sim.Text(of[6]), from)) : null;
 
         private (int, int, int) Sizes =>
             (maxStackSize, maxStackSizeCharacterInventory, maxStackSizeHoldableOrWearableInventory);
@@ -144,7 +177,7 @@ namespace Barotrauma
             {
                 prefab.told = prefab.Sizes;
                 var (every, character, holdable) = prefab.told;
-                World.Ask("prefab.stack", prefab.Index, every, character, holdable);
+                Sim.Ask("prefab.stack", prefab.Index, every, character, holdable);
             }
         }
 
@@ -155,7 +188,7 @@ namespace Barotrauma
         private int Own(int size) => size < 0 ? maxStackSize : size;
 
         public ContentXElement ConfigElement =>
-            element ??= new(XElement.Parse(World.Text(World.Ask("prefab.element", Index))));
+            element ??= new(XElement.Parse(Sim.Text(Sim.Ask("prefab.element", Index))));
 
         public static ItemPrefab? Find(string? name, Identifier identifier) =>
             Prefabs.TryGet(identifier, out var found) ? found : all.Find(p => name is not null && p.Name.Value == name);
@@ -189,7 +222,7 @@ namespace Barotrauma
 
         internal static Inventory? Of(object? owner)
         {
-            var entity = World.Of<Entity>(owner);
+            var entity = Sim.Of<Entity>(owner);
             switch (entity)
             {
                 case Character character:
@@ -205,14 +238,14 @@ namespace Barotrauma
         internal static void Forget() => known.Clear();
 
         /// <summary>What is in it, each once. A copy: it may change while a mod goes through it.</summary>
-        public IEnumerable<Item> AllItems => World.All<Item>(World.Ask("inventory.items", Owner.Thing));
+        public IEnumerable<Item> AllItems => Sim.All<Item>(Sim.Ask("inventory.items", Owner.Thing));
         public IEnumerable<Item> AllItemsMod => AllItems;
 
-        public Item? GetItemAt(int index) => World.Of<Item>(World.Ask("inventory.at", Owner.Thing, index));
+        public Item? GetItemAt(int index) => Sim.Of<Item>(Sim.Ask("inventory.at", Owner.Thing, index));
         public int FindIndex(Item? item) =>
-            item is null ? -1 : (int)World.Number(World.Ask("inventory.index", Owner.Thing, item.Thing));
+            item is null ? -1 : (int)Sim.Number(Sim.Ask("inventory.index", Owner.Thing, item.Thing));
         public virtual bool IsFull(bool takeStacksIntoAccount = false) =>
-            World.Flag(World.Ask("inventory.full", Owner.Thing, takeStacksIntoAccount));
+            Sim.Flag(Sim.Ask("inventory.full", Owner.Thing, takeStacksIntoAccount));
 
         public Item? FindItemByIdentifier(Identifier identifier, bool recursive = false) =>
             FindItem(i => i.Prefab.Identifier == identifier, recursive);
@@ -231,7 +264,7 @@ namespace Barotrauma
             Item item, Character? user, IEnumerable<InvSlotType>? allowedSlots = null, bool createNetworkEvent = true,
             bool ignoreCondition = false, bool triggerOnInsertedEffects = true, bool ignoreIsStuckInHandSlot = false,
             bool allowReplacingIntactLimb = false) =>
-            World.Flag(World.Ask(
+            Sim.Flag(Sim.Ask(
                 "inventory.put", Owner.Thing, item.Thing, null, user?.Thing,
                 allowedSlots?.Select(s => (object?)s).ToArray()));
 
@@ -239,14 +272,14 @@ namespace Barotrauma
             Item item, int i, bool allowSwapping, bool allowCombine, Character? user, bool createNetworkEvent = true,
             bool ignoreCondition = false, bool triggerOnInsertedEffects = true, bool ignoreIsStuckInHandSlot = false,
             bool allowReplacingIntactLimb = false) =>
-            World.Flag(World.Ask("inventory.put", Owner.Thing, item.Thing, i, user?.Thing, null));
+            Sim.Flag(Sim.Ask("inventory.put", Owner.Thing, item.Thing, i, user?.Thing, null));
 
         // Patched by mods. The interface draws slots by itself.
         public static void DrawSlot(
             Microsoft.Xna.Framework.Graphics.SpriteBatch spriteBatch, Inventory inventory, VisualSlot slot, Item item,
             int slotIndex, bool drawItem = true, InvSlotType type = InvSlotType.Any) { }
 
-        public virtual void RemoveItem(Item item) => World.Ask("item.drop", item.Thing, null);
+        public virtual void RemoveItem(Item item) => Sim.Ask("item.drop", item.Thing, null);
     }
 
     public class ItemInventory : Inventory
@@ -261,7 +294,7 @@ namespace Barotrauma
         internal CharacterInventory(Character owner) : base(owner) { }
 
         public InvSlotType[] SlotTypes => types ??=
-            (World.Ask("inventory.slots", Owner.Thing) as object?[] ?? []).Select(s => (InvSlotType)(int)World.Number(s)).ToArray();
+            (Sim.Ask("inventory.slots", Owner.Thing) as object?[] ?? []).Select(s => (InvSlotType)(int)Sim.Number(s)).ToArray();
 
         public Item? GetItemInLimbSlot(InvSlotType limbSlot)
         {
@@ -274,7 +307,7 @@ namespace Barotrauma
 
         // Patched by mods; the simulation calls the patches.
         public bool CanBePutInSlot(Item item, int i, bool ignoreCondition = false, bool allowReplacingIntactLimb = false) =>
-            World.Flag(World.Ask("inventory.fits", Owner.Thing, item.Thing, i));
+            Sim.Flag(Sim.Ask("inventory.fits", Owner.Thing, item.Thing, i));
     }
 
     public class VisualSlot
@@ -287,109 +320,10 @@ namespace Barotrauma
     public class StatusEffect
     {
         internal readonly XElement Element;
+        public IEnumerable<Explosion> Explosions => [];
 
         protected StatusEffect(ContentXElement element, string parentDebugName) => Element = element.Element;
 
         public static StatusEffect Load(ContentXElement element, string parentDebugName) => new(element, parentDebugName);
-    }
-}
-
-namespace Barotrauma.Items.Components
-{
-    /// <summary>A part of an item that does something.</summary>
-    public class ItemComponent : ISerializableEntity
-    {
-        internal Thing Thing;
-        protected Item item;
-
-        public ItemComponent(Item item, ContentXElement? element) => this.item = item;
-
-        public Item Item => item;
-        public virtual string Name { get; private set; } = "";
-
-        private static readonly Dictionary<string, Func<Item, ItemComponent>> made =
-            new(StringComparer.OrdinalIgnoreCase)
-            {
-                ["Controller"] = i => new Controller(i),
-                ["Fabricator"] = i => new Fabricator(i),
-                ["Holdable"] = i => new Holdable(i),
-                ["MeleeWeapon"] = i => new MeleeWeapon(i),
-                ["Pickable"] = i => new Pickable(i),
-                ["Projectile"] = i => new Projectile(i),
-                ["Wearable"] = i => new Wearable(i),
-            };
-
-        internal static ItemComponent Make(string name, Item item, Thing thing)
-        {
-            var component = made.TryGetValue(name, out var make) ? make(item) : new ItemComponent(item, null);
-            (component.Thing, component.Name) = (thing, name);
-            return component;
-        }
-
-        /// <summary>Fills in the fields mods read directly.</summary>
-        internal virtual void Refresh() { }
-
-        private protected Character? Who(string what) => World.Of<Character>(World.Ask(what, Thing));
-    }
-
-    public class Pickable : ItemComponent
-    {
-        internal Pickable(Item item) : base(item, null) { }
-
-        /// <summary>Mods read it directly: filled in when the component is asked for.</summary>
-        protected Character? picker;
-        public Character? Picker => picker = Who("component.picker");
-        internal override void Refresh() => picker = Who("component.picker");
-    }
-
-    public class Holdable : Pickable
-    {
-        internal Holdable(Item item) : base(item) { }
-    }
-
-    public class MeleeWeapon : Holdable
-    {
-        internal MeleeWeapon(Item item) : base(item) { }
-    }
-
-    public class Wearable : Pickable
-    {
-        private List<DamageModifier>? modifiers;
-
-        internal Wearable(Item item) : base(item) { }
-
-        public IEnumerable<DamageModifier> DamageModifiers => modifiers ??=
-            (World.Ask("component.modifiers", Thing) as object?[] ?? []).Cast<object?[]>().Select(m => new DamageModifier
-            {
-                DamageMultiplier = World.Number(m[0]),
-                AfflictionIdentifiers = World.Text(m[1]),
-                AfflictionTypes = World.Text(m[2]),
-            }).ToList();
-    }
-
-    public class Projectile : ItemComponent
-    {
-        internal Projectile(Item item) : base(item, null) { }
-
-        public Character? User => Who("component.user");
-
-        // Patched by mods; the simulation calls the patches.
-        private bool HandleProjectileCollision(
-            FarseerPhysics.Dynamics.Fixture target, Vector2 collisionNormal, Vector2 velocity) => default;
-    }
-
-    public class Controller : ItemComponent
-    {
-        internal Controller(Item item) : base(item, null) { }
-
-        public Character? User => Who("component.user");
-
-        // Patched by mods; the simulation calls the patches.
-        public void Update(float deltaTime, object? cam) { }
-    }
-
-    public class Fabricator : ItemComponent
-    {
-        internal Fabricator(Item item) : base(item, null) { }
     }
 }

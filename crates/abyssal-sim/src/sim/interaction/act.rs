@@ -20,7 +20,9 @@ use super::{
 use crate::sim::characters::{Character, Ragdoll, anim, drag};
 use crate::sim::doors::DoorState;
 use crate::sim::inventory::{Inventories, Owner};
+use crate::sim::mod_components;
 use crate::sim::power::PowerNet;
+use crate::sim::scripting::Moment;
 use crate::sim::signals::{self, Signal};
 use crate::sim::talents::AbilityObject;
 use crate::sim::{GameId, Physics};
@@ -433,10 +435,10 @@ fn pick(world: &mut World, e: Entity, item: Entity, k: usize) -> bool {
         ComponentRole::Door => door_pick(world, e, item, k),
         ComponentRole::Controller => controller::pick(world, e, item, k),
         ComponentRole::PickWithPicker => true,
-        ComponentRole::Generic
-        | ComponentRole::Ladder
-        | ComponentRole::ConnectionPanel
-        | ComponentRole::Repairable => false,
+        ComponentRole::Generic => {
+            mod_components::asked(world, item, k, Moment::Pick(e)).unwrap_or(false)
+        }
+        ComponentRole::Ladder | ComponentRole::ConnectionPanel | ComponentRole::Repairable => false,
     }
 }
 
@@ -453,6 +455,9 @@ fn select(world: &mut World, e: Entity, item: Entity, k: usize) -> bool {
         // `wiring.md` §3.6, §4: refused for a loose dynamic body outside a
         // circuit box; the character becomes the panel's user.
         ComponentRole::ConnectionPanel => crate::sim::wiring::select_panel(world, e, item),
+        ComponentRole::Generic if mod_components::stand(world, item, k).is_some() => {
+            mod_components::asked(world, item, k, Moment::Select(e)) == Some(true)
+        }
         ComponentRole::Generic
         | ComponentRole::Pickable(_)
         | ComponentRole::Repairable

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md) -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception -->
+<Items>
+  <Item name="Own adder" identifier="own_adder" category="Misc">
+    <Sprite texture="Content/Items/Electricity/signalcomp.png" sourcerect="0,0,16,16" depth="0.8" />
+    <OwnAdder step="3" word="hello" mood="Angry" place="4,5" />
+    <OwnThrower />
+    <ConnectionPanel>
+      <input name="number_in" displayname="number_in" />
+      <output name="sum_out" displayname="sum_out" />
+    </ConnectionPanel>
+  </Item>
+  <Item name="Own eater" identifier="own_eater" category="Misc">
+    <Sprite texture="Content/Items/Electricity/signalcomp.png" sourcerect="0,0,16,16" depth="0.8" />
+    <OwnEater />
+    <ConnectionPanel>
+      <input name="power_in" displayname="power_in" />
+      <input name="eat" displayname="eat" />
+    </ConnectionPanel>
+  </Item>
+  <Item name="Own fence" identifier="own_fence" category="Misc">
+    <Sprite texture="Content/Items/Electricity/signalcomp.png" sourcerect="0,0,16,16" depth="0.8" />
+    <OwnFence />
+  </Item>
+  <Item name="Own weak fence" identifier="own_weak_fence" category="Misc">
+    <Sprite texture="Content/Items/Electricity/signalcomp.png" sourcerect="0,0,16,16" depth="0.8" />
+    <OwnFence holds="false" />
+  </Item>
+  <Item name="Own shower" identifier="own_shower" category="Misc">
+    <Sprite texture="Content/Items/Electricity/signalcomp.png" sourcerect="0,0,16,16" depth="0.8" />
+    <OwnShower canbeselected="true">
+      <GuiFrame relativesize="0.3,0.4" minsize="300,200" anchor="Center" style="ItemUI" />
+    </OwnShower>
+  </Item>
+</Items>

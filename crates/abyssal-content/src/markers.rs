@@ -192,9 +192,9 @@ pub const RUST_MANIFEST: &str = "abyssal-mod.toml";
 pub struct ModCode {
     /// Lua scripts: a folder `Lua`.
     pub lua: bool,
-    /// C# that Abyssal does not run: a `PluginInfo` file or sources in a folder `CSharp`.
+    /// C# that Abyssal does not run: only sources in a folder `CSharp`.
     pub csharp: bool,
-    /// Built C# libraries for LuaCs (ADR 0037).
+    /// Built C# libraries: for LuaCs (ADR 0037) or a plugin of the game's own system (ADR 0040).
     pub libraries: bool,
     /// Rust: a file [`RUST_MANIFEST`]. Only Abyssal runs it.
     pub rust: bool,
@@ -206,9 +206,11 @@ impl ModCode {
     pub fn of(package: &ContentPackage) -> Self {
         let mut code = Self {
             lua: false,
-            csharp: package.has_plugin() && !crate::home_harbor::is_package(package),
+            csharp: false,
             rust: package.dir.join(RUST_MANIFEST).is_file(),
-            libraries: crate::libraries::has_libraries(package),
+            // What the DLC's plugin does is part of Abyssal.
+            libraries: crate::libraries::has_libraries(package)
+                || (package.has_plugin() && !crate::home_harbor::is_package(package)),
         };
         let entries = std::fs::read_dir(&package.dir);
         for entry in entries.into_iter().flatten().flatten() {

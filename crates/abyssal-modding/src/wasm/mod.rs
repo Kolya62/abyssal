@@ -425,7 +425,7 @@ fn from_arg(world: &World, arg: &Arg) -> Value {
         Arg::Nil | Arg::Element(_) => Value::Nothing,
         Arg::Bool(v) => Value::Flag(*v),
         Arg::Number(v) => Value::Number(*v),
-        Arg::Text(v) => Value::Text(v.clone()),
+        Arg::Text(v) | Arg::Message(_, v, ..) => Value::Text(v.clone()),
         Arg::Vector([x, y]) => Value::At(Point { x: *x, y: *y }),
         Arg::Thing(t) => thing(*t),
         Arg::Entity(e) if facts::is_character(world, *e) => thing(Target::Character(*e)),

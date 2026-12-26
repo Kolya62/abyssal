@@ -10,6 +10,7 @@ use abyssal_net::error::NetResult;
 use abyssal_net::round_scripts::ScriptLine;
 use abyssal_sim::EntityId;
 use abyssal_sim::sim::characters::{Character, Ragdoll};
+use abyssal_sim::sim::crew::CrewState;
 use abyssal_sim::sim::inventory::{Inventories, Kind};
 use abyssal_sim::sim::items::RuntimePrefabs;
 use abyssal_sim::sim::scripting::{self, Blast, Property, Put, Target};
@@ -20,6 +21,7 @@ use bevy_ecs::prelude::{Entity, World};
 use super::gui;
 use super::wire::{Value, list};
 use super::{Plugins, Spawn};
+use super::{parts, surroundings};
 use crate::facts;
 use crate::network::Message;
 
@@ -43,15 +45,15 @@ impl Given<'_> {
         self.get(i).text()
     }
     /// The thing, if it is still there.
-    fn thing(&self, world: &World, i: usize) -> Option<Target> {
+    pub(super) fn thing(&self, world: &World, i: usize) -> Option<Target> {
         let target = self.get(i).thing()?;
         let there = world.get_entity(target.entity()).is_ok();
         (there && !scripting::removed(world, target)).then_some(target)
     }
-    fn entity(&self, world: &World, i: usize) -> Option<Entity> {
+    pub(super) fn entity(&self, world: &World, i: usize) -> Option<Entity> {
         self.thing(world, i).map(Target::entity)
     }
-    fn id(&self, world: &World, i: usize) -> Option<EntityId> {
+    pub(super) fn id(&self, world: &World, i: usize) -> Option<EntityId> {
         scripting::id_of(world, self.entity(world, i)?)
     }
     fn limb(&self, world: &World, i: usize) -> Option<(Entity, usize)> {
@@ -62,7 +64,7 @@ impl Given<'_> {
     }
 }
 
-fn property(value: Property) -> Value {
+pub(super) fn property(value: Property) -> Value {
     match value {
         Property::Float(v) => v.into(),
         Property::Int(v) => v.into(),
@@ -147,6 +149,12 @@ pub(super) fn answer(world: &mut World, what: &str, v: &Given<'_>) -> Option<Val
     if let Some(value) = look(world, what, v) {
         return Some(value);
     }
+    if let Some(value) = parts::answer(world, what, v) {
+        return Some(value);
+    }
+    if let Some(value) = surroundings::answer(world, what, v) {
+        return Some(value);
+    }
     let done = act(world, what, v)?;
     Some(done.unwrap_or_default())
 }
@@ -156,7 +164,6 @@ fn look(world: &World, what: &str, v: &Given<'_>) -> Option<Value> {
     let thing = || v.thing(world, 0);
     let entity = || v.entity(world, 0);
     let limb = || v.limb(world, 0);
-    let pose = || limb().and_then(|(e, k)| scripting::limb_pose(world, e, k));
     let plugins = world.get_resource::<Plugins>()?;
     Some(match what {
         // --- all things ---
@@ -168,10 +175,6 @@ fn look(world: &World, what: &str, v: &Given<'_>) -> Option<Value> {
             .unwrap_or_default(),
         "position" => { thing().and_then(|t| scripting::world_position(world, t)) }.into(),
         "submarine" => { thing().and_then(|t| submarine_of(world, t)) }.into(),
-        "submarine.position" => {
-            let sub = v.index(0)?;
-            abyssal_sim::sim::weapons::sub_origin(world, sub).into()
-        }
         "get" => { thing().and_then(|t| scripting::read(world, t, v.text(1))) }
             .map(property)
             .unwrap_or_default(),
@@ -194,10 +197,12 @@ fn look(world: &World, what: &str, v: &Given<'_>) -> Option<Value> {
         // --- characters ---
         "controlled" => {
             let order = world.get_resource::<EntityOrder>()?;
+            let chosen = { world.get_resource::<CrewState>() }.and_then(|c| c.controlled);
             let mine = { order.characters.iter() }.find(|e| {
-                world
-                    .get::<Character>(**e)
-                    .is_some_and(|c| c.input.is_some())
+                world.get::<Character>(**e).is_some_and(|c| match chosen {
+                    Some(id) => c.id == id,
+                    None => c.input.is_some(),
+                })
             });
             { mine.filter(|_| !plugins.settings.server) }
                 .map(|e| character(*e))
@@ -278,9 +283,6 @@ fn look(world: &World, what: &str, v: &Given<'_>) -> Option<Value> {
         "limb.severed" => limb()
             .is_some_and(|(e, k)| scripting::is_severed(world, e, k))
             .into(),
-        "body.position" => pose().map(|p| p.position).into(),
-        "body.velocity" => pose().map(|p| p.velocity).into(),
-        "body.rotation" => pose().map(|p| p.rotation).into(),
         // --- items ---
         "item.prefab" => {
             let e = entity()?;
@@ -420,8 +422,6 @@ fn look(world: &World, what: &str, v: &Given<'_>) -> Option<Value> {
         }
         "game.paused" => plugins.paused.into(),
         "game.running" => true.into(),
-        "level.there" => scripting::depth(world, 0.0).is_some().into(),
-        "level.depth" => scripting::depth(world, v.number(0)).unwrap_or(0.0).into(),
         "message.read" => read_message(plugins, v),
         _ => return None,
     })
@@ -618,12 +618,6 @@ fn act(world: &mut World, what: &str, v: &Given<'_>) -> Option<Option<Value>> {
             None
         }
         "limb.sever" => limb.and_then(|(e, k)| done(scripting::sever_limb(world, e, k))),
-        "body.place" => {
-            let place = v.get(1).point().map(|at| (at, v.number(2)));
-            let ((e, k), place) = (limb?, place?);
-            done(scripting::place_limb(world, e, k, Some(place)))
-        }
-        "body.stop" => limb.and_then(|(e, k)| done(scripting::place_limb(world, e, k, None))),
         // --- items ---
         "item.set_tags" => {
             scripting::set_tags(world, entity?, v.text(1));
@@ -638,6 +632,8 @@ fn act(world: &mut World, what: &str, v: &Given<'_>) -> Option<Option<Value>> {
             scripting::drop_item(world, id?, dropper);
             None
         }
+        // With a sender and the rest when a plugin passes a signal on.
+        "item.signal" if v.0.len() > 3 => done(parts::send(world, v)),
         "item.signal" => done(scripting::send_signal(world, id?, v.text(1), v.text(2))),
         "prefab.stack" => {
             let [every, character, holdable] = [1, 2, 3].map(|i| v.number(i) as i32);
@@ -689,6 +685,7 @@ fn write_message(w: &mut BitWriter, kind: &str, value: &Value) {
         "UInt32" => w.write_u32(number as u32),
         "Double" => w.write_f64(number),
         "String" => w.write_string(value.text()),
+        "PadBits" => w.write_pad_bits(),
         _ => w.write_f32(number as f32),
     }
 }

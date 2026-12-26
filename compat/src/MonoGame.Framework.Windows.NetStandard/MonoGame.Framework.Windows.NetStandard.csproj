@@ -1,9 +1,9 @@
 <!-- Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
      SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception -->
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Mods for each system refer to a name of its own; the sources are the same, in ../Xna. -->
+  <!-- Mods for each system refer to a name of its own: this one leads to that of Linux. -->
   <ItemGroup>
-    <Compile Include="../Xna/**/*.cs" />
-    <ProjectReference Include="../XNATypes/XNATypes.csproj" />
+    <Compile Include="../XnaElsewhere/**/*.cs" />
+    <ProjectReference Include="../MonoGame.Framework.Linux.NetStandard/MonoGame.Framework.Linux.NetStandard.csproj" />
   </ItemGroup>
 </Project>

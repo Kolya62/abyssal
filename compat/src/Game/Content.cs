@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Xml.Linq;
 using Abyssal.Compat;
+using Microsoft.Xna.Framework;
 
 namespace Barotrauma;
 
@@ -14,8 +15,26 @@ namespace Barotrauma;
 public abstract class Prefab
 {
     public readonly Identifier Identifier;
+    /// <summary>The file it is written in.</summary>
+    public readonly ContentFile? ContentFile;
 
-    private protected Prefab(Identifier identifier) => Identifier = identifier;
+    private protected Prefab(Identifier identifier, ContentFile? file = null) => (Identifier, ContentFile) = (identifier, file);
+}
+
+/// <summary>A path as content writes it, and the file it leads to.</summary>
+public sealed class ContentPath(string value, ContentPackage? package)
+{
+    public string Value { get; } = value;
+    public string FullPath => System.IO.Path.GetFullPath(Value);
+    public ContentPackage? ContentPackage { get; } = package;
+    public bool IsNullOrEmpty() => string.IsNullOrEmpty(Value);
+    public override string ToString() => Value;
+}
+
+public class ContentFile(ContentPackage package, ContentPath path)
+{
+    public readonly ContentPackage ContentPackage = package;
+    public readonly ContentPath Path = path;
 }
 
 /// <summary>All prefabs of a kind, by their identifiers.</summary>
@@ -55,6 +74,16 @@ public class ContentXElement
     public IEnumerable<ContentXElement> Elements() => Element.Elements().Select(e => new ContentXElement(e));
     public string GetAttributeString(string key, string def) => Element.GetAttributeString(key, def);
     public Identifier GetAttributeIdentifier(string key, string def) => GetAttributeString(key, def).ToIdentifier();
+    public bool GetAttributeBool(string key, bool def) => Read(key, def);
+    public int GetAttributeInt(string key, int def) => Read(key, def);
+    public float GetAttributeFloat(string key, float def) => Read(key, def);
+    public Vector2 GetAttributeVector2(string key, in Vector2 def) => Read(key, def);
+    public Point GetAttributePoint(string key, in Point def) => Read(key, def);
+    public Color GetAttributeColor(string key, in Color def) => Read(key, def);
+    public T GetAttributeEnum<T>(string key, in T def) where T : struct, Enum => Read(key, def);
+    private T Read<T>(string key, T def) =>
+        GetAttributeString(key, "") is { Length: > 0 } text && SerializableProperty.TryRead(text, typeof(T), out var value) ? (T)value! : def;
+
     public ContentXElement? GetChildElement(string name) =>
         Elements().FirstOrDefault(e => e.Name.LocalName.Equals(name, StringComparison.OrdinalIgnoreCase));
 
@@ -93,10 +122,10 @@ public class ContentPackage
 
     internal ContentPackage(object?[] of)
     {
-        Name = World.Text(of[0]);
-        Path = System.IO.Path.Combine(World.Text(of[1]), "filelist.xml");
+        Name = Sim.Text(of[0]);
+        Path = System.IO.Path.Combine(Sim.Text(of[1]), "filelist.xml");
         UgcId = of[2] is string number ? Option<ContentPackageId>.Some(new ContentPackageId.Workshop(number)) : Option.None;
-        ModVersion = World.Text(of[3]);
+        ModVersion = Sim.Text(of[3]);
     }
 }
 

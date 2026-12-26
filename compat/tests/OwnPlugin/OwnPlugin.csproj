@@ -1,0 +1,13 @@
+<!-- Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
+     SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- A plugin as authors write them, for the test `own_plugin_install`. It refers to the names a mod for Windows does. -->
+  <PropertyGroup>
+    <DefineConstants>$(DefineConstants);CLIENT</DefineConstants>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Barotrauma/Barotrauma.csproj" Private="false" />
+    <ProjectReference Include="../../src/MonoGame.Framework.Windows.NetStandard/MonoGame.Framework.Windows.NetStandard.csproj" Private="false" />
+  </ItemGroup>
+</Project>

@@ -375,6 +375,8 @@ pub struct ComponentDef {
 pub struct ItemPrefab {
     /// The name of the package it is from.
     pub package: String,
+    /// The file it is written in, as a content path.
+    pub file: String,
     /// Identifier (original spelling).
     pub identifier: String,
     /// The `name` attribute.
@@ -861,6 +863,7 @@ pub fn parse_item(el: &Element, identifier: String, ctx: TextureContext<'_>) -> 
     let prices = super::price::ItemPrices::parse(el, &identifier);
     let mut prefab = ItemPrefab {
         package: String::new(),
+        file: String::new(),
         catalog_entries: { el.children.iter() }
             .filter(|c| c.is("catalogitem"))
             .cloned()

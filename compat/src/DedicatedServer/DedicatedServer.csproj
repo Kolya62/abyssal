@@ -12,6 +12,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="LuaCsForBarotraumaPluginServer" />
     <Compile Include="../Game/**/*.cs" />
+    <PackageReference Include="HarmonyX" Version="2.16.0" />
     <ProjectReference Include="../Abyssal.Bridge/Abyssal.Bridge.csproj" />
     <ProjectReference Include="../BarotraumaCore/BarotraumaCore.csproj" />
     <ProjectReference Include="../Farseer.NetStandard/Farseer.NetStandard.csproj" />

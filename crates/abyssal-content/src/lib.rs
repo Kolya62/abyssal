@@ -40,6 +40,7 @@ pub mod outposts;
 mod package;
 mod path;
 pub mod perks;
+mod plugins;
 pub mod prefab_files;
 pub mod prefabs;
 pub mod presets;
@@ -71,3 +72,4 @@ pub use package::{
     ManifestError, PackageOrigin, parse_workshop_id,
 };
 pub use path::{ContentPath, PathError, expand_folders, satisfies};
+pub use plugins::{PluginFiles, plugin_files};

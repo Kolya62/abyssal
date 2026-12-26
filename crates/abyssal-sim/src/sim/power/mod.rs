@@ -413,6 +413,14 @@ impl PowerNet {
             .find(|&c| self.conns.get(c.0 as usize).is_some_and(|c| c.name == name))
     }
 
+    /// The wires on a connection, by the ids of their items.
+    pub fn wires_on(&self, conn: ConnId) -> Vec<EntityId> {
+        let own = { self.conns.get(conn.0 as usize) }.map(|c| c.wires.iter());
+        { own.into_iter().flatten() }
+            .filter_map(|w| self.wires.get(w.0 as usize).map(|w| w.id))
+            .collect()
+    }
+
     /// Index of the item owning `conn`.
     pub fn connection_owner(&self, conn: ConnId) -> Option<usize> {
         self.conns.get(conn.0 as usize).map(|c| c.item)

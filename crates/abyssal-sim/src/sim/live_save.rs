@@ -490,6 +490,11 @@ impl Simulation {
                 }
             }
             own_state(world, e, usize::from(k), &kind, &mut attrs);
+            // What a mod keeps of its own component.
+            let of_a_mod = super::mod_components::kept(world, e, usize::from(k));
+            for (name, value) in of_a_mod.into_iter().flat_map(|el| &el.attributes) {
+                attrs.text(name.clone(), value.clone(), "");
+            }
             // What players have changed by name and nothing above knows.
             let edited = world.get_resource::<super::net::properties::Edited>();
             for (name, text) in edited.map_or_else(Vec::new, |all| all.saved(e, usize::from(k))) {

@@ -696,6 +696,22 @@ impl Device {
         self.active
     }
 
+    /// The battery, if it is one.
+    pub fn battery(&self) -> Option<&Battery> {
+        match &self.role {
+            Role::Battery(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    /// The same to change it.
+    pub fn battery_mut(&mut self) -> Option<&mut Battery> {
+        match &mut self.role {
+            Role::Battery(b) => Some(b),
+            _ => None,
+        }
+    }
+
     /// Sets active; inactive also zeroes the current consumption.
     pub fn set_active(&mut self, active: bool) {
         self.active = active;

@@ -85,6 +85,8 @@ struct Candidate<'a> {
 /// The active structure and item prefabs.
 #[derive(Debug, Default, Clone)]
 pub struct MapPrefabs {
+    /// In which file each item is, by the order of the files.
+    item_files: Vec<usize>,
     /// Structure prefabs in load order.
     pub structures: Vec<StructurePrefab>,
     /// Item prefabs in load order. Shared: rounds and views keep the ones
@@ -329,6 +331,7 @@ impl MapPrefabs {
             let element = extended.as_ref().unwrap_or(element);
             let mut prefab = item::parse_item(element, c.identifier.clone(), ctx);
             prefab.package = file.package.to_owned();
+            self.item_files.push(c.file);
             prefab.from_override = c.is_override;
             for e in prefab
                 .recipe_errors
@@ -491,6 +494,8 @@ pub fn build_from_reports(
         })
         .collect();
     let mut files = Vec::new();
+    // The files as content paths, in the same order.
+    let mut paths: Vec<String> = Vec::new();
     for report in reports {
         let owner = &selected[report.package];
         for (entry, result) in &report.files {
@@ -507,6 +512,7 @@ pub fn build_from_reports(
             };
             let raw = entry.path.raw().replace('\\', "/");
             let folder = raw.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
+            paths.push(raw);
             files.push(PrefabFile {
                 root: &doc.root,
                 priority: report.package,
@@ -519,6 +525,12 @@ pub fn build_from_reports(
     }
     let extensions = extensions::Extensions::from_reports(reports);
     let mut out = MapPrefabs::build_with(&files, &extensions);
+    for (item, &file) in out.items.iter_mut().zip(&out.item_files) {
+        // Nobody else has it yet.
+        if let (Some(item), Some(path)) = (Arc::get_mut(item), paths.get(file)) {
+            item.file.clone_from(path);
+        }
+    }
     out.errors.extend(extensions.errors.iter().cloned());
     out.decals = decals::build_from_reports(selected, reports, installed, install_root, resolver);
     out.upgrades =

@@ -5,7 +5,7 @@
 //! scripts what the player does with them (`docs/specs/lua-mods.md` §11).
 
 use abyssal_core::collections::HashMap;
-use abyssal_modding::windows::{Deed, Kind, Place, Widget, WidgetId, Windows};
+use abyssal_modding::windows::{Deed, Kind, PauseMenu, Place, Widget, WidgetId, Windows};
 use abyssal_modding::{csharp, lua};
 use abyssal_sim::sim::Simulation;
 use abyssal_ui::screens::message_box::MessageBox;
@@ -182,6 +182,12 @@ fn make<F>(ui: &mut Ui, parent: NodeId, widget: &Widget<F>) -> NodeId {
         Kind::DropDown => ui.drop_down(parent, at, &widget.entries, widget.chosen, style),
         Kind::Image => ui.image(parent, at, style),
         Kind::Number => ui.group(parent, at, true, Anchor::CenterLeft),
+        // What is on it comes with each picture.
+        Kind::Own => {
+            let id = ui.custom(parent, at);
+            ui.set_focusable(id, true);
+            id
+        }
         // Boxes are made elsewhere, and the others stand for what is there.
         Kind::Frame | Kind::Content | Kind::PauseMenu | Kind::MessageBox | Kind::BoxButton => {
             ui.frame(parent, at, style)
@@ -295,7 +301,7 @@ impl<S: Source> ModWindows<S> {
     }
 
     /// What an event of the interface means to the scripts.
-    fn read(&self, sim: &mut Simulation, pause: &mut PauseView, event: &UiEvent) -> Option<Used> {
+    fn read(&self, sim: &mut Simulation, ui: &mut Ui, event: &UiEvent) -> Option<Used> {
         let (node, deed, value) = match *event {
             UiEvent::Clicked(n) => (n, Deed::Clicked, 0.0),
             UiEvent::Toggled(n, on) => (n, Deed::Ticked, f32::from(u8::from(on))),
@@ -308,12 +314,12 @@ impl<S: Source> ModWindows<S> {
             _ => return None,
         };
         if let Some((widget, part)) = self.parts.get(&node) {
-            return self.number(sim, pause, (*widget, *part), node, deed);
+            return self.number(sim, ui, (*widget, *part), node, deed);
         }
         if matches!(event, UiEvent::FocusLost(_)) {
             return None;
         }
-        let typed = (deed == Deed::Typed).then(|| pause.ui().text_box_text(node));
+        let typed = (deed == Deed::Typed).then(|| ui.text_box_text(node));
         Some((self.widget(node)?, deed, value, typed))
     }
 
@@ -321,7 +327,7 @@ impl<S: Source> ModWindows<S> {
     fn number(
         &self,
         sim: &mut Simulation,
-        pause: &mut PauseView,
+        ui: &mut Ui,
         (id, part): (WidgetId, Part),
         node: NodeId,
         deed: Deed,
@@ -332,11 +338,11 @@ impl<S: Source> ModWindows<S> {
             (Part::Plus, Deed::Clicked) => widget.value + widget.number_step(),
             (Part::Minus, Deed::Clicked) => widget.value - widget.number_step(),
             (Part::Field, Deed::Entered) => {
-                pause.ui_mut().release_focus();
+                ui.release_focus();
                 return None;
             }
             (Part::Field, Deed::Focused) => {
-                let text = pause.ui().text_box_text(node);
+                let text = ui.text_box_text(node);
                 // What is no number changes nothing.
                 let typed = text.trim().replace(',', ".").parse::<f32>().ok();
                 typed.filter(|v| v.is_finite()).unwrap_or(widget.value)
@@ -349,19 +355,18 @@ impl<S: Source> ModWindows<S> {
         let text = widget.number_text();
         let field = { self.parts.iter() }.find(|(_, p)| **p == (id, Part::Field));
         if let Some((field, _)) = field {
-            pause.ui_mut().set_text_box_text(*field, &text);
+            ui.set_text_box_text(*field, &text);
         }
         (!same).then_some((id, Deed::Moved, value, None))
     }
 
     /// Tells the scripts how what is typed lies on the screen, and where lists stand.
-    fn note_writing(&self, sim: &mut Simulation, pause: &mut PauseView) {
-        let typing = pause.ui().keyboard_focus();
-        let caret = pause.ui_mut().caret_line();
+    fn note_writing(&self, sim: &mut Simulation, ui: &mut Ui) {
+        let typing = ui.keyboard_focus();
+        let caret = ui.caret_line();
         let Some(mut windows) = S::windows(sim.world_mut()) else {
             return;
         };
-        let ui = pause.ui();
         for (id, node) in &self.nodes {
             let Some(widget) = windows.note(*id) else {
                 continue;
@@ -381,18 +386,14 @@ impl<S: Source> ModWindows<S> {
         }
     }
 
-    /// Brings the pause menu and the scripts together: once for every picture,
-    /// after the menu's own update, whose events these are.
-    pub fn frame(&mut self, sim: &mut Simulation, pause: &mut PauseView, events: &[UiEvent]) {
-        if S::windows(sim.world_mut()).is_none() {
-            return;
-        }
-        self.note_writing(sim, pause);
+    /// Tells the scripts what the player has done.
+    fn tell(&mut self, sim: &mut Simulation, ui: &mut Ui, events: &[UiEvent]) {
+        self.note_writing(sim, ui);
         let mut used: Vec<Used> = Vec::new();
         for event in events {
-            used.extend(self.read(sim, pause, event));
+            used.extend(self.read(sim, ui, event));
         }
-        let typing = pause.ui().keyboard_focus();
+        let typing = ui.keyboard_focus();
         if typing != self.typing {
             self.typing = typing;
             let whose = typing.and_then(|n| self.widget(n));
@@ -401,6 +402,15 @@ impl<S: Source> ModWindows<S> {
         for used in used {
             S::used(sim.world_mut(), used);
         }
+    }
+
+    /// Brings the pause menu and the scripts together: once for every picture,
+    /// after the menu's own update, whose events these are.
+    pub fn frame(&mut self, sim: &mut Simulation, pause: &mut PauseView, events: &[UiEvent]) {
+        if S::windows(sim.world_mut()).is_none() {
+            return;
+        }
+        self.tell(sim, pause.ui_mut(), events);
         if let Some(mut windows) = S::windows(sim.world_mut())
             && std::mem::take(&mut windows.toggle_pause)
         {
@@ -423,7 +433,7 @@ impl<S: Source> ModWindows<S> {
         }
     }
 
-    /// Makes and changes what scripts have made and changed.
+    /// Makes and changes what scripts have made and changed in the pause menu.
     fn show(&mut self, sim: &mut Simulation, pause: &mut PauseView) {
         let Some((root, column)) = pause.menu_parts() else {
             return;
@@ -434,11 +444,61 @@ impl<S: Source> ModWindows<S> {
         let Some(menu) = windows.pause_menu() else {
             return;
         };
-        let (removed, changed) = (windows.take_removed(), windows.take_changed());
-        if removed.is_empty() && changed.is_empty() {
+        let ui = pause.ui_mut();
+        if self.bring(&mut windows, ui, Some((menu, root, column)), root) {
+            pause.grow_menu();
+        }
+    }
+
+    /// Shows the windows outside of the pause menu, on an interface of their own that lies in `root`.
+    pub fn show_apart(
+        &mut self,
+        sim: &mut Simulation,
+        ui: &mut Ui,
+        root: NodeId,
+        events: &[UiEvent],
+    ) {
+        if S::windows(sim.world_mut()).is_none() {
             return;
         }
-        let ui = pause.ui_mut();
+        self.tell(sim, ui, events);
+        if let Some(mut windows) = S::windows(sim.world_mut()) {
+            let screen = ui.screen();
+            windows.screen = [screen.0 as i32, screen.1 as i32];
+            self.bring(&mut windows, ui, None, root);
+        }
+    }
+
+    /// The windows themselves, without what is in them.
+    pub fn outer(&self, sim: &mut Simulation) -> Vec<(WidgetId, NodeId)> {
+        let Some(windows) = S::windows(sim.world_mut()) else {
+            return Vec::new();
+        };
+        let outer = |id: &WidgetId| windows.get(*id).is_some_and(|w| w.parent.is_none());
+        { self.nodes.iter() }
+            .filter(|(id, _)| outer(id))
+            .map(|(id, node)| (*id, *node))
+            .collect()
+    }
+
+    /// The place of a control on the interface.
+    pub fn node(&self, widget: WidgetId) -> Option<NodeId> {
+        self.nodes.get(&widget).copied()
+    }
+
+    /// Makes and changes what is new. Whether there is more in the pause menu's list than before.
+    fn bring(
+        &mut self,
+        windows: &mut Windows<S::Function>,
+        ui: &mut Ui,
+        menu: Option<(PauseMenu, NodeId, NodeId)>,
+        outside: NodeId,
+    ) -> bool {
+        let in_menu = menu.is_some();
+        let (removed, changed) = (windows.take_removed(in_menu), windows.take_changed(in_menu));
+        if removed.is_empty() && changed.is_empty() {
+            return false;
+        }
         for id in removed {
             if let Some(shown) = self.boxes.remove(&id) {
                 shown.close(ui);
@@ -470,8 +530,18 @@ impl<S: Source> ModWindows<S> {
                 continue;
             }
             if widget.kind == Kind::PauseMenu {
-                let node = if id == menu.list { column } else { root };
-                self.nodes.insert(id, node);
+                if let Some((menu, root, column)) = menu {
+                    let frame = windows.get(menu.list).and_then(|w| w.parent);
+                    let node = if id == menu.list {
+                        column
+                    } else if Some(id) == frame {
+                        // The frame around the buttons.
+                        ui.parent(column).unwrap_or(root)
+                    } else {
+                        root
+                    };
+                    self.nodes.insert(id, node);
+                }
                 continue;
             }
             if widget.kind == Kind::DropDown
@@ -484,8 +554,11 @@ impl<S: Source> ModWindows<S> {
             let node = match self.nodes.get(&id) {
                 Some(node) => *node,
                 None => {
-                    // Windows of their own, outside the menu, are not shown yet.
-                    let Some(&parent) = widget.parent.and_then(|p| self.nodes.get(&p)) else {
+                    let outer = match widget.parent {
+                        Some(p) => self.nodes.get(&p).copied(),
+                        None => (!in_menu).then_some(outside),
+                    };
+                    let Some(parent) = outer else {
                         continue;
                     };
                     let node = if widget.kind == Kind::Content {
@@ -500,7 +573,7 @@ impl<S: Source> ModWindows<S> {
                             self.parts.insert(node, (id, part));
                         }
                     }
-                    if widget.parent == Some(menu.list) {
+                    if menu.is_some_and(|(m, ..)| widget.parent == Some(m.list)) {
                         added.push(node);
                     }
                     node
@@ -517,15 +590,12 @@ impl<S: Source> ModWindows<S> {
             }
         }
         ui.recompute();
-        if !added.is_empty() {
-            pause.grow_menu();
-        }
-        let ui = pause.ui();
         for (id, node) in &self.nodes {
             if let Some(widget) = windows.note(*id) {
                 let r = ui.rect(*node);
                 widget.shown = Some([r.x, r.y, r.w, r.h]);
             }
         }
+        !added.is_empty()
     }
 }

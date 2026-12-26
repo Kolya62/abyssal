@@ -47,11 +47,21 @@ _Last updated: 2026-12-26._
 - **"The remote control of Astraveil's shuttle does not work, the camera does not follow it"** (user report of 2026-12-26; not in 0.2.3). The
   shuttle flew, but the view stayed at the console: we looked for what a controller aims at along its wires only, the original at all the aim
   signal has reached, by radio too (`controller.rs` `reached_target`, `signals.md` §8.2). Tried in the game: out of the hangar and back at the console.
-- **Open: "the C# code of Astraveil does not work"** (user report of 2026-12-26). It is a plugin of the game's own system (`PluginInfo`, as the DLC's),
-  not of LuaCs, and only for Windows; Abyssal runs none of these. It brings components of its own (`KSNavTerminal`, `KSNavSwitch`, `KSWarpDrive`,
-  `KSAstraShieldField`, `HomingMissile`, `AgentInlet`/`AgentOutlet`, `AstraveilLensComponent`, `KSSpin`) and draws, asks about 119 types and 700 members
-  (`compat/tools/ApiUsage`): the level's cells and caves, orders, network events, `SpriteBatch`. To run it: `IBarotraumaPlugin`, `IItemComponentRegistrar`
-  and item components written in C#. A piece of work of its own; the user decides.
+- **Plugins of the game's own system** (user reports of 2026-12-26: "the C# code of Astraveil does not work", then "the C# code of other modded
+  submarines is to work too, universally"; not in 0.2.3). `docs/specs/plugins.md`, ADR 0040. Plugins (`PluginInfo`) run like LuaCs' libraries, with the same
+  switch in the launcher; one built for Windows alone runs everywhere. Item components of plugins are real components (`abyssal-sim`
+  `sim/mod_components.rs`: turn, signals, use, select, pick, equip, break, removal, state in saves), with power, bodies of their own
+  (`sim/mod_bodies.rs`), the level (`sim/level_map.rs`), submarines, orders, chat, windows and drawing (`view/mod_hud.rs`, `csharp/drawing.rs`).
+  Astraveil runs without an error. Seen in the game: its navigation map, the button and the page of its settings in the pause menu, Escape. Tried in a round
+  without a screen: a click on the map plans a way, the leap engine then moves the submarine; the shield makes its body and draws charge from the
+  supercapacitor (only in the second and the third "OC mode": the submarine's own circuit keeps it off in the first one, by its author's design). **Not tried: whether the
+  shield stops shots, and the homing missiles.**
+  Tests that need .NET: `own_plugin_install` (our own plugin, `compat/tests/OwnPlugin`) and `plugins_install` (all installed ones).
+  What a mod still lacks: `compat/tools/ApiUsage <dll> --against <compat folder>`; it also finds classes that have to be structures.
+  **Not there yet**: events of components between server and clients, `AddItemComponentToItem`, status effects, event actions, content types and
+  objectives of plugins (asking for them is answered with a warning), a page for their settings, `GUICustomComponent` and `Sprite`. Patches reach
+  only the methods in `scripting::METHODS`. The game's own components are there for mods (`compat/src/Game/GameComponents.cs`) with the properties
+  content can set; what machines do while they run stands in `Components.cs`, as far as it has been asked for.
 - **"With mods the game lags wildly"** (user report of 2026-12-26, 0.2.2 with Neurotrauma CS, Real Sonar, LuaCs, Barotraumatic, Dynamic Europa and
   Astraveil on). Found with a copy of their save: a tick took 10 ms with the code of mods and 4 without, for some seconds 19, and a game whose
   ticks take longer than 16.7 ms makes up to 14 of them for one picture. It was our bridge to C#, not the mods: `Controller.Update` was patched

@@ -95,7 +95,7 @@ public static class TextManager
     public static readonly ConcurrentDictionary<LanguageIdentifier, ImmutableList<TextPack>> TextPacks = new();
 
     public static LocalizedString Get(Identifier tag) =>
-        World.Ask("text", tag.Value) is string text ? new(text) : new(tag.Value, false);
+        Sim.Ask("text", tag.Value) is string text ? new(text) : new(tag.Value, false);
     public static LocalizedString Get(string tag) => Get(tag.ToIdentifier());
-    public static bool ContainsTag(string tag) => World.Ask("text", tag) is string;
+    public static bool ContainsTag(string tag) => Sim.Ask("text", tag) is string;
 }

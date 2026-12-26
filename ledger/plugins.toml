@@ -7,27 +7,39 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Plugins/IBarotraumaPlugin.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "docs/specs/plugins.md"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Plugins/Loader/PluginLoadContext.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "docs/specs/plugins.md"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Plugins/Loader/PluginLoader.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "docs/specs/plugins.md"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Plugins/Loader/PluginServiceProvider.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "docs/specs/plugins.md"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Plugins/PluginAssemblyInfo.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "docs/specs/plugins.md"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Plugins/PluginData.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "docs/specs/plugins.md"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Plugins/Services/HookDelegates.cs"
@@ -37,15 +49,21 @@ notes = "Campaign and location save hooks: data kept verbatim by Abyssal (docs/s
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Plugins/Services/IPluginService.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "docs/specs/plugins.md"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Plugins/Services/ITransientService.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "docs/specs/plugins.md"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Plugins/Services/Implementation/ImpIContentPackageRetrievalService.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "docs/specs/plugins.md"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Plugins/Services/Implementation/ImplAIObjectiveRegistrar.cs"
@@ -57,7 +75,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Plugins/Services/Implementation/ImplDebugConsole.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "docs/specs/plugins.md"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Plugins/Services/Implementation/ImplEventActionRegistrar.cs"
@@ -69,19 +89,27 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Plugins/Services/Implementation/ImplGameScreen.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "docs/specs/plugins.md"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Plugins/Services/Implementation/ImplHarmonyProvider.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "docs/specs/plugins.md"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Plugins/Services/Implementation/ImplItemComponentRegistrar.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "docs/specs/plugins.md"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Plugins/Services/Implementation/ImplSimpleHookService.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "docs/specs/plugins.md"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Plugins/Services/Implementation/ImplStatusEffectService.cs"
@@ -125,11 +153,15 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Plugins/Services/Interface/IContentPackageRetrievalService.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "docs/specs/plugins.md"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Plugins/Services/Interface/IDebugConsole.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "docs/specs/plugins.md"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Plugins/Services/Interface/IEventActionRegistrar.cs"
@@ -141,15 +173,21 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Plugins/Services/Interface/IGameScreen.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "docs/specs/plugins.md"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Plugins/Services/Interface/IHarmonyProvider.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "docs/specs/plugins.md"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Plugins/Services/Interface/IItemComponentRegistrar.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "docs/specs/plugins.md"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Plugins/Services/Interface/ISettingsService.cs"
@@ -157,7 +195,9 @@ status = "todo"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Plugins/Services/Interface/ISimpleHookService.cs"
-status = "todo"
+status = "implemented"
+source = "reference"
+notes = "docs/specs/plugins.md"
 
 [[entry]]
 original = "Barotrauma/BarotraumaShared/SharedSource/Plugins/Services/Interface/IStatusEffectService.cs"

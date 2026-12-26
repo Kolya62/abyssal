@@ -15,7 +15,7 @@ public partial class Character : Entity, ISerializableEntity
 {
     public static readonly List<Character> CharacterList = new();
 
-    // Mods read these directly: `World.Refresh` fills them in.
+    // Mods read these directly: `Sim.Refresh` fills them in.
     public Hull? CurrentHull;
     public bool IsRagdolled;
     internal CharacterTeamType teamID;
@@ -28,19 +28,19 @@ public partial class Character : Entity, ISerializableEntity
     {
         AnimController = new(this);
         CharacterHealth = new(this);
-        SpeciesName = new(World.Text(World.Ask("identifier", thing)));
-        SpawnedByOutpostGenerator = World.Flag(World.Ask("character.of_outpost", thing));
-        Inventory = World.Flag(World.Ask("inventory.there", thing)) ? new(this) : null;
-        Info = World.Flag(World.Ask("info.there", thing)) ? new(this) : null;
+        SpeciesName = new(Sim.Text(Sim.Ask("identifier", thing)));
+        SpawnedByOutpostGenerator = Sim.Flag(Sim.Ask("character.of_outpost", thing));
+        Inventory = Sim.Flag(Sim.Ask("inventory.there", thing)) ? new(this) : null;
+        Info = Sim.Flag(Sim.Ask("info.there", thing)) ? new(this) : null;
         var human = SpeciesName == "human";
-        AIController = human ? new HumanAIController(this) : new AIController(this);
+        AIController = human ? new HumanAIController(this) : new EnemyAIController(this);
     }
 
-    private object? Get(string property) => World.Ask("get", Thing, property);
-    private float Number(string property) => World.Number(Get(property));
-    private bool Is(string what) => World.Flag(World.Ask("character.is", Thing, what));
+    private object? Get(string property) => Sim.Ask("get", Thing, property);
+    private float Number(string property) => Sim.Number(Get(property));
+    private bool Is(string what) => Sim.Flag(Sim.Ask("character.is", Thing, what));
 
-    public static Character? Controlled => World.Of<Character>(World.Ask("controlled"));
+    public static Character? Controlled => Sim.Of<Character>(Sim.Ask("controlled"));
 
     public CharacterHealth CharacterHealth { get; }
     public CharacterInfo? Info { get; }
@@ -48,23 +48,32 @@ public partial class Character : Entity, ISerializableEntity
     public virtual AIController? AIController { get; }
     public Identifier SpeciesName { get; }
 
-    public string Name => World.Text(World.Ask("name", Thing));
+    public string Name => Sim.Text(Sim.Ask("name", Thing));
     public string DisplayName => Name;
     public CharacterTeamType TeamID
     {
         get => teamID;
-        set => World.Ask("team", Thing, teamID = value);
+        set => Sim.Ask("team", Thing, teamID = value);
     }
     public CauseOfDeath? CauseOfDeath
     {
         get
         {
-            if (World.Ask("character.cause_of_death", Thing) is not object?[] cause) { return null; }
+            if (Sim.Ask("character.cause_of_death", Thing) is not object?[] cause) { return null; }
             var prefab = cause[1] is double index ? AfflictionPrefab.At((int)index) : null;
-            return new((CauseOfDeathType)(int)World.Number(cause[0]), prefab);
+            return new((CauseOfDeathType)(int)Sim.Number(cause[0]), prefab);
         }
     }
 
+    public Item? SelectedItem
+    {
+        get => Sim.Of<Item>(Sim.Ask("character.selected", Thing));
+        set => Sim.Ask("character.select", Thing, value?.Thing);
+    }
+    /// <summary>Whether its player's keys are kept from it. Mods set it directly: fetched after every call.</summary>
+    public static bool DisableControls;
+    public List<Order> CurrentOrders => Order.Of(this);
+    public void SetOrder(Order order, bool isNewOrder, bool speak = true, bool force = false) => Order.Give(this, order);
     public bool IsDead => isDead;
     public bool IsHuman => SpeciesName == "human";
     public bool InWater => Is("in_water");
@@ -82,12 +91,12 @@ public partial class Character : Entity, ISerializableEntity
     public float Oxygen
     {
         get => Number("oxygen");
-        set => World.Ask("set", Thing, "oxygen", value);
+        set => Sim.Ask("set", Thing, "oxygen", value);
     }
     public float Bloodloss
     {
         get => Number("bloodloss");
-        set => World.Ask("set", Thing, "bloodloss", value);
+        set => Sim.Ask("set", Thing, "bloodloss", value);
     }
     public float Stun
     {
@@ -95,48 +104,48 @@ public partial class Character : Entity, ISerializableEntity
         set => SetStun(value, true);
     }
 
-    public Character? LastAttacker => World.Of<Character>(World.Ask("character.last_attacker", Thing));
-    public Character? SelectedBy => World.Of<Character>(World.Ask("character.held_by", Thing));
+    public Character? LastAttacker => Sim.Of<Character>(Sim.Ask("character.last_attacker", Thing));
+    public Character? SelectedBy => Sim.Of<Character>(Sim.Ask("character.held_by", Thing));
     public Character? SelectedCharacter
     {
-        get => World.Of<Character>(World.Ask("character.holds", Thing));
-        set => World.Ask("character.hold", Thing, World.Id(value));
+        get => Sim.Of<Character>(Sim.Ask("character.holds", Thing));
+        set => Sim.Ask("character.hold", Thing, Sim.Id(value));
     }
 
     public float GetSkillLevel(Identifier skillIdentifier) =>
-        World.Number(World.Ask("skill", Thing, skillIdentifier.Value));
+        Sim.Number(Sim.Ask("skill", Thing, skillIdentifier.Value));
     public bool HasAbilityFlag(AbilityFlags abilityFlag) =>
-        World.Flag(World.Ask("character.flag", Thing, abilityFlag.ToString()));
+        Sim.Flag(Sim.Ask("character.flag", Thing, abilityFlag.ToString()));
     public bool HasTalent(Identifier identifier) =>
-        World.Flag(World.Ask("character.talent", Thing, identifier.Value));
+        Sim.Flag(Sim.Ask("character.talent", Thing, identifier.Value));
     /// <summary>Whether they are near enough to be examined; walls between them count when asked for.</summary>
     public bool CanInteractWith(
         Character c, float maxDist = 200.0f, bool checkVisibility = true, bool skipDistanceCheck = false) =>
-        World.Flag(World.Ask("character.reaches", Thing, c.Thing, skipDistanceCheck ? -1.0f : maxDist, checkVisibility));
+        Sim.Flag(Sim.Ask("character.reaches", Thing, c.Thing, skipDistanceCheck ? -1.0f : maxDist, checkVisibility));
 
-    public List<Hull> GetVisibleHulls() => World.All<Hull>(World.Ask("character.visible_hulls", Thing));
+    public List<Hull> GetVisibleHulls() => Sim.All<Hull>(Sim.Ask("character.visible_hulls", Thing));
 
     public void Speak(
         string message, ChatMessageType? messageType = null, float delay = 0.0f, Identifier identifier = default,
         float minDurationBetweenSimilar = 0.0f) =>
-        World.Ask("say", Thing, message, delay, identifier.Value, minDurationBetweenSimilar);
+        Sim.Ask("say", Thing, message, delay, identifier.Value, minDurationBetweenSimilar);
 
     public void SetStun(float newStun, bool allowStunDecrease = false, bool isNetworkMessage = false) =>
-        World.Ask("character.stun", Thing, newStun, allowStunDecrease);
+        Sim.Ask("character.stun", Thing, newStun, allowStunDecrease);
 
     public void SetAllDamage(float damageAmount, float bleedingDamageAmount, float burnDamageAmount) =>
-        World.Ask("character.set_all_damage", Thing, damageAmount, bleedingDamageAmount, burnDamageAmount);
+        Sim.Ask("character.set_all_damage", Thing, damageAmount, bleedingDamageAmount, burnDamageAmount);
 
     public void AddAttacker(Character character, float damage) =>
-        World.Ask("character.add_attacker", Thing, character.Thing, damage);
+        Sim.Ask("character.add_attacker", Thing, character.Thing, damage);
 
     public void Kill(
         CauseOfDeathType causeOfDeath, Affliction? causeOfDeathAffliction, bool isNetworkMessage = false,
-        bool log = true) => World.Ask("kill", Thing);
+        bool log = true) => Sim.Ask("kill", Thing);
 
     // Patched by mods; the simulation calls the patches (`Patches`).
     public void Revive(bool removeAllInjuries = true, bool createNetworkEvent = false) =>
-        World.Ask("character.revive", Thing, removeAllInjuries);
+        Sim.Ask("character.revive", Thing, removeAllInjuries);
 
     public AttackResult DamageLimb(
         Vector2 worldPosition, Limb hitLimb, IEnumerable<Affliction> afflictions, float stun, bool playSound,
@@ -168,7 +177,15 @@ public class AIController
 
     /// <summary>Lets the character react to an attack that has done no damage.</summary>
     public virtual void OnAttacked(Character attacker, AttackResult attackResult) =>
-        World.Ask("ai.attacked", Character.Thing, attacker?.Thing);
+        Sim.Ask("ai.attacked", Character.Thing, attacker?.Thing);
+}
+
+public class EnemyAIController : AIController
+{
+    internal EnemyAIController(Character character) : base(character) { }
+
+    /// <summary>What it attacks with now; not told yet.</summary>
+    public Attack? ActiveAttack => null;
 }
 
 public class HumanAIController : AIController
@@ -185,17 +202,20 @@ public class AIObjectiveRescueAll
 
 public class CharacterInfo
 {
+    public const int MaxCurrentOrders = 3;
+    public static int HighestManualOrderPriority => MaxCurrentOrders;
+
     internal readonly Character Of;
 
     internal CharacterInfo(Character of) => Of = of;
 
     public string Name => Of.Name;
     public string DisplayName => Of.Name;
-    public Job? Job => World.Ask("job", Of.Thing) is string ? new(Of) : null;
+    public Job? Job => Sim.Ask("job", Of.Thing) is string ? new(Of) : null;
 
     public void IncreaseSkillLevel(
         Identifier skillIdentifier, float increase, bool gainedFromAbility = false, bool forceNotification = false) =>
-        World.Ask("skill.raise", Of.Thing, skillIdentifier.Value, increase, gainedFromAbility);
+        Sim.Ask("skill.raise", Of.Thing, skillIdentifier.Value, increase, gainedFromAbility);
 }
 
 public class Job
@@ -204,9 +224,10 @@ public class Job
 
     internal Job(Character of) => this.of = of;
 
-    public JobPrefab Prefab => JobPrefab.Named(World.Text(World.Ask("job", of.Thing)));
+    public JobPrefab Prefab => JobPrefab.Named(Sim.Text(Sim.Ask("job", of.Thing)));
+    public LocalizedString Name => Sim.Text(Sim.Ask("job.name", of.Thing));
     public float GetSkillLevel(Identifier skillIdentifier) =>
-        World.Number(World.Ask("skill.base", of.Thing, skillIdentifier.Value));
+        Sim.Number(Sim.Ask("skill.base", of.Thing, skillIdentifier.Value));
 }
 
 public class JobPrefab : Prefab

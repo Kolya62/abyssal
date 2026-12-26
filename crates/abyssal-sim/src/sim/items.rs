@@ -82,6 +82,8 @@ pub enum Part {
     Planter,
     /// A gene (`genetics.md` §5).
     Gene,
+    /// A component that a mod brings ([`super::mod_components`]).
+    Mod,
 }
 
 /// One modelled component of an item.
@@ -305,14 +307,14 @@ pub(crate) fn build_item(
         world.entity_mut(entity).insert(misc);
         super::misc_items::finish_load(world, entity);
     }
-    if slots.is_empty() {
-        return;
+    if !slots.is_empty() {
+        let mut spawned = world.entity_mut(entity);
+        spawned.insert(ItemParts { power, slots });
+        if !parts.0.is_empty() {
+            spawned.insert(parts);
+        }
     }
-    let mut spawned = world.entity_mut(entity);
-    spawned.insert(ItemParts { power, slots });
-    if !parts.0.is_empty() {
-        spawned.insert(parts);
-    }
+    super::mod_components::note(world, entity, prefab, &item.components);
 }
 
 /// Registers the item loop in [`TickSet::Items`].
@@ -524,6 +526,7 @@ fn update_slot(
                 signals::send_named(world, p, "state_out", Signal::new(value));
             }
         }
+        Part::Mod => super::mod_components::update(world, e, slot.component),
         Part::Pump => update_machine(world, machines, e, MachinePart::Pump),
         Part::Vent => update_machine(world, machines, e, MachinePart::Vent),
         Part::OxygenGenerator => {
@@ -673,6 +676,9 @@ pub(crate) fn deliver(
             Part::Logic(index) => logic::receive(world, item, entity, index, conn, &name, signal),
             Part::Docking => super::docking::signal(world, entity, &name, &signal.value),
             Part::Misc(index) => super::misc_items::signal(world, entity, index, &name, signal),
+            Part::Mod => {
+                super::mod_components::signal(world, entity, slot.component, &name, signal);
+            }
             Part::Machine(part) => devices::signal(world, entity, part, &name, signal),
         }
     }
@@ -762,7 +768,8 @@ fn apply_generic(
         | Part::Plant
         | Part::Planter
         | Part::Gene
-        | Part::Misc(_) => {}
+        | Part::Misc(_)
+        | Part::Mod => {}
     }
 }
 
@@ -881,6 +888,33 @@ pub(crate) fn insert_part(world: &mut World, e: Entity, component: usize, part: 
                 slots: vec![slot],
             });
         }
+    }
+}
+
+/// Adds a component of a mod in its place among the others; it hears signals.
+pub(crate) fn insert_mod_part(world: &mut World, e: Entity, component: usize) {
+    let deaf = world.get::<super::ItemRef>(e).is_some_and(|r| {
+        let prefab = { world.get_resource::<RuntimePrefabs>() }.and_then(|p| p.0.get(r.prefab));
+        { prefab.and_then(|p| p.components.get(component)) }
+            .and_then(|c| c.element.attr("ignoresignals"))
+            .is_some_and(parse_serialized_bool)
+    });
+    insert_part(world, e, component, Part::Mod);
+    if let Some(mut parts) = world.get_mut::<ItemParts>(e) {
+        for slot in &mut parts.slots {
+            if slot.component == component && slot.part == Part::Mod {
+                slot.ignore_signals = deaf;
+            }
+        }
+    }
+}
+
+/// Takes the components of mods out again.
+pub(crate) fn remove_mod_parts(world: &mut World, e: Entity) {
+    if let Ok(mut e) = world.get_entity_mut(e)
+        && let Some(mut parts) = e.get_mut::<ItemParts>()
+    {
+        parts.slots.retain(|s| s.part != Part::Mod);
     }
 }
 

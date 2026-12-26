@@ -61,6 +61,7 @@ use bevy_ecs::world::World;
 
 use crate::sim::components::{EntityIndex, EntityOrder, GameId, Physics, TickCount, Unsynced};
 use crate::sim::interaction::Interactor;
+use crate::sim::mod_bodies::{ModBodies, Touches};
 use crate::sim::schedule::TickSet;
 use crate::sim::walls::Ids;
 use crate::sim::water::HullState;
@@ -777,13 +778,21 @@ fn step_noting_blows<L: abyssal_physics::ContactListener + ?Sized>(
     scene: &mut crate::PhysicsScene,
     items: &HashMap<BodyHandle, crate::sim::item_contacts::Watched>,
     out: &mut crate::sim::item_contacts::Noted,
+    own: Option<&mut ModBodies>,
     listener: &mut L,
 ) {
-    scene.step_with(&mut crate::sim::item_contacts::Blows {
+    let mut blows = crate::sim::item_contacts::Blows {
         inner: listener,
         items,
         out,
-    });
+    };
+    match own {
+        Some(own) => scene.step_with(&mut Touches {
+            inner: &mut blows,
+            own: Some(own),
+        }),
+        None => scene.step_with(&mut blows),
+    }
 }
 
 /// The physics step with the character collision handler (§8).
@@ -798,6 +807,7 @@ fn step_physics(world: &mut World) {
     crate::sim::sub_level::note_sub_sides(world);
     // One record counter for limb and level records (physics.md §6.8.6).
     let seq = std::cell::Cell::new(crate::sim::sub_level::next_record(world));
+    let mut own = world.remove_resource::<ModBodies>();
     let weapon_results = world.resource_scope(|world, mut physics: Mut<Physics>| {
         // Weapon bodies (projectiles, melee swings, thrown items) filter
         // their contacts next to the character handler.
@@ -811,6 +821,7 @@ fn step_physics(world: &mut World) {
                 &mut physics.0,
                 &items,
                 &mut blows,
+                own.as_mut(),
                 &mut weapons.with(&mut level),
             );
             return weapons.finish();
@@ -823,6 +834,7 @@ fn step_physics(world: &mut World) {
                 &mut physics.0,
                 &items,
                 &mut blows,
+                own.as_mut(),
                 &mut weapons.with(&mut level),
             );
             return weapons.finish();
@@ -918,6 +930,7 @@ fn step_physics(world: &mut World) {
             &mut physics.0,
             &items,
             &mut blows,
+            own.as_mut(),
             &mut weapons.with(&mut level),
         );
         let weapon_results = weapons.finish();
@@ -961,6 +974,10 @@ fn step_physics(world: &mut World) {
     });
     crate::sim::weapons::contacts::apply(world, weapon_results);
     crate::sim::item_contacts::store(world, blows);
+    if let Some(own) = own {
+        world.insert_resource(own);
+        crate::sim::mod_bodies::ask(world);
+    }
     crate::sim::sub_level::queue(world, level_impacts, seq.get());
 }
 

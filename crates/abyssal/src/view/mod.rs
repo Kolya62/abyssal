@@ -51,6 +51,7 @@ pub mod link_tool;
 pub mod machine_particles;
 pub mod machines;
 pub mod misc_items;
+mod mod_hud;
 mod mod_windows;
 pub mod music;
 pub mod nests;

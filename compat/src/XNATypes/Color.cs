@@ -6,7 +6,7 @@ using System;
 namespace Microsoft.Xna.Framework;
 
 /// <summary>Red, green, blue and how opaque it is, each from 0 to 255.</summary>
-public struct Color : IEquatable<Color>
+public partial struct Color : IEquatable<Color>
 {
     public byte R { readonly get; set; }
     public byte G { readonly get; set; }

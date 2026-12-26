@@ -96,21 +96,21 @@ namespace Abyssal.Compat
         // --- the other side ---
 
         public IWriteMessage Start() => Start("");
-        public IWriteMessage Start(string netId) => new Message((int)World.Number(World.Ask("message.new", netId)));
+        public IWriteMessage Start(string netId) => new Message((int)Sim.Number(Sim.Ask("message.new", netId)));
         public void Receive(string netId, LuaCsAction action)
         {
-            if (receivers.TryAdd(netId, action)) { World.Ask("message.listen", netId); }
+            if (receivers.TryAdd(netId, action)) { Sim.Ask("message.listen", netId); }
             receivers[netId] = action;
         }
 #if SERVER
         public void Send(
             IWriteMessage mesage, NetworkConnection? connection = null,
             DeliveryMethod deliveryMethod = DeliveryMethod.Reliable) =>
-            World.Ask("message.send", ((Message)mesage).Number, (connection as Connection)?.Of.SessionId,
+            Sim.Ask("message.send", ((Message)mesage).Number, (connection as Connection)?.Of.SessionId,
                 deliveryMethod == DeliveryMethod.Reliable);
 #else
         public void Send(IWriteMessage mesage, DeliveryMethod deliveryMethod = DeliveryMethod.Reliable) =>
-            World.Ask("message.send", ((Message)mesage).Number, null, deliveryMethod == DeliveryMethod.Reliable);
+            Sim.Ask("message.send", ((Message)mesage).Number, null, deliveryMethod == DeliveryMethod.Reliable);
 #endif
         internal void Came(string name, int message, Client? sender)
         {
@@ -124,10 +124,10 @@ namespace Abyssal.Compat
 
         public void Log(
             string message, Color? color = null,
-            ServerLog.MessageType messageType = ServerLog.MessageType.ServerMessage) => World.Ask("log", message, false);
+            ServerLog.MessageType messageType = ServerLog.MessageType.ServerMessage) => Sim.Ask("log", message, false);
         public void LogMessage(string message, Color? serverColor = null, Color? clientColor = null) => Log(message);
-        public void LogWarning(string message) => World.Ask("log", message, true);
-        public void LogError(string message) => World.Ask("log", message, true);
+        public void LogWarning(string message) => Sim.Ask("log", message, true);
+        public void LogError(string message) => Sim.Ask("log", message, true);
 
         // --- plugins ---
 
@@ -167,8 +167,8 @@ namespace Barotrauma
     {
         public static void Log(
             string message, Color? color = null,
-            ServerLog.MessageType messageType = ServerLog.MessageType.ServerMessage) => World.Ask("log", message, false);
-        public static void LogError(string message) => World.Ask("log", message, true);
+            ServerLog.MessageType messageType = ServerLog.MessageType.ServerMessage) => Sim.Ask("log", message, false);
+        public static void LogError(string message) => Sim.Ask("log", message, true);
         public static void LogMessage(string message, Color? serverColor = null, Color? clientColor = null) => Log(message);
     }
 }
@@ -186,14 +186,14 @@ namespace Barotrauma.LuaCs
         public static void Explode(
             Vector2 pos, float range = 100, float force = 30, float damage = 30, float structureDamage = 30,
             float itemDamage = 30, float empStrength = 0, float ballastFloraStrength = 0) =>
-            World.Ask("explode", pos, range, force, damage, structureDamage, itemDamage, empStrength, ballastFloraStrength);
+            Sim.Ask("explode", pos, range, force, damage, structureDamage, itemDamage, empStrength, ballastFloraStrength);
 
         public static void SendMessage(string msg, ChatMessageType? messageType = null, Client? sender = null, Character? character = null) =>
-            World.Ask("chat", "", msg, messageType ?? ChatMessageType.Server, null, null);
+            Sim.Ask("chat", "", msg, messageType ?? ChatMessageType.Server, null, null);
         public static void SendDirectChatMessage(ChatMessage chatMessage, Client client) => chatMessage.Send(client);
         public static void SendDirectChatMessage(
             string sendername, string text, Character? sender, ChatMessageType messageType = ChatMessageType.Private,
             Client? client = null, string iconStyle = "") =>
-            World.Ask("chat", sendername, text, messageType, null, client?.SessionId);
+            Sim.Ask("chat", sendername, text, messageType, null, client?.SessionId);
     }
 }

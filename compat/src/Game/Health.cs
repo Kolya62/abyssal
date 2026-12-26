@@ -11,6 +11,29 @@ using Microsoft.Xna.Framework;
 
 namespace Barotrauma;
 
+/// <summary>What a bite, a blow or a shot does.</summary>
+public class Attack
+{
+    // (cool-down, damage to walls, how much of its impact goes to the submarine)
+    internal Attack(object? of)
+    {
+        var parts = of as object?[] ?? [];
+        CoolDown = Sim.Number(parts.ElementAtOrDefault(0));
+        StructureDamage = Sim.Number(parts.ElementAtOrDefault(1));
+        SubmarineImpactMultiplier = parts.Length > 2 ? Sim.Number(parts[2]) : 1.0f;
+    }
+
+    public float CoolDown { get; }
+    public float StructureDamage { get; }
+    public float SubmarineImpactMultiplier { get; }
+    public IEnumerable<StatusEffect> StatusEffects => [];
+}
+
+public class Explosion
+{
+    public readonly Attack Attack = new(null);
+}
+
 /// <summary>An affliction: one a character has, whose strength the simulation knows, or a new one of a mod's.</summary>
 public class Affliction
 {
@@ -41,7 +64,7 @@ public class Affliction
         set
         {
             strength = value;
-            if (of is not null) { World.Ask("affliction.set", of.Thing, number, value); }
+            if (of is not null) { Sim.Ask("affliction.set", of.Thing, number, value); }
         }
     }
 
@@ -76,16 +99,16 @@ public class AfflictionPrefab : Prefab
     public readonly float MaxStrength;
     internal readonly int Index;
 
-    private AfflictionPrefab(int index, object?[] of) : base(World.Text(of[0]).ToIdentifier())
+    private AfflictionPrefab(int index, object?[] of) : base(Sim.Text(of[0]).ToIdentifier())
     {
         Index = index;
-        Type = World.Text(of[1]);
-        Name = World.Text(of[2]);
-        CauseOfDeathDescription = World.Text(of[3]);
-        LimbSpecific = World.Flag(of[4]);
-        IndicatorLimb = Enum.TryParse<LimbType>(World.Text(of[5]), true, out var limb) ? limb : LimbType.None;
-        ShowInHealthScannerThreshold = World.Number(of[6]);
-        MaxStrength = World.Number(of[7]);
+        Type = Sim.Text(of[1]);
+        Name = Sim.Text(of[2]);
+        CauseOfDeathDescription = Sim.Text(of[3]);
+        LimbSpecific = Sim.Flag(of[4]);
+        IndicatorLimb = Enum.TryParse<LimbType>(Sim.Text(of[5]), true, out var limb) ? limb : LimbType.None;
+        ShowInHealthScannerThreshold = Sim.Number(of[6]);
+        MaxStrength = Sim.Number(of[7]);
     }
 
     internal static void Load(object?[] prefabs)
@@ -152,8 +175,8 @@ public class CharacterHealth
     /// <summary>Whose health window the player looks at.</summary>
     public static CharacterHealth? OpenHealthWindow
     {
-        get => World.Of<Character>(World.Ask("health.window"))?.CharacterHealth;
-        set => World.Ask("health.open_window", value?.Character.Thing);
+        get => Sim.Of<Character>(Sim.Ask("health.window"))?.CharacterHealth;
+        set => Sim.Ask("health.open_window", value?.Character.Thing);
     }
 
     /// <summary>
@@ -176,13 +199,13 @@ public class CharacterHealth
         var there = new HashSet<double>();
         foreach (object?[] one in all.Cast<object?[]>())
         {
-            if (AfflictionPrefab.At((int)World.Number(one[1])) is not { } prefab || one[0] is not double number) { continue; }
+            if (AfflictionPrefab.At((int)Sim.Number(one[1])) is not { } prefab || one[0] is not double number) { continue; }
             if (!numbered.TryGetValue(number, out var affliction))
             {
                 numbered[number] = affliction = Affliction.Make(prefab, 0, Character, number);
             }
-            affliction.Tell(World.Number(one[2]));
-            var part = (int)World.Number(one[3]);
+            affliction.Tell(Sim.Number(one[2]));
+            var part = (int)Sim.Number(one[3]);
             afflictions[affliction] = part < 0 ? null : Part(part);
             there.Add(number);
         }
@@ -191,11 +214,11 @@ public class CharacterHealth
 
     private IEnumerable<(Affliction Affliction, int Limb)> Read()
     {
-        Tell(World.Ask("afflictions", Character.Thing) as object?[] ?? []);
+        Tell(Sim.Ask("afflictions", Character.Thing) as object?[] ?? []);
         return afflictions.Select(a => (a.Key, a.Value?.Index ?? -1)).ToList();
     }
 
-    public float MaxVitality => World.Number(World.Ask("get", Character.Thing, "maxvitality"));
+    public float MaxVitality => Sim.Number(Sim.Ask("get", Character.Thing, "maxvitality"));
     public float Vitality => Character.Vitality;
 
     public IReadOnlyCollection<Affliction> GetAllAfflictions() => Read().Select(a => a.Affliction).ToList();
@@ -219,24 +242,24 @@ public class CharacterHealth
     }
 
     public float GetResistance(AfflictionPrefab afflictionPrefab, LimbType limbType) =>
-        World.Number(World.Ask("resistance", Character.Thing, afflictionPrefab.Index, limbType));
+        Sim.Number(Sim.Ask("resistance", Character.Thing, afflictionPrefab.Index, limbType));
 
     public void ApplyAffliction(
         Limb? targetLimb, Affliction affliction, bool allowStacking = true, bool ignoreUnkillability = false,
         bool recalculateVitality = true) =>
-        World.Ask("afflict", Character.Thing, affliction.Prefab.Index, affliction.Strength, targetLimb?.Thing, allowStacking);
+        Sim.Ask("afflict", Character.Thing, affliction.Prefab.Index, affliction.Strength, targetLimb?.Thing, allowStacking);
 
     public void ReduceAfflictionOnAllLimbs(
         Identifier afflictionIdOrType, float amount, ActionType? treatmentAction = null, Character? attacker = null) =>
-        World.Ask("relieve", Character.Thing, afflictionIdOrType.Value, amount, null);
+        Sim.Ask("relieve", Character.Thing, afflictionIdOrType.Value, amount, null);
 
     public void ReduceAfflictionOnLimb(
         Limb targetLimb, Identifier afflictionIdOrType, float amount, ActionType? treatmentAction = null,
         Character? attacker = null) =>
-        World.Ask("relieve", Character.Thing, afflictionIdOrType.Value, amount, targetLimb.Thing);
+        Sim.Ask("relieve", Character.Thing, afflictionIdOrType.Value, amount, targetLimb.Thing);
 
     // Patched by mods; the simulation calls the patches.
-    public void RecalculateVitality() => World.Ask("health.recalculate", Character.Thing);
+    public void RecalculateVitality() => Sim.Ask("health.recalculate", Character.Thing);
     public void ApplyDamage(
         Limb hitLimb, AttackResult attackResult, bool allowStacking = true, bool recalculateVitality = true)
     {
@@ -251,7 +274,7 @@ public class CharacterHealth
     private void UpdateBleedingProjSpecific(AfflictionBleeding affliction, Limb targetLimb, float deltaTime) { }
 }
 
-public class Limb
+public class Limb : ISpatialEntity
 {
     internal readonly Thing Thing;
     public readonly Character character;
@@ -261,40 +284,28 @@ public class Limb
     internal Limb(Thing thing, Character of)
     {
         (Thing, character) = (thing, of);
-        type = (LimbType)(int)World.Number(World.Ask("limb.type", thing));
-        HealthIndex = (int)World.Number(World.Ask("limb.health", thing));
+        type = (LimbType)(int)Sim.Number(Sim.Ask("limb.type", thing));
+        HealthIndex = (int)Sim.Number(Sim.Ask("limb.health", thing));
         body = new(this);
     }
 
     public int HealthIndex { get; }
     public bool IsSevered
     {
-        get => World.Flag(World.Ask("limb.severed", Thing));
+        get => Sim.Flag(Sim.Ask("limb.severed", Thing));
         set
         {
-            if (value) { World.Ask("limb.sever", Thing); }
+            if (value) { Sim.Ask("limb.sever", Thing); }
         }
     }
-    public Vector2 WorldPosition => World.Point(World.Ask("position", Thing));
+    public Vector2 WorldPosition => Sim.Point(Sim.Ask("position", Thing));
+    public Submarine? Submarine => character.Submarine;
+    public Vector2 Position => body.Position;
+    public Vector2 SimPosition => body.SimPosition;
     public Vector2 LinearVelocity => body.LinearVelocity;
-}
-
-/// <summary>The solid body of a limb, in metres.</summary>
-public class PhysicsBody
-{
-    private readonly Limb limb;
-
-    internal PhysicsBody(Limb limb) => this.limb = limb;
-
-    public Vector2 SimPosition => World.Point(World.Ask("body.position", limb.Thing));
-    public Vector2 LinearVelocity => World.Point(World.Ask("body.velocity", limb.Thing));
-    public float Rotation => World.Number(World.Ask("body.rotation", limb.Thing));
-
-    internal Body Body => new() { UserData = limb, Position = SimPosition };
-
-    public bool SetTransform(Vector2 simPosition, float rotation, bool setPrevTransform = true) =>
-        World.Flag(World.Ask("body.place", limb.Thing, simPosition, rotation));
-    public void ResetDynamics() => World.Ask("body.stop", limb.Thing);
+    public float Mass => body.Mass;
+    /// <summary>How it attacks; only the limbs of monsters do.</summary>
+    public readonly Attack? attack = null;
 }
 
 /// <summary>What holds two limbs together. Mods only look whether it still does.</summary>
@@ -332,14 +343,16 @@ public abstract class Ragdoll
     }
 
     public Character Character => character;
-    public Limb[] Limbs => limbs ??= (World.Ask("limbs", character.Thing) as object?[] ?? [])
-        .OfType<Thing>().Select(l => World.Keep(l, new Limb(l, character))).ToArray();
+    public Limb[] Limbs => limbs ??= (Sim.Ask("limbs", character.Thing) as object?[] ?? [])
+        .OfType<Thing>().Select(l => Sim.Keep(l, new Limb(l, character))).ToArray();
+    /// <summary>What it stands and swims with; here that is the body of its main limb.</summary>
+    public PhysicsBody Collider => MainLimb.body;
     public Limb MainLimb => GetLimb(LimbType.Torso) ?? Limbs[0];
-    public Vector2 TargetMovement => World.Point(World.Ask("character.movement", character.Thing));
+    public Vector2 TargetMovement => Sim.Point(Sim.Ask("character.movement", character.Thing));
 
     private LimbJoint[] ReadJoints()
     {
-        var pairs = World.Ask("joints", character.Thing) as object?[] ?? [];
+        var pairs = Sim.Ask("joints", character.Thing) as object?[] ?? [];
         // The limbs belong to this very character, which is not known by its number before it is made.
         return pairs.Cast<object?[]>()
             .Select(p => new LimbJoint(Own((Thing)p[0]!), Own((Thing)p[1]!))).ToArray();

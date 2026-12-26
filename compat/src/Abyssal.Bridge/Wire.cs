@@ -18,6 +18,8 @@ public enum ThingKind : byte
     Limb = 3,
     Hull = 4,
     Structure = 5,
+    /// <summary>Of an object the simulation has no thing for; it travels as nothing.</summary>
+    None = 255,
 }
 
 /// <summary>A thing of the world by its number; <c>Part</c> is the component or the limb.</summary>
@@ -80,6 +82,9 @@ public static class Wire
                 to.Write((byte)Tag.Point);
                 to.Write(at.X);
                 to.Write(at.Y);
+                break;
+            case Thing { Kind: ThingKind.None }:
+                to.Write((byte)Tag.Nothing);
                 break;
             case Thing thing:
                 to.Write((byte)Tag.Thing);

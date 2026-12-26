@@ -107,6 +107,7 @@ fn neurotrauma() {
         workshop_id: p.workshop_id,
         version: String::new(),
         libraries,
+        plugin: Vec::new(),
     };
     let data = std::env::temp_dir().join(format!("abyssal-csharp-{}", std::process::id()));
     let settings = Settings {

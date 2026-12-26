@@ -228,6 +228,9 @@ const ITEMS: &str = r#"<Items>
   <Item identifier="sign"><Sprite texture="l.png" sourcerect="0,0,64,32"/>
     <ItemLabel text="label.test"/>
     <ConnectionPanel><input name="set_text"/><input name="set_text_color"/></ConnectionPanel></Item>
+  <Item identifier="modded"><Sprite texture="m.png" sourcerect="0,0,16,16"/>
+    <Gadget Strength="3"/><Unheard/>
+    <ConnectionPanel><input name="signal_in"/><output name="signal_out"/></ConnectionPanel></Item>
   <Item identifier="vent"><Sprite texture="v.png" sourcerect="0,0,32,32"/><Vent/></Item>
   <Item identifier="reactor" tags="reactor"><Sprite texture="r.png" sourcerect="0,0,8,8"/>
     <Reactor firedelay="20" meltdowndelay="120" maxpoweroutput="5000" fuelconsumptionrate="0.2" vulnerabletoemp="false">
@@ -929,4 +932,206 @@ fn draw_shares_over_two_batteries() {
         "{}",
         charge(&sim, big)
     );
+}
+
+/// A mod with components of its own, in the simulation's language.
+#[derive(Default)]
+struct Gadgets(std::sync::Mutex<Vec<String>>);
+
+impl abyssal_sim::sim::scripting::ModHost for Gadgets {
+    fn hears(&self, _: &bevy_ecs::world::World, _: &str) -> bool {
+        false
+    }
+    fn event(
+        &self,
+        _: &mut bevy_ecs::world::World,
+        _: &str,
+        _: Vec<abyssal_sim::sim::scripting::Arg>,
+    ) -> abyssal_sim::sim::scripting::Arg {
+        abyssal_sim::sim::scripting::Arg::Nil
+    }
+    fn patched(&self, _: &bevy_ecs::world::World, _: &str, _: &str) -> bool {
+        false
+    }
+    fn before(
+        &self,
+        _: &mut bevy_ecs::world::World,
+        _: abyssal_sim::sim::scripting::Method,
+        _: abyssal_sim::sim::scripting::Arg,
+        _: &mut abyssal_sim::sim::scripting::Args,
+    ) -> Option<abyssal_sim::sim::scripting::Arg> {
+        None
+    }
+    fn after(
+        &self,
+        _: &mut bevy_ecs::world::World,
+        _: abyssal_sim::sim::scripting::Method,
+        _: abyssal_sim::sim::scripting::Arg,
+        _: &abyssal_sim::sim::scripting::Args,
+        _: abyssal_sim::sim::scripting::Arg,
+    ) -> Option<abyssal_sim::sim::scripting::Arg> {
+        None
+    }
+    fn component(
+        &self,
+        world: &mut bevy_ecs::world::World,
+        item: bevy_ecs::prelude::Entity,
+        component: usize,
+        moment: abyssal_sim::sim::scripting::Moment<'_>,
+    ) -> bool {
+        use abyssal_sim::sim::mod_components::{Stand, set_stand};
+        use abyssal_sim::sim::scripting::{Moment, id_of, send_signal};
+        let id = id_of(world, item).expect("an id");
+        let active = |active| Stand {
+            active,
+            ..Stand::default()
+        };
+        let said = match moment {
+            Moment::Made => "made".to_owned(),
+            Moment::Loaded => "loaded".to_owned(),
+            Moment::Update => {
+                // What it sends may come back to it.
+                send_signal(world, id, "signal_out", "tick");
+                "update".to_owned()
+            }
+            Moment::UpdateBroken => "broken".to_owned(),
+            Moment::Signal(connection, signal) => {
+                set_stand(world, item, component, active(signal.value == "on"));
+                format!("{connection}={}", signal.value)
+            }
+            Moment::Broken => "item broken".to_owned(),
+            Moment::Removed => "removed".to_owned(),
+            _ => "asked".to_owned(),
+        };
+        let mut all = self.0.lock().expect("the list");
+        all.push(format!("{}.{component} {said}", id.0));
+        true
+    }
+    fn saved(
+        &self,
+        _: &mut bevy_ecs::world::World,
+        _: bevy_ecs::prelude::Entity,
+        _: usize,
+    ) -> Option<abyssal_xml::Element> {
+        let doc = Document::parse(r#"<Gadget Strength="7"/>"#).ok()?;
+        Some(doc.root)
+    }
+    fn touched(
+        &self,
+        _: &mut bevy_ecs::world::World,
+        touch: &abyssal_sim::sim::mod_bodies::Touch,
+    ) -> bool {
+        let mut all = self.0.lock().expect("the list");
+        let word = if touch.begins { "touches" } else { "leaves" };
+        all.push(format!("{} {word}", touch.body));
+        // The second one lets everything through.
+        touch.body != 2
+    }
+}
+
+/// `plugins.md` §4: a component of a mod is made for the items that are there and for those that come later,
+/// takes its turn while it is active, and hears signals. One nobody has registered does nothing.
+#[test]
+fn components_of_mods_take_their_turn() {
+    use abyssal_sim::sim::{mod_components, scripting::Mods};
+    let mut sim = build(&format!(
+        r#"<Item ID="2" name="" identifier="modded" rect="0,0,16,16"><Gadget Strength="5"/>{}</Item>
+           <Item ID="3" name="" identifier="modded" rect="50,0,16,16">{}</Item>{}"#,
+        panel(&[&[], &[(5, 0)]]),
+        panel(&[&[(5, 1)], &[]]),
+        wire(5)
+    ));
+    let gadgets = std::sync::Arc::new(Gadgets::default());
+    let said = |g: &Gadgets| std::mem::take(&mut *g.0.lock().expect("the list"));
+    sim.tick();
+    sim.world_mut().insert_resource(Mods(gadgets.clone()));
+    // A name of the game's own cannot be taken.
+    let kinds = ["gadget", "ConnectionPanel"].map(str::to_owned);
+    mod_components::register(sim.world_mut(), kinds);
+    let made = ["2.0 made", "2.0 loaded", "3.0 made", "3.0 loaded"];
+    assert_eq!(said(&gadgets), made);
+    sim.tick();
+    assert!(said(&gadgets).is_empty(), "they rest");
+    assert!(sim.deliver_signal(EntityId(2), "signal_in", "on"));
+    assert_eq!(said(&gadgets), ["2.0 signal_in=on"]);
+    sim.tick();
+    assert_eq!(said(&gadgets), ["3.0 signal_in=tick", "2.0 update"]);
+    assert!(sim.deliver_signal(EntityId(2), "signal_in", "off"));
+    said(&gadgets);
+    sim.tick();
+    assert!(said(&gadgets).is_empty(), "it rests again");
+    use abyssal_sim::sim::scripting::{Put, id_of, spawn_item};
+    let prefab = sim.prefab_index("modded").expect("prefab");
+    let new = spawn_item(sim.world_mut(), prefab, Put::At([100.0, 0.0]), None, None);
+    let new = id_of(sim.world(), new.expect("an item")).expect("an id");
+    let made = ["made", "loaded"].map(|w| format!("{}.0 {w}", new.0));
+    assert_eq!(said(&gadgets), made);
+    // What it wants kept is there for a save within a second.
+    let strength = |sim: &Simulation| {
+        let kept = sim.live_components(EntityId(2)).into_iter();
+        let mut kept = kept.flat_map(|c| c.attributes);
+        kept.find(|a| a.name == "Strength").map(|a| a.value)
+    };
+    assert_eq!(strength(&sim), None);
+    for _ in 0..60 {
+        mod_components::remember(sim.world_mut());
+    }
+    assert_eq!(strength(&sim).as_deref(), Some("7"));
+    assert!(sim.set_item_condition(new, 0.0));
+    assert_eq!(said(&gadgets), [format!("{}.0 item broken", new.0)]);
+    assert!(sim.remove_item(new));
+    assert_eq!(said(&gadgets), [format!("{}.0 removed", new.0)]);
+    mod_components::clear(sim.world_mut());
+    assert!(sim.deliver_signal(EntityId(2), "signal_in", "on"));
+    assert!(said(&gadgets).is_empty(), "the mods have ended");
+}
+
+/// `plugins.md` §7.3: bodies of mods. What touches a shape is held up when the mod says so.
+#[test]
+fn bodies_of_mods_hold_up_what_they_are_told_to() {
+    use abyssal_sim::sim::mod_bodies as bodies;
+    use abyssal_sim::sim::scripting::{Mods, Push, Solid, push, solid};
+    let mut sim = build("");
+    let gadgets = std::sync::Arc::new(Gadgets::default());
+    sim.world_mut().insert_resource(Mods(gadgets.clone()));
+    let world = sim.world_mut();
+    let square = |half: f32| [[-half, -half], [half, -half], [half, half], [-half, half]];
+    let all = (1, u32::MAX >> 1);
+    // Two fences, and something that flies against each.
+    let mut flying = Vec::new();
+    for x in [200.0, 300.0] {
+        let fence = bodies::create(world, [x, 0.0], 0.0, 0).expect("a fence");
+        assert!(bodies::add_shape(world, fence, 1, &square(1.0), 1.0, all));
+    }
+    for x in [195.0, 295.0] {
+        let one = bodies::create(world, [x, 0.0], 0.0, 2).expect("a body");
+        assert!(bodies::add_shape(world, one, 1, &square(0.5), 1.0, all));
+        assert!(push(world, Solid::Own(one), Push::Velocity([6.0, 0.0])));
+        flying.push(Solid::Own(one));
+    }
+    // A shape of two corners is none.
+    assert!(!bodies::add_shape(world, 1, 2, &square(1.0)[..2], 1.0, all));
+    let at = |sim: &Simulation, i: usize| solid(sim.world(), flying[i]).expect("it is there");
+    assert_eq!(at(&sim, 0).size, [1.0; 2]);
+    for _ in 0..180 {
+        sim.tick();
+    }
+    assert!(
+        at(&sim, 0).position[0] < 199.0,
+        "held up: {:?}",
+        at(&sim, 0)
+    );
+    assert!(
+        at(&sim, 1).position[0] > 302.0,
+        "let through: {:?}",
+        at(&sim, 1)
+    );
+    let said = std::mem::take(&mut *gadgets.0.lock().expect("the list"));
+    let count = |what: &str| said.iter().filter(|s| *s == what).count();
+    assert_eq!(count("1 touches"), 1, "asked once while it holds: {said:?}");
+    assert!(count("2 touches") > 1, "asked again while it does not");
+    // They end with the mods.
+    bodies::clear(sim.world_mut());
+    assert_eq!(solid(sim.world(), flying[0]), None);
+    sim.tick();
 }

@@ -161,6 +161,27 @@ impl PowerNet {
         Some(item_index)
     }
 
+    /// A component of a mod takes power like any consumer (`plugins.md` §4). Its place among the devices.
+    pub(crate) fn push_mod_device(
+        &mut self,
+        item_index: usize,
+        component: usize,
+        element: &Element,
+    ) -> Option<usize> {
+        let kind = PoweredKind::Consumer(ConsumerKind::Plain);
+        let mut dev = Device::new(item_index, component, kind);
+        for (name, value) in &element.attributes {
+            dev.apply_attribute(name, value);
+        }
+        dev.finish_construction();
+        let item = self.items.get(item_index)?.clone();
+        self.assign_roles(&mut dev, &item, "a component of a mod");
+        let place = self.devices.len();
+        self.devices.push(dev);
+        self.items[item_index].devices.push(place);
+        Some(place)
+    }
+
     /// Registers a wire item created after loading (no ends yet).
     pub fn register_wire(&mut self, id: EntityId) -> WireId {
         if let Some(&w) = self.wire_by_id.get(&id) {

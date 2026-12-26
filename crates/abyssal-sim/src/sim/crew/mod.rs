@@ -36,6 +36,7 @@ use bevy_ecs::prelude::{Component, Entity, IntoScheduleConfigs, Resource, Schedu
 use crate::EntityId;
 use crate::sim::characters::{Character, Ragdoll};
 use crate::sim::info::{Info, team_of};
+use crate::sim::scripting;
 use crate::sim::{EntityIndex, GameId, Physics, STEP, Simulation, TickCount, TickSet, Unsynced};
 
 pub use chat::{ChatEvent, ChatKind, ChatMessage, ChatSender, ChatSound};
@@ -271,6 +272,16 @@ fn speech_queue(world: &mut World) {
     }
 }
 
+/// A line comes into the player's chat; mods may change it, keep it away, or answer it.
+fn show_line(world: &mut World, line: ChatMessage) {
+    let Some(line) = scripting::chat_line(world, line) else {
+        return;
+    };
+    let shown = ChatEvent::Message(line.clone());
+    world.resource_mut::<CrewState>().chat.push(shown);
+    scripting::chat_line_shown(world, &line);
+}
+
 /// Sends a due line (§4.2 "Send (single player)").
 fn send_line(world: &mut World, speaker: EntityId, line: &chat::QueuedLine, _now: f64) {
     let radio = radios_of(world, speaker).into_iter().next();
@@ -282,16 +293,19 @@ fn send_line(world: &mut World, speaker: EntityId, line: &chat::QueuedLine, _now
     let listener = world.resource::<CrewState>().controlled;
     let text = heard_by(world, &line.text, kind, speaker, listener);
     let name = name_of(world, speaker);
-    let mut state = world.resource_mut::<CrewState>();
     if !text.is_empty() {
-        state.chat.push(ChatEvent::Message(ChatMessage {
-            sender_name: name,
-            text: text.clone(),
-            kind,
-            sender: Some(ChatSender::Character(speaker)),
-            custom_color: None,
-        }));
+        show_line(
+            world,
+            ChatMessage {
+                sender_name: name,
+                text: text.clone(),
+                kind,
+                sender: Some(ChatSender::Character(speaker)),
+                custom_color: None,
+            },
+        );
     }
+    let mut state = world.resource_mut::<CrewState>();
     if let Some(r) = radio {
         state.chat.push(ChatEvent::Transmit {
             radio: r.item,
@@ -657,14 +671,15 @@ impl Simulation {
     /// Shows a line that came from the server.
     pub fn net_say(&mut self, sender: Option<EntityId>, name: &str, text: &str, kind: ChatKind) {
         let sender = sender.filter(|&c| entity_of(self.world(), c).is_some());
-        let mut state = self.world_mut().resource_mut::<CrewState>();
-        state.chat.push(ChatEvent::Message(ChatMessage {
+        let line = ChatMessage {
             sender_name: name.to_owned(),
             text: text.to_owned(),
             kind,
             sender: sender.map(ChatSender::Character),
             custom_color: None,
-        }));
+        };
+        show_line(self.world_mut(), line);
+        let mut state = self.world_mut().resource_mut::<CrewState>();
         if let Some(entity) = sender {
             state.chat.push(ChatEvent::Bubble {
                 entity,
@@ -1073,16 +1088,17 @@ impl Simulation {
                 speech.text_chat_volume = 1.0;
             }
         }
-        let mut state = self.world_mut().resource_mut::<CrewState>();
         if !message.is_empty() {
-            state.chat.push(ChatEvent::Message(ChatMessage {
+            let line = ChatMessage {
                 sender_name: name,
                 text: message.to_owned(),
                 kind,
                 sender: Some(ChatSender::Character(c)),
                 custom_color: None,
-            }));
+            };
+            show_line(self.world_mut(), line);
         }
+        let mut state = self.world_mut().resource_mut::<CrewState>();
         state.chat.push(ChatEvent::Bubble {
             entity: c,
             item: false,

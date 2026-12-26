@@ -12,11 +12,16 @@ using Microsoft.Xna.Framework.Graphics;
 
 namespace Barotrauma
 {
-    public class GameMain
+    public class GameMain : Microsoft.Xna.Framework.Game
     {
         /// <summary>This machine as a client of a server; null alone and on a server.</summary>
         public static GameClient? Client;
         private static readonly GameMain instance = new();
+        public static readonly GameScreen GameScreen = Screen.Game;
+#if CLIENT
+        public static readonly Sounds.SoundManager SoundManager = new();
+#endif
+        public static FarseerPhysics.Dynamics.World World => FarseerPhysics.Dynamics.World.Only;
         private static readonly GameSession session = new();
 
         public static GameMain Instance => instance;
@@ -30,12 +35,10 @@ namespace Barotrauma
         public static NetworkMember? NetworkMember { get; internal set; }
         public static bool IsMultiplayer => NetworkMember is not null;
         public static bool IsSingleplayer => !IsMultiplayer;
-        public bool Paused => World.Flag(World.Ask("game.paused"));
-        public static int GraphicsWidth => (int)World.Number(World.Ask("gui.width"));
-        public static int GraphicsHeight => (int)World.Number(World.Ask("gui.height"));
+        public bool Paused => Sim.Flag(Sim.Ask("game.paused"));
+        public static int GraphicsWidth => (int)Sim.Number(Sim.Ask("gui.width"));
+        public static int GraphicsHeight => (int)Sim.Number(Sim.Ask("gui.height"));
     }
-
-    public class GameScreen { }
 
     public class SubEditorScreen
     {
@@ -62,7 +65,9 @@ namespace Barotrauma
         public readonly CrewManager CrewManager = new();
         public GameMode? GameMode;
 
-        public bool IsRunning => World.Flag(World.Ask("game.running"));
+        public bool IsRunning => Sim.Flag(Sim.Ask("game.running"));
+        public Submarine? Submarine => Submarine.MainSub;
+        public Level? Level => Level.Loaded;
         /// <summary>The map of a campaign is not told to mods yet.</summary>
         public Map? Map => null;
         /// <summary>Missions are not told to mods yet.</summary>
@@ -71,8 +76,11 @@ namespace Barotrauma
 
     public class CrewManager
     {
+        public ChatBox ChatBox { get; } = new();
+        public IEnumerable<Character> GetCharacters() => Character.CharacterList.Where(c => c.TeamID == CharacterTeamType.Team1).ToList();
+        public void SetCharacterOrder(Character? character, Order order, bool isNewOrder = true) => Order.Give(character, order);
         public void AddSinglePlayerChatMessage(string senderName, string text, ChatMessageType messageType, Entity? sender) =>
-            World.Ask("chat", senderName, text, messageType, null, null);
+            Sim.Ask("chat", senderName, text, messageType, null, null);
     }
 
     public class Map
@@ -107,14 +115,6 @@ namespace Barotrauma
         internal static void Load(string language) => current = new() { Language = new(language.ToIdentifier()) };
     }
 
-    public class Level
-    {
-        private static readonly Level level = new();
-
-        public static Level? Loaded => World.Flag(World.Ask("level.there")) ? level : null;
-        public float GetRealWorldDepth(float worldPositionY) => World.Number(World.Ask("level.depth", worldPositionY));
-    }
-
     public static class Timing
     {
         /// <summary>Seconds since the program began.</summary>
@@ -140,7 +140,9 @@ namespace Barotrauma
     public static class SaveUtil
     {
         /// <summary>The folder mods share for what they write.</summary>
-        public static readonly string DefaultSaveFolder = World.Text(World.Ask("folder.shared"));
+        public static readonly string DefaultSaveFolder = Sim.Text(Sim.Ask("folder.shared"));
+        public enum SaveType { Singleplayer, Multiplayer }
+        public static string GetSaveFolder(SaveType saveType) => DefaultSaveFolder;
     }
 
     public static class TextureLoader
@@ -167,9 +169,9 @@ namespace Barotrauma
         /// <summary>The commands of mods. Those of the game are not in it.</summary>
         internal static readonly List<Command> commands = [];
 
-        public static void NewMessage(string msg, Color? color = null) => World.Ask("log", msg, false);
+        public static void NewMessage(string msg, Color? color = null) => Sim.Ask("log", msg, false);
         public static void ThrowError(string error, Exception? e = null) =>
-            World.Ask("log", e is null ? error : $"{error}\n{e}", true);
+            Sim.Ask("log", e is null ? error : $"{error}\n{e}", true);
 
         internal static Character? FindMatchingCharacter(
             string[] args, bool ignoreRemotePlayers = false, Client? allowedRemotePlayer = null, bool botsOnly = false)
@@ -195,6 +197,21 @@ namespace Barotrauma.Networking
         void WriteSingle(float val);
         void WriteDouble(double val);
         void WriteString(string val);
+        void WriteRangedInteger(int val, int min, int max);
+        void WritePadBits();
+    }
+
+    // Messages written by hand into the server's own are not sent: its protocol is written by the engine alone.
+    public enum ServerNetSegment { SyncIds, ChatMessage, Vote, ClientList, EntityPosition, EntityEvent, EntityEventInitial }
+
+    public readonly ref struct SegmentTableWriter<T> where T : struct
+    {
+        public void StartNewSegment(T value) { }
+    }
+
+    public class OrderChatMessage
+    {
+        public static void WriteOrder(IWriteMessage msg, Order order, Entity? targetCharacter, bool isNewOrder) { }
     }
 
     public interface IReadMessage
@@ -214,8 +231,8 @@ namespace Barotrauma.Networking
     {
         internal readonly int Number = number;
 
-        private void Put(string what, object value) => World.Ask("message.write", Number, what, value);
-        private double Take(string what) => World.Ask("message.read", Number, what) is double number ? number : 0;
+        private void Put(string what, object value) => Sim.Ask("message.write", Number, what, value);
+        private double Take(string what) => Sim.Ask("message.read", Number, what) is double number ? number : 0;
 
         public void WriteBoolean(bool val) => Put("Boolean", val);
         public void WriteByte(byte val) => Put("Byte", val);
@@ -225,15 +242,22 @@ namespace Barotrauma.Networking
         public void WriteSingle(float val) => Put("Single", val);
         public void WriteDouble(double val) => Put("Double", val);
         public void WriteString(string val) => Put("String", val);
+        public void WritePadBits() => Put("PadBits", 0);
+        /// <summary>As few bits as the range needs, the lowest first.</summary>
+        public void WriteRangedInteger(int val, int min, int max)
+        {
+            var (range, left) = ((uint)(max - min), (uint)(val - min));
+            for (; range > 0; range >>= 1, left >>= 1) { WriteBoolean((left & 1) != 0); }
+        }
 
-        public bool ReadBoolean() => World.Flag(World.Ask("message.read", Number, "Boolean"));
+        public bool ReadBoolean() => Sim.Flag(Sim.Ask("message.read", Number, "Boolean"));
         public byte ReadByte() => (byte)Take("Byte");
         public ushort ReadUInt16() => (ushort)Take("UInt16");
         public int ReadInt32() => (int)Take("Int32");
         public uint ReadUInt32() => (uint)Take("UInt32");
         public float ReadSingle() => (float)Take("Single");
         public double ReadDouble() => Take("Double");
-        public string ReadString() => World.Text(World.Ask("message.read", Number, "String"));
+        public string ReadString() => Sim.Text(Sim.Ask("message.read", Number, "String"));
     }
 
     public abstract class NetworkConnection { }
@@ -265,8 +289,8 @@ namespace Barotrauma.Networking
         public ClientPermissions Permissions => permissions;
         public Character? Character
         {
-            get => World.Of<Character>(character);
-            set => World.Ask("client.control", SessionId, value?.Thing);
+            get => Sim.Of<Character>(character);
+            set => Sim.Ask("client.control", SessionId, value?.Thing);
         }
 
         public bool HasPermission(ClientPermissions permission) => (permissions & permission) == permission;
@@ -279,11 +303,11 @@ namespace Barotrauma.Networking
             var clients = new List<Client>();
             foreach (object?[] now in all.Cast<object?[]>())
             {
-                var id = (byte)World.Number(now[0]);
+                var id = (byte)Sim.Number(now[0]);
                 if (!known.TryGetValue(id, out var client)) { known[id] = client = new(id); }
-                client.Name = World.Text(now[1]);
-                client.permissions = (ClientPermissions)(int)World.Number(now[2]);
-                client.IsOwner = World.Flag(now[3]);
+                client.Name = Sim.Text(now[1]);
+                client.permissions = (ClientPermissions)(int)Sim.Number(now[2]);
+                client.IsOwner = Sim.Flag(now[3]);
                 client.character = now[4];
                 clients.Add(client);
             }
@@ -307,13 +331,14 @@ namespace Barotrauma.Networking
     public class GameClient : NetworkMember
     {
         internal object? Me;
+        public ChatBox ChatBox { get; } = new();
 
         public override bool IsServer => false;
         public override bool IsClient => true;
         public Client? MyClient => Client.At(Me);
         public bool IsServerOwner => MyClient?.IsOwner ?? false;
         public bool HasPermission(ClientPermissions permission) => MyClient?.HasPermission(permission) ?? false;
-        public void SendConsoleCommand(string command) => World.Ask("client.command", command);
+        public void SendConsoleCommand(string command) => Sim.Ask("client.command", command);
     }
 
     public class GameServer : NetworkMember
@@ -331,10 +356,15 @@ namespace Barotrauma.Networking
         public ChatMessageType Type;
         public readonly string SenderName;
         public readonly Entity? Sender;
+        public Character? SenderCharacter => Sender as Character;
         private Color? color;
 
-        private ChatMessage(string sender, string text, ChatMessageType type, Entity? entity, Color? color) =>
-            (SenderName, Text, Type, Sender, this.color) = (sender, text, type, entity, color);
+        protected ChatMessage(
+            string senderName, string text, ChatMessageType type, Entity? sender, Client? senderClient,
+            PlayerConnectionChangeType changeType = PlayerConnectionChangeType.None, Color? textColor = null) =>
+            (SenderName, Text, Type, Sender, color) = (senderName, text, type, sender, textColor);
+
+        public ushort NetStateID { get; set; }
 
         public Color Color
         {
@@ -345,16 +375,16 @@ namespace Barotrauma.Networking
         public static ChatMessage Create(
             string senderName, string text, ChatMessageType type, Entity? sender, Client? client = null,
             PlayerConnectionChangeType changeType = PlayerConnectionChangeType.None, Color? textColor = null) =>
-            new(senderName, text, type, sender, textColor);
+            new(senderName, text, type, sender, client, changeType, textColor);
 
         /// <summary>Whether somebody wears a radio that works.</summary>
         public static bool CanUseRadio(Character? sender, bool ignoreJamming = false) =>
-            sender is not null && World.Flag(World.Ask("character.is", sender.Thing, "on_radio"));
+            sender is not null && Sim.Flag(Sim.Ask("character.is", sender.Thing, "on_radio"));
 
         internal void Send(Client? to)
         {
             object?[]? parts = color is { } c ? [c.R, c.G, c.B, c.A] : null;
-            World.Ask("chat", SenderName, Text, Type, parts, to?.SessionId);
+            Sim.Ask("chat", SenderName, Text, Type, parts, to?.SessionId);
         }
     }
 

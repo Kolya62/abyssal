@@ -8,6 +8,9 @@ The name of a release: first the version of the game it is made for, then Abyssa
 
 - The crosshair of a turret goes away when the periscope is left, also on submarines whose circuits go on sending signals to the turrets.
 - The view goes along with a drone that is steered by radio, as in the original.
+- C# plugins made for the game itself run now, not only those for LuaCs: submarines such as Astraveil bring their own consoles, engines and shields this
+  way. Plugins built only for Windows run on every system. Switch the code of a mod on in the launcher. In multiplayer such components do not yet tell the
+  other players what they do.
 
 ## New in 1.15.41.0-0.2.3
 

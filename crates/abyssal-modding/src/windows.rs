@@ -41,6 +41,8 @@ pub enum Kind {
     Image,
     /// A question over everything else. Its buttons are controls of their own.
     MessageBox,
+    /// One a mod has written itself: a bare frame, and what it draws comes with each picture.
+    Own,
     /// A button of one.
     BoxButton,
     /// A part of the game's own pause menu.
@@ -276,7 +278,8 @@ pub struct Windows<F> {
     next: u32,
     /// What the interface has not seen yet.
     changed: std::collections::BTreeSet<WidgetId>,
-    removed: Vec<WidgetId>,
+    /// And whether they were in the pause menu.
+    removed: Vec<(WidgetId, bool)>,
     pause: Option<PauseMenu>,
     /// A script wants the pause menu opened or closed.
     pub toggle_pause: bool,
@@ -332,6 +335,7 @@ impl<F: Clone> Windows<F> {
     /// Removes a control with everything in it; gives back what its deeds called.
     pub fn remove(&mut self, id: WidgetId) -> Vec<F> {
         let mut functions = Vec::new();
+        let in_menu = self.in_pause_menu(id);
         let Some(widget) = self.widgets.remove(&id) else {
             return functions;
         };
@@ -339,10 +343,13 @@ impl<F: Clone> Windows<F> {
             parent.children.retain(|c| *c != id);
         }
         self.changed.remove(&id);
-        self.removed.push(id);
+        self.removed.push((id, in_menu));
         functions.extend(widget.deeds.into_iter().map(|(_, f)| f));
         for child in widget.children {
+            // Its outer one is gone already.
+            let at = self.removed.len();
             functions.extend(self.remove(child));
+            { self.removed.iter_mut().skip(at) }.for_each(|r| r.1 = in_menu);
         }
         functions
     }
@@ -399,14 +406,42 @@ impl<F: Clone> Windows<F> {
             .map_or_else(Vec::new, |p| self.remove(p.root))
     }
 
-    /// The controls that are new or changed since the last time, the outer ones first.
-    pub fn take_changed(&mut self) -> Vec<WidgetId> {
-        std::mem::take(&mut self.changed).into_iter().collect()
+    /// Whether a control is in the pause menu, not in a window of its own. A question asked while the menu is open
+    /// belongs to it.
+    #[must_use]
+    pub fn in_pause_menu(&self, mut id: WidgetId) -> bool {
+        let Some(menu) = self.pause else {
+            return false;
+        };
+        loop {
+            if id == menu.root {
+                return true;
+            }
+            let Some(widget) = self.widgets.get(&id) else {
+                return false;
+            };
+            match widget.parent {
+                Some(outer) => id = outer,
+                None => return widget.kind == Kind::MessageBox,
+            }
+        }
     }
 
-    /// The controls that are gone since the last time.
-    pub fn take_removed(&mut self) -> Vec<WidgetId> {
-        std::mem::take(&mut self.removed)
+    /// The controls that are new or changed since the last time, in the pause menu or outside of it.
+    pub fn take_changed(&mut self, in_menu: bool) -> Vec<WidgetId> {
+        let all = std::mem::take(&mut self.changed);
+        let (mine, others): (Vec<_>, Vec<_>) =
+            { all.into_iter() }.partition(|id| self.in_pause_menu(*id) == in_menu);
+        self.changed.extend(others);
+        mine
+    }
+
+    /// The controls that have gone since the last time.
+    pub fn take_removed(&mut self, in_menu: bool) -> Vec<WidgetId> {
+        let all = std::mem::take(&mut self.removed);
+        let (mine, others): (Vec<_>, Vec<_>) = all.into_iter().partition(|r| r.1 == in_menu);
+        self.removed = others;
+        mine.into_iter().map(|r| r.0).collect()
     }
 
     /// The size of a control on the screen: what the interface has said, else what its place comes to.
@@ -452,16 +487,16 @@ mod tests {
         let mut button = widget(Kind::Button, Some(frame), [1.0, 0.1]);
         button.deeds.push((Deed::Clicked, 7));
         let button = w.add(button);
-        assert_eq!(w.take_changed(), [frame, button]);
+        assert_eq!(w.take_changed(false), [frame, button]);
         assert_eq!(w.size(button), [960, 54]);
         assert_eq!(w.deed(button, Deed::Clicked), Some(7));
         assert_eq!(w.deed(button, Deed::Moved), None);
         w.change(button).unwrap().text = "Go".to_owned();
         w.note(frame).unwrap().shown = Some([10, 10, 300, 200]);
-        assert_eq!(w.take_changed(), [button]);
+        assert_eq!(w.take_changed(false), [button]);
         assert_eq!(w.size(button), [300, 20]);
         assert_eq!(w.remove(frame), [7]);
-        assert_eq!(w.take_removed(), [frame, button]);
+        assert_eq!(w.take_removed(false), [frame, button]);
         assert!(w.get(button).is_none());
     }
 

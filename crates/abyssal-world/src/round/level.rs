@@ -26,6 +26,9 @@ use abyssal_sim::sim::level::{
     LevelWaypoint, MovingWall, NearCells, WallPiece,
 };
 use abyssal_sim::sim::level_items::LevelItemRecord;
+use abyssal_sim::sim::level_map::{
+    LevelMap, MapCave, MapCell, MapObject, MapPlace, MapTunnel, MapWall,
+};
 use abyssal_sim::sim::level_triggers::LevelObjectRecord;
 use abyssal_sim::sim::thalamus::ThalamusSetup;
 use abyssal_sim::{PhysicsScene, Simulation, World};
@@ -997,6 +1000,76 @@ impl LevelRuntime for RuntimeWalls {
         self.follows = !decides;
     }
 
+    fn map(&self) -> Option<LevelMap> {
+        let level = &self.level;
+        let point = |p: level::IPoint| [p.x as f32, p.y as f32];
+        let area = |r: level::Rect| [r.x, r.y, r.w, r.h].map(|n| n as f32);
+        let place = |p: &level::PositionOfInterest| MapPlace {
+            position: point(p.position),
+            // Matches original behaviour: the bits of the kinds, in their order.
+            kind: 1 << p.position_type as u32,
+            valid: p.is_valid,
+            submarine: p.submarine,
+            cave: p.cave,
+        };
+        Some(LevelMap {
+            seed: level.seed.clone(),
+            difficulty: level.difficulty,
+            size: [level.width as f32, level.height as f32],
+            ends: [level.start, level.end].map(point),
+            exits: [level.start_exit, level.end_exit].map(point),
+            abyss: area(level.abyss.area),
+            cells: level.grid.all_cells().map(|c| map_cell(level, c)).collect(),
+            tunnels: { level.tunnels.iter() }
+                .map(|t| MapTunnel {
+                    kind: t.tunnel_type as u8,
+                    nodes: t.nodes.iter().copied().map(point).collect(),
+                    min_width: t.min_width as f32,
+                    parent: t.parent,
+                })
+                .collect(),
+            caves: { level.caves.iter() }
+                .map(|c| MapCave {
+                    area: area(c.area),
+                    ends: [c.start, c.end].map(point),
+                    in_abyss: c.is_abyss,
+                    tunnels: c.tunnels.clone(),
+                })
+                .collect(),
+            places: level.positions_of_interest.iter().map(place).collect(),
+            objects: { level.objects.iter() }
+                .map(|o| MapObject {
+                    prefab: o.prefab,
+                    position: o.position,
+                    rotation: o.rotation,
+                    scale: o.scale,
+                })
+                .collect(),
+        })
+    }
+
+    fn map_walls(&self, scene: &PhysicsScene, bodies: &[Option<BodyHandle>]) -> Vec<MapWall> {
+        let wall = |(i, w): (usize, &level::ExtraWall)| {
+            let handle = self.wall_bodies.get(i).copied().flatten();
+            let handle = handle.and_then(|b| bodies.get(b).copied().flatten());
+            let body = handle.and_then(|h| scene.solver().body(h));
+            let to_display = abyssal_sim::physics::SIM_TO_DISPLAY;
+            MapWall {
+                position: body.map_or([0.0; 2], |b| {
+                    [b.position().x * to_display, b.position().y * to_display]
+                }),
+                rotation: body.map_or(0.0, abyssal_physics::Body::angle),
+                cells: w.cells.iter().map(|&c| map_cell(&self.level, c)).collect(),
+                sea_floor: w.kind == level::ExtraWallKind::SeaFloor,
+            }
+        };
+        let broken = |i: usize| self.walls.states.get(i).is_some_and(|s| s.destroyed);
+        { self.level.extra_walls.iter().enumerate() }
+            .filter(|&(i, _)| !broken(i))
+            .map(wall)
+            .collect()
+    }
+
     fn moving_walls(&self, scene: &PhysicsScene, bodies: &[Option<BodyHandle>]) -> Vec<MovingWall> {
         let place = |i: usize| {
             let handle = self.wall_bodies.get(i).copied().flatten();
@@ -1078,6 +1151,21 @@ fn piece(f: Fragment) -> WallPiece {
 
 /// The cells near `p` for the autopilot's avoidance (`engine-steering.md`
 /// §9.4); `dynamic` per cell: the body of the cell's extra wall is dynamic.
+/// A cell as mods see it.
+fn map_cell(level: &Level, cell: level::CellId) -> MapCell {
+    let g = &level.geometry;
+    let Some(cell) = g.cells.get(cell) else {
+        return MapCell::default();
+    };
+    let sides = { cell.edges.iter() }.filter_map(|&e| g.edges.get(e));
+    MapCell {
+        translation: [cell.translation.x, cell.translation.y],
+        sides: sides
+            .map(|e| ([e.p1.x, e.p1.y], [e.p2.x, e.p2.y], e.solid))
+            .collect(),
+    }
+}
+
 fn near_cells(level: &Level, dynamic: &[bool], p: Vec2, depth: i32) -> NearCells {
     let g = &level.geometry;
     let mut out = NearCells::default();

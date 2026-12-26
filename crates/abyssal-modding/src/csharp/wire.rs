@@ -272,7 +272,13 @@ impl Value {
             Self::List(all) if matches!(all.first(), Some(Self::Strength(..))) => {
                 Arg::Afflictions(strengths(&all))
             }
-            Self::List(all) => Arg::Things(all.into_iter().filter_map(|v| v.thing()).collect()),
+            // A line of the chat; who has said it does not change.
+            Self::List(all) => match &all[..] {
+                [Self::Text(name), Self::Text(text), Self::Number(kind), ..] => {
+                    Arg::Message(name.clone(), text.clone(), *kind as i32, None)
+                }
+                _ => Arg::Things(all.into_iter().filter_map(|v| v.thing()).collect()),
+            },
             _ => Arg::Nil,
         }
     }

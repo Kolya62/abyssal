@@ -8,8 +8,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use abyssal_sim::sim::scripting::{Arg, Args, Method, ModHost, Mods};
-use bevy_ecs::prelude::{Resource, World};
+use abyssal_sim::sim::mod_bodies::Touch;
+use abyssal_sim::sim::scripting::{Arg, Args, Method, ModHost, Mods, Moment};
+use abyssal_xml::Element;
+use bevy_ecs::prelude::{Entity, Resource, World};
 
 use crate::pace;
 
@@ -100,6 +102,30 @@ impl ModHost for Timed {
         self.end(world, begun, "after", method.name);
         answer
     }
+
+    fn component(
+        &self,
+        world: &mut World,
+        item: Entity,
+        component: usize,
+        moment: Moment<'_>,
+    ) -> bool {
+        let begun = pace::begin();
+        let agreed = self.1.component(world, item, component, moment);
+        self.end(world, begun, "component", "");
+        agreed
+    }
+
+    fn saved(&self, world: &mut World, item: Entity, component: usize) -> Option<Element> {
+        self.1.saved(world, item, component)
+    }
+
+    fn touched(&self, world: &mut World, touch: &Touch) -> bool {
+        let begun = pace::begin();
+        let held = self.1.touched(world, touch);
+        self.end(world, begun, "touched", "");
+        held
+    }
 }
 
 struct All(Vec<Arc<dyn ModHost>>);
@@ -154,6 +180,30 @@ impl ModHost for All {
             }
         }
         now
+    }
+
+    /// Each component belongs to one of them; the others agree to nothing.
+    fn component(
+        &self,
+        world: &mut World,
+        item: Entity,
+        component: usize,
+        moment: Moment<'_>,
+    ) -> bool {
+        let mut agreed = false;
+        for host in &self.0 {
+            agreed |= host.component(world, item, component, moment);
+        }
+        agreed
+    }
+
+    fn saved(&self, world: &mut World, item: Entity, component: usize) -> Option<Element> {
+        { self.0.iter() }.find_map(|h| h.saved(world, item, component))
+    }
+
+    /// Each body belongs to one of them; the others hold everything up.
+    fn touched(&self, world: &mut World, touch: &Touch) -> bool {
+        self.0.iter().all(|h| h.touched(world, touch))
     }
 }
 

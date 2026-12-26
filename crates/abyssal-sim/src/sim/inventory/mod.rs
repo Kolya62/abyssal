@@ -56,7 +56,25 @@ pub fn ecs_snapshot(world: &bevy_ecs::world::World) -> std::sync::Arc<InventoryS
 /// answer changes nothing.
 fn tell_mods(world: &mut bevy_ecs::world::World, event: &InventoryEvent) {
     use crate::sim::effects::Target;
-    use crate::sim::scripting::{self, Arg};
+    use crate::sim::scripting::{self, Arg, Moment};
+    if world.contains_resource::<crate::sim::mod_components::ModComponents>() {
+        let index = world.resource::<crate::sim::EntityIndex>();
+        let of = match *event {
+            InventoryEvent::Equipped {
+                item, character, ..
+            } => index.get(character).map(|c| (item, Moment::Equip(c))),
+            InventoryEvent::Unequipped { item, character } => {
+                index.get(character).map(|c| (item, Moment::Unequip(c)))
+            }
+            InventoryEvent::Dropped { item, dropper, .. } => {
+                Some((item, Moment::Drop(dropper.and_then(|c| index.get(c)))))
+            }
+            _ => None,
+        };
+        if let Some((item, moment)) = of.and_then(|(i, m)| Some((index.get(i)?, m))) {
+            crate::sim::mod_components::tell_all(world, item, moment);
+        }
+    }
     let (name, item, character) = match *event {
         InventoryEvent::Equipped {
             item, character, ..

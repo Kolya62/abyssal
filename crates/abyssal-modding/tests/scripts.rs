@@ -305,7 +305,7 @@ fn a_settings_window() {
     lua::pause_menu(&mut s.world, true);
     let find = |world: &mut World, kind: Kind| {
         let mut windows = lua::windows(world).unwrap();
-        let all = windows.take_changed();
+        let all = windows.take_changed(true);
         let found = all
             .iter()
             .copied()
@@ -381,7 +381,7 @@ fn numbers_choices_and_questions() {
     assert_eq!(s.lines(), ["one\t0"]);
     let find = |s: &mut Stage, kind: Kind| {
         let mut windows = lua::windows(&mut s.world).unwrap();
-        let mut all = windows.take_changed().into_iter();
+        let mut all = windows.take_changed(true).into_iter();
         let found = all
             .find(|id| windows.get(*id).unwrap().kind == kind)
             .unwrap();

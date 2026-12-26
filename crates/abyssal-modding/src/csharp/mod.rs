@@ -5,8 +5,11 @@
 //! [`Dotnet`]. The C# side is in `compat/`.
 
 mod asked;
+pub mod drawing;
 mod element;
 mod gui;
+mod parts;
+mod surroundings;
 pub mod wire;
 
 use std::cell::RefCell;
@@ -16,12 +19,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use abyssal_content::afflictions::AfflictionPrefab;
+use abyssal_content::prefabs::ItemPrefab;
 use abyssal_net::round_scripts::{ScriptNews, ScriptWishes};
+use abyssal_sim::EntityId;
 use abyssal_sim::sim::characters::Character;
 use abyssal_sim::sim::characters::health::AfflictionRegistry;
 use abyssal_sim::sim::items::RuntimePrefabs;
-use abyssal_sim::sim::scripting::{self, Arg, Args, Method, ModHost, Put, Target};
-use abyssal_sim::sim::{EntityOrder, ItemCondition, ai};
+use abyssal_sim::sim::scripting::{self, Arg, Args, Method, ModHost, Moment, Put, Target};
+use abyssal_sim::sim::{EntityOrder, ItemCondition, ai, mod_bodies, mod_components};
+use abyssal_xml::{Document, Element};
 use bevy_ecs::entity::EntityHashMap;
 use bevy_ecs::prelude::{Entity, Mut, Resource, World};
 
@@ -30,6 +36,8 @@ use crate::lua::{Line, Texts};
 use crate::network::{Message, Network};
 use crate::pace;
 use crate::windows::{Deed, WidgetId, Windows};
+use surroundings::GivenOrder;
+pub use surroundings::{ModSound, Screen, Wishes, carry_out, take_wishes, tell_screen};
 use wire::{Value, list, pack, unpack};
 
 /// Answers what C# asks while it is being asked itself.
@@ -54,6 +62,9 @@ pub struct Package {
     pub version: String,
     /// Its assemblies for this system and side, if its code may run: the player has switched it on.
     pub libraries: Vec<PathBuf>,
+    /// Its plugin of the game's own system (`docs/specs/plugins.md`), if its code may run: the assembly with
+    /// the plugin first.
+    pub plugin: Vec<PathBuf>,
 }
 
 /// In what kind of game the mods run.
@@ -119,6 +130,11 @@ struct Plugins {
     lines: Vec<Line>,
     paused: bool,
     seconds: f64,
+    screen: Screen,
+    wishes: Wishes,
+    orders: Vec<GivenOrder>,
+    /// Who is to take hold of which item, or to let go.
+    selects: Vec<(EntityId, Option<EntityId>)>,
 }
 
 impl Plugins {
@@ -208,8 +224,10 @@ fn ask(world: &mut World, what: &str, values: Vec<Value>) -> Option<Value> {
 
 // --- the life of mods ---
 
-fn item_prefabs(world: &World) -> Value {
+/// (identifier, name, three sizes of a stack, the number of its package, its file).
+fn item_prefabs(world: &World, packages: &[Package]) -> Value {
     let prefabs = world.get_resource::<RuntimePrefabs>();
+    let whose = |p: &ItemPrefab| packages.iter().position(|q| q.name == p.package);
     { prefabs.into_iter().flat_map(|p| p.0.iter()) }
         .map(|p| {
             let i = &p.inventory;
@@ -223,10 +241,24 @@ fn item_prefabs(world: &World) -> Value {
                 p.name.as_str(),
                 sizes[0],
                 sizes[1],
-                sizes[2]
+                sizes[2],
+                whose(p),
+                file_of(p, whose(p).and_then(|i| packages.get(i)))
             ]
         })
         .collect()
+}
+
+/// The file of a prefab where it lies.
+fn file_of(prefab: &ItemPrefab, package: Option<&Package>) -> String {
+    let own = "%ModDir%";
+    match (package, prefab.file.get(..own.len())) {
+        (Some(p), Some(start)) if start.eq_ignore_ascii_case(own) => {
+            let rest = prefab.file[own.len()..].trim_start_matches('/');
+            p.root.join(rest).to_string_lossy().into_owned()
+        }
+        _ => prefab.file.clone(),
+    }
 }
 
 fn affliction_prefabs(world: &World) -> Value {
@@ -270,8 +302,17 @@ pub fn start(world: &mut World, dotnet: Arc<dyn Dotnet>, settings: Settings) {
         settings.server.into(),
         settings.multiplayer.into(),
         settings.language.as_str().into(),
-        item_prefabs(world),
+        item_prefabs(world, &settings.packages),
         affliction_prefabs(world),
+        { settings.packages.iter().enumerate() }
+            .filter(|(_, p)| !p.plugin.is_empty())
+            .map(|(i, p)| {
+                let files = p.plugin.iter();
+                let files: Value =
+                    { files.map(|f| Value::from(f.to_string_lossy().as_ref())) }.collect();
+                list![i, files]
+            })
+            .collect(),
     ];
     world.insert_resource(Plugins {
         dotnet,
@@ -289,6 +330,10 @@ pub fn start(world: &mut World, dotnet: Arc<dyn Dotnet>, settings: Settings) {
         lines: Vec::new(),
         paused: false,
         seconds: 0.0,
+        screen: Screen::default(),
+        wishes: Wishes::default(),
+        orders: Vec::new(),
+        selects: Vec::new(),
     });
     // Which of the two assemblies answers on this thread.
     let side = { world.resource::<Plugins>() }.settings.server;
@@ -302,6 +347,7 @@ pub fn start(world: &mut World, dotnet: Arc<dyn Dotnet>, settings: Settings) {
     let Some(mut plugins) = world.get_resource_mut::<Plugins>() else {
         return;
     };
+    let mut kinds: Vec<String> = Vec::new();
     if let Some(started) = started {
         let known = |of: &str, method: &str| {
             let all = scripting::METHODS.iter().chain([&crate::lua::PAUSE_MENU]);
@@ -332,8 +378,11 @@ pub fn start(world: &mut World, dotnet: Arc<dyn Dotnet>, settings: Settings) {
             .iter()
             .map(|c| c.text().to_lowercase())
             .collect();
+        kinds.extend(parts.get(3).list().iter().map(|k| k.text().to_owned()));
     }
     hosts::set(world, Language::CSharp, Some(Arc::new(CSharpHost)));
+    // Now somebody answers for them.
+    mod_components::register(world, kinds);
 }
 
 /// The round is over: ends all mods.
@@ -341,7 +390,9 @@ pub fn stop(world: &mut World) {
     if !world.contains_resource::<Plugins>() {
         return;
     }
+    mod_components::clear(world);
     request(world, "end", Vec::new());
+    mod_bodies::clear(world);
     world.remove_resource::<Plugins>();
     hosts::set(world, Language::CSharp, None);
 }
@@ -493,6 +544,9 @@ pub fn update(world: &mut World, seconds: f64, paused: bool) {
     pace::end(world, begun, || "news for C#".to_owned());
     call(world, "update", vec![now.into()]);
     spawn_and_remove(world);
+    if !paused {
+        mod_components::remember(world);
+    }
 }
 
 /// Asks for something that calls code of mods, and takes back what they have written into fields meanwhile.
@@ -500,7 +554,15 @@ fn call(world: &mut World, what: &str, values: Vec<Value>) -> Option<Value> {
     let answer = request(world, what, values)?;
     let parts = asked::Given(answer.list());
     for change in parts.get(1).list() {
-        asked::answer(world, "set", &asked::Given(change.list()));
+        let change = asked::Given(change.list());
+        // What belongs to nothing in the world is for the player's screen.
+        if *change.get(0) == Value::Nothing {
+            if let Some(mut plugins) = world.get_resource_mut::<Plugins>() {
+                plugins.wishes.take(&change);
+            }
+            continue;
+        }
+        asked::answer(world, "set", &change);
     }
     Some(parts.get(0).clone())
 }
@@ -668,6 +730,10 @@ fn from_arg(arg: &Arg) -> Value {
         Arg::Affliction(prefab, strength) => Value::Strength(*prefab as i32, *strength),
         Arg::Afflictions(all) => strengths(all).into(),
         Arg::AttackResult(all, damage) => Value::Attack(strengths(all), *damage),
+        Arg::Message(name, text, kind, sender) => {
+            let sender = sender.map(Target::Character);
+            list![name.as_str(), text.as_str(), *kind, sender]
+        }
     }
 }
 
@@ -686,7 +752,69 @@ fn patch(world: &World, of: &str, method: &str) -> Option<(bool, bool)> {
         .map(|p| p.2)
 }
 
+fn person(who: Option<Entity>) -> Value {
+    who.map(Target::Character).into()
+}
+
 impl ModHost for CSharpHost {
+    fn component(
+        &self,
+        world: &mut World,
+        item: Entity,
+        component: usize,
+        moment: Moment<'_>,
+    ) -> bool {
+        let this = Target::Component(item, component as u16);
+        let mut values = vec![this.into()];
+        match moment {
+            Moment::Made => {
+                let Some((element, saved)) = parts::element(world, item, component) else {
+                    return false;
+                };
+                values.extend(["made".into(), element.into(), saved.into()]);
+            }
+            Moment::Loaded => values.push("loaded".into()),
+            Moment::Update => values.push("update".into()),
+            Moment::UpdateBroken => values.push("broken".into()),
+            Moment::Signal(connection, signal) => {
+                let source = parts::item_at(world, signal.source);
+                values.extend([
+                    "signal".into(),
+                    connection.into(),
+                    signal.value.as_str().into(),
+                    signal.sender.map(Target::Character).into(),
+                    source.map(Target::Item).into(),
+                    signal.power.into(),
+                    signal.strength.into(),
+                    signal.step.into(),
+                ]);
+            }
+            Moment::Use(who) => values.extend(["use".into(), person(who)]),
+            Moment::SecondaryUse(who) => values.extend(["secondary_use".into(), person(who)]),
+            Moment::Select(who) => values.extend(["select".into(), person(Some(who))]),
+            Moment::Pick(who) => values.extend(["pick".into(), person(Some(who))]),
+            Moment::Equip(who) => values.extend(["equip".into(), person(Some(who))]),
+            Moment::Unequip(who) => values.extend(["unequip".into(), person(Some(who))]),
+            Moment::Drop(who) => values.extend(["drop".into(), person(who)]),
+            Moment::Broken => values.push("item_broken".into()),
+            Moment::Removed => values.push("removed".into()),
+        }
+        call(world, "component", values).is_some_and(|agreed| agreed.is_true())
+    }
+
+    fn saved(&self, world: &mut World, item: Entity, component: usize) -> Option<Element> {
+        let this = Target::Component(item, component as u16);
+        let saved = request(world, "component.saved", vec![this.into()])?;
+        let text = Some(saved.text()).filter(|t| !t.is_empty())?;
+        Document::parse(text).ok().map(|d| d.root)
+    }
+
+    fn touched(&self, world: &mut World, touch: &mod_bodies::Touch) -> bool {
+        let values = surroundings::touched(world, touch);
+        // One that goes wrong holds nothing up.
+        call(world, "touched", values).is_some_and(|held| held.is_true())
+    }
+
     fn hears(&self, world: &World, event: &str) -> bool {
         { world.get_resource::<Plugins>() }.is_some_and(|p| {
             !p.events.is_empty()

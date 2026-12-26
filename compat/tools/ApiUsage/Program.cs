@@ -21,6 +21,9 @@ namespace Abyssal.Tools;
 /// <summary>Writes types as C# would, without what cannot be written so.</summary>
 internal sealed class Names : ISignatureTypeProvider<string, object?>, ICustomAttributeTypeProvider<string>
 {
+    /// <summary>Types of other assemblies, and whether signatures take them for values (structures, enumerations) or for objects.</summary>
+    public readonly Dictionary<string, bool> Values = new(StringComparer.Ordinal);
+
     public string GetArrayType(string element, ArrayShape shape) =>
         element + "[" + new string(',', shape.Rank - 1) + "]";
     public string GetByReferenceType(string element) => "ref " + element;
@@ -36,8 +39,15 @@ internal sealed class Names : ISignatureTypeProvider<string, object?>, ICustomAt
     public string GetSZArrayType(string element) => element + "[]";
     public string GetTypeFromDefinition(MetadataReader r, TypeDefinitionHandle handle, byte kind) =>
         Of(r, handle);
-    public string GetTypeFromReference(MetadataReader r, TypeReferenceHandle handle, byte kind) =>
-        Of(r, handle);
+    public string GetTypeFromReference(MetadataReader r, TypeReferenceHandle handle, byte kind)
+    {
+        var name = Of(r, handle);
+        if (kind is (byte)SignatureTypeKind.ValueType or (byte)SignatureTypeKind.Class)
+        {
+            Values[name] = kind == (byte)SignatureTypeKind.ValueType;
+        }
+        return name;
+    }
     public string GetTypeFromSpecification(MetadataReader r, object? context, TypeSpecificationHandle handle, byte kind) =>
         r.GetTypeSpecification(handle).DecodeSignature(this, context);
     public string GetSystemType() => "System.Type";
@@ -131,6 +141,30 @@ internal static class Program
             At(home + "!" + Open(Names.Of(r, member.Parent))).Add(text);
         }
         return asked;
+    }
+
+    /// <summary>Which types all signatures take for values, those of variables too: a mix-up there ends the program.</summary>
+    private static Dictionary<string, bool> Kinds(MetadataReader r)
+    {
+        var names = new Names();
+        for (var i = 1; i <= r.GetTableRowCount(TableIndex.StandAloneSig); i++)
+        {
+            var signature = r.GetStandaloneSignature(MetadataTokens.StandaloneSignatureHandle(i));
+            if (signature.GetKind() == StandaloneSignatureKind.LocalVariables) { signature.DecodeLocalSignature(names, null); }
+        }
+        foreach (var handle in r.MemberReferences)
+        {
+            var member = r.GetMemberReference(handle);
+            if (member.GetKind() == MemberReferenceKind.Method) { member.DecodeMethodSignature(names, null); }
+            else { member.DecodeFieldSignature(names, null); }
+        }
+        foreach (var handle in r.FieldDefinitions) { r.GetFieldDefinition(handle).DecodeSignature(names, null); }
+        foreach (var handle in r.MethodDefinitions) { r.GetMethodDefinition(handle).DecodeSignature(names, null); }
+        for (var i = 1; i <= r.GetTableRowCount(TableIndex.TypeSpec); i++)
+        {
+            r.GetTypeSpecification(MetadataTokens.TypeSpecificationHandle(i)).DecodeSignature(names, null);
+        }
+        return names.Values;
     }
 
     /// <summary>What an assembly has: its types with their members, and the type each comes from.</summary>
@@ -254,6 +288,17 @@ internal static class Program
                         if (!above.TryGetValue(at, out at!)) { break; }
                     }
                     if (!found) { Console.WriteLine($"{type}: {member}"); missing++; }
+                }
+            }
+            foreach (var (name, value) in Kinds(r))
+            {
+                var ours = had.Keys.FirstOrDefault(k => k.EndsWith("!" + name, StringComparison.Ordinal));
+                // Types that have moved to another assembly are looked at there.
+                if (ours is null || !above.TryGetValue(ours, out var from) || from.EndsWith("!" + name, StringComparison.Ordinal)) { continue; }
+                if (value != (from is "System.Runtime!System.ValueType" or "System.Runtime!System.Enum"))
+                {
+                    Console.WriteLine($"{ours}: it should be {(value ? "a structure or an enumeration" : "a class")}");
+                    missing++;
                 }
             }
             foreach (var (type, method) in Targets(r))

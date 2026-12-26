@@ -61,6 +61,8 @@ public struct Vector2 : IEquatable<Vector2>
     public static bool operator ==(Vector2 a, Vector2 b) => a.Equals(b);
     public static bool operator !=(Vector2 a, Vector2 b) => !a.Equals(b);
 
+    public static Vector2 Transform(Vector2 a, Matrix by) =>
+        new(a.X * by.M11 + a.Y * by.M21 + by.M41, a.X * by.M12 + a.Y * by.M22 + by.M42);
     public readonly float LengthSquared() => X * X + Y * Y;
     public readonly float Length() => MathF.Sqrt(LengthSquared());
 
@@ -81,6 +83,28 @@ public struct Vector2 : IEquatable<Vector2>
     public override readonly int GetHashCode() => HashCode.Combine(X, Y);
     public override readonly string ToString() =>
         string.Create(CultureInfo.InvariantCulture, $"{{X:{X} Y:{Y}}}");
+}
+
+public struct Vector3 : IEquatable<Vector3>
+{
+    public float X, Y, Z;
+
+    public Vector3(float x, float y, float z) => (X, Y, Z) = (x, y, z);
+    public Vector3(float value) : this(value, value, value) { }
+    public Vector3(Vector2 value, float z) : this(value.X, value.Y, z) { }
+
+    public static Vector3 Zero => default;
+    public static Vector3 One => new(1.0f);
+
+    public static Vector3 operator +(Vector3 a, Vector3 b) => new(a.X + b.X, a.Y + b.Y, a.Z + b.Z);
+    public static Vector3 operator -(Vector3 a, Vector3 b) => new(a.X - b.X, a.Y - b.Y, a.Z - b.Z);
+    public static Vector3 operator *(Vector3 a, float b) => new(a.X * b, a.Y * b, a.Z * b);
+    public static bool operator ==(Vector3 a, Vector3 b) => a.Equals(b);
+    public static bool operator !=(Vector3 a, Vector3 b) => !a.Equals(b);
+
+    public bool Equals(Vector3 other) => (X, Y, Z) == (other.X, other.Y, other.Z);
+    public override bool Equals(object? obj) => obj is Vector3 other && Equals(other);
+    public override int GetHashCode() => HashCode.Combine(X, Y, Z);
 }
 
 /// <summary>Four numbers: the borders around something, for example.</summary>
@@ -152,4 +176,23 @@ public struct Rectangle : IEquatable<Rectangle>
 /// <summary>A change of coordinates. Mods only pass it on.</summary>
 public struct Matrix
 {
+    // Only what turns and moves in the plane; the rest is that of the identity.
+    public float M11, M12, M21, M22, M41, M42;
+
+    public static Matrix Identity => new() { M11 = 1.0f, M22 = 1.0f };
+    public static Matrix CreateTranslation(float x, float y, float z) => Identity with { M41 = x, M42 = y };
+    public static Matrix CreateTranslation(Vector3 position) => CreateTranslation(position.X, position.Y, position.Z);
+    public static Matrix CreateScale(float scale) => new() { M11 = scale, M22 = scale };
+    public static Matrix CreateRotationZ(float radians)
+    {
+        var (sin, cos) = MathF.SinCos(radians);
+        return new() { M11 = cos, M12 = sin, M21 = -sin, M22 = cos };
+    }
+
+    public static Matrix operator *(Matrix a, Matrix b) => new()
+    {
+        M11 = a.M11 * b.M11 + a.M12 * b.M21, M12 = a.M11 * b.M12 + a.M12 * b.M22,
+        M21 = a.M21 * b.M11 + a.M22 * b.M21, M22 = a.M21 * b.M12 + a.M22 * b.M22,
+        M41 = a.M41 * b.M11 + a.M42 * b.M21 + b.M41, M42 = a.M41 * b.M12 + a.M42 * b.M22 + b.M42,
+    };
 }

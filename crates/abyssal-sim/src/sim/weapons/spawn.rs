@@ -386,6 +386,7 @@ pub fn remove_item(world: &mut World, e: Entity) {
     if world.get::<ItemRef>(e).is_none() || crate::sim::net::must_wait(world) {
         return;
     }
+    crate::sim::mod_components::removed(world, e);
     crate::sim::interaction::controller::release_users(world, e);
     with_world_inventories(world, |s, f| {
         s.remove_from_world(f, id);

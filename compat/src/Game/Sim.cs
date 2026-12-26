@@ -15,7 +15,7 @@ namespace Abyssal.Compat;
 /// The things of the simulation as objects: one object for each thing as long as it lives, so that mods can compare and
 /// keep them. Everything they say comes from the simulation (<see cref="Ask"/>).
 /// </summary>
-internal static class World
+internal static class Sim
 {
     private static readonly Dictionary<Thing, object> known = new();
 
@@ -79,6 +79,8 @@ internal static class World
     public static float Number(object? value) => value is double number ? (float)number : 0.0f;
     public static bool Flag(object? value) => value is true;
     public static string Text(object? value) => value as string ?? "";
+    public static Rectangle Box(object? value) => value is object?[] { Length: 4 } of
+        ? new((int)Number(of[0]), (int)Number(of[1]), (int)Number(of[2]), (int)Number(of[3])) : default;
     public static Vector2 Point(object? value) => value is Vector2 at ? at : Vector2.Zero;
 
     /// <summary>What the simulation calls an object of ours.</summary>
@@ -90,10 +92,22 @@ internal static class World
         Identifier identifier => identifier.Value,
         Affliction affliction => new Strength(affliction.Prefab.Index, affliction.Strength),
         // One that was never filled in has no list.
-        AttackResult result => new Attack(Strengths(result.Afflictions ?? []), result.Damage),
+        AttackResult result => new Bridge.Attack(Strengths(result.Afflictions ?? []), result.Damage),
         IEnumerable<Affliction> all => Strengths(all),
+        Barotrauma.Networking.ChatMessage line => new object?[] { line.SenderName, line.Text, (double)line.Type, line.Sender?.Thing },
         _ => of,
     };
+
+    /// <summary>Calls code of a mod. What goes wrong is written down, and the others go on.</summary>
+    public static void Guard(Action act, string where)
+    {
+        try { act(); }
+        catch (Exception e)
+        {
+            var inner = e is System.Reflection.TargetInvocationException { InnerException: { } cause } ? cause : e;
+            Ask("log", $"[C# ERROR] in {where}: {inner}", true);
+        }
+    }
 
     /// <summary>Afflictions as they are now: what mods are given may be written to.</summary>
     public static object?[] Strengths(IEnumerable<Affliction> all) => all.Select(Id).ToArray();
@@ -126,7 +140,11 @@ internal static class World
         foreach (object?[] now in ((object?[])news[1]!).Cast<object?[]>())
         {
             if (Of<Character>(now[0]) is not { } character) { continue; }
-            if (!Character.CharacterList.Contains(character)) { Character.CharacterList.Add(character); }
+            if (!Character.CharacterList.Contains(character))
+            {
+                Character.CharacterList.Add(character);
+                foreach (var hook in Barotrauma.Plugins.Plugin.Called<PluginOnCharacterCreated>()) { Guard(() => hook(character), "a hook for a new character"); }
+            }
             character.CurrentHull = Of<Hull>(now[1]);
             character.teamID = (CharacterTeamType)(int)Number(now[2]);
             character.isDead = Flag(now[3]);
@@ -154,6 +172,16 @@ internal static class World
     public static List<object?> Written(bool all)
     {
         var written = new List<object?>();
+        if (Camera.Only.Shake != 0.0f)
+        {
+            written.Add(new object?[] { null, "shake", Camera.Only.Shake });
+            Camera.Only.Shake = 0.0f;
+        }
+        if (Character.DisableControls)
+        {
+            written.Add(new object?[] { null, "disable_controls", true });
+            Character.DisableControls = false;
+        }
         foreach (var item in all ? (IEnumerable<Item>)Item.ItemList : given)
         {
             if (item.condition != item.told)

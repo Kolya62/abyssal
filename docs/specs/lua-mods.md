@@ -213,6 +213,7 @@ Built: the interpreter (`abyssal-lua`), files, hooks, patches, timers, the switc
   `item.equip`, `item.unequip` and `item.drop` (after it has happened: their value changes nothing), hooks in status effects.
 - **Methods that can be patched**: `METHODS` in `abyssal-sim/src/sim/scripting.rs`. `AfflictionBleeding.Update` is asked before the characters' tick for every bleeding
   wound, `HandleProjectileCollision` without the direction of the surface; `set_SelectedCharacter` only when it changes something.
+  `ChatBox.AddMessage` for each line that comes into the player's chat: a patch may change its text or keep it away.
   `Controller.Update` only while the controller is updated at all (`interaction.md` §9.4): active, and not broken. A chair nobody sits on rests.
 - **Members**: `abyssal-modding/src/lua/members.rs`, and every property a status effect can name (`status-effects.md` §6).
 - Also built: items that scripts spawn and remove, console commands (`Game.AddCommand`), windows in the pause menu (§11).

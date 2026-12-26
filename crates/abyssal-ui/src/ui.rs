@@ -1936,6 +1936,11 @@ impl Ui {
 
     // ---- input and update ------------------------------------------------
 
+    /// The component this one lies in.
+    pub fn parent(&self, id: NodeId) -> Option<NodeId> {
+        self.node(id)?.t.parent
+    }
+
     /// Records an input event for the next update.
     pub fn input(&mut self, event: &InputEvent) {
         match event {

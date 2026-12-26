@@ -46,6 +46,8 @@ pub struct EventWorld {
     pub waypoints: Vec<EventWayPoint>,
     /// Submarine type of every loaded submarine (`sub_type` as written).
     pub sub_types: Vec<String>,
+    /// Their names.
+    pub sub_names: Vec<String>,
     /// Hull room-name text keys by hull game id.
     pub room_names: HashMap<EntityId, String>,
     /// Structure prefab identifiers by prefab index.
@@ -84,6 +86,7 @@ pub fn build(
     };
     for (sub, s) in records.submarines.iter().enumerate() {
         out.sub_types.push(s.sub_type.clone());
+        out.sub_names.push(s.name.clone());
         for e in &s.entities {
             match &e.kind {
                 EntityKind::WayPoint(wp) => out.waypoints.push(EventWayPoint {
