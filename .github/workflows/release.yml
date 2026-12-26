@@ -2,13 +2,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
 # Packages for players (docs/ARCHITECTURE.md §17). A tag `v*` makes a draft of a release with all of them; started by
-# hand it only builds them.
+# hand it only builds them, or the one that is named.
 name: Release
 
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      only:
+        description: "Only this package, for example linux-x86_64 (empty: all)"
+        default: ""
 
 env:
   CARGO_TERM_COLOR: always
@@ -20,7 +24,26 @@ jobs:
   compat:
     name: C# libraries
     runs-on: ubuntu-latest
+    outputs:
+      systems: ${{ steps.systems.outputs.list }}
     steps:
+      - name: Which packages
+        id: systems
+        env:
+          ONLY: ${{ inputs.only }}
+          # The oldest system GitHub has: a program built there runs on newer ones, not the other way round.
+          ALL: |
+            [
+              { "name": "linux-x86_64", "os": "ubuntu-22.04", "target": "x86_64-unknown-linux-gnu" },
+              { "name": "linux-aarch64", "os": "ubuntu-22.04-arm", "target": "aarch64-unknown-linux-gnu" },
+              { "name": "windows-x86_64", "os": "windows-latest", "target": "x86_64-pc-windows-msvc" },
+              { "name": "windows-aarch64", "os": "windows-11-arm", "target": "aarch64-pc-windows-msvc" },
+              { "name": "macos-aarch64", "os": "macos-latest", "target": "aarch64-apple-darwin" },
+              { "name": "macos-x86_64", "os": "macos-latest", "target": "x86_64-apple-darwin" }
+            ]
+        run: |
+          list=$(jq -c --arg only "$ONLY" 'map(select($only == "" or .name == $only))' <<< "$ALL")
+          echo "list=$list" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-dotnet@v4
@@ -39,14 +62,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # The oldest system GitHub has: a program built there runs on newer ones, not the other way round.
-          - { name: linux-x86_64, os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
-          - { name: linux-aarch64, os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
-          - { name: windows-x86_64, os: windows-latest, target: x86_64-pc-windows-msvc }
-          - { name: windows-aarch64, os: windows-11-arm, target: aarch64-pc-windows-msvc }
-          - { name: macos-aarch64, os: macos-latest, target: aarch64-apple-darwin }
-          - { name: macos-x86_64, os: macos-latest, target: x86_64-apple-darwin }
+        include: ${{ fromJSON(needs.compat.outputs.systems) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -118,6 +134,7 @@ jobs:
   freebsd:
     name: freebsd-x86_64
     needs: compat
+    if: ${{ !inputs.only || inputs.only == 'freebsd-x86_64' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
