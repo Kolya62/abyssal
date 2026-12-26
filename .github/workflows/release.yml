@@ -75,8 +75,11 @@ jobs:
           curl -fsSL https://dot.net/v1/dotnet-install.sh | bash -s -- --runtime dotnet --channel 8.0 --install-dir out/dotnet
           # There is no FUSE on the runner.
           export APPIMAGE_EXTRACT_AND_RUN=1
+          # Counted in the game by hand (docs/adr/0024-build-optimizations.md), for this system only.
+          profile=()
+          if [ "$arch" = x86_64 ]; then profile=(--profile packaging/pgo/linux-x86_64.profdata); fi
           cargo xtask dist "out/Abyssal-$VERSION-$arch" --target ${{ matrix.target }} --compat out/compat \
-            --dotnet out/dotnet --appimage "$PWD/appimagetool" \
+            "${profile[@]}" --dotnet out/dotnet --appimage "$PWD/appimagetool" \
             --update "gh-releases-zsync|${GITHUB_REPOSITORY/\//|}|latest|Abyssal-*-$arch.AppImage.zsync"
           mkdir packages && mv out/*.AppImage packages/
           mv ./*.zsync packages/ 2>/dev/null || true

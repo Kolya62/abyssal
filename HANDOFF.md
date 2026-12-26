@@ -13,7 +13,7 @@ _Last updated: 2026-12-26._
 - **Phases 0 to 5 are done in code**: content and mods, launcher, menus and settings, submarine view, simulation, crew and enemy
   AI, the single-player campaign from its first screen to its end, tutorials' interface, saves in both directions.
 - **The Home & Harbor DLC is done in code**; nobody has played it yet.
-- **Optimization passes are done** (numbers: `docs/MEASUREMENTS.md`, ADR 0026, 0027, 0029 to 0031). Packages are not built with PGO: GitHub has no game for the training run.
+- **Optimization passes are done** (numbers: `docs/MEASUREMENTS.md`, ADR 0026, 0027, 0029 to 0031). The AppImage for x86-64 is built with PGO, the other packages are not (ADR 0024): before a release with large changes, or with a newer compiler, run the workflow `pgo.yml`, then `cargo xtask pgo train` here, and commit `packaging/pgo/`. GitHub had rustc 1.101.0 on 2026-12-26, this computer still 1.100.1.
 - **Phase 6 (multiplayer) is done in code**, see below. **Phase 7 (code mods)** is done as far as the test mods need it: Lua (ADR 0035), Rust
   as WebAssembly (ADR 0036), C# (ADR 0019, 0037). Mods are found in our folder, the original's own folder and Steam's Workshop folder.
 - **Phase 8 (editors)** is done but for the parts named in the specs' "Status": the submarine editor (ADR 0038), the character editor (ADR 0039), and
@@ -339,7 +339,6 @@ Collected on 2026-12-25 from the old handoff. `[code: …]`: confirmed in the co
 - opening time of the DLC catalog not measured in release (0-t)
 - image quality timings on a quiet machine (6c)
 - tick measurement on an idle machine (P1)
-- PGO, phase 9 (0-v, P6)
 
 **DLC**
 - devices are exchanged only after the outpost is saved and loaded; the original does it at once (0-t)

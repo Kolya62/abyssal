@@ -1,8 +1,8 @@
 # Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 # SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
-# The program that a profile is taken with (docs/adr/0024-build-optimizations.md), and the same one without anything, to
-# compare the speed. Started by hand; the training needs the game, so it is not done here.
+# The program that a profile is taken with (docs/adr/0024-build-optimizations.md). Started by hand; the training needs the
+# game, so it is not done here.
 name: Program for a profile
 
 on:
@@ -16,11 +16,7 @@ permissions:
 
 jobs:
   build:
-    name: ${{ matrix.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        name: [counting, plain]
+    name: counting
     # As in release.yml.
     runs-on: ubuntu-22.04
     steps:
@@ -29,15 +25,11 @@ jobs:
         with:
           targets: x86_64-unknown-linux-gnu
       - run: sudo apt-get update && sudo apt-get install -y libasound2-dev zlib1g-dev pkg-config
-      - if: matrix.name == 'counting'
-        run: cargo xtask pgo program out/abyssal-counting --target x86_64-unknown-linux-gnu
-      - if: matrix.name == 'plain'
-        run: |
-          cargo xtask dist out/plain --target x86_64-unknown-linux-gnu
-          mv out/plain/abyssal out/abyssal-plain
+      - run: cargo xtask pgo program out/abyssal-counting --target x86_64-unknown-linux-gnu
       - uses: actions/upload-artifact@v4
         with:
-          name: abyssal-${{ matrix.name }}
-          path: out/abyssal-${{ matrix.name }}
+          name: abyssal-counting
+          # With the name of its compiler.
+          path: out/abyssal-counting*
           retention-days: 7
           if-no-files-found: error

@@ -27,7 +27,7 @@ thin LTO and one codegen unit, a `dist` profile with fat LTO, no CPU-specific fl
 - **Profiles:** `release` (thin LTO, 1 CGU) for day-to-day work; `dist` (fat LTO) for builds
   given to players.
 - **PGO** (rewritten 2026-12-26): only the Linux x86-64 package is built with a profile. GitHub has no game to train with, so:
-  1. the workflow `pgo.yml` (by hand) builds the counting program with `cargo xtask pgo program`, and the same without it to compare;
+  1. the workflow `pgo.yml` (by hand) builds the counting program with `cargo xtask pgo program`;
   2. `cargo xtask pgo train <program> <profile>` plays three scenes with it where the game is (a fight in a level, an outpost, a quiet
      level; without sound and Steam, with settings and folders of its own) and merges the counts;
   3. the profile is committed as `packaging/pgo/linux-x86_64.profdata`: names of functions and numbers, nothing of the game;

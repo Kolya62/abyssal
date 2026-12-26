@@ -11,7 +11,7 @@
 //!
 //! The names of functions contain a number that Cargo makes of the profile, the target and the
 //! compiler. So 1 and 3 must agree in all of them, or the counts fit nothing: both go through
-//! `dist::build`, and the version of the compiler is kept beside the profile.
+//! `dist::build`, and the version of the compiler is kept beside the program and the profile.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -94,6 +94,7 @@ fn program(root: &Path, file: &Path, target: Option<&str>) -> Result<()> {
         std::fs::create_dir_all(folder)?;
     }
     std::fs::copy(&built, file).with_context(|| built.display().to_string())?;
+    std::fs::write(beside(file), compiler()?)?;
     log(&format!("counts when it runs: {}", file.display()));
     Ok(())
 }
@@ -104,6 +105,10 @@ fn train(root: &Path, program: &Path, profile: &Path) -> Result<()> {
     if work.exists() {
         std::fs::remove_dir_all(&work).context("clearing the last training")?;
     }
+    // That of the program: the one here may be another.
+    let compiler = beside(program);
+    let compiler =
+        std::fs::read_to_string(&compiler).with_context(|| compiler.display().to_string())?;
     let raw = work.join("raw");
     std::fs::create_dir_all(&raw)?;
     let settings = work.join("config.toml");
@@ -140,7 +145,7 @@ fn train(root: &Path, program: &Path, profile: &Path) -> Result<()> {
         .arg(&raw)
         .status()?;
     ensure!(done.success(), "llvm-profdata has failed ({done})");
-    std::fs::write(beside(profile), compiler()?)?;
+    std::fs::write(beside(profile), compiler)?;
     log(&format!("the profile: {}", profile.display()));
     Ok(())
 }
@@ -155,7 +160,7 @@ fn fight_steps() -> Vec<String> {
     steps
 }
 
-/// The file beside a profile that names its compiler.
+/// The file beside a counting program or a profile that names its compiler.
 fn beside(profile: &Path) -> PathBuf {
     profile.with_extension("rustc")
 }
