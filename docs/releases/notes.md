@@ -9,7 +9,7 @@ The name of a release: first the version of the game it is made for, then Abyssa
 - The Home & Harbor expansion has its place in the settings' tab "Extra Content", with its cover, and is no longer among the mods. The
   tab works without Steam too; with Steam it knows whether you have the expansion.
 - The launcher lists the game and its expansions apart from the mods, and no longer says that the expansion's C# code does not run: what it
-  does is part of Abyssal.
+  does is part of Abyssal. Mods with files for the expansion, such as Dynamic Europa, get no warning for them when it is installed.
 
 ## New in 1.15.41.0-0.2.0
 

@@ -395,7 +395,9 @@ Other names:
   existing `file`, and is resolved at load time against content types registered by
   plugins (e.g. the DLC's `EconomySettings`, `Technology`, `OutpostCatalog`,
   `PurchasableOutpostModules`…). If no plugin provides the type when the package
-  loads, that is an error, which fails the package load (§6.3).
+  loads, that is an error, which fails the package load (§6.3). Abyssal knows the types of the
+  Home & Harbor plugin itself while the expansion is there, so mods with such files get no
+  warning then.
 - The PluginInfo "max 1" rule counts instances with a grouping that, as far as we can
   tell, never merges two different entries, so it probably never fires. UNVERIFIED.
 

@@ -14,6 +14,7 @@ use anyhow::{Context, Result, bail, ensure};
 const USAGE: &str = "usage: cargo xtask dist <folder> [switches]
   --target <triple>    for another system
   --program <file>     take this program and build none
+  --profile <file>     build it with this profile (cargo xtask pgo)
   --compat <folder>    the libraries for C# mods (cargo xtask compat-build)
   --dotnet <folder>    a .NET 8 runtime for them
   --appimage <tool>    also make an AppImage with this appimagetool
@@ -42,6 +43,7 @@ struct Wanted {
     folder: PathBuf,
     target: Option<String>,
     program: Option<PathBuf>,
+    profile: Option<PathBuf>,
     compat: Option<PathBuf>,
     dotnet: Option<PathBuf>,
     appimage: Option<PathBuf>,
@@ -56,6 +58,7 @@ fn read(args: &[&str]) -> Result<Wanted> {
         match *arg {
             "--target" => wanted.target = Some(value()?),
             "--program" => wanted.program = Some(value()?.into()),
+            "--profile" => wanted.profile = Some(value()?.into()),
             "--compat" => wanted.compat = Some(value()?.into()),
             "--dotnet" => wanted.dotnet = Some(value()?.into()),
             "--appimage" => wanted.appimage = Some(value()?.into()),
@@ -113,37 +116,45 @@ fn run_it(command: &mut Command) -> Result<()> {
     Ok(())
 }
 
+fn program_name(target: Option<&str>) -> &'static str {
+    let windows = target.map_or(cfg!(windows), |t| t.contains("windows"));
+    if windows { "abyssal.exe" } else { "abyssal" }
+}
+
+/// Builds the program for players, with more switches for the compiler. Gives where it lies.
+pub fn build(root: &Path, target: Option<&str>, flags: &[String]) -> Result<PathBuf> {
+    let mut cargo = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    cargo.current_dir(root);
+    cargo.args(["build", "--locked", "--profile", "dist", "-p", "abyssal"]);
+    cargo.args(target.iter().flat_map(|t| ["--target", t]));
+    let mut flags = flags.to_vec();
+    // On Windows the C library goes into the program: players may not have Visual C++'s.
+    if target.is_some_and(|t| t.ends_with("windows-msvc")) {
+        flags.push("-Ctarget-feature=+crt-static".to_owned());
+    }
+    if !flags.is_empty() {
+        // Cargo adds these to those of `.cargo/config.toml`; only a named target can have them.
+        let target = target.context("switches for the compiler need --target")?;
+        // Read as TOML: a quoted text there is written as one here.
+        cargo.args(["--config", &format!("target.{target}.rustflags={flags:?}")]);
+    }
+    run_it(&mut cargo)?;
+    let base = std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), Into::into);
+    let base = target.map_or(base.clone(), |t| base.join(t));
+    Ok(base.join("dist").join(program_name(target)))
+}
+
 /// Makes the package.
 pub fn run(root: &Path, args: &[&str]) -> Result<()> {
     let wanted = read(args)?;
     let target = wanted.target.as_deref();
-    let windows = target.map_or(cfg!(windows), |t| t.contains("windows"));
-    let name = if windows { "abyssal.exe" } else { "abyssal" };
+    let name = program_name(target);
     let program = match &wanted.program {
         Some(program) => root.join(program),
         None => {
-            let mut cargo =
-                Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
-            cargo.current_dir(root).args([
-                "build",
-                "--locked",
-                "--profile",
-                "dist",
-                "-p",
-                "abyssal",
-            ]);
-            cargo.args(target.iter().flat_map(|t| ["--target", t]));
-            // On Windows the C library goes into the program: players may not have Visual C++'s.
-            if let Some(target) = target.filter(|t| t.ends_with("windows-msvc")) {
-                let flags =
-                    format!(r#"target.{target}.rustflags=["-C", "target-feature=+crt-static"]"#);
-                cargo.args(["--config", &flags]);
-            }
-            run_it(&mut cargo)?;
-            let base = std::env::var_os("CARGO_TARGET_DIR")
-                .map_or_else(|| root.join("target"), Into::into);
-            let base = target.map_or(base.clone(), |t| base.join(t));
-            base.join("dist").join(name)
+            let profile = wanted.profile.as_deref();
+            let profile = profile.map(|p| super::pgo::switch(&root.join(p)));
+            build(root, target, profile.transpose()?.as_slice())?
         }
     };
     let folder = root.join(&wanted.folder);

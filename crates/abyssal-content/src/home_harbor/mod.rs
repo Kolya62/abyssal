@@ -28,6 +28,26 @@ pub use research::{Research, ResearchState, Technology, TechnologyTree};
 /// The expansion's number at Steam.
 pub const APP: u32 = 3_714_450;
 
+/// The types of content files that the expansion's plugin brings. Abyssal reads them itself, those
+/// of mods too, while the expansion is there.
+const TYPES: [&str; 9] = [
+    "EconomySettings",
+    "OutpostCatalog",
+    "OutpostResources",
+    "OutpostSettings",
+    "OutpostSwappableInfo",
+    "PurchasableOutpostModules",
+    "Technology",
+    "TechnologyRecipeUnlock",
+    "TechnologyTree",
+];
+
+/// Whether the expansion knows this type of content files.
+#[must_use]
+pub fn knows_type(kind: &str) -> bool {
+    TYPES.iter().any(|t| t.eq_ignore_ascii_case(kind))
+}
+
 /// Whether a package is the expansion itself. What its plugin does is part of Abyssal, so the
 /// plugin is never missed.
 #[must_use]

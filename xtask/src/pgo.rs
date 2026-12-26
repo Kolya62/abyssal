@@ -1,176 +1,228 @@
 // Copyright (C) 2026 Nikolai and the Abyssal contributors (see AUTHORS.md)
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-abyssal-steamworks-exception
 
-//! `cargo xtask pgo`: a profile-guided build of the game (ADR 0024).
+//! `cargo xtask pgo`: what profile-guided packages need (ADR 0024).
 //!
-//! 1. Build `abyssal` with `-Cprofile-generate` into its own target folder.
-//! 2. Run the training scene: the submarine view of Humpback with the
-//!    reactor on, scripted (no input needed), with a throwaway settings
-//!    file so the player's settings are never touched.
-//! 3. Merge the raw profiles with `llvm-profdata` (system LLVM or the
-//!    `llvm-tools` rustup component; its major version must match rustc's).
-//! 4. Build the `dist` profile with `-Cprofile-use`.
+//! 1. `pgo program <file>` builds the program that counts how often each part of it runs. The
+//!    workflow `pgo.yml` does it on GitHub, for it needs much memory and no game.
+//! 2. `pgo train <program> <profile>` plays scenes with it and merges the counts. This needs the
+//!    game (`ABYSSAL_GAME_DIR`) and is done by hand.
+//! 3. `dist --profile <profile>` builds the package with it.
 //!
-//! Both builds use their own target folders under `target/pgo/`, so they
-//! never hold the lock of the normal `target/` folder.
-//!
-//! The install comes from `ABYSSAL_GAME_DIR`. Nothing is written outside
-//! `target/`.
+//! The names of functions contain a number that Cargo makes of the profile, the target and the
+//! compiler. So 1 and 3 must agree in all of them, or the counts fit nothing: both go through
+//! `dist::build`, and the version of the compiler is kept beside the profile.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 
-/// Frames the training scene draws before it quits (about 30 s at 60 Hz).
-const TRAINING_FRAMES: &str = "1800";
+use crate::{dist, license::log};
 
-/// Runs the whole PGO pipeline.
-pub fn run(root: &Path) -> Result<()> {
-    let game_dir = std::env::var_os("ABYSSAL_GAME_DIR")
-        .context("set ABYSSAL_GAME_DIR to the game install for the training run")?;
-    let profdata = llvm_profdata()?;
-    let work = root.join("target").join("pgo");
+const USAGE: &str = "usage: cargo xtask pgo program <file> [--target <triple>]
+       cargo xtask pgo train <program> <profile>";
+
+/// Without sound, without Steam and in a small window: the counts are of our code, not of the card.
+const SETTINGS: &str = r#"
+[graphics]
+width = 640
+height = 360
+display_mode = "Windowed"
+vsync = false
+[audio]
+music_volume = 0.0
+sound_volume = 0.0
+ui_volume = 0.0
+voice_chat_volume = 0.0
+[gameplay]
+pause_on_focus_lost = false
+[online]
+use_steam = false
+achievements = false
+"#;
+
+/// A crew and monsters around it, typed into the console.
+const SPAWNED: [&str; 12] = [
+    "human",
+    "human",
+    "human",
+    "human",
+    "human",
+    "human",
+    "crawler",
+    "crawler",
+    "crawler",
+    "mudraptor",
+    "crawler",
+    "crawler",
+];
+
+/// The scenes: arguments of `abyssal play`, the frames to draw, and whether there is a fight.
+const SCENES: [(&str, u32, bool); 3] = [
+    (
+        "--sub Berilia --level heavy --level-difficulty 80",
+        900,
+        true,
+    ),
+    (
+        "--sub Berilia --outpost 7 --biome coldcavernsoutpost",
+        900,
+        false,
+    ),
+    (
+        "--sub Dugong --level quiet --level-difficulty 20",
+        900,
+        false,
+    ),
+];
+
+/// Runs a part of it.
+pub fn run(root: &Path, args: &[&str]) -> Result<()> {
+    match args {
+        ["program", file] => program(root, Path::new(file), None),
+        ["program", file, "--target", target] => program(root, Path::new(file), Some(target)),
+        ["train", program, profile] => train(root, Path::new(program), Path::new(profile)),
+        _ => bail!("{USAGE}"),
+    }
+}
+
+fn program(root: &Path, file: &Path, target: Option<&str>) -> Result<()> {
+    let flags = ["-Cprofile-generate".to_owned()];
+    let built = dist::build(root, target, &flags)?;
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    std::fs::copy(&built, file).with_context(|| built.display().to_string())?;
+    log(&format!("counts when it runs: {}", file.display()));
+    Ok(())
+}
+
+fn train(root: &Path, program: &Path, profile: &Path) -> Result<()> {
+    let game = std::env::var_os("ABYSSAL_GAME_DIR").context("set ABYSSAL_GAME_DIR to the game")?;
+    let work = root.join("target/pgo");
+    if work.exists() {
+        std::fs::remove_dir_all(&work).context("clearing the last training")?;
+    }
     let raw = work.join("raw");
-    if raw.exists() {
-        std::fs::remove_dir_all(&raw).context("clearing old raw profiles")?;
-    }
     std::fs::create_dir_all(&raw)?;
-
-    // 1. Instrumented build.
-    let gen_target = work.join("gen-target");
-    cargo_build(
-        root,
-        "release",
-        &gen_target,
-        &format!("-Cprofile-generate={}", raw.display()),
-    )?;
-
-    // 2. Training run.
-    let exe = gen_target.join("release").join(exe_name());
-    let shot = work.join("training.png");
-    let config = work.join("training-config.toml");
-    let status = Command::new(&exe)
-        .args(["--config"])
-        .arg(&config)
-        .args(["play", "--sub", "Humpback", "--reactor-on", "--screenshot"])
-        .arg(&shot)
-        .args(["--screenshot-frame", TRAINING_FRAMES])
-        .env("ABYSSAL_GAME_DIR", &game_dir)
-        .status()
-        .with_context(|| format!("running {}", exe.display()))?;
-    if !status.success() {
-        bail!("the training run failed ({status})");
-    }
-
-    // 3. Merge.
-    let merged = work.join("merged.profdata");
-    let status = Command::new(&profdata)
-        .arg("merge")
-        .arg("-o")
-        .arg(&merged)
-        .arg(&raw)
-        .status()
-        .with_context(|| format!("running {}", profdata.display()))?;
-    if !status.success() {
-        bail!("llvm-profdata merge failed ({status})");
-    }
-
-    // 4. Optimised build.
-    cargo_build(
-        root,
-        "dist",
-        &work.join("dist-target"),
-        &format!("-Cprofile-use={}", merged.display()),
-    )?;
-    report(&format!(
-        "PGO build: {}",
-        work.join("dist-target")
-            .join("dist")
-            .join(exe_name())
-            .display()
-    ));
-    Ok(())
-}
-
-#[allow(clippy::print_stderr)] // xtask reports to the terminal.
-fn report(message: &str) {
-    eprintln!("{message}");
-}
-
-fn exe_name() -> &'static str {
-    if cfg!(windows) {
-        "abyssal.exe"
-    } else {
-        "abyssal"
-    }
-}
-
-/// `cargo build -p abyssal --profile <profile>` with extra rustc flags.
-fn cargo_build(root: &Path, profile: &str, target_dir: &Path, flag: &str) -> Result<()> {
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    // CARGO_ENCODED_RUSTFLAGS separates flags with 0x1f, so a profile path
-    // with spaces (the repo may live under "Рабочий стол") stays one flag.
-    let mut flags: Vec<String> = std::env::var("RUSTFLAGS")
-        .unwrap_or_default()
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect();
-    // The environment variable replaces `.cargo/config.toml`'s rustflags:
-    // keep its CPU target (ADR 0024).
-    if !flags.iter().any(|f| f.contains("target-cpu")) {
-        flags.push("-Ctarget-cpu=x86-64-v2".to_owned());
-    }
-    flags.push(flag.to_owned());
-    let encoded = flags.join("\u{1f}");
-    let status = Command::new(cargo)
-        .current_dir(root)
-        .args([
-            "build",
-            "-p",
-            "abyssal",
-            "--profile",
-            profile,
-            "--target-dir",
-        ])
-        .arg(target_dir)
-        .env_remove("RUSTFLAGS")
-        .env("CARGO_ENCODED_RUSTFLAGS", encoded)
-        .status()
-        .context("running cargo build")?;
-    if !status.success() {
-        bail!("cargo build --profile {profile} failed ({status})");
-    }
-    Ok(())
-}
-
-/// `llvm-profdata`: the rustup `llvm-tools` component first (its version
-/// always matches rustc), then the system one.
-fn llvm_profdata() -> Result<PathBuf> {
-    if let Ok(out) = Command::new("rustc").args(["--print", "sysroot"]).output()
-        && out.status.success()
-    {
-        let sysroot = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-        let lib = Path::new(&sysroot).join("lib").join("rustlib");
-        if let Ok(entries) = std::fs::read_dir(&lib) {
-            for e in entries.flatten() {
-                let p = e.path().join("bin").join(if cfg!(windows) {
-                    "llvm-profdata.exe"
-                } else {
-                    "llvm-profdata"
-                });
-                if p.is_file() {
-                    return Ok(p);
-                }
+    let settings = work.join("config.toml");
+    std::fs::write(&settings, SETTINGS)?;
+    let program = std::path::absolute(program)?;
+    for (number, (scene, frames, fight)) in SCENES.iter().enumerate() {
+        log(&format!("scene {}: {scene}", number + 1));
+        let mut play = Command::new(&program);
+        play.arg("--config").arg(&settings);
+        play.args(["play", "--skip-intro", "--dev", "--reactor-on"]);
+        play.args(["--seed", "1", "--supplies-seed", "1"]);
+        play.args(scene.split(' '));
+        play.args(["--screenshot-frame", &frames.to_string(), "--screenshot"]);
+        play.arg(work.join(format!("scene-{}.png", number + 1)));
+        if *fight {
+            for step in fight_steps() {
+                play.args(["--step", &step]);
             }
         }
+        play.env("ABYSSAL_GAME_DIR", &game)
+            // Nothing of the player's own is read or written.
+            .env("XDG_DATA_HOME", work.join("data"))
+            .env("XDG_CACHE_HOME", work.join("cache"))
+            .env("LLVM_PROFILE_FILE", raw.join("%p-%m.profraw"));
+        let done = play.status().with_context(|| format!("{play:?}"))?;
+        ensure!(done.success(), "scene {} has failed ({done})", number + 1);
     }
-    let system = PathBuf::from("llvm-profdata");
-    if Command::new(&system).arg("--version").output().is_ok() {
-        return Ok(system);
+    if let Some(folder) = profile.parent() {
+        std::fs::create_dir_all(folder)?;
     }
-    bail!(
-        "llvm-profdata not found: install the rustup component `llvm-tools` \
-         (`rustup component add llvm-tools`) or LLVM with the same major version as rustc"
-    )
+    let done = Command::new(llvm_profdata()?)
+        .args(["merge", "--sparse", "-o"])
+        .arg(profile)
+        .arg(&raw)
+        .status()?;
+    ensure!(done.success(), "llvm-profdata has failed ({done})");
+    std::fs::write(beside(profile), compiler()?)?;
+    log(&format!("the profile: {}", profile.display()));
+    Ok(())
+}
+
+/// Opens the console, types and closes it.
+fn fight_steps() -> Vec<String> {
+    let mut steps: Vec<String> = ["wait:240", "key:f3", "wait:10"].map(str::to_owned).into();
+    for what in SPAWNED {
+        steps.extend([format!("type:spawn {what}"), "key:enter".to_owned()]);
+    }
+    steps.push("key:f3".to_owned());
+    steps
+}
+
+/// The file beside a profile that names its compiler.
+fn beside(profile: &Path) -> PathBuf {
+    profile.with_extension("rustc")
+}
+
+fn compiler() -> Result<String> {
+    let out = Command::new("rustc").arg("-V").output()?;
+    Ok(String::from_utf8(out.stdout)?)
+}
+
+/// The compiler's switch for a profile. An error if the profile is of another compiler: it would
+/// fit nothing, and nobody would notice.
+pub fn switch(profile: &Path) -> Result<String> {
+    let profile = std::path::absolute(profile)?;
+    ensure!(profile.is_file(), "no profile {}", profile.display());
+    let file = beside(&profile);
+    let of = std::fs::read_to_string(&file).with_context(|| file.display().to_string())?;
+    let now = compiler()?;
+    ensure!(
+        of.trim() == now.trim(),
+        "the profile was taken with {}, this is {}: take it anew (ADR 0024) or build without it",
+        of.trim(),
+        now.trim()
+    );
+    Ok(format!("-Cprofile-use={}", profile.display()))
+}
+
+/// `llvm-profdata`: that of the rustup component `llvm-tools` first (always of rustc's version),
+/// then the system's.
+fn llvm_profdata() -> Result<PathBuf> {
+    let name = format!("llvm-profdata{}", std::env::consts::EXE_SUFFIX);
+    let out = Command::new("rustc")
+        .args(["--print", "sysroot"])
+        .output()?;
+    let sysroot = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    let folders = std::fs::read_dir(Path::new(&sysroot).join("lib/rustlib"));
+    let own = folders
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path().join("bin").join(&name))
+        .find(|p| p.is_file());
+    if let Some(own) = own {
+        return Ok(own);
+    }
+    if Command::new(&name).arg("--version").output().is_ok() {
+        return Ok(name.into());
+    }
+    bail!("llvm-profdata not found: `rustup component add llvm-tools`, or LLVM of rustc's version")
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_profile_of_another_compiler_is_refused() {
+        let folder = std::env::temp_dir().join(format!("abyssal-pgo-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let profile = folder.join("linux.profdata");
+        assert!(switch(&profile).is_err(), "no such file");
+        std::fs::write(&profile, b"").unwrap();
+        assert!(switch(&profile).is_err(), "of an unknown compiler");
+        std::fs::write(beside(&profile), "rustc 1.0.0 (old)\n").unwrap();
+        assert!(switch(&profile).is_err(), "of an old one");
+        std::fs::write(beside(&profile), compiler().unwrap()).unwrap();
+        assert!(switch(&profile).unwrap().starts_with("-Cprofile-use="));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 }

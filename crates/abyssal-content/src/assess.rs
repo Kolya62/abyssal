@@ -4,7 +4,7 @@
 //! Whether the original would accept a package.
 //! Rules: `docs/specs/content-packages.md` §2.1, §6.
 
-use crate::{ContentPackage, PackageLoadReport, path::satisfies};
+use crate::{ContentPackage, PackageLoadReport, home_harbor, path::satisfies};
 
 /// Content type names the original knows without plugins (§2.1).
 pub const KNOWN_CONTENT_TYPES: &[&str] = &[
@@ -138,11 +138,16 @@ pub fn assess(
             ));
         }
     }
+    let harbor = available
+        .iter()
+        .copied()
+        .chain([package])
+        .any(home_harbor::is_package);
     let mut plugin_types: Vec<&str> = package
         .files
         .iter()
         .map(|f| f.kind.as_str())
-        .filter(|k| !is_known_type(k))
+        .filter(|k| !is_known_type(k) && !(harbor && home_harbor::knows_type(k)))
         .collect();
     plugin_types.sort_unstable();
     plugin_types.dedup();
@@ -217,6 +222,29 @@ mod tests {
 
         let bad = assess(&needs, &report(&needs, true), &[&needs]);
         assert_eq!(bad.refused.len(), 3, "{:?}", bad.refused);
+    }
+
+    #[test]
+    fn files_for_the_expansion_are_known_while_it_is_there() {
+        let mut harbor = pkg(
+            r#"<contentpackage name="Harbor"><PluginInfo file="p.xml"/><Technology file="t.xml"/></contentpackage>"#,
+        );
+        harbor.origin = PackageOrigin::Dlc;
+        harbor.steam_app_id = Some(home_harbor::APP);
+        let of_mod = pkg(
+            r#"<contentpackage name="Mod"><OutpostResources file="r.xml"/><Unheard file="u.xml"/></contentpackage>"#,
+        );
+        let warnings = |p: &ContentPackage, all: &[&ContentPackage]| {
+            assess(p, &report(p, false), all).warnings
+        };
+        assert!(warnings(&harbor, &[&harbor]).is_empty());
+        let with = warnings(&of_mod, &[&harbor, &of_mod]);
+        assert!(with[0].ends_with(": Unheard"), "{with:?}");
+        let without = warnings(&of_mod, &[&of_mod]);
+        assert!(
+            without[0].ends_with(": OutpostResources, Unheard"),
+            "{without:?}"
+        );
     }
 
     #[test]

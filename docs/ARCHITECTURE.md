@@ -876,7 +876,7 @@ file of the game or of Steam in it.
   a program runs on systems as new as the one it was built on, not on older ones. The Vulkan loader, ALSA and zlib are the system's. A
   .NET 8 runtime is bundled, for an install of the Windows version has none for Linux. `packaging/linux/` holds the desktop entry
   and the icon theme folders; the windows carry its name (`abyssal`), so desktops find the icon. Icons up to 32 px are a crop of the
-  picture without the gear ring.
+  picture without the gear ring. The one for x86-64 is built with a profile taken in the game (ADR 0024).
 - **Windows**: a zip for x86-64 and ARM64, without an installer and without .NET: the install brings its own (ADR 0019). Visual C++'s
   library is linked into the program. For ARM64 the C parts are compiled with Clang, which can read libpng's assembly.
 - **macOS** (ARM64, x86-64) and **FreeBSD** (x86-64): an archive with the program. They are built so that they keep building; nobody has

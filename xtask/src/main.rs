@@ -10,7 +10,7 @@
 //! - `license-check`: every source file carries the GPL-3.0-or-later header.
 //! - `mod-build <folder>`: builds a Rust mod (`mods/`) into a content package.
 //! - `compat-build <folder>`: builds the C# side for mods (`compat/`) into a folder.
-//! - `pgo`: profile-guided `dist` build of the game (needs `ABYSSAL_GAME_DIR`).
+//! - `pgo`: the profile for faster packages (ADR 0024; the training needs `ABYSSAL_GAME_DIR`).
 
 mod compat_build;
 mod dist;
@@ -48,7 +48,7 @@ fn main() -> Result<()> {
         ["license-check"] => license::check(&root),
         ["mod-build", folder] => mod_build::run(&root, folder),
         ["compat-build", folder] => compat_build::run(&root, folder),
-        ["pgo"] => pgo::run(&root),
+        ["pgo", rest @ ..] => pgo::run(&root, rest),
         ["dist", rest @ ..] => dist::run(&root, rest),
         ["licences", file] => licences::write(&root, std::path::Path::new(file), None),
         ["net-relay", rest @ ..] => net_relay::run(rest),
