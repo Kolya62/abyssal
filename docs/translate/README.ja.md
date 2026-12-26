@@ -10,7 +10,7 @@
 ![Rust 1.100.1+](https://img.shields.io/badge/rust-1.100.1%2B-orange?logo=rust&logoColor=white)
 ![Linux](https://img.shields.io/badge/platform-Linux-lightgrey?logo=linux&logoColor=white)
 ![Windows](https://img.shields.io/badge/platform-Windows-lightgrey?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCc+PHBhdGggZmlsbD0nd2hpdGUnIGQ9J00wIDBoMTEuNHYxMS40SDB6TTEyLjYgMEgyNHYxMS40SDEyLjZ6TTAgMTIuNmgxMS40VjI0SDB6TTEyLjYgMTIuNkgyNFYyNEgxMi42eicvPjwvc3ZnPg==)
-![Status](https://img.shields.io/badge/status-early%20development-yellow)
+![Status](https://img.shields.io/badge/status-in%20development-yellow)
 
 [English](../../README.md) ·
 [Deutsch](README.de.md) ·
@@ -34,7 +34,7 @@
 > これは翻訳です。正式な版は[英語の README](../../README.md)です。
 
 > [!IMPORTANT]
-> **Abyssal 単体ではゲームとして遊べません。** オリジナルのゲームのコード、グラフィック、サウンド、テキスト、データは一切含まれていません。ご自身でインストールした **Barotrauma**(バージョン 1.15.40.0)が必要で、Abyssal はすべてのコンテンツをそこから読み込みます。
+> **Abyssal 単体ではゲームとして遊べません。** オリジナルのゲームのコード、グラフィック、サウンド、テキスト、データは一切含まれていません。ご自身でインストールした **Barotrauma**(バージョン 1.15.41.0 または 1.15.40.0)が必要で、Abyssal はすべてのコンテンツをそこから読み込みます。
 
 ## ✨ 目標
 
@@ -44,20 +44,29 @@
 | ⚡ **高速** | マルチスレッドのシミュレーションと GPU 描画(wgpu / Vulkan)。 |
 | 💾 **セーブの相互互換** | オリジナルのセーブを Abyssal で読み込め、その逆も可能。 |
 | 🌐 **マルチプレイ** | オリジナルのネットワークプロトコルを話すため、オリジナルのクライアントと遊べます。 |
-| 🧩 **MOD** | XML のコンテンツパッケージと、C# および Lua のコード MOD。 |
+| 🧩 **MOD** | コンテンツパッケージ、LuaCs 向けの Lua と C# の MOD、Abyssal 独自の Rust MOD。 |
 | 🌍 **全言語対応** | オリジナルが対応している 13 言語。 |
 
 ## 🚧 現状
 
-Abyssal は**開発初期**の段階です。現在は潜水艦をテストモードで開いて、その中で遊べます。
+Abyssal は**開発中**で、すぐに使えるビルドはまだありません。ゲームの大部分はすでに動きますが、多くはテストと短い起動で確認しただけで、長時間のプレイでは確かめていません。
 
-- 物理、水、酸素と気圧、火災、電力網と機械
-- アニメーション、体力、状態異常、インベントリを備えたキャラクター
-- 武器、タレット、修理ツール、機械のインターフェース、製作機、ソナー
-- 命令を受けるクルー、チャット、クルーの AI、配線と回路ボックス
-- デバッグコンソール(F3)とロード画面
+**動くもの**
 
-レベル、キャンペーン、マルチプレイ、コード MOD は今後対応します。詳しい現状は [`HANDOFF.md`](../../HANDOFF.md)、設計は [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md) を参照してください。
+- 最初から最後までのシングルプレイヤーキャンペーン。レベル、ミッション、前哨基地、クルーと敵の AI、タレント、双方向のセーブデータを含みます。
+- インストールに含まれていれば、DLC の Home & Harbor。最後まで遊んだ人はまだいません。
+- 同じバージョンのオリジナルのクライアントやサーバーとのマルチプレイ(サンドボックス、ミッション、キャンペーン)。ゲーム内でホストすることも、ウィンドウなしのサーバーを動かすこともできます。
+- MOD。コンテンツパッケージ、LuaCs 向けの Lua と C# の MOD、Abyssal 独自の Rust MOD に対応します。Real Sonar と Neurotrauma などで試しました。
+
+**まだないもの**
+
+- 潜水艦エディター、キャラクターエディター、ワークショップの閲覧画面。
+- 一部の MOD。Soundproof Walls 2.0 は動かず、Enhanced Immersion は一部しか動きません。
+- macOS 版と BSD 版。
+
+コードを含む MOD は、ランチャーで有効にするまで無効です。C# の MOD は、あなたがコンピューターでできることをすべて実行できます。作者を信頼できるものだけを有効にしてください。
+
+詳しい現状は [`HANDOFF.md`](../../HANDOFF.md)、設計は [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md) を参照してください。
 
 ## 🛠️ ビルドと実行
 
@@ -71,14 +80,26 @@ cargo build --release
 # ランチャー(Steam ライブラリからゲームを探します。または ABYSSAL_GAME_DIR を設定)
 ./target/release/abyssal
 
+# ランチャーを使わずにゲームを起動する
+./target/release/abyssal play
+
 # リアクターを稼働させた状態で、潜水艦をテストモードで開く
 ./target/release/abyssal play --sub Humpback --reactor-on
 
 # インストールとすべてのコンテンツパッケージを検査する
 ./target/release/abyssal check-install
+
+# ウィンドウなしのサーバー
+./target/release/abyssal server --port 27015 --name "Test" --sub Dugong
 ```
 
 ゲームのフォルダーは `--game-dir <DIR>` または環境変数 `ABYSSAL_GAME_DIR` で指定できます。
+
+C# の MOD には、.NET 8 ランタイムと Abyssal 側のアセンブリも必要です。次のコマンドでアセンブリをビルドします(.NET 8 SDK が必要です)。
+
+```bash
+cargo xtask compat-build target/release/compat
+```
 
 ## 🤝 コントリビュート
 

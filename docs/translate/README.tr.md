@@ -10,7 +10,7 @@
 ![Rust 1.100.1+](https://img.shields.io/badge/rust-1.100.1%2B-orange?logo=rust&logoColor=white)
 ![Linux](https://img.shields.io/badge/platform-Linux-lightgrey?logo=linux&logoColor=white)
 ![Windows](https://img.shields.io/badge/platform-Windows-lightgrey?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCc+PHBhdGggZmlsbD0nd2hpdGUnIGQ9J00wIDBoMTEuNHYxMS40SDB6TTEyLjYgMEgyNHYxMS40SDEyLjZ6TTAgMTIuNmgxMS40VjI0SDB6TTEyLjYgMTIuNkgyNFYyNEgxMi42eicvPjwvc3ZnPg==)
-![Status](https://img.shields.io/badge/status-early%20development-yellow)
+![Status](https://img.shields.io/badge/status-in%20development-yellow)
 
 [English](../../README.md) ·
 [Deutsch](README.de.md) ·
@@ -34,7 +34,7 @@
 > Bu bir çeviridir. Esas sürüm [İngilizce README](../../README.md)'dir.
 
 > [!IMPORTANT]
-> **Abyssal tek başına bir oyun değildir.** Orijinal oyunun hiçbir kodunu, görselini, sesini, metnini veya verisini içermez. Kendi kurulu **Barotrauma** kopyanız (sürüm 1.15.40.0) gerekir; Abyssal tüm içeriği oradan yükler.
+> **Abyssal tek başına bir oyun değildir.** Orijinal oyunun hiçbir kodunu, görselini, sesini, metnini veya verisini içermez. Kendi kurulu **Barotrauma** kopyanız (sürüm 1.15.41.0 veya 1.15.40.0) gerekir; Abyssal tüm içeriği oradan yükler.
 
 ## ✨ Hedefler
 
@@ -44,20 +44,29 @@
 | ⚡ **Hızlı** | Çok iş parçacıklı simülasyon ve GPU'da çizim (wgpu / Vulkan). |
 | 💾 **İki yönlü kayıtlar** | Orijinalin kayıtları Abyssal'da açılır, tersi de geçerlidir. |
 | 🌐 **Çok oyunculu** | Orijinalin ağ protokolünü konuşur, bu yüzden orijinal istemcilerle oynayabilir. |
-| 🧩 **Modlar** | XML içerik paketleri ile C# ve Lua kod modları. |
+| 🧩 **Modlar** | İçerik paketleri, LuaCs için Lua ve C# modları ve Abyssal'ın kendi Rust modları. |
 | 🌍 **Tüm diller** | Orijinalin desteklediği 13 dil. |
 
 ## 🚧 Durum
 
-Abyssal **erken geliştirme** aşamasındadır. Şu anda bir denizaltıyı test modunda açıp içinde oynayabilirsiniz:
+Abyssal **geliştirilme aşamasındadır** ve henüz hazır sürümü yoktur. Oyunun büyük bölümü hazır, ancak çoğu uzun süre oynanarak değil, yalnızca testlerle ve kısa çalıştırmalarla denetlendi.
 
-- fizik, su, oksijen ve basınç, yangın, güç şebekeleri ve makineler;
-- animasyon, sağlık, rahatsızlıklar ve envanter ile karakterler;
-- silahlar, taretler, onarım aletleri, makine arayüzleri, üretici makineler, sonar;
-- emirlerle mürettebat, sohbet, mürettebat yapay zekâsı, kablolama ve devre kutuları;
-- hata ayıklama konsolu (F3) ve yükleme ekranı.
+**Çalışanlar**
 
-Bölümler, sefer modu, çok oyunculu ve kod modları daha sonra gelecek. Ayrıntılı durum [`HANDOFF.md`](../../HANDOFF.md) dosyasında, tasarım ise [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md) dosyasındadır.
+- Baştan sona tek oyunculu sefer modu: bölümler, görevler, karakollar, mürettebat ve düşman yapay zekâsı, yetenekler ve iki yönlü kayıtlar.
+- Kurulumunuzda varsa Home & Harbor DLC'si. Henüz kimse sonuna kadar oynamadı.
+- Aynı oyun sürümündeki orijinal istemci ve sunucularla çok oyunculu: sandbox, görevler ve sefer. Oyunun içinden oda kurabilir ya da penceresiz bir sunucu çalıştırabilirsiniz.
+- Modlar: içerik paketleri, LuaCs için Lua ve C# modları ve Abyssal'ın kendi Rust modları. Denenenler arasında Real Sonar ve Neurotrauma var.
+
+**Eksikler**
+
+- Denizaltı ve karakter düzenleyicileri ile Atölye tarayıcısı.
+- Bazı modlar: Soundproof Walls 2.0 çalışmıyor, Enhanced Immersion ise yalnızca kısmen çalışıyor.
+- macOS ve BSD sürümleri.
+
+Kod içeren modlar, siz başlatıcıda açana kadar kapalıdır. Bir C# modu bilgisayarınızda sizin yapabildiğiniz her şeyi yapabilir, bu yüzden yalnızca yazarlarına güvendiklerinizi açın.
+
+Ayrıntılı durum [`HANDOFF.md`](../../HANDOFF.md) dosyasında, tasarım ise [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md) dosyasındadır.
 
 ## 🛠️ Derleme ve çalıştırma
 
@@ -71,14 +80,26 @@ cargo build --release
 # Başlatıcı (oyunu Steam kütüphanenizde bulur ya da ABYSSAL_GAME_DIR ayarlayın)
 ./target/release/abyssal
 
+# Başlatıcı olmadan oyun
+./target/release/abyssal play
+
 # Bir denizaltıyı test modunda, reaktör çalışırken açın
 ./target/release/abyssal play --sub Humpback --reactor-on
 
 # Kurulumunuzu ve tüm içerik paketlerini denetleyin
 ./target/release/abyssal check-install
+
+# Penceresiz sunucu
+./target/release/abyssal server --port 27015 --name "Test" --sub Dugong
 ```
 
 Oyun klasörünü göstermek için `--game-dir <DIR>` veya `ABYSSAL_GAME_DIR` ortam değişkenini kullanın.
+
+C# modları ayrıca .NET 8 çalışma zamanını ve Abyssal'ın bunlar için hazırladığı derlemeleri gerektirir. Bu komut onları derler ve .NET 8 SDK ister:
+
+```bash
+cargo xtask compat-build target/release/compat
+```
 
 ## 🤝 Katkıda bulunma
 

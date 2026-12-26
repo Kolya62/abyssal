@@ -10,7 +10,7 @@ Multithreaded · GPU-rendered with Vulkan · Compatible with the original's cont
 ![Rust 1.100.1+](https://img.shields.io/badge/rust-1.100.1%2B-orange?logo=rust&logoColor=white)
 ![Linux](https://img.shields.io/badge/platform-Linux-lightgrey?logo=linux&logoColor=white)
 ![Windows](https://img.shields.io/badge/platform-Windows-lightgrey?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCc+PHBhdGggZmlsbD0nd2hpdGUnIGQ9J00wIDBoMTEuNHYxMS40SDB6TTEyLjYgMEgyNHYxMS40SDEyLjZ6TTAgMTIuNmgxMS40VjI0SDB6TTEyLjYgMTIuNkgyNFYyNEgxMi42eicvPjwvc3ZnPg==)
-![Status](https://img.shields.io/badge/status-early%20development-yellow)
+![Status](https://img.shields.io/badge/status-in%20development-yellow)
 
 **English** ·
 [Deutsch](docs/translate/README.de.md) ·
@@ -43,22 +43,35 @@ Multithreaded · GPU-rendered with Vulkan · Compatible with the original's cont
 | ⚡ **Fast** | Multithreaded simulation and GPU rendering (wgpu / Vulkan). |
 | 💾 **Saves both ways** | Saves from the original load in Abyssal, and the other way round. |
 | 🌐 **Multiplayer** | Speaks the original's network protocol, so it can play with original clients. |
-| 🧩 **Mods** | XML content packages, plus C# and Lua code mods. |
+| 🧩 **Mods** | Content packages, Lua and C# mods made for LuaCs, and Rust mods of Abyssal's own. |
 | 🌍 **All languages** | The 13 languages the original supports. |
 
 ## 🚧 Status
 
-Abyssal is in **early development**. Today you can open a submarine in test mode
-and play in it:
+Abyssal is **in development**, and there are no ready-made builds yet. Most of the game is
+there, but much of it has only been checked by tests and short runs, not by long play.
 
-- physics, water, oxygen and pressure, fire, power grids and machines;
-- characters with animation, health, afflictions and inventory;
-- weapons, turrets, repair tools, machine interfaces, fabricators, sonar;
-- the crew with orders, the chat, the crew AI, wiring and circuit boxes;
-- the debug console (F3) and the loading screen.
+**What works**
 
-Levels, the campaign, multiplayer and code mods come later. The detailed state is in
-[`HANDOFF.md`](HANDOFF.md) and the design in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+- The single-player campaign from start to end: levels, missions, outposts, the crew and
+  enemy AI, talents, and saves in both directions.
+- The Home & Harbor DLC, if your installation has it. Nobody has played it through yet.
+- Multiplayer with original clients and servers of the same game version: sandbox, missions
+  and the campaign. You can host from the game or run a server without a window.
+- Mods: content packages, Lua and C# mods made for LuaCs, and Rust mods of Abyssal's own.
+  Real Sonar and Neurotrauma are among those tried.
+
+**What is missing**
+
+- The submarine and character editors and the Workshop browser.
+- Some mods: Soundproof Walls 2.0 does not run, Enhanced Immersion only in part.
+- Builds for macOS and BSD.
+
+Mods with code are off until you switch them on in the launcher. A C# mod can do everything
+on your computer that you can, so switch on only those whose authors you trust.
+
+The detailed state is in [`HANDOFF.md`](HANDOFF.md) and the design in
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## 🛠️ Building and running
 
@@ -73,15 +86,28 @@ cargo build --release
 # The launcher (finds the game in your Steam library, or set ABYSSAL_GAME_DIR)
 ./target/release/abyssal
 
+# The game without the launcher
+./target/release/abyssal play
+
 # Open a submarine in test mode, with the reactor running
 ./target/release/abyssal play --sub Humpback --reactor-on
 
 # Check your installation and all content packages
 ./target/release/abyssal check-install
+
+# A server without a window
+./target/release/abyssal server --port 27015 --name "Test" --sub Dugong
 ```
 
 Use `--game-dir <DIR>` or the `ABYSSAL_GAME_DIR` environment variable to point
 Abyssal to your game folder.
+
+C# mods also need the .NET 8 runtime and Abyssal's own assemblies for them. This builds the
+assemblies and needs the .NET 8 SDK:
+
+```bash
+cargo xtask compat-build target/release/compat
+```
 
 ## 🤝 Contributing
 

@@ -10,7 +10,7 @@ Multithread · Rendu GPU avec Vulkan · Compatible avec le contenu, les sauvegar
 ![Rust 1.100.1+](https://img.shields.io/badge/rust-1.100.1%2B-orange?logo=rust&logoColor=white)
 ![Linux](https://img.shields.io/badge/platform-Linux-lightgrey?logo=linux&logoColor=white)
 ![Windows](https://img.shields.io/badge/platform-Windows-lightgrey?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCc+PHBhdGggZmlsbD0nd2hpdGUnIGQ9J00wIDBoMTEuNHYxMS40SDB6TTEyLjYgMEgyNHYxMS40SDEyLjZ6TTAgMTIuNmgxMS40VjI0SDB6TTEyLjYgMTIuNkgyNFYyNEgxMi42eicvPjwvc3ZnPg==)
-![Status](https://img.shields.io/badge/status-early%20development-yellow)
+![Status](https://img.shields.io/badge/status-in%20development-yellow)
 
 [English](../../README.md) ·
 [Deutsch](README.de.md) ·
@@ -34,7 +34,7 @@ Multithread · Rendu GPU avec Vulkan · Compatible avec le contenu, les sauvegar
 > Ceci est une traduction. La version de référence est le [README en anglais](../../README.md).
 
 > [!IMPORTANT]
-> **Abyssal n'est pas un jeu à lui seul.** Il ne contient aucun code, graphisme, son, texte ni donnée du jeu original. Il vous faut votre propre copie installée de **Barotrauma** (version 1.15.40.0) ; Abyssal y charge tout le contenu.
+> **Abyssal n'est pas un jeu à lui seul.** Il ne contient aucun code, graphisme, son, texte ni donnée du jeu original. Il vous faut votre propre copie installée de **Barotrauma** (version 1.15.41.0 ou 1.15.40.0) ; Abyssal y charge tout le contenu.
 
 ## ✨ Objectifs
 
@@ -44,20 +44,29 @@ Multithread · Rendu GPU avec Vulkan · Compatible avec le contenu, les sauvegar
 | ⚡ **Rapide** | Simulation multithread et rendu sur GPU (wgpu / Vulkan). |
 | 💾 **Sauvegardes dans les deux sens** | Les sauvegardes de l'original se chargent dans Abyssal, et inversement. |
 | 🌐 **Multijoueur** | Parle le protocole réseau de l'original, et peut donc jouer avec les clients originaux. |
-| 🧩 **Mods** | Paquets de contenu XML, ainsi que mods de code en C# et Lua. |
+| 🧩 **Mods** | Paquets de contenu, mods Lua et C# faits pour LuaCs, et mods Rust propres à Abyssal. |
 | 🌍 **Toutes les langues** | Les 13 langues prises en charge par l'original. |
 
 ## 🚧 État
 
-Abyssal est en **début de développement**. Aujourd'hui, vous pouvez ouvrir un sous-marin en mode test et y jouer :
+Abyssal est **en développement** et il n'existe pas encore de version prête à télécharger. La plus grande partie du jeu est là, mais beaucoup de choses n'ont été vérifiées que par des tests et de courtes parties, pas en jouant longtemps.
 
-- physique, eau, oxygène et pression, feu, réseaux électriques et machines ;
-- personnages avec animation, santé, afflictions et inventaire ;
-- armes, tourelles, outils de réparation, interfaces des machines, fabricateurs, sonar ;
-- l'équipage avec les ordres, le chat, l'IA de l'équipage, le câblage et les boîtiers de circuits ;
-- la console de débogage (F3) et l'écran de chargement.
+**Ce qui fonctionne**
 
-Les niveaux, la campagne, le multijoueur et les mods de code viendront plus tard. L'état détaillé est dans [`HANDOFF.md`](../../HANDOFF.md) et la conception dans [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md).
+- La campagne solo du début à la fin : niveaux, missions, avant-postes, IA de l'équipage et des ennemis, talents et sauvegardes dans les deux sens.
+- Le DLC Home & Harbor, si votre installation le contient. Personne ne l'a encore terminé.
+- Le multijoueur avec des clients et serveurs originaux de la même version du jeu : bac à sable, missions et campagne. Vous pouvez héberger depuis le jeu ou lancer un serveur sans fenêtre.
+- Les mods : paquets de contenu, mods Lua et C# faits pour LuaCs, et mods Rust propres à Abyssal. Real Sonar et Neurotrauma font partie de ceux essayés.
+
+**Ce qui manque**
+
+- Les éditeurs de sous-marins et de personnages, et le navigateur du Workshop.
+- Certains mods : Soundproof Walls 2.0 ne fonctionne pas, Enhanced Immersion seulement en partie.
+- Des versions pour macOS et BSD.
+
+Les mods avec du code sont désactivés tant que vous ne les activez pas dans le lanceur. Un mod C# peut faire sur votre ordinateur tout ce que vous pouvez faire : n'activez que ceux dont vous connaissez et croyez les auteurs.
+
+L'état détaillé est dans [`HANDOFF.md`](../../HANDOFF.md) et la conception dans [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md).
 
 ## 🛠️ Compilation et lancement
 
@@ -71,14 +80,26 @@ cargo build --release
 # Le lanceur (trouve le jeu dans votre bibliothèque Steam, ou définissez ABYSSAL_GAME_DIR)
 ./target/release/abyssal
 
+# Le jeu sans le lanceur
+./target/release/abyssal play
+
 # Ouvrir un sous-marin en mode test, réacteur en marche
 ./target/release/abyssal play --sub Humpback --reactor-on
 
 # Vérifier votre installation et tous les paquets de contenu
 ./target/release/abyssal check-install
+
+# Un serveur sans fenêtre
+./target/release/abyssal server --port 27015 --name "Test" --sub Dugong
 ```
 
 Utilisez `--game-dir <DIR>` ou la variable d'environnement `ABYSSAL_GAME_DIR` pour indiquer à Abyssal le dossier du jeu.
+
+Les mods C# ont aussi besoin de l'environnement d'exécution .NET 8 et des assemblies d'Abyssal. Cette commande les compile et demande le SDK .NET 8 :
+
+```bash
+cargo xtask compat-build target/release/compat
+```
 
 ## 🤝 Contribuer
 

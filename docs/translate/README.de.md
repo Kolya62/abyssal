@@ -10,7 +10,7 @@ Multithreading · GPU-Rendering mit Vulkan · Kompatibel mit Inhalten, Spielstä
 ![Rust 1.100.1+](https://img.shields.io/badge/rust-1.100.1%2B-orange?logo=rust&logoColor=white)
 ![Linux](https://img.shields.io/badge/platform-Linux-lightgrey?logo=linux&logoColor=white)
 ![Windows](https://img.shields.io/badge/platform-Windows-lightgrey?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCc+PHBhdGggZmlsbD0nd2hpdGUnIGQ9J00wIDBoMTEuNHYxMS40SDB6TTEyLjYgMEgyNHYxMS40SDEyLjZ6TTAgMTIuNmgxMS40VjI0SDB6TTEyLjYgMTIuNkgyNFYyNEgxMi42eicvPjwvc3ZnPg==)
-![Status](https://img.shields.io/badge/status-early%20development-yellow)
+![Status](https://img.shields.io/badge/status-in%20development-yellow)
 
 [English](../../README.md) ·
 **Deutsch** ·
@@ -34,7 +34,7 @@ Multithreading · GPU-Rendering mit Vulkan · Kompatibel mit Inhalten, Spielstä
 > Dies ist eine Übersetzung. Maßgeblich ist die [englische README](../../README.md).
 
 > [!IMPORTANT]
-> **Abyssal ist kein eigenständiges Spiel.** Es enthält keinen Code, keine Grafik, keine Sounds, Texte oder Daten des Originalspiels. Du brauchst deine eigene installierte Kopie von **Barotrauma** (Version 1.15.40.0); Abyssal lädt alle Inhalte daraus.
+> **Abyssal ist kein eigenständiges Spiel.** Es enthält keinen Code, keine Grafik, keine Sounds, Texte oder Daten des Originalspiels. Du brauchst deine eigene installierte Kopie von **Barotrauma** (Version 1.15.41.0 oder 1.15.40.0); Abyssal lädt alle Inhalte daraus.
 
 ## ✨ Ziele
 
@@ -44,20 +44,29 @@ Multithreading · GPU-Rendering mit Vulkan · Kompatibel mit Inhalten, Spielstä
 | ⚡ **Schnell** | Mehrthreadige Simulation und GPU-Rendering (wgpu / Vulkan). |
 | 💾 **Spielstände in beide Richtungen** | Spielstände des Originals laden in Abyssal und umgekehrt. |
 | 🌐 **Mehrspieler** | Spricht das Netzwerkprotokoll des Originals und kann so mit Original-Clients spielen. |
-| 🧩 **Mods** | XML-Inhaltspakete sowie Code-Mods in C# und Lua. |
+| 🧩 **Mods** | Inhaltspakete, Lua- und C#-Mods für LuaCs sowie eigene Rust-Mods von Abyssal. |
 | 🌍 **Alle Sprachen** | Die 13 Sprachen, die das Original unterstützt. |
 
 ## 🚧 Stand
 
-Abyssal befindet sich in **früher Entwicklung**. Heute kannst du ein U-Boot im Testmodus öffnen und darin spielen:
+Abyssal ist **in Entwicklung**, fertige Builds gibt es noch nicht. Der größte Teil des Spiels ist vorhanden, vieles wurde aber nur durch Tests und kurze Läufe geprüft, nicht durch langes Spielen.
 
-- Physik, Wasser, Sauerstoff und Druck, Feuer, Stromnetze und Maschinen;
-- Figuren mit Animation, Gesundheit, Leiden und Inventar;
-- Waffen, Geschütztürme, Reparaturwerkzeuge, Maschinenoberflächen, Fabrikatoren, Sonar;
-- die Crew mit Befehlen, der Chat, die Crew-KI, Verkabelung und Schaltkästen;
-- die Debug-Konsole (F3) und der Ladebildschirm.
+**Was funktioniert**
 
-Level, Kampagne, Mehrspieler und Code-Mods folgen später. Den genauen Stand findest du in [`HANDOFF.md`](../../HANDOFF.md), das Design in [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md).
+- Die Einzelspielerkampagne von Anfang bis Ende: Level, Missionen, Außenposten, KI von Crew und Gegnern, Talente und Spielstände in beide Richtungen.
+- Der DLC Home & Harbor, falls deine Installation ihn hat. Ganz durchgespielt hat ihn noch niemand.
+- Mehrspieler mit originalen Clients und Servern derselben Spielversion: Sandbox, Missionen und Kampagne. Du kannst aus dem Spiel heraus hosten oder einen Server ohne Fenster starten.
+- Mods: Inhaltspakete, Lua- und C#-Mods für LuaCs sowie eigene Rust-Mods von Abyssal. Ausprobiert wurden unter anderem Real Sonar und Neurotrauma.
+
+**Was fehlt**
+
+- Der U-Boot- und der Charaktereditor und die Workshop-Ansicht.
+- Einige Mods: Soundproof Walls 2.0 läuft nicht, Enhanced Immersion nur zum Teil.
+- Builds für macOS und BSD.
+
+Mods mit Code sind aus, bis du sie im Launcher einschaltest. Eine C#-Mod kann auf deinem Computer alles, was du auch kannst. Schalte also nur solche ein, deren Autoren du vertraust.
+
+Den genauen Stand findest du in [`HANDOFF.md`](../../HANDOFF.md), das Design in [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md).
 
 ## 🛠️ Bauen und starten
 
@@ -71,14 +80,26 @@ cargo build --release
 # Der Launcher (findet das Spiel in deiner Steam-Bibliothek, oder setze ABYSSAL_GAME_DIR)
 ./target/release/abyssal
 
+# Das Spiel ohne Launcher
+./target/release/abyssal play
+
 # Ein U-Boot im Testmodus mit laufendem Reaktor öffnen
 ./target/release/abyssal play --sub Humpback --reactor-on
 
 # Installation und alle Inhaltspakete prüfen
 ./target/release/abyssal check-install
+
+# Ein Server ohne Fenster
+./target/release/abyssal server --port 27015 --name "Test" --sub Dugong
 ```
 
 Mit `--game-dir <DIR>` oder der Umgebungsvariable `ABYSSAL_GAME_DIR` zeigst du Abyssal deinen Spielordner.
+
+C#-Mods brauchen außerdem die .NET-8-Laufzeit und die Assemblies von Abyssal dafür. Dieser Befehl baut sie und braucht das .NET 8 SDK:
+
+```bash
+cargo xtask compat-build target/release/compat
+```
 
 ## 🤝 Mitmachen
 
