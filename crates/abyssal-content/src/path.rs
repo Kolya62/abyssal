@@ -200,12 +200,15 @@ pub fn satisfies(dep: &Dependency, pkg: &ContentPackage) -> bool {
 mod tests {
     use super::*;
 
+    /// The beginning of a whole path.
+    const ROOT: &str = if cfg!(windows) { "C:/" } else { "/" };
+
     #[test]
     fn folders_are_written_out() {
         let xml = r#"<contentpackage name="A" steamworkshopid="7"/>"#;
         let (mut own, other) = (
-            pkg(xml, "/w/7"),
-            pkg(r#"<contentpackage name="Lib"/>"#, "/w/9"),
+            pkg(xml, &format!("{ROOT}w/7")),
+            pkg(r#"<contentpackage name="Lib"/>"#, &format!("{ROOT}w/9")),
         );
         let installed = [own.clone(), other];
         let text = r#"<X a="%ModDir%/Items/a.png" b="Content/b.png" c="see %ModDir%">
@@ -214,23 +217,37 @@ mod tests {
             let mut root = Document::parse(text).unwrap().root;
             expand_folders(&mut root, own, Path::new("/game"), &installed);
             let inner = root.children[0].clone();
-            let at = |e: &Element, name: &str| e.attr(name).unwrap().to_owned();
+            // Windows writes the joints of folders its own way.
+            let at = |e: &Element, name: &str| e.attr(name).unwrap().replace('\\', "/");
             (
                 ["a", "b", "c"].map(|n| at(&root, n)),
                 ["d", "e", "f"].map(|n| at(&inner, n)),
             )
         };
         let (outer, inner) = expand(&own);
-        assert_eq!(outer, ["/w/7/Items/a.png", "Content/b.png", "see %ModDir%"]);
-        assert_eq!(inner[..2], ["/w/9/d.png", "%ModDir:Nobody%/e.png"]);
+        assert_eq!(
+            outer,
+            [
+                format!("{ROOT}w/7/Items/a.png").as_str(),
+                "Content/b.png",
+                "see %ModDir%"
+            ]
+        );
+        assert_eq!(
+            inner[..2],
+            [format!("{ROOT}w/9/d.png").as_str(), "%ModDir:Nobody%/e.png"]
+        );
         // A downloaded package does not get out of its folder, and its whole paths
         // are still its own.
         own.origin = PackageOrigin::Downloaded;
         let (outer, inner) = expand(&own);
         assert_eq!(inner[2], "%ModDir%/../f.png");
         let again = |raw: &str| ContentPath::new(raw).resolve(&own, Path::new("/game"), &installed);
-        assert_eq!(again(&outer[0]), Ok(PathBuf::from("/w/7/Items/a.png")));
-        assert_eq!(again("/w/7/../8/a.png"), Err(PathError::Outside));
+        assert_eq!(again(&outer[0]), Ok(PathBuf::from(&outer[0])));
+        assert_eq!(
+            again(&format!("{ROOT}w/7/../8/a.png")),
+            Err(PathError::Outside)
+        );
         assert_eq!(again("/etc/passwd"), Err(PathError::Outside));
     }
     use crate::PackageOrigin;

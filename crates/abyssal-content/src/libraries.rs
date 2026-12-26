@@ -115,7 +115,20 @@ mod tests {
             std::fs::write(dir.join("A.pdb"), "").unwrap();
         }
         let package = package(&base);
-        let at = |place: &str| vec![base.join("bin").join(place).join("A.dll")];
+        // On Windows a file is found as it is asked for, whatever its letters and the joints of its folders.
+        let seen = |p: &Path| {
+            let p = p.to_string_lossy();
+            if cfg!(windows) {
+                p.replace('\\', "/").to_lowercase()
+            } else {
+                p.into_owned()
+            }
+        };
+        let at = |place: &str| vec![seen(&base.join("bin").join(place).join("A.dll"))];
+        let libraries = |package: &ContentPackage, server: bool, system: &str| {
+            let all = libraries(package, server, system);
+            all.iter().map(|p| seen(p)).collect::<Vec<_>>()
+        };
         assert!(has_libraries(&package));
         assert_eq!(libraries(&package, false, "linux"), at("Client/Linux"));
         assert_eq!(libraries(&package, true, "freebsd"), at("Server/Linux"));
