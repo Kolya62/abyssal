@@ -703,7 +703,8 @@ Size `W·s × H·s` (light map scale). Red channel = visibility (1 visible, 0 hi
    10)`, vertical `lerp(4, 1.25, a)`, origin 20 % from the back edge divided by the
    horizontal scale, rotated toward the last cursor offset longer than 20 units).
 2. Eye position: the character's head (draw position), unless the head pokes through a LOS
-   segment relative to the collider, then the collider position; turrets use the barrel.
+   segment relative to the collider, then the collider position; a turret seen through a periscope uses the barrel,
+   for as long as its HUD is shown (`turret-hud.md` §1).
 3. Convex hulls within `0.75 × view width` of the view target that intersect the view:
    for each LOS segment, a **shadow quad** from the segment to the segment ends extruded
    9000 units away from the eye, filled black.

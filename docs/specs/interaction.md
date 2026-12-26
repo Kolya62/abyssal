@@ -910,7 +910,8 @@ fails → clear the user, refuse; out of power → refuse.
 1. Focus target: if the item has a `position_out` connection and power: send the
    **stored** target rotation in degrees (invariant culture, general format) on it with
    the user as sender — the value computed by the *previous* call, a one-call lag; then
-   the first recipient of that send, searched from the last recipient backwards, whose
+   the first recipient of that send (all the signal has reached by now, through circuits and
+   wifi too: the recipient trail of `signals.md` §8.2), searched from the last recipient backwards, whose
    item has condition > 0, is not a power connection and is `focusonselected`; else the
    first such item among connection panels reached recursively from `position_out`
    (forward only); else none.

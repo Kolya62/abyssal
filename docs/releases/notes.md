@@ -4,6 +4,11 @@ runs. Keep copies of saves you care about.
 
 The name of a release: first the version of the game it is made for, then Abyssal's own.
 
+## New since 1.15.41.0-0.2.3
+
+- The crosshair of a turret goes away when the periscope is left, also on submarines whose circuits go on sending signals to the turrets.
+- The view goes along with a drone that is steered by radio, as in the original.
+
 ## New in 1.15.41.0-0.2.3
 
 - Mods with C# code, such as Neurotrauma CS, cost far less time: with many mods the game could fall to a few pictures a second.

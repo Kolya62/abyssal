@@ -521,21 +521,17 @@ impl TurretViews {
         out
     }
 
-    /// The turret `character` operates (its user and actively used) and
-    /// how its crosshair looks.
-    pub fn aim_of(&self, character: Option<EntityId>) -> Option<TurretAim> {
-        let c = character?;
-        self.items.iter().find_map(|t| {
-            let v = self.views.get(&t.id)?;
-            (v.user == Some(c) && v.actively_used).then(|| TurretAim {
-                prefab: t.prefab,
-                pivot: v.pivot,
-                rotation: v.rotation,
-                dimmed: !self
-                    .operated
-                    .as_ref()
-                    .is_some_and(|(id, _, ready)| *id == t.id && *ready),
-            })
+    /// The barrel of the turret whose HUD is shown, for its crosshair (`turret-hud.md` §9). Who the
+    /// turret's user is says nothing: circuits send it signals in the name of those who used it.
+    pub fn aim(&self) -> Option<TurretAim> {
+        let (id, _, ready) = self.operated.as_ref()?;
+        let t = self.items.iter().find(|t| t.id == *id)?;
+        let v = self.views.get(id)?;
+        Some(TurretAim {
+            prefab: t.prefab,
+            pivot: v.pivot,
+            rotation: v.rotation,
+            dimmed: !ready,
         })
     }
 }
@@ -626,6 +622,61 @@ mod tests {
             pivot: [0.0; 2],
             active_projectiles: 0,
         }
+    }
+
+    /// Reported from play: the crosshair stayed after leaving a periscope. Circuits went on sending the
+    /// turret signals in the player's name.
+    #[test]
+    fn the_crosshair_belongs_to_the_periscope_not_to_the_turrets_user() {
+        let (me, turret) = (EntityId(7), EntityId(8));
+        let mut views = TurretViews::default();
+        views.items.push(TurretItem {
+            id: turret,
+            prefab: 3,
+            recoil: Recoil {
+                reload: 1.0,
+                distance: 0.0,
+                time: 0.0,
+                delay: 0.0,
+                duration_multiplier: 1.0,
+            },
+            max_projectiles: -1,
+            barrel: [0.0; 2],
+            sub: 0,
+            scale: 0.5,
+            rotation: 0.0,
+            flipped: [false; 2],
+            lights: Vec::new(),
+            links: Vec::new(),
+            tint: [0; 4],
+            indicators: [true; 2],
+        });
+        let used = TurretView {
+            user: Some(me),
+            actively_used: true,
+            ..view()
+        };
+        views.views.insert(turret, used);
+        assert_eq!(views.aim(), None, "nobody looks through the periscope");
+        let hud = TurretHudData {
+            tint: [0; 4],
+            show_charge: true,
+            show_projectile: true,
+            battery: TurretBattery {
+                charge: 0.0,
+                capacity: 0.0,
+                consumption: 0.0,
+                own_consumption: 0.0,
+                has_power: true,
+            },
+            entries: Vec::new(),
+            flashes: Flashes::default(),
+            bar_scale: 1.0,
+            no_signal: false,
+        };
+        views.operated = Some((turret, hud, false));
+        let aim = views.aim().expect("a crosshair");
+        assert_eq!((aim.prefab, aim.dimmed), (3, true));
     }
 
     #[test]

@@ -216,6 +216,9 @@ const ITEMS: &str = r#"<Items>
     <ConnectionPanel><output name="position_out"/><output name="trigger_out"/></ConnectionPanel></Item>
   <Item identifier="gun" focusonselected="true" offsetonselected="750"><Sprite texture="g.png" sourcerect="0,0,32,32"/>
     <ConnectionPanel><input name="position_in"/><input name="trigger_in"/></ConnectionPanel></Item>
+  <Item identifier="radio"><Sprite texture="r.png" sourcerect="0,0,16,16"/>
+    <WifiComponent range="20000" channel="7"/>
+    <ConnectionPanel><input name="signal_in"/><output name="signal_out"/></ConnectionPanel></Item>
   <Item identifier="bracket" tags="container"><Sprite texture="x.png" sourcerect="0,0,30,40"/>
     <ItemContainer capacity="1" canbeselected="true" autointeractwithcontained="true">
       <Containable items="tool"/>
@@ -689,6 +692,29 @@ fn controller_select_walk_and_deselect() {
     let (_, rd) = sim.character(ch).expect("character");
     assert!(!rd.anim.state.using_item());
     assert_eq!(sim.interaction(ch).expect("view").view_target, None);
+}
+
+/// §9.5 step 1: the view goes to the last thing the aim signal has reached, by radio too. Reported from
+/// play: at the remote control of a drone the camera stayed on the submarine.
+#[test]
+fn the_view_follows_the_aim_signal_over_the_radio() {
+    let mut f = Fixture::new();
+    let scope = f.item("periscope", "200,-80,67,101", "");
+    let gun = f.item("gun", "250,150,32,32", "");
+    let here = f.item("radio", "300,-80,16,16", "");
+    let there = f.item("radio", "-300,150,16,16", "");
+    f.wire((scope, "position_out"), (here, "signal_in"));
+    f.wire((there, "signal_out"), (gun, "position_in"));
+    let mut sim = f.build();
+    let ch = walker(&mut sim, 150.0, false);
+    let at = [233.0, -130.0];
+    hover(&mut sim, ch, at);
+    press(&mut sim, ch, at, |i| i.select = hit());
+    run(&mut sim, 180);
+    hover(&mut sim, ch, at);
+    let view = sim.interaction(ch).expect("view");
+    assert_eq!(view.selected, Some(scope), "{view:?}");
+    assert_eq!(view.view_target, Some(gun), "{view:?}");
 }
 
 /// `lua-mods.md` §5: the patches of a controller's update are called while somebody uses it, not for

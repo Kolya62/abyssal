@@ -22,7 +22,7 @@ use crate::sim::inventory::{InvId, Inventories};
 use crate::sim::power::PowerNet;
 use crate::sim::signals::logic::{Logic, LogicParts};
 use crate::sim::signals::text::float_text;
-use crate::sim::signals::{self, Signal};
+use crate::sim::signals::{self, Signal, SignalBus};
 use crate::sim::{EntityIndex, GameId, ItemCondition, Physics, TickCount};
 
 /// One tick (s).
@@ -976,26 +976,37 @@ fn aim_angle(from: [f32; 2], to: [f32; 2]) -> f32 {
     a.rem_euclid(std::f32::consts::TAU)
 }
 
-/// The focus target of a controller (§9.5 step 1): among the recipients of
-/// `position_out`, from the last backwards, the first live,
-/// non-power, `focusonselected` item; else the first such item reached
-/// recursively through connection panels.
+/// The item of a connection when a controller can look through it (§9.5 step 1): it is live, the
+/// connection is not for power, and it is `focusonselected`.
+fn view_of(world: &World, conn: crate::sim::power::ConnId) -> Option<Entity> {
+    let net = world.get_resource::<PowerNet>()?;
+    let c = net.connections().get(conn.0 as usize)?;
+    if c.is_power {
+        return None;
+    }
+    let e = net.items().get(c.item)?.entity;
+    let alive = world.get::<ItemCondition>(e).is_some_and(|c| c.value > 0.0);
+    let focus = { world.get::<ItemInteract>(e) }.is_some_and(|i| i.def.focus_on_selected);
+    (alive && focus).then_some(e)
+}
+
+/// The focus target right after the controller has sent its aim (§9.5 step 1): the last one the signal
+/// has reached, also through circuits and by radio (`signals.md` §8.2), like the gun of a drone.
+fn reached_target(world: &World, item: Entity) -> Option<Entity> {
+    let p = power_index(world, item)?;
+    let trail = world.get_resource::<SignalBus>()?.trail(p);
+    { trail.iter().rev() }
+        .find_map(|&c| view_of(world, c))
+        .or_else(|| focus_target(world, item))
+}
+
+/// The focus target of a controller by its wires alone: among the ends of `position_out`, from the last
+/// backwards; else the first one reached through connection panels.
 pub(crate) fn focus_target(world: &World, item: Entity) -> Option<Entity> {
     let net = world.get_resource::<PowerNet>()?;
     let p = power_index(world, item)?;
     let conn = net.item_connection_named(p, "position_out")?;
-    let good = |conn: crate::sim::power::ConnId, other: usize| -> Option<Entity> {
-        let c = net.connections().get(conn.0 as usize)?;
-        if c.is_power {
-            return None;
-        }
-        let e = net.items().get(other)?.entity;
-        let alive = world.get::<ItemCondition>(e).is_some_and(|c| c.value > 0.0);
-        let focus = world
-            .get::<ItemInteract>(e)
-            .is_some_and(|i| i.def.focus_on_selected);
-        (alive && focus).then_some(e)
-    };
+    let good = |conn: crate::sim::power::ConnId, _: usize| view_of(world, conn);
     let ends = net.far_ends(conn);
     if let Some(e) = ends.iter().rev().find_map(|&(c, o)| good(c, o)) {
         return Some(e);
@@ -1064,7 +1075,7 @@ pub(crate) fn secondary_use(world: &mut World, e: Entity, item: Entity, k: usize
             float_text(rotation.to_degrees()),
             Some(e),
         );
-        target = focus_target(world, item);
+        target = reached_target(world, item);
     }
     if let Some(mut ii) = world.get_mut::<ItemInteract>(item)
         && let Some(c) = ii.controller_mut(k)

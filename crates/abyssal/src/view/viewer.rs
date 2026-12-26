@@ -2589,7 +2589,7 @@ pub fn run(
                 }
                 inventory.set_turret(&sim, &content.prefabs, turret_views.hud());
                 label_views.tick(step);
-                char_hud.set_turret_aim(turret_views.aim_of(controlled));
+                char_hud.set_turret_aim(turret_views.aim());
                 let noise = |x: f32, y: f32| level_noise.sample(x, y);
                 let end_scene = campaign.missions.end_scene();
                 super::end_scene::EndScenes::shake(end_scene.as_ref(), &mut camera, &noise);
@@ -3208,9 +3208,7 @@ pub fn run(
                 // Viewing through a turret (operating its periscope), the LOS
                 // eye is the turret's barrel (`world-rendering.md` §5.2 step 2),
                 // so the outside and the searchlight beams are visible.
-                let turret_eye = turret_views
-                    .aim_of(controlled)
-                    .map(|aim| draw_point(aim.pivot, drift));
+                let turret_eye = turret_views.aim().map(|aim| draw_point(aim.pivot, drift));
                 let eye = turret_eye
                     .or_else(|| {
                         let segments = abyssal_render::world::placed_los_segments(

@@ -888,7 +888,8 @@ Client drawing (2026-12-20, from §3 and §13 only; `crates/abyssal/src/view/ite
   consumes power (no fade, no flicker); background ("draw behind subs") lights are drawn
   with the scene's background lights. The renderer's lights without shadows gained origin and rotation
   (`world-rendering.md` §4.4).
-- Crosshair of the operated turret (user = controlled character, actively used): along the
+- Crosshair of the operated turret (its HUD is shown: `turret-hud.md` §1, not its user, whom circuits may keep
+  long after the periscope was left): along the
   barrel at the cursor's distance, dimmed to 20 % while reloading, uncharged or at
   `MaxActiveProjectiles`; the cursor is hidden; the pointer is drawn at the cursor with the
   crosshair scale (pointer size UNVERIFIED, not in this spec).

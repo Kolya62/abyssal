@@ -41,6 +41,17 @@ _Last updated: 2026-12-26._
   (`InputQueue::pointer`); in a round it does whenever a menu opens or closes (`viewer.rs`, `menus`). `Ui::mouse_problems` (part of
   `text_problems`, so of every layout test) finds controls that a click cannot reach; a part that opens over its page is marked with
   `set_own_page`. Neighbours that hang directly on the canvas count as windows and are not compared.
+- **"The turret's crosshair stays after leaving the periscope"** (user report of 2026-12-26, on Astraveil; not in 0.2.3). The crosshair and the
+  eye of the line of sight followed the turret's user, and there circuits send the turrets signals in the name of whoever used them. Both now
+  follow the turret whose HUD is shown (`TurretViews::aim`), as in the original.
+- **"The remote control of Astraveil's shuttle does not work, the camera does not follow it"** (user report of 2026-12-26; not in 0.2.3). The
+  shuttle flew, but the view stayed at the console: we looked for what a controller aims at along its wires only, the original at all the aim
+  signal has reached, by radio too (`controller.rs` `reached_target`, `signals.md` §8.2). Tried in the game: out of the hangar and back at the console.
+- **Open: "the C# code of Astraveil does not work"** (user report of 2026-12-26). It is a plugin of the game's own system (`PluginInfo`, as the DLC's),
+  not of LuaCs, and only for Windows; Abyssal runs none of these. It brings components of its own (`KSNavTerminal`, `KSNavSwitch`, `KSWarpDrive`,
+  `KSAstraShieldField`, `HomingMissile`, `AgentInlet`/`AgentOutlet`, `AstraveilLensComponent`, `KSSpin`) and draws, asks about 119 types and 700 members
+  (`compat/tools/ApiUsage`): the level's cells and caves, orders, network events, `SpriteBatch`. To run it: `IBarotraumaPlugin`, `IItemComponentRegistrar`
+  and item components written in C#. A piece of work of its own; the user decides.
 - **"With mods the game lags wildly"** (user report of 2026-12-26, 0.2.2 with Neurotrauma CS, Real Sonar, LuaCs, Barotraumatic, Dynamic Europa and
   Astraveil on). Found with a copy of their save: a tick took 10 ms with the code of mods and 4 without, for some seconds 19, and a game whose
   ticks take longer than 16.7 ms makes up to 14 of them for one picture. It was our bridge to C#, not the mods: `Controller.Update` was patched
