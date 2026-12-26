@@ -20,9 +20,9 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Headers of ALSA and zlib
+      - name: Headers of ALSA and zlib, a font for the layout tests
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev zlib1g-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev zlib1g-dev pkg-config fonts-dejavu-core
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace

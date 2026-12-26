@@ -788,7 +788,8 @@ tab; the Play tab has a window to dark water with the boat of the project's own
 icon. Sections are a title over a rule and lines of a ledger: no cards, badges,
 gradients, spinners or decorative icons (an icon only marks an error, a warning
 or a good state). Plates and titles use Oswald, everything else Noto Sans, both
-read from the install, with Noto Sans or egui's fonts as the fallback. Tests in
+read from the install; what it does not give comes from the system's fonts
+(`system_fonts.rs`), so a launcher that has not found the game can still say so. Tests in
 `theme.rs` hold every text colour to a contrast of 4.5:1, and tests in `ui.rs`
 lay out every tab at three window sizes in English, Russian and German and fail
 when a text leaves its area.

@@ -346,6 +346,8 @@ impl RasterFont {
         let face = library.new_face(&spec.file, 0)?;
         face.set_pixel_sizes(0, spec.px)?;
         face.load_char('T' as usize, LoadFlag::DEFAULT)?;
+        // The width of FreeType's numbers differs between systems.
+        #[allow(clippy::unnecessary_cast)]
         let base_height = (face.glyph().metrics().height >> 6) as i32;
         Ok(Self {
             face,
@@ -369,6 +371,8 @@ impl RasterFont {
         face.set_pixel_sizes(0, spec.px)?;
         // Base height: floor of the hinted bounding-box height of "T".
         face.load_char('T' as usize, LoadFlag::DEFAULT)?;
+        // The width of FreeType's numbers differs between systems.
+        #[allow(clippy::unnecessary_cast)]
         let base_height = (face.glyph().metrics().height >> 6) as i32;
         let mut font = Self {
             face,

@@ -7,6 +7,7 @@
 mod app;
 mod icon;
 mod scan;
+mod system_fonts;
 mod theme;
 mod ui;
 mod window;

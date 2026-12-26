@@ -7,10 +7,12 @@
 //! such compartments were painted with, black engraved label plates, one red
 //! key that starts the boat, and a window to the dark water outside.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use egui::{Color32, CornerRadius, FontFamily, FontId, Stroke, TextStyle};
+
+use crate::system_fonts::SystemFonts;
 
 /// The wall: pale green enamel.
 pub const ENAMEL: Color32 = Color32::from_rgb(188, 200, 182);
@@ -122,33 +124,30 @@ pub fn plate(size: f32) -> FontId {
 /// Installs fonts: Noto Sans from the game install (Latin, Cyrillic,
 /// Greek) with Noto Sans CJK for Chinese, Japanese and Korean, so all
 /// languages share metrics and sit on one baseline; Oswald, also from the
-/// install, for plates and titles; Phosphor icons as a fallback. Without an
-/// install, egui's fonts plus a system CJK font are used.
+/// install, for plates and titles; Phosphor icons as a fallback. What the
+/// install does not give comes from the system's fonts.
 pub fn install_fonts(ctx: &egui::Context, install_root: Option<&Path>) {
     let mut fonts = egui::FontDefinitions::default();
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
 
-    let read = |paths: &[PathBuf]| paths.iter().find_map(|p| std::fs::read(p).ok());
-    let game = |rel: &str| {
-        install_root
-            .map(|r| r.join(rel))
-            .into_iter()
-            .collect::<Vec<_>>()
-    };
-    let regular = read(&game("Content/Fonts/NotoSans/NotoSans-Regular.ttf"));
-    let bold = read(&game("Content/Fonts/NotoSans/NotoSans-Bold.ttf"));
-    let condensed = read(&game("Content/Fonts/Oswald-Bold.ttf"));
-    let mut cjk_paths = game("Content/Fonts/NotoSans/NotoSansCJKsc-Medium.otf");
-    cjk_paths.extend(
-        [
-            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
-            "C:\\Windows\\Fonts\\msyh.ttc",
-        ]
-        .map(PathBuf::from),
-    );
-    let cjk = read(&cjk_paths);
+    let game = |rel: &str| std::fs::read(install_root?.join(rel)).ok();
+    let mut regular = game("Content/Fonts/NotoSans/NotoSans-Regular.ttf");
+    let mut bold = game("Content/Fonts/NotoSans/NotoSans-Bold.ttf");
+    let mut cjk = game("Content/Fonts/NotoSans/NotoSansCJKsc-Medium.otf");
+    let condensed = game("Content/Fonts/Oswald-Bold.ttf");
+    if regular.is_none() || cjk.is_none() {
+        let system = SystemFonts::find();
+        let read = |path: Option<&Path>| std::fs::read(path?).ok();
+        if regular.is_none() {
+            regular = read(system.text());
+            // Never the bold one of the game beside a regular one of the system.
+            bold = read(system.bold());
+        }
+        cjk = cjk.or_else(|| read(system.cjk()));
+    }
+    if regular.is_none() {
+        tracing::error!("no font for texts found; the launcher can only show icons");
+    }
 
     let mut add = |name: &str, bytes: Option<Vec<u8>>| -> bool {
         match bytes {
