@@ -381,12 +381,12 @@ impl HintView {
                     if previous.is_some() {
                         self.since_interaction = 0.0;
                     }
-                    if let Some(item) = item.and_then(&id) {
+                    if let Some(item) = item.and_then(id) {
                         self.selected(sim, me, item, items);
                     }
                 }
                 InteractionEvent::DoorFailed { item, character }
-                    if character.and_then(&id) == Some(me)
+                    if character.and_then(id) == Some(me)
                         && sim
                             .world()
                             .get::<abyssal_sim::sim::doors::DoorState>(*item)

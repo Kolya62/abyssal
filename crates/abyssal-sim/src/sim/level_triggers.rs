@@ -1027,7 +1027,7 @@ pub(crate) fn explode(world: &mut World, at: [f32; 2], range: f32, amount: f32) 
         .filter(|(_, o)| o.health > 0.0 && objects.prefabs.prefabs[o.prefab].take_level_wall_damage)
         .filter_map(|(i, o)| {
             let d = (o.position[0] - at[0]).hypot(o.position[1] - at[1]);
-            (d <= range).then(|| (i, amount * (1.0 - d / range)))
+            (d <= range).then_some((i, amount * (1.0 - d / range)))
         })
         .collect();
     for (i, d) in hits {

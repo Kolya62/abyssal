@@ -136,7 +136,7 @@ fn crew_health(world: &World) -> Option<f32> {
         sum += share * if h.unconscious(&reg.0) { 0.5 } else { 1.0 };
         count += 1;
     }
-    (count > 0).then(|| sum / count as f32)
+    (count > 0).then_some(sum / count as f32)
 }
 
 /// Step 2.

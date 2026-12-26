@@ -275,7 +275,7 @@ impl End {
 
     /// The collapse the client shows.
     pub fn collapse(&self, state: i32) -> Option<Collapse> {
-        self.completed(state).then(|| Collapse {
+        self.completed(state).then_some(Collapse {
             origin: self.last_position,
             time: self.dead_for,
             strength: self.dead_for / COLLAPSE,
