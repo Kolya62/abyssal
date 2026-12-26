@@ -10,6 +10,8 @@
 ![Rust 1.100.1+](https://img.shields.io/badge/rust-1.100.1%2B-orange?logo=rust&logoColor=white)
 ![Linux](https://img.shields.io/badge/platform-Linux-lightgrey?logo=linux&logoColor=white)
 ![Windows](https://img.shields.io/badge/platform-Windows-lightgrey?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCc+PHBhdGggZmlsbD0nd2hpdGUnIGQ9J00wIDBoMTEuNHYxMS40SDB6TTEyLjYgMEgyNHYxMS40SDEyLjZ6TTAgMTIuNmgxMS40VjI0SDB6TTEyLjYgMTIuNkgyNFYyNEgxMi42eicvPjwvc3ZnPg==)
+![macOS](https://img.shields.io/badge/platform-macOS-lightgrey?logo=apple&logoColor=white)
+![FreeBSD](https://img.shields.io/badge/platform-FreeBSD-lightgrey?logo=freebsd&logoColor=white)
 ![Status](https://img.shields.io/badge/status-in%20development-yellow)
 
 [English](../../README.md) ·
@@ -49,7 +51,7 @@
 
 ## 🚧 현재 상태
 
-Abyssal은 **개발 중**이며, Linux와 Windows용 패키지는 [릴리스 페이지](https://github.com/Kolya62/abyssal/releases)에 있습니다. 게임의 대부분은 이미 작동하지만, 상당 부분은 테스트와 짧은 실행으로만 확인했고 오래 플레이해 보지는 않았습니다.
+Abyssal은 **개발 중**이며, Linux, Windows, macOS, FreeBSD용 패키지는 [릴리스 페이지](https://github.com/Kolya62/abyssal/releases)에 있습니다. 게임의 대부분은 이미 작동하지만, 상당 부분은 테스트와 짧은 실행으로만 확인했고 오래 플레이해 보지는 않았습니다.
 
 **작동하는 것**
 

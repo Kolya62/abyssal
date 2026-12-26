@@ -10,6 +10,8 @@ Wielowątkowość · Renderowanie na GPU przez Vulkan · Zgodność z treścią,
 ![Rust 1.100.1+](https://img.shields.io/badge/rust-1.100.1%2B-orange?logo=rust&logoColor=white)
 ![Linux](https://img.shields.io/badge/platform-Linux-lightgrey?logo=linux&logoColor=white)
 ![Windows](https://img.shields.io/badge/platform-Windows-lightgrey?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCc+PHBhdGggZmlsbD0nd2hpdGUnIGQ9J00wIDBoMTEuNHYxMS40SDB6TTEyLjYgMEgyNHYxMS40SDEyLjZ6TTAgMTIuNmgxMS40VjI0SDB6TTEyLjYgMTIuNkgyNFYyNEgxMi42eicvPjwvc3ZnPg==)
+![macOS](https://img.shields.io/badge/platform-macOS-lightgrey?logo=apple&logoColor=white)
+![FreeBSD](https://img.shields.io/badge/platform-FreeBSD-lightgrey?logo=freebsd&logoColor=white)
 ![Status](https://img.shields.io/badge/status-in%20development-yellow)
 
 [English](../../README.md) ·
@@ -49,7 +51,7 @@ Wielowątkowość · Renderowanie na GPU przez Vulkan · Zgodność z treścią,
 
 ## 🚧 Stan
 
-Abyssal jest **w trakcie tworzenia** a pakiety dla Linuksa i Windows są na [stronie wydań](https://github.com/Kolya62/abyssal/releases). Większość gry już działa, ale wiele rzeczy sprawdzono tylko testami i krótkimi uruchomieniami, a nie długą grą.
+Abyssal jest **w trakcie tworzenia** a pakiety dla systemów Linux, Windows, macOS i FreeBSD są na [stronie wydań](https://github.com/Kolya62/abyssal/releases). Większość gry już działa, ale wiele rzeczy sprawdzono tylko testami i krótkimi uruchomieniami, a nie długą grą.
 
 **Co działa**
 
