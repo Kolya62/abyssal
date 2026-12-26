@@ -31,7 +31,9 @@ play-start = Oyna
 # review
 play-server = Özel sunucu başlat
 # review
-play-not-ready = Henüz kullanılamıyor
+play-server-stop = Özel sunucuyu durdur
+# review
+play-server-failed = Sunucu bir hatayla durdu. Bağlantı noktası başka bir program tarafından kullanılıyor olabilir.
 # review
 play-needs-install = Önce oyun kurulumunu seçin.
 # review

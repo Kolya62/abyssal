@@ -35,6 +35,21 @@ fn line(ui: &egui::Ui, text: RichText, width: f32) -> std::sync::Arc<egui::Galle
     )
 }
 
+/// Text on one line, in smaller letters if it is too long for `width`, and shortened only if
+/// that does not help.
+fn fitted_line(ui: &egui::Ui, text: RichText, width: f32) -> std::sync::Arc<egui::Galley> {
+    const SMALLEST: f32 = 0.75;
+    let full = line(ui, text.clone(), f32::INFINITY);
+    let size = full.job.sections.first().map(|s| s.format.font_id.size);
+    match size {
+        Some(size) if full.size().x > width => {
+            let scale = (width / full.size().x).max(SMALLEST);
+            line(ui, text.size((size * scale * 2.0).floor() / 2.0), width)
+        }
+        _ => full,
+    }
+}
+
 /// A titled part of a page: the title over a rule, then the contents. No
 /// box: everything hangs on the same wall. An empty title leaves the header
 /// out, for a page whose own title already says it.
@@ -93,7 +108,7 @@ fn plate_line(
         ui.painter()
             .galley(at.min, small, if selected { ENGRAVED } else { DIM });
     }
-    let galley = line(ui, text, width);
+    let galley = fitted_line(ui, text, width);
     let at = Align2::LEFT_CENTER.anchor_size(inner.left_center(), galley.size());
     ui.painter().galley(at.min, galley, color);
     response
@@ -432,8 +447,27 @@ fn play(ui: &mut egui::Ui, state: &mut LauncherState) {
     let intro = state.l10n.tr("play-intro-videos");
     ui.checkbox(&mut state.settings.diagnostics.enable_splash_screen, intro);
     ui.add_space(4.0);
-    ui.add_enabled(false, egui::Button::new(state.l10n.tr("play-server")))
-        .on_disabled_hover_text(state.l10n.tr("play-not-ready"));
+    let running = state.server.running();
+    let text = if running {
+        "play-server-stop"
+    } else {
+        "play-server"
+    };
+    let button = egui::Button::new(state.l10n.tr(text));
+    if ui
+        .add_enabled(running || state.install.is_ok(), button)
+        .clicked()
+    {
+        state.toggle_server();
+    }
+    if state.server.failed {
+        ui.colored_label(ERROR, state.l10n.tr("play-server-failed"));
+    }
+    if running {
+        // It may end by itself.
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(500));
+    }
     ui.add_space(12.0);
 }
 
@@ -1463,6 +1497,11 @@ mod tests {
                         && rect.left() >= 0.0
                         && rect.right() <= size.x + 1.0,
                     "{language} {size:?} {tab:?}: {:?} at {rect:?}, clipped to {clip:?}",
+                    text.galley.text()
+                );
+                assert!(
+                    rect.left() > NAV_WIDTH || !text.galley.elided,
+                    "{language} {tab:?}: {:?} is cut in the list of pages",
                     text.galley.text()
                 );
             }

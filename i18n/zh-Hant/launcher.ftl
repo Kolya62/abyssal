@@ -31,7 +31,9 @@ play-start = 開始遊戲
 # review
 play-server = 啟動專用伺服器
 # review
-play-not-ready = 尚未提供
+play-server-stop = 停止專用伺服器
+# review
+play-server-failed = 伺服器因錯誤而停止。其連接埠可能正被其他程式占用。
 # review
 play-needs-install = 請先選擇遊戲安裝資料夾。
 # review

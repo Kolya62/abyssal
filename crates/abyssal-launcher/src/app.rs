@@ -116,6 +116,8 @@ pub struct LauncherState {
     game_texts: Option<abyssal_l10n::TextStore>,
     /// What is known of newer versions of Abyssal.
     pub updates: crate::updates::Updates,
+    /// The dedicated server started here.
+    pub server: crate::server::Server,
     /// The boat's picture: loaded or not decodable.
     picture: Option<Option<egui::TextureHandle>>,
 }
@@ -154,6 +156,7 @@ impl LauncherState {
             monitors: Vec::new(),
             game_texts: None,
             updates: crate::updates::Updates::default(),
+            server: crate::server::Server::default(),
             picture: None,
         };
         state.rescan();
@@ -183,6 +186,7 @@ impl LauncherState {
             monitors: Vec::new(),
             game_texts: None,
             updates: crate::updates::Updates::default(),
+            server: crate::server::Server::default(),
             picture: None,
         }
     }
@@ -283,7 +287,8 @@ impl LauncherState {
         }
     }
 
-    /// Saves settings and starts `abyssal play`; the launcher then closes.
+    /// Saves settings and starts `abyssal play`; the launcher then closes, unless it has a server
+    /// to look after.
     pub fn play(&mut self) {
         self.save();
         let result = std::process::Command::new(&self.exe)
@@ -292,8 +297,20 @@ impl LauncherState {
             .arg(&self.settings_path)
             .spawn();
         match result {
-            Ok(_) => self.quit = true,
+            Ok(_) => self.quit = !self.server.running(),
             Err(e) => self.status = Some(format!("{}: {e}", self.exe.display())),
+        }
+    }
+
+    /// Starts the dedicated server, or tells the one that runs to stop.
+    pub fn toggle_server(&mut self) {
+        if self.server.running() {
+            self.server.stop();
+            return;
+        }
+        self.save();
+        if let Err(e) = self.server.start(&self.exe, &self.settings_path) {
+            self.status = Some(format!("{}: {e}", self.exe.display()));
         }
     }
 

@@ -5,11 +5,12 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use abyssal_render::{GpuContext, GpuOptions, WindowSurface, wgpu};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
 
 use crate::LauncherError;
@@ -36,6 +37,7 @@ pub fn run(
         error: None,
         screenshot: options.screenshot,
         frames: 0,
+        next_draw: None,
     };
     if let Some((_, tab)) = &app.screenshot {
         app.state.tab = *tab;
@@ -61,6 +63,8 @@ struct App {
     error: Option<LauncherError>,
     screenshot: Option<(PathBuf, crate::app::Tab)>,
     frames: u32,
+    /// When egui wants the next frame, if nothing happens before.
+    next_draw: Option<Instant>,
 }
 
 impl App {
@@ -165,6 +169,10 @@ impl App {
         let mut output = view.egui.run_ui(raw, |ui| crate::ui::draw(ui, state));
         view.input
             .handle_platform_output(&window, output.platform_output);
+        self.next_draw = output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .and_then(|v| Instant::now().checked_add(v.repaint_delay));
         let primitives = view.egui.tessellate(output.shapes, output.pixels_per_point);
         for (id, deltas) in &output.textures_delta.set {
             for delta in deltas {
@@ -288,5 +296,17 @@ impl ApplicationHandler for App {
         if response.repaint {
             view.surface.window().request_redraw();
         }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let due = self.next_draw.is_some_and(|at| at <= Instant::now());
+        if let Some(view) = self.view.as_ref().filter(|_| due) {
+            self.next_draw = None;
+            view.surface.window().request_redraw();
+        }
+        event_loop.set_control_flow(match self.next_draw {
+            Some(at) => ControlFlow::WaitUntil(at),
+            None => ControlFlow::Wait,
+        });
     }
 }

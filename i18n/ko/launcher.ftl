@@ -31,7 +31,9 @@ play-start = 플레이
 # review
 play-server = 전용 서버 시작
 # review
-play-not-ready = 아직 사용할 수 없습니다
+play-server-stop = 전용 서버 중지
+# review
+play-server-failed = 서버가 오류로 중지되었습니다. 다른 프로그램이 포트를 사용 중일 수 있습니다.
 # review
 play-needs-install = 먼저 게임 설치 폴더를 선택하세요.
 # review

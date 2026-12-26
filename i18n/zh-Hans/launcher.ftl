@@ -31,7 +31,9 @@ play-start = 开始游戏
 # review
 play-server = 启动专用服务器
 # review
-play-not-ready = 暂不可用
+play-server-stop = 停止专用服务器
+# review
+play-server-failed = 服务器因错误而停止。其端口可能正被其他程序占用。
 # review
 play-needs-install = 请先选择游戏安装目录。
 # review

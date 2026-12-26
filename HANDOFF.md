@@ -19,7 +19,10 @@ _Last updated: 2026-12-26._
 - **Phase 8 (editors)** is done but for the parts named in the specs' "Status": the submarine editor (ADR 0038), the character editor (ADR 0039), and
   popular mods of the Workshop in the Mods tab (`docs/specs/workshop-menu.md` §16; the list has been seen with the real Steam).
 - **Phase 9 (release)**: `cargo xtask dist` makes packages, `.github/workflows/release.yml` builds them for all systems (ARCHITECTURE §17); the
-  launcher looks for a newer version when it is asked to.
+  launcher looks for a newer version when it is asked to. The AppImage has been tried here (launcher, game, menu); the Windows zip only under
+  Wine: launcher window, and a server that loads the whole game. The game's window needs a monitor with a refresh rate there, which `Xvfb` has not
+  (`winit` stops with an assertion), so the Windows game itself is unseen.
+- The launcher's Play tab starts and stops the dedicated server (`crates/abyssal-launcher/src/server.rs`); the server ends with the launcher.
 - Much has been accepted by tests and test pictures only: see "To see in the game window".
 
 ### How to run
@@ -218,7 +221,7 @@ a failure; only `multiplayer_saves_install` (needs `ABYSSAL_MP_SAVE_DIR`) was no
 4. **Code mods**: the limits are in "Known limits" of `lua-mods.md` and `csharp-mods.md`; Enhanced Immersion wants hooks on the camera; Soundproof
    Walls 2.0 needs a decision of the user (below).
 5. **Steam**: achievements (asked for by the user; granting any on their account needs their word), friends, invitations, publishing.
-6. **Packages** for macOS, FreeBSD and ARM64 are built by GitHub and tried by nobody.
+6. **Packages** for macOS, FreeBSD and ARM64 are built by GitHub and tried by nobody; the Windows one needs a try on a real Windows.
 
 What phases 7 to 9 were and how they came about: [`phases-7-9.md`](docs/handoff-archive/phases-7-9.md).
 

@@ -31,7 +31,9 @@ play-start = Jugar
 # review
 play-server = Iniciar servidor dedicado
 # review
-play-not-ready = Aún no disponible
+play-server-stop = Detener servidor dedicado
+# review
+play-server-failed = El servidor se ha detenido con un error. Es posible que otro programa esté usando su puerto.
 # review
 play-needs-install = Selecciona primero la instalación del juego.
 # review

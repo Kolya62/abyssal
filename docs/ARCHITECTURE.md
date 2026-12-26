@@ -877,7 +877,8 @@ file of the game or of Steam in it.
   .NET 8 runtime is bundled, for an install of the Windows version has none for Linux. `packaging/linux/` holds the desktop entry
   and the icon theme folders; the windows carry its name (`abyssal`), so desktops find the icon. Icons up to 32 px are a crop of the
   picture without the gear ring.
-- **Windows**: a zip for x86-64 and ARM64, without an installer and without .NET: the install brings its own (ADR 0019).
+- **Windows**: a zip for x86-64 and ARM64, without an installer and without .NET: the install brings its own (ADR 0019). Visual C++'s
+  library is linked into the program. For ARM64 the C parts are compiled with Clang, which can read libpng's assembly.
 - **macOS** (ARM64, x86-64) and **FreeBSD** (x86-64): an archive with the program. They are built so that they keep building; nobody has
   run them. macOS has no Vulkan: there `wgpu` uses Metal. The programs are not signed.
 - `.github/workflows/release.yml` builds all of them. A tag `v*` makes a draft of a release with the packages and `SHA256SUMS`; it

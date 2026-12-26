@@ -81,6 +81,9 @@ jobs:
       - name: Build and package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          # Microsoft's compiler cannot read the assembly of libpng for ARM; Clang can.
+          CC_aarch64_pc_windows_msvc: clang-cl
         run: |
           $arch = "${{ matrix.target }}".Split("-")[0]
           $name = "Abyssal-$env:VERSION-windows-$arch"

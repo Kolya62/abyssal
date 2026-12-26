@@ -31,7 +31,9 @@ play-start = Graj
 # review
 play-server = Uruchom serwer dedykowany
 # review
-play-not-ready = Jeszcze niedostępne
+play-server-stop = Zatrzymaj serwer dedykowany
+# review
+play-server-failed = Serwer zatrzymał się z powodu błędu. Jego port może być używany przez inny program.
 # review
 play-needs-install = Najpierw wybierz instalację gry.
 # review

@@ -31,7 +31,9 @@ play-start = プレイ
 # review
 play-server = 専用サーバーを起動
 # review
-play-not-ready = まだ利用できません
+play-server-stop = 専用サーバーを停止
+# review
+play-server-failed = サーバーがエラーで停止しました。ポートが他のプログラムに使われている可能性があります。
 # review
 play-needs-install = 先にゲームのインストール先を選択してください。
 # review
