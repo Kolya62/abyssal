@@ -33,11 +33,10 @@ thin LTO and one codegen unit, a `dist` profile with fat LTO, no CPU-specific fl
   3. the profile is committed as `packaging/pgo/linux-x86_64.profdata`: names of functions and numbers, nothing of the game;
   4. `release.yml` gives it to `cargo xtask dist --profile`.
 
-  The names of functions contain a number that Cargo makes of its own profile, the target and the compiler. The first form of this tool
-  counted with `release` and used the counts in `dist`, where none of them fitted. Now both are built the same way, and the version of
-  the compiler lies beside the profile: `dist` refuses one of another version. Other targets have other numbers, so each would need a
-  training on its own system. Functions that changed since the training are built as without a profile: take it anew before a release
-  with large changes.
+  The names of functions contain a number that Cargo makes of its own profile, the target, the compiler and the version of the crate. The first form of this tool
+  counted with `release` and used the counts in `dist`, where none of them fitted. Now both are built the same way, and the versions of
+  the compiler and of Abyssal lie beside the profile: `dist` refuses one of others. So every release needs a training of its own, after its
+  version was raised. Other targets have other numbers, too, and each would need a training on its own system.
 - **Profiler:** the cargo feature `tracy` (`--features abyssal/tracy`) adds a
   `tracing-tracy` layer (MIT/Apache-2.0; the bundled Tracy client is BSD-3-Clause), so every
   `tracing` span appears as a Tracy zone. Off by default; it needs a C++ compiler at build time

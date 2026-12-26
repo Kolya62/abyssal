@@ -13,12 +13,12 @@ _Last updated: 2026-12-26._
 - **Phases 0 to 5 are done in code**: content and mods, launcher, menus and settings, submarine view, simulation, crew and enemy
   AI, the single-player campaign from its first screen to its end, tutorials' interface, saves in both directions.
 - **The Home & Harbor DLC is done in code**; nobody has played it yet.
-- **Optimization passes are done** (numbers: `docs/MEASUREMENTS.md`, ADR 0026, 0027, 0029 to 0031). The AppImage for x86-64 is built with PGO, the other packages are not (ADR 0024): before a release with large changes, or with a newer compiler, run the workflow `pgo.yml`, then `cargo xtask pgo train` here, and commit `packaging/pgo/`. GitHub had rustc 1.101.0 on 2026-12-26, this computer still 1.100.1.
+- **Optimization passes are done** (numbers: `docs/MEASUREMENTS.md`, ADR 0026, 0027, 0029 to 0031). The AppImage for x86-64 is built with PGO, the other packages are not (ADR 0024): for every release, after its version was raised, run the workflow `pgo.yml`, then `cargo xtask pgo train` here, and commit `packaging/pgo/`. GitHub had rustc 1.101.0 on 2026-12-26, this computer still 1.100.1.
 - **Phase 6 (multiplayer) is done in code**, see below. **Phase 7 (code mods)** is done as far as the test mods need it: Lua (ADR 0035), Rust
   as WebAssembly (ADR 0036), C# (ADR 0019, 0037). Mods are found in our folder, the original's own folder and Steam's Workshop folder.
 - **Phase 8 (editors)** is done but for the parts named in the specs' "Status": the submarine editor (ADR 0038), the character editor (ADR 0039), and
   popular mods of the Workshop in the Mods tab (`docs/specs/workshop-menu.md` §16; the list has been seen with the real Steam).
-- **Phase 9 (release)**: 0.1.0, 1.15.41.0-0.2.0 and 1.15.41.0-0.2.1 (2026-12-26; the game's version first, then ours), with packages for Linux, Windows, macOS and FreeBSD. `cargo xtask dist` makes them,
+- **Phase 9 (release)**: 0.1.0, 1.15.41.0-0.2.0, 1.15.41.0-0.2.1 and 1.15.41.0-0.2.2 (2026-12-26; the game's version first, then ours), with packages for Linux, Windows, macOS and FreeBSD. `cargo xtask dist` makes them,
   `.github/workflows/release.yml` builds them for a tag `v*` and drafts the release (ARCHITECTURE §17); it takes about 40 minutes. The
   launcher looks for a newer version when it is asked to. The AppImage has been tried here (launcher, game, menu); the Windows zip only under
   Wine: launcher window, and a server that loads the whole game. The game's window needs a monitor with a refresh rate there, which `Xvfb` has not

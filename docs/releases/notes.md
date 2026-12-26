@@ -4,7 +4,7 @@ runs. Keep copies of saves you care about.
 
 The name of a release: first the version of the game it is made for, then Abyssal's own.
 
-## New since 1.15.41.0-0.2.1
+## New in 1.15.41.0-0.2.2
 
 - The launcher's Audio tab lets you choose the output device and the microphone.
 - The submarine editor shows the mouse cursor, and the tooltips of its buttons.

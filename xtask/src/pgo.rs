@@ -9,9 +9,10 @@
 //!    game (`ABYSSAL_GAME_DIR`) and is done by hand.
 //! 3. `dist --profile <profile>` builds the package with it.
 //!
-//! The names of functions contain a number that Cargo makes of the profile, the target and the
-//! compiler. So 1 and 3 must agree in all of them, or the counts fit nothing: both go through
-//! `dist::build`, and the version of the compiler is kept beside the program and the profile.
+//! The names of functions contain a number that Cargo makes of the profile, the target, the
+//! compiler and the version of the crate. So 1 and 3 must agree in all of them, or the counts fit
+//! nothing: both go through `dist::build`, and the versions of the compiler and of Abyssal are
+//! kept beside the program and the profile. Every release needs a training of its own.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -94,7 +95,7 @@ fn program(root: &Path, file: &Path, target: Option<&str>) -> Result<()> {
         std::fs::create_dir_all(folder)?;
     }
     std::fs::copy(&built, file).with_context(|| built.display().to_string())?;
-    std::fs::write(beside(file), compiler()?)?;
+    std::fs::write(beside(file), made_by()?)?;
     log(&format!("counts when it runs: {}", file.display()));
     Ok(())
 }
@@ -105,10 +106,9 @@ fn train(root: &Path, program: &Path, profile: &Path) -> Result<()> {
     if work.exists() {
         std::fs::remove_dir_all(&work).context("clearing the last training")?;
     }
-    // That of the program: the one here may be another.
-    let compiler = beside(program);
-    let compiler =
-        std::fs::read_to_string(&compiler).with_context(|| compiler.display().to_string())?;
+    // That of the program: the compiler here may be another.
+    let maker = beside(program);
+    let maker = std::fs::read_to_string(&maker).with_context(|| maker.display().to_string())?;
     let raw = work.join("raw");
     std::fs::create_dir_all(&raw)?;
     let settings = work.join("config.toml");
@@ -145,7 +145,7 @@ fn train(root: &Path, program: &Path, profile: &Path) -> Result<()> {
         .arg(&raw)
         .status()?;
     ensure!(done.success(), "llvm-profdata has failed ({done})");
-    std::fs::write(beside(profile), compiler)?;
+    std::fs::write(beside(profile), maker)?;
     log(&format!("the profile: {}", profile.display()));
     Ok(())
 }
@@ -160,24 +160,27 @@ fn fight_steps() -> Vec<String> {
     steps
 }
 
-/// The file beside a counting program or a profile that names its compiler.
+/// The file beside a counting program or a profile that names its compiler and its version.
 fn beside(profile: &Path) -> PathBuf {
     profile.with_extension("rustc")
 }
 
-fn compiler() -> Result<String> {
+/// What a profile belongs to: the compiler, and the version of our crates.
+fn made_by() -> Result<String> {
     let out = Command::new("rustc").arg("-V").output()?;
-    Ok(String::from_utf8(out.stdout)?)
+    let compiler = String::from_utf8(out.stdout)?;
+    let version = env!("CARGO_PKG_VERSION");
+    Ok(format!("{}\nabyssal {version}\n", compiler.trim()))
 }
 
-/// The compiler's switch for a profile. An error if the profile is of another compiler: it would
-/// fit nothing, and nobody would notice.
+/// The compiler's switch for a profile. An error if the profile is of another compiler or version:
+/// it would fit nothing, and nobody would notice.
 pub fn switch(profile: &Path) -> Result<String> {
     let profile = std::path::absolute(profile)?;
     ensure!(profile.is_file(), "no profile {}", profile.display());
     let file = beside(&profile);
     let of = std::fs::read_to_string(&file).with_context(|| file.display().to_string())?;
-    let now = compiler()?;
+    let now = made_by()?;
     ensure!(
         of.trim() == now.trim(),
         "the profile was taken with {}, this is {}: take it anew (ADR 0024) or build without it",
@@ -226,7 +229,10 @@ mod tests {
         assert!(switch(&profile).is_err(), "of an unknown compiler");
         std::fs::write(beside(&profile), "rustc 1.0.0 (old)\n").unwrap();
         assert!(switch(&profile).is_err(), "of an old one");
-        std::fs::write(beside(&profile), compiler().unwrap()).unwrap();
+        let older = made_by().unwrap().replace("abyssal ", "abyssal 0.");
+        std::fs::write(beside(&profile), older).unwrap();
+        assert!(switch(&profile).is_err(), "of another version of ours");
+        std::fs::write(beside(&profile), made_by().unwrap()).unwrap();
         assert!(switch(&profile).unwrap().starts_with("-Cprofile-use="));
         std::fs::remove_dir_all(&folder).unwrap();
     }
