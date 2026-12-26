@@ -138,12 +138,7 @@ fn show(
                 End::Left
             };
         }
-        let mut list = UiDrawList::new(screens.size);
-        stage.draw(&mut list);
-        if blocked {
-            pause.draw(&mut list);
-            pause.draw_cursor(&mut list);
-        }
+        let list = picture(stage, &mut pause, screens.size);
         screens.frames.write(Frame {
             ui: list,
             world: Some(stage.world(screens.settings.graphics.chromatic_aberration)),
@@ -157,6 +152,20 @@ fn show(
             None => next = now,
         }
     }
+}
+
+/// The interface of a frame. The one cursor comes last, over all words: the system's own is hidden, so without it the
+/// mouse cannot be seen.
+pub fn picture(stage: &mut dyn Stage, pause: &mut PauseView, size: (u32, u32)) -> UiDrawList {
+    let mut list = UiDrawList::new(size);
+    stage.draw(&mut list);
+    if pause.blocks_input() {
+        pause.draw(&mut list);
+        pause.draw_cursor(&mut list);
+    } else {
+        stage.ui().draw_cursor_layer(&mut list);
+    }
+    list
 }
 
 /// Whether Escape was pressed, whatever its place on the keyboard.

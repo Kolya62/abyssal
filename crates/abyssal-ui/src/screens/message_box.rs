@@ -45,6 +45,7 @@ impl MessageBox {
             Layout::rel(full_w, 1.0).anchor(Anchor::Center),
             StyleRef::Named(style),
         );
+        ui.set_own_page(dim);
         let width = 400.max(scale_i(400, ui.screen().0 as f32 / 1920.0));
         let width = min_size.map_or(width, |m| width.max(m[0]));
         let inner_style = ui
@@ -202,6 +203,7 @@ impl MessageBox {
             Layout::rel(full_w, 1.0).anchor(Anchor::Center),
             StyleRef::Named(style),
         );
+        ui.set_own_page(dim);
         let inner_style = ui
             .resources()
             .styles

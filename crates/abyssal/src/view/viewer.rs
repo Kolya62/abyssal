@@ -1079,8 +1079,8 @@ pub fn run(
         // The mouse may rest since the last screen: the HUD starts with the
         // pointer where it is.
         tour_input.extend(input.pointer());
-        // A menu over the HUD had the mouse in the last frame.
-        let mut menu_had_mouse = false;
+        // Which menus over the HUD were open in the last frame.
+        let mut menus_were = [false; 6];
         // The mouse was on a GUI component in the last frame.
         let mut gui_mouse = false;
         // It was on a conversation or message box.
@@ -1119,18 +1119,21 @@ pub fn run(
             if let Some(tour) = hitch_tour.as_mut() {
                 tour.frame(&mut sim, controlled, &mut tour_input);
             }
-            // Closing a menu gives the mouse back: the HUD parts learn where
-            // it is without waiting for the next move.
-            let menu_has_mouse = pause.blocks_input()
-                || store.blocks_input()
-                || services.is_open()
-                || campaign_hud.blocks_input()
-                || summary.is_some()
-                || tab_menu.is_open();
-            if menu_had_mouse && !menu_has_mouse {
+            // Whoever gets the mouse now, the HUD or another menu, learns
+            // where it is without waiting for the next move: else its cursor
+            // stands where it last saw it, and a click goes there.
+            let menus = [
+                pause.blocks_input(),
+                store.blocks_input(),
+                services.is_open(),
+                campaign_hud.blocks_input(),
+                summary.is_some(),
+                tab_menu.is_open(),
+            ];
+            if menus != menus_were {
                 tour_input.extend(input.pointer());
             }
-            menu_had_mouse = menu_has_mouse;
+            menus_were = menus;
             loop {
                 let received = match tour_input.pop_front() {
                     Some(ev) => Ok(ev),
@@ -2208,6 +2211,11 @@ pub fn run(
                 &content.prefabs,
                 setup.settings.language.as_deref(),
             );
+            let question_mouse = votes.mouse_on()
+                || ready.mouse_on()
+                || corner.mouse_on()
+                || death.mouse_on()
+                || hints.mouse_on();
             let ui_mouse = event_out.mouse_on_ui
                 || hud.mouse_on_inventory
                 || hud.mouse_on_window
@@ -2217,17 +2225,15 @@ pub fn run(
                 || crew_out.mouse_on_ui
                 || crew_out.command_open
                 || tab.open
-                || votes.mouse_on()
-                || ready.mouse_on()
-                || corner.mouse_on()
-                || death.mouse_on();
+                || question_mouse;
             dialog_mouse = event_out.mouse_on_ui;
             gui_mouse = event_out.mouse_on_ui
                 || hud.mouse_on_window
                 || machine_out.mouse_on_ui
                 || hud_out.mouse_on_hud
                 || crew_out.mouse_on_ui
-                || crew_out.command_open;
+                || crew_out.command_open
+                || question_mouse;
             if ui_mouse {
                 hits.retain(|h| {
                     !h.eq_ignore_ascii_case("PrimaryMouse")
@@ -2288,7 +2294,7 @@ pub fn run(
                     objectives: !crew_view.objectives_mut().segments.is_empty(),
                     hits: &hits,
                     held: &held,
-                    mouse_on_ui: ui_mouse || hints.mouse_on(),
+                    mouse_on_ui: ui_mouse,
                     command_open: crew_out.command_open,
                     tab_open: tab.open,
                     map_open: campaign_hud.map_open(),

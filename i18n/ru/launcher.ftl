@@ -46,7 +46,6 @@ gfx-frames-in-flight = Кадров в очереди
 perf-threads = Рабочие потоки
 perf-threads-auto = Автоматически ({ $count })
 perf-async = Загружать ресурсы в фоне
-audio-devices-later = Выбор устройств появится вместе со звуковым движком.
 lang-pick = Язык лаунчера и игры
 diag-validation = Слои проверки Vulkan (медленно, для отладки)
 diag-log-level = Уровень журнала

@@ -36,6 +36,15 @@ _Last updated: 2026-12-26._
   mods, and the launcher has the game and its expansions apart (`settings-menu.md` §10, `play/dlc.rs`, `screens/dlc_page.rs`). Steam is asked
   whether the player has it; it may say no although the files are there, for they come with the game. An expansion that is enabled but not owned stays
   enabled: the user's decision ("Не выключай"), unlike the original. Tests never see the library in `~/.local/share/abyssal/steam` (`play/steam.rs`, `own_folder`).
+- **The mouse** (user report of 2026-12-26: no cursor in the submarine editor; not in 0.2.1). The system's cursor is hidden, so whoever draws a
+  frame draws ours last: both editors do it in `editor/stage.rs` `picture`. A new interface must learn where the mouse rests
+  (`InputQueue::pointer`); in a round it does whenever a menu opens or closes (`viewer.rs`, `menus`). `Ui::mouse_problems` (part of
+  `text_problems`, so of every layout test) finds controls that a click cannot reach; a part that opens over its page is marked with
+  `set_own_page`. Neighbours that hang directly on the canvas count as windows and are not compared.
+- **Open, seen 2026-12-26**: the regex component (`sim/signals/logic.rs`) matches only literal expressions; submarines whose circuits use real
+  ones do not work as in the original. The engine for .NET's dialect is still to be chosen (`signal-components.md` §16, needs an ADR).
+- **The launcher's Audio tab** (user report of 2026-12-26: it still said that the choice of devices comes with the audio engine) has the real
+  choice of output device and microphone, with a button that looks for them again (`app.rs` `SoundDevices`, `ui.rs` `device`). Not in 0.2.1.
 - The launcher's Play tab starts and stops the dedicated server (`crates/abyssal-launcher/src/server.rs`); the server ends with the launcher.
 - Much has been accepted by tests and test pictures only: see "To see in the game window".
 

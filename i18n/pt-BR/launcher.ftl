@@ -89,8 +89,6 @@ perf-threads-auto = Automático ({ $count })
 # review
 perf-async = Carregar recursos em segundo plano
 # review
-audio-devices-later = A escolha de dispositivos virá com o motor de áudio.
-# review
 lang-pick = Idioma do inicializador e do jogo
 # review
 diag-validation = Camadas de validação Vulkan (lento, para depuração)

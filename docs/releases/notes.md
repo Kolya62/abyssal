@@ -4,6 +4,14 @@ runs. Keep copies of saves you care about.
 
 The name of a release: first the version of the game it is made for, then Abyssal's own.
 
+## New since 1.15.41.0-0.2.1
+
+- The launcher's Audio tab lets you choose the output device and the microphone.
+- The submarine editor shows the mouse cursor, and the tooltips of its buttons.
+- The cursor no longer waits for the mouse to move, or stands in a corner, after a shop, the map, the pause menu, the choice of a language
+  or the lobby has opened. While aiming it comes back over votes, questions and hints.
+- In the upgrade shop the tabs can be clicked while the list on the left has been rolled on.
+
 ## New in 1.15.41.0-0.2.1
 
 - The Home & Harbor expansion has its place in the settings' tab "Extra Content", with its cover, and is no longer among the mods. The

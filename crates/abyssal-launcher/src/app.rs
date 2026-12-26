@@ -4,7 +4,7 @@
 //! Launcher state (independent of the window and renderer).
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 use abyssal_config::Settings;
 use abyssal_l10n::fluent::Localizer;
@@ -79,6 +79,15 @@ pub struct MonitorInfo {
     pub resolutions: Vec<(u32, u32)>,
 }
 
+/// The sound devices of the computer, the system's own choice first.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SoundDevices {
+    /// What sound comes out of.
+    pub outputs: Vec<String>,
+    /// Microphones.
+    pub inputs: Vec<String>,
+}
+
 /// Everything the launcher shows and edits.
 pub struct LauncherState {
     /// Where settings are saved.
@@ -102,6 +111,9 @@ pub struct LauncherState {
     /// Vulkan GPUs, filled by a background thread.
     pub gpus: Option<Vec<GpuInfo>>,
     pending_gpus: Option<Receiver<Vec<GpuInfo>>>,
+    /// Sound devices, looked for in the background when they are first shown.
+    pub sound_devices: Option<SoundDevices>,
+    pending_devices: Option<Receiver<SoundDevices>>,
     /// Transient message (e.g. "copied").
     pub status: Option<String>,
     /// The Abyssal executable (for starting the game).
@@ -149,6 +161,8 @@ impl LauncherState {
             scan: None,
             gpus: None,
             pending_gpus: Some(receiver),
+            sound_devices: None,
+            pending_devices: None,
             status: None,
             exe,
             quit: false,
@@ -179,6 +193,8 @@ impl LauncherState {
             scan: None,
             gpus: Some(Vec::new()),
             pending_gpus: None,
+            sound_devices: Some(SoundDevices::default()),
+            pending_devices: None,
             status: None,
             exe: PathBuf::new(),
             quit: false,
@@ -220,9 +236,29 @@ impl LauncherState {
         });
     }
 
+    /// Looks for the sound devices anew. The sound server may take its time, so this waits elsewhere.
+    pub fn look_for_devices(&mut self) {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(SoundDevices {
+                outputs: abyssal_audio::output_devices(),
+                inputs: abyssal_audio::input_devices(),
+            });
+        });
+        self.sound_devices = None;
+        self.pending_devices = Some(receiver);
+    }
+
+    /// Looks for them if nobody has yet.
+    pub fn want_devices(&mut self) {
+        if self.sound_devices.is_none() && self.pending_devices.is_none() {
+            self.look_for_devices();
+        }
+    }
+
     /// True while background work is running (keep repainting).
     pub fn busy(&self) -> bool {
-        self.pending_scan.is_some() || self.pending_gpus.is_some()
+        self.pending_scan.is_some() || self.pending_gpus.is_some() || self.pending_devices.is_some()
     }
 
     /// Collects finished background work.
@@ -239,6 +275,16 @@ impl LauncherState {
         {
             self.gpus = Some(gpus);
             self.pending_gpus = None;
+        }
+        if let Some(rx) = &self.pending_devices {
+            match rx.try_recv() {
+                Err(TryRecvError::Empty) => {}
+                // A search that has failed found nothing.
+                found => {
+                    self.sound_devices = Some(found.unwrap_or_default());
+                    self.pending_devices = None;
+                }
+            }
         }
     }
 

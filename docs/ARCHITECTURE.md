@@ -244,7 +244,8 @@ Also: `abyssal-net` → `abyssal-steam`, `abyssal-world`; `abyssal-modding` →
 itself only knows the trait `RoundScripts`, which the binary implements); `abyssal-dotnet` depends on no other crate of ours: the binary connects
 it with `abyssal-modding` (trait `csharp::Dotnet`) when a C# mod is switched on. `abyssal-editor` → `abyssal-sim` (the loader's records, never a
 running simulation), `abyssal-content`, `abyssal-formats`; the living character of the character editor is the binary's
-(`abyssal-world::round::studio`). `abyssal-web` depends on no other crate of ours; the binary and the launcher use it. `abyssal-video` → `abyssal-platform`;
+(`abyssal-world::round::studio`). `abyssal-web` depends on no other crate of ours; the binary and the launcher use it. `abyssal-launcher` → `abyssal-audio`, only for the
+names of the sound devices. `abyssal-video` → `abyssal-platform`;
 it depends on neither `abyssal-audio` nor `abyssal-render` nor `abyssal-ui`: the binary
 connects its audio blocks to the mixer, hands its pictures to `abyssal-render`'s
 `video-yuv` pass as plane slices, and implements `abyssal-ui`'s `ScreenVideo` trait for the

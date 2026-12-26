@@ -46,7 +46,6 @@ gfx-frames-in-flight = Frames in flight
 perf-threads = Worker threads
 perf-threads-auto = Automatic ({ $count })
 perf-async = Load assets in the background
-audio-devices-later = Device selection comes with the audio engine.
 lang-pick = Language of the launcher and the game
 diag-validation = Vulkan validation layers (slow, for debugging)
 diag-log-level = Log level

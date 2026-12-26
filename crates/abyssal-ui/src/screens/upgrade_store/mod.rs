@@ -794,6 +794,8 @@ impl RefitScreen {
             StyleRef::Named("UpgradeUIFrame"),
         );
         ui.set_click_silent(frame);
+        // Entries that roll out at the top fade over the tabs; the clicks there are the tabs'.
+        ui.set_mouse_in_parent(frame, true);
         ui.set_selected(
             frame,
             index == self.wheels[usize::from(self.tab == Tab::Customize)].chosen,

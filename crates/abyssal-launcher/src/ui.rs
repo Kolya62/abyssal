@@ -1124,6 +1124,7 @@ fn audio(ui: &mut egui::Ui, state: &mut LauncherState) {
     if needs_install(ui, state) {
         return;
     }
+    state.want_devices();
     let l = GameLabels(state);
     let own = l.text("settingstab.audio");
     let same = own == state.l10n.tr(Tab::Audio.message_id());
@@ -1170,7 +1171,13 @@ fn audio(ui: &mut egui::Ui, state: &mut LauncherState) {
         let key = format!("VoiceMode.{}", m.name());
         (m, l.text(&key), l.tip(&format!("{key}Tooltip")))
     });
-    let later = state.l10n.tr("audio-devices-later");
+    let refresh = (
+        l.text("RefreshAudioDevices"),
+        l.tip("RefreshAudioDevicesToolTip"),
+    );
+    let checking = state.l10n.tr("status-checking");
+    let devices = state.sound_devices.clone();
+    let mut again = false;
     let a = &mut state.settings.audio;
     section(ui, &titles.0, |ui| {
         settings_grid(ui, "audio", |ui| {
@@ -1192,7 +1199,15 @@ fn audio(ui: &mut egui::Ui, state: &mut LauncherState) {
                 ui.end_row();
             }
             row_label(ui, &labels[5], None);
-            ui.label(RichText::new(&later).color(DIM));
+            let list = devices.as_ref().map(|d| d.outputs.as_slice());
+            again |= device(
+                ui,
+                "output",
+                list,
+                &mut a.output_device,
+                &checking,
+                &refresh,
+            );
             ui.end_row();
         });
     });
@@ -1258,10 +1273,73 @@ fn audio(ui: &mut egui::Ui, state: &mut LauncherState) {
                 ui.end_row();
             }
             row_label(ui, &labels[13], None);
-            ui.label(RichText::new(&later).color(DIM));
+            let list = devices.as_ref().map(|d| d.inputs.as_slice());
+            again |= device(
+                ui,
+                "input",
+                list,
+                &mut a.capture_device,
+                &checking,
+                &refresh,
+            );
             ui.end_row();
         });
     });
+    if again {
+        state.look_for_devices();
+    }
+}
+
+/// Which of the devices the game takes: the chosen one, or the system's own, the first, when it is
+/// not there or none was chosen (`settings.md` §4).
+fn device_in_use<'a>(list: &'a [String], chosen: &str) -> Option<&'a String> {
+    let is = |d: &&String| abyssal_audio::device_matches(chosen, d);
+    list.iter().find(is).or_else(|| list.first())
+}
+
+/// A sound device to choose, and under it a button that looks for them again. True when it was pressed.
+fn device(
+    ui: &mut egui::Ui,
+    id: &str,
+    list: Option<&[String]>,
+    chosen: &mut String,
+    checking: &str,
+    (refresh, tip): &(String, Option<String>),
+) -> bool {
+    ui.vertical(|ui| {
+        let Some(list) = list else {
+            ui.label(RichText::new(checking).color(DIM));
+            return false;
+        };
+        let now = device_in_use(list, chosen).cloned();
+        let shown = now.clone().unwrap_or_else(|| "—".to_owned());
+        let width = ui.available_width().min(420.0);
+        ui.add_enabled_ui(!list.is_empty(), |ui| {
+            // A long name is cut short here, not at the end of the line.
+            ui.set_max_width(width);
+            egui::ComboBox::from_id_salt(id)
+                .width(width)
+                .truncate()
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    for name in list {
+                        if ui
+                            .selectable_label(now.as_ref() == Some(name), name)
+                            .clicked()
+                        {
+                            chosen.clone_from(name);
+                        }
+                    }
+                });
+        });
+        let pressed = ui.button(refresh);
+        let pressed = match tip {
+            Some(tip) => pressed.on_hover_text(tip),
+            None => pressed,
+        };
+        pressed.clicked()
+    })
+    .inner
 }
 
 fn language(ui: &mut egui::Ui, state: &mut LauncherState) {
@@ -1483,6 +1561,14 @@ mod tests {
                 resolutions: vec![(3840, 2160)],
             }];
             state.settings.graphics.visible_light_limit = abyssal_config::UNLIMITED_LIGHTS;
+            let long =
+                "A sound card with a very long name from its maker, second output".to_owned();
+            state.settings.audio.output_device.clone_from(&long);
+            state.sound_devices = Some(crate::app::SoundDevices {
+                outputs: vec!["The first one".to_owned(), long],
+                // Not every computer has a microphone.
+                inputs: Vec::new(),
+            });
             state.settings.game.extra_mod_dirs =
                 vec!["/home/somebody/a long folder/with another long folder/mods".into()];
         }
@@ -1537,6 +1623,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_device_that_is_not_there_gives_way_to_the_systems_own() {
+        let list = ["Speakers".to_owned(), "Headphones".to_owned()];
+        let used = |chosen: &str| device_in_use(&list, chosen).map(String::as_str);
+        assert_eq!(used("headphones"), Some("Headphones"));
+        // As the original writes it.
+        assert_eq!(used("OpenAL Soft on Headphones"), Some("Headphones"));
+        assert_eq!(used(""), Some("Speakers"));
+        assert_eq!(used("Unplugged"), Some("Speakers"));
+        assert_eq!(device_in_use(&[], "Speakers"), None);
     }
 
     #[test]

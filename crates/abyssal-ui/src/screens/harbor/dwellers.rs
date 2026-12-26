@@ -313,7 +313,9 @@ pub(super) fn preview(
     // The original does not tell the job here.
     let mut p = p.clone();
     p.job.clear();
-    Some(card(ui, place, *row, beside, &p.name, &p, t))
+    let id = card(ui, place, *row, beside, &p.name, &p, t);
+    ui.set_own_page(id);
+    Some(id)
 }
 
 /// The choice of a workstation for somebody.

@@ -182,6 +182,7 @@ dependencies = [
 name = "abyssal-launcher"
 version = "0.2.1"
 dependencies = [
+ "abyssal-audio",
  "abyssal-config",
  "abyssal-content",
  "abyssal-core",

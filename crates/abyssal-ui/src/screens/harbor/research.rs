@@ -346,6 +346,7 @@ fn detail(ui: &mut Ui, built: &mut Built, parent: NodeId, size: Rect, c: &Card, 
     let edge = px(ui, 32.0);
     let place = rect(size.w - w - edge, size.h - h - edge / 2, w, h);
     let frame = ui.frame(Some(parent), at(place), StyleRef::Default);
+    ui.set_own_page(frame);
     built.detail = Some(frame);
     let pad = px(ui, 16.0);
     let wide = w - 2 * pad;

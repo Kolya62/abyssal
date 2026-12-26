@@ -1138,6 +1138,7 @@ impl Editor {
                 screen.draw_part(ui, id, list);
             }
         });
+        self.ui.draw_tooltip_layer(list);
         if !self.files.is_open() && self.question.is_none() {
             screen.menu.draw_tip(&mut self.ui, list);
         }

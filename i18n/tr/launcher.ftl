@@ -89,8 +89,6 @@ perf-threads-auto = Otomatik ({ $count })
 # review
 perf-async = Kaynakları arka planda yükle
 # review
-audio-devices-later = Cihaz seçimi ses motoruyla birlikte gelecek.
-# review
 lang-pick = Başlatıcının ve oyunun dili
 # review
 diag-validation = Vulkan doğrulama katmanları (yavaş, hata ayıklama için)

@@ -89,8 +89,6 @@ perf-threads-auto = Automatycznie ({ $count })
 # review
 perf-async = Wczytuj zasoby w tle
 # review
-audio-devices-later = Wybór urządzeń pojawi się razem z silnikiem dźwięku.
-# review
 lang-pick = Język launchera i gry
 # review
 diag-validation = Warstwy walidacji Vulkan (wolne, do debugowania)

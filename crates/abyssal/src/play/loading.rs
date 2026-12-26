@@ -235,7 +235,7 @@ pub fn startup(
     let mut sound: Option<SoundSystem> = None;
     let mut held: HashSet<String> = HashSet::default();
     let mut clicked = false;
-    let mut mouse = [0.0f32; 2];
+    let mut mouse = input.pointer_at();
     let mut focused = true;
     // Intro videos (`video-playback.md` §7): queued now, or after the
     // first-launch language picker when it may be shown (§7.1).
@@ -584,7 +584,7 @@ pub fn round(
     let mut held: HashSet<String> = HashSet::default();
     let mut clicked = false;
     let mut focused = true;
-    let mut mouse = [0.0f32; 2];
+    let mut mouse = screens.input.pointer_at();
     let mut last = Instant::now();
     let mut next = Instant::now();
     loop {
@@ -683,7 +683,7 @@ pub fn wait_for<T>(
 ) -> Option<std::thread::Result<T>> {
     open_screen(screens, screen, false);
     let rate = screens.rate_hz.clone();
-    let (mut last, mut mouse) = (Instant::now(), [0.0f32; 2]);
+    let (mut last, mut mouse) = (Instant::now(), screens.input.pointer_at());
     while !job.is_finished() {
         if closing.load(Ordering::Relaxed) {
             return None;

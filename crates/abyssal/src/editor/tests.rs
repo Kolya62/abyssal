@@ -7,6 +7,7 @@
 use abyssal_platform::GameInstall;
 
 use super::*;
+use crate::view::pause::PauseView;
 
 pub(super) fn content() -> Content {
     let install = GameInstall::discover(None).expect("set ABYSSAL_GAME_DIR");
@@ -376,6 +377,66 @@ fn a_submarine_is_saved_opened_and_deleted() {
     hand.0.delete_file(&file);
     assert!(!mods.join("My Tub").exists());
     assert_eq!(hand.0.files.path, None);
+}
+
+/// The pictures an interface draws, from the first to the last.
+fn pictures(list: &UiDrawList) -> Vec<([f32; 4], Option<[f32; 4]>)> {
+    let quad = |c: &abyssal_ui::DrawCmd| match c {
+        abyssal_ui::DrawCmd::Quad { dst, src, .. } => Some((*dst, *src)),
+        _ => None,
+    };
+    list.cmds.iter().filter_map(quad).collect()
+}
+
+#[test]
+#[ignore = "needs the game install (ABYSSAL_GAME_DIR)"]
+fn the_mouse_can_be_seen_in_both_editors() {
+    let content = content();
+    let (settings, size) = (Settings::default(), (1920, 1080));
+    let system = crate::play::client::System::default();
+    let pause = PauseView::for_editor(&content, &settings, None, system, size);
+    let mut pause = pause.expect("the pause menu");
+    let mut submarines = Editor::new(&content, &settings, size, None).expect("the editor");
+    let characters = character::CharacterEditor::new(&content, &settings, size, None);
+    let mut characters = characters.expect("the other editor");
+    let stages: [&mut dyn Stage; 2] = [&mut submarines, &mut characters];
+    for stage in stages {
+        // Over the ship, over the buttons above, and with the pause menu open.
+        for (at, menu) in [
+            ([900.0, 500.0], false),
+            ([40.0, 20.0], false),
+            ([700.0, 300.0], true),
+        ] {
+            let moved = InputEvent::PointerMoved(at);
+            stage.event(&moved);
+            pause.event(&moved);
+            if menu {
+                pause.toggle();
+            }
+            stage.update(1.0 / 60.0, menu);
+            let list = stage::picture(stage, &mut pause, size);
+            let ([x, y, w, h], _) = *pictures(&list).last().expect("something is drawn");
+            // The arrow's tip is at the mouse, or the hand's finger.
+            let on = (x - 2.0..=x + w).contains(&at[0]) && (y - 2.0..=y + h).contains(&at[1]);
+            assert!(
+                on && w < 90.0 && h < 90.0,
+                "{at:?}: the last thing is at {x} {y}, {w} x {h}"
+            );
+            if menu {
+                pause.toggle();
+            }
+        }
+        // It has left the window.
+        stage.event(&InputEvent::PointerLeft);
+        stage.update(1.0 / 60.0, false);
+        let last = |list: &UiDrawList| pictures(list).last().copied();
+        let mut without = UiDrawList::new(size);
+        stage.draw(&mut without);
+        assert_eq!(
+            last(&stage::picture(stage, &mut pause, size)),
+            last(&without)
+        );
+    }
 }
 
 /// Draws the submarine and the interface over it with the real renderer, without a window.

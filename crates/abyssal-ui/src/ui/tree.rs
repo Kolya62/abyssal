@@ -135,4 +135,53 @@ mod tests {
         ui.update(0.0);
         assert!(ui.pressed_keys().is_empty());
     }
+
+    /// An entry that rolls out of its list over a tab: the tab keeps its clicks. The layout check finds it otherwise,
+    /// and an invisible part over a button, but no window that is open over the page.
+    #[test]
+    fn what_lies_over_a_button_is_found() {
+        let res = UiResources {
+            styles: Arc::new(StyleRegistry::build(&[])),
+            fonts: Arc::new(HashMap::default()),
+            install_root: Arc::from(Path::new("/nonexistent")),
+            language: "English".into(),
+            hud_scale: 1.0,
+            inventory_scale: 1.0,
+            text_scale: 1.0,
+        };
+        let mut ui = Ui::new(res, (800, 600)).expect("ui");
+        let canvas = ui.canvas();
+        let page = ui.frame(Some(canvas), Layout::rel(1.0, 1.0), StyleRef::None);
+        let at = |x, y, w, h| Layout::abs(w, h).offset(x, y);
+        let words = Alignment::CENTER;
+        let tab = ui.button(Some(page), at(0, 0, 100, 30), "tab", words, StyleRef::None);
+        let list = ui.frame(Some(page), at(0, 40, 100, 200), StyleRef::None);
+        ui.set_focusable(list, false);
+        let entry = ui.button(
+            Some(list),
+            at(0, -40, 100, 60),
+            "entry",
+            words,
+            StyleRef::None,
+        );
+        let hit = |ui: &mut Ui, x: f32, y: f32| {
+            ui.input(&InputEvent::PointerMoved([x, y]));
+            ui.update(0.0);
+            ui.hovered_button()
+        };
+        assert_eq!(hit(&mut ui, 50.0, 15.0), Some(entry));
+        assert_eq!(ui.mouse_problems().len(), 1, "{:?}", ui.mouse_problems());
+        ui.set_mouse_in_parent(entry, true);
+        assert_eq!(hit(&mut ui, 50.0, 15.0), Some(tab));
+        assert_eq!(hit(&mut ui, 50.0, 50.0), Some(entry), "inside of its list");
+        assert!(ui.mouse_problems().is_empty(), "{:?}", ui.mouse_problems());
+        // A frame that nobody sees, on a page of its own: forgotten there.
+        let other = ui.canvas();
+        let forgotten = ui.frame(Some(other), at(0, 0, 200, 200), StyleRef::None);
+        ui.update(0.0);
+        assert_eq!(ui.mouse_problems().len(), 2, "{:?}", ui.mouse_problems());
+        ui.set_focusable(forgotten, false);
+        ui.update(0.0);
+        assert!(ui.mouse_problems().is_empty());
+    }
 }

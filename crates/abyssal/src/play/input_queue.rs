@@ -46,6 +46,11 @@ impl InputQueue {
     pub fn pointer(&self) -> Option<InputEvent> {
         self.pointer.get().map(InputEvent::PointerMoved)
     }
+
+    /// Where a screen without components draws the cursor at first: where the mouse rests.
+    pub fn pointer_at(&self) -> [f32; 2] {
+        self.pointer.get().unwrap_or_default()
+    }
 }
 
 #[cfg(test)]

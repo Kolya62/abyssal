@@ -89,8 +89,6 @@ perf-threads-auto = 自动（{ $count }）
 # review
 perf-async = 在后台加载资源
 # review
-audio-devices-later = 设备选择将随音频引擎一起提供。
-# review
 lang-pick = 启动器和游戏的语言
 # review
 diag-validation = Vulkan 验证层（较慢，用于调试）

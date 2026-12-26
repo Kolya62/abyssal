@@ -267,9 +267,6 @@ impl Desk {
             sound.set_game_music(None);
         }
         let mut stage = Stage::new(self, screens)?;
-        if let Some(e) = screens.input.pointer() {
-            stage.ui.input(&e);
-        }
         let mut was_loading = false;
         let (mut last, mut next) = (Instant::now(), Instant::now());
         let rate = screens.rate_hz.clone();
@@ -583,6 +580,10 @@ impl Stage {
         let mut ui = Ui::new(resources, screens.size)?;
         if let Some(c) = crate::play::client::system_clipboard() {
             ui.set_clipboard(c);
+        }
+        // The mouse may rest: the cursor stays where it is.
+        if let Some(e) = screens.input.pointer() {
+            ui.input(&e);
         }
         let root = &screens.content.install_root;
         let menu = crate::play::client::backdrop(&mut ui, &desk.texts(), &screens.settings, root);

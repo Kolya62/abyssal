@@ -326,6 +326,10 @@ struct Node {
     turn: f32,
     /// Sound of a button click.
     click_sound: Option<UiSound>,
+    /// The mouse finds it only inside of its parent, though it is drawn beyond it.
+    mouse_in_parent: bool,
+    /// It opens over its page: what lies under it is not to be clicked (layout tests).
+    own_page: bool,
     /// Children are clipped to this component's rectangle (and only hit
     /// inside it).
     clip_children: bool,
@@ -855,6 +859,8 @@ impl Ui {
             flip_v: false,
             turn: 1.0,
             click_sound: Some(UiSound::Select),
+            mouse_in_parent: false,
+            own_page: false,
             clip_children: false,
         }));
         match parent {
@@ -1637,6 +1643,20 @@ impl Ui {
         }
     }
 
+    /// Whether the mouse finds a component only inside of its parent, though it is drawn beyond it.
+    pub fn set_mouse_in_parent(&mut self, id: NodeId, only: bool) {
+        if let Some(n) = self.node_mut(id) {
+            n.mouse_in_parent = only;
+        }
+    }
+
+    /// Tells the layout tests that a component opens over its page like a window.
+    pub fn set_own_page(&mut self, id: NodeId) {
+        if let Some(n) = self.node_mut(id) {
+            n.own_page = true;
+        }
+    }
+
     /// Clips a component's children to its rectangle.
     pub fn set_clip_children(&mut self, id: NodeId, clip: bool) {
         if let Some(n) = self.node_mut(id) {
@@ -2062,10 +2082,15 @@ impl Ui {
 
     /// The hit area: the rectangle, clamped to enclosing list boxes.
     fn hit_rect(&self, id: NodeId) -> Rect {
-        self.node(id).map_or_else(Rect::default, |n| match n.clip {
-            Some(c) => n.t.rect.intersect(c),
-            None => n.t.rect,
-        })
+        let Some(n) = self.node(id) else {
+            return Rect::default();
+        };
+        let r = n.clip.map_or(n.t.rect, |c| n.t.rect.intersect(c));
+        // What is in a component that keeps the mouse inside of its parent does so, too.
+        let kept = std::iter::successors(Some(id), |i| self.node_parent(*i))
+            .filter(|i| self.node(*i).is_some_and(|n| n.mouse_in_parent))
+            .filter_map(|i| self.node_parent(i));
+        kept.fold(r, |r, p| r.intersect(self.rect(p)))
     }
 
     fn hit(&self, id: NodeId) -> bool {
@@ -2473,6 +2498,11 @@ impl Ui {
     /// Draws only the mouse-on component's tooltip.
     pub fn draw_tooltip_layer(&mut self, list: &mut UiDrawList) {
         self.draw_tooltip(list);
+    }
+
+    /// Draws only the cursor, for owners that draw more after their components.
+    pub fn draw_cursor_layer(&mut self, list: &mut UiDrawList) {
+        self.draw_cursor(list);
     }
 
     /// [`Ui::draw`] with a callback after each [`Ui::custom`] component

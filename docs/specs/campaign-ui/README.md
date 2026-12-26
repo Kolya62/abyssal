@@ -207,7 +207,9 @@ A list-box mode used by the upgrade and customize category lists (not yet in
 `gui-layout.md`; findings below):
 
 - no list style, scroll bar hidden and never auto-hidden, children not clipped to the list,
-  item spacing 8 px, select sound on;
+  item spacing 8 px, select sound on. Children are drawn beyond the list, but the mouse
+  finds them only inside of it (list children always clamp their mouse area to it), so entries that fade
+  out over the tabs do not take their clicks;
 - **smooth scroll to element**: a target element is approached each update by
   speed = clamp(|d| × 0.1, 5, 100) px (d = target top − content top), snapping when |d| <
   speed or a scroll bar is being dragged; with "pad bottom" the total scroll size gains

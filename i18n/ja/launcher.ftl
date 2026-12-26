@@ -89,8 +89,6 @@ perf-threads-auto = 自動（{ $count }）
 # review
 perf-async = リソースをバックグラウンドで読み込む
 # review
-audio-devices-later = デバイスの選択はオーディオエンジンと一緒に追加されます。
-# review
 lang-pick = ランチャーとゲームの言語
 # review
 diag-validation = Vulkan 検証レイヤー（低速、デバッグ用）

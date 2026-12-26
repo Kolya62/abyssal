@@ -1070,7 +1070,8 @@ impl Stage for CharacterEditor {
 
     fn draw(&mut self, list: &mut UiDrawList) {
         self.draw_overlay(list);
-        self.ui.draw(list);
+        self.ui.draw_layers(list, &mut |_, _, _| {});
+        self.ui.draw_tooltip_layer(list);
         let mut words = Vec::new();
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
         if let Some(shout) = self.shout.as_ref().filter(|_| self.question.is_none()) {

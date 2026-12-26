@@ -183,6 +183,89 @@ impl Ui {
         out
     }
 
+    /// Controls of the last update that a click in their middle does not reach, and what lies over them there. What a
+    /// list has scrolled away is no problem, nor what lies under a window that is open over it; an invisible part over
+    /// it is one.
+    pub fn mouse_problems(&self) -> Vec<String> {
+        let window = Rect::new(0, 0, self.screen.0 as i32, self.screen.1 as i32);
+        let whole = |r: Rect| r.w >= window.w - 2 && r.h >= window.h - 2;
+        let up = |id: NodeId| std::iter::successors(Some(id), |i| self.node_parent(*i));
+        // The page or window something belongs to: its last parent that is not the canvas.
+        // What stands on the shade that darkens a page is open over it.
+        let own = |n: &Node| {
+            let shade =
+                |s: &Arc<ComponentStyle>| s.name.eq_ignore_ascii_case("GUIBackgroundBlocker");
+            n.own_page || n.style.as_ref().is_some_and(shade)
+        };
+        let page = |id: NodeId| {
+            let mut last = id;
+            for i in up(id).take_while(|i| self.node(*i).is_some_and(|n| !n.canvas)) {
+                last = i;
+                if self.node(i).is_some_and(own) {
+                    break;
+                }
+            }
+            last
+        };
+        let seen = |n: &Node| {
+            n.style.is_some() && n.blended.to_f32()[3] > 0.02 || !matches!(n.kind, Kind::Frame)
+        };
+        let mut out = Vec::new();
+        for (place, &id) in self.update_list.iter().enumerate() {
+            let Some(node) = self.node(id) else { continue };
+            let control = matches!(
+                node.kind,
+                Kind::Button { .. } | Kind::TextBox(_) | Kind::TickBox { .. } | Kind::Drop(_)
+            );
+            let r = self.hit_rect(id);
+            let usable = node.enabled && node.focusable && !r.is_empty();
+            // A click beside a window goes to a button as large as the screen.
+            if !control || !usable || whole(r) {
+                continue;
+            }
+            let middle = [(r.x + r.w / 2) as f32, (r.y + r.h / 2) as f32];
+            let name = || format!("{} {:?} {r:?}", kind_name(&node.kind), self.words_of(id));
+            if !window.contains(middle) {
+                out.push(format!("{} lies outside of the window", name()));
+                continue;
+            }
+            let over: Vec<(NodeId, &Node)> = { self.update_list[place + 1..].iter().rev() }
+                .filter(|o| self.hit_rect(**o).contains(middle) && !up(**o).any(|i| i == id))
+                .filter_map(|o| Some((*o, self.node(*o)?)))
+                .filter(|(_, n)| n.focusable)
+                .collect();
+            let Some((o, n)) = over.first() else {
+                continue;
+            };
+            // An open list and a question with its shade lie over their own page.
+            let dropped = up(*o).any(|i| self.node(i).is_some_and(|n| n.overlay));
+            let shade = over.iter().any(|(_, n)| seen(n) && whole(n.t.rect));
+            let marked = self.node(page(*o)).is_some_and(own);
+            let window = page(*o) != page(id) && (marked || over.iter().any(|(_, n)| seen(n)));
+            if dropped || shade || window {
+                continue;
+            }
+            let (kind, at) = (kind_name(&n.kind), n.t.rect);
+            let (words, how) = (self.words_of(*o), if seen(n) { "" } else { "invisible " });
+            out.push(format!("{} is under {how}{kind} {words:?} {at:?}", name()));
+        }
+        out
+    }
+
+    /// The first words in a component.
+    fn words_of(&self, id: NodeId) -> String {
+        let mut open = vec![id];
+        while let Some(c) = open.pop() {
+            if let Some(Kind::Text(b)) = self.node(c).map(|n| &n.kind)
+                && !b.raw.trim().is_empty()
+            {
+                return b.raw.chars().take(40).collect();
+            }
+            open.extend(self.children(c));
+        }
+        String::new()
+    }
+
     /// Texts of the last update that are cut off, stick out of their
     /// component or the window, or run into a neighbour.
     pub fn text_problems(&self) -> Vec<String> {
@@ -277,6 +360,7 @@ impl Ui {
             }
             seen.push(here);
         }
+        out.extend(self.mouse_problems());
         out
     }
 }
